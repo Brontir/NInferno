@@ -11761,3 +11761,18 @@ increase the spills.
 - **Measured.** Across seven boards, all 336 direct cases cleared 5% against the quickest
   control with a 1.309x geometric mean. Including RMS the mean was 1.177x. Including input
   normalization and Down as well it was 1.054x, with 106/168 clearing 5%.
+
+### One warp for paired Inkling depth scores
+
+- **Count.** At most 16 live totals per CTA for the paired grid.
+  Replace 60 shared totals and two barriers with warp shuffles
+  and a single publication of the final weights. Preserve the
+  ordered chunk and state sums and the positive-zero term.
+- **Prediction.** Aim for 1.15× on the output and 1.05× including
+  its unchanged sum producer. Compare fixing nine chunks alone.
+- **Measured.** Five GPUs, five real Inkling 2 Mini residual and
+  message query banks, generated BF16 states and eight short widths.
+  Output 1.151×, minimum 1.077×, both stages 1.064×. Fixing nine
+  chunks alone reached 1.121×. The selected dynamic form also covers
+  one to eight chunks. Its worst synthetic full pair measured 0.990×.
+  CUDA 13.4.59 matched all 80 other entry points on three targets.

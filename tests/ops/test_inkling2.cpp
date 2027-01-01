@@ -1234,6 +1234,10 @@ int main() {
         failures += depth_pair_case(2304, 1, states, 1, true);
         failures += depth_pair_case(2304, 4, states, 3, true);
     }
+    for (int h = 256; h <= 2304; h += 256) {
+        failures += depth_pair_case(h, 3, 3, 1, true);
+        failures += depth_pair_case(h, 16, 4, 3, true);
+    }
     failures += depth_pair_case(256, 16, 3, 3, true);
     failures += depth_pair_case(2304, 17, 3, 3, false);
     failures += depth_pair_case(2312, 1, 3, 1, false);
