@@ -274,21 +274,34 @@ int main() {
     }
     // facts_load on its own (synthetic tables): at each count the depth whose gain times
     // R_1 / R_C is above 1, plain decode where none is (a product of exactly 1 included), and the
-    // table ends at the first plain count.
+    // table ends there unless the counts behind win more than it loses.
     {
         sp::Profile p;
         p.overall.config      = sp::SpecConfig::parse("mtp:1");
         p.overall.tok_s       = 2.0; // a gain of 2 at its own depth
         p.overall.plain_tok_s = 1.0;
         const std::string one = p.overall.config.label();
-        p.joint_scale[one]    = {{2, 0.8}, {3, 0.5}, {4, 0.9}};
+        p.joint_scale[one]    = {{2, 0.8}, {3, 0.5}, {4, 0.5}};
         expect(sp::load_label(sp::facts_load(p)) == "2:1,3:0",
                "2 x 0.5 = 1 at three streams: plain there, not depth 1 (" +
                    sp::load_label(sp::facts_load(p)) + ")");
-        p.joint_scale[one][3] = 0.51;
+        p.joint_scale[one] = {{2, 0.8}, {3, 0.51}, {4, 0.9}};
         expect(sp::load_label(sp::facts_load(p)) == "2:1,5:0",
                "above 1 through four streams, unpriced at five: plain from five (" +
                    sp::load_label(sp::facts_load(p)) + ")");
+        // A count that loses 0.6 % with what follows: gone through where the counts behind it win
+        // more, the end where they do not, and a loss over 1 % ends it whatever follows.
+        p.joint_scale[one] = {{2, 0.8}, {3, 0.497}, {4, 0.55}};
+        expect(sp::load_label(sp::facts_load(p)) == "2:1,5:0",
+               "a small loss before a gain is gone through (" + sp::load_label(sp::facts_load(p)) +
+                   ")");
+        p.joint_scale[one] = {{2, 0.8}, {3, 0.497}, {4, 0.501}};
+        expect(sp::load_label(sp::facts_load(p)) == "2:1,3:0",
+               "a small loss before a smaller gain ends the drafts (" +
+                   sp::load_label(sp::facts_load(p)) + ")");
+        p.joint_scale[one] = {{2, 0.8}, {3, 0.49}, {4, 0.9}};
+        expect(sp::load_label(sp::facts_load(p)) == "2:1,3:0",
+               "a loss of 2 % ends the drafts (" + sp::load_label(sp::facts_load(p)) + ")");
         p.joint_scale.clear();
         expect(sp::load_label(sp::facts_load(p)) == "2:0", "nothing priced: plain from two");
     }

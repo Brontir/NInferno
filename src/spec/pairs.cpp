@@ -7,6 +7,7 @@
 #include "core/quant_label.h"
 #include "spec/engine_support.h"
 #include "spec/registry.h"
+#include "spec/server_loads.h"
 #include "spec/thinking_share.h"
 
 #include <algorithm>
@@ -778,12 +779,14 @@ bool prices_two_streams(const Profile& p) {
 // fall as C grows (RTX 3060, Qwen3.5-9B-MTP, forced: mtp:2 best at C2, mtp:3 8 % ahead of it at
 // C4). The greedy order before it (each count within the bound of the count before: a table never
 // rose) ran depth 2 at C4 there, and depth 2 at C8 on the RTX 4090's Gemma 4 26B where depth 3 was
-// 6 % faster. The table is cut at the first count where no depth serves them all (plain decode from
-// there on: a row turned plain does not resume, banded_load). Past kPricedStreams streams (a plain
-// step of more rows than the rounds were measured at), or where a depth is not priced (a joint
-// verify past kMostPricedRows rows: load_gain), it is not run; plain decode from the first stream
-// count nothing is priced for. The compute term of a joint verify overtakes the weight bytes at a
-// row count that grows with SMs x clock x int8 rate over DRAM rate, which is what the price
+// 6 % faster. The table is cut where no depth serves them all (plain decode from there on: a row
+// turned plain does not resume, banded_load), or later: it goes on past counts that lose at most
+// kAskedLoadLoss each where the counts behind them win back more (DECISIONS 355). Past
+// kPricedStreams streams (a plain step of more rows than the rounds were measured at), or where a
+// depth is not priced (a joint verify past kMostPricedRows rows: load_gain), it is not run; plain
+// decode from the first stream count nothing is priced for. The compute term of a joint verify
+// overtakes the weight bytes at a row count that grows with SMs x clock x int8 rate over DRAM rate,
+// which is what the price
 // carries. A choice's gain at a shallower depth is over its own sections, as its own gain at its
 // depth is: every section for the overall default (nullopt), the thinking or the other sections for
 // the thinking and non-thinking ones. That gain is over the mix of those sections, without select's
@@ -827,13 +830,13 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
         if (!gain) { return std::nullopt; }
         return *gain * scale->second;
     };
-    // The entries' gains under a bound of `bound`, ascending; empty where one of them does not
-    // gain.
+    // The entries' gains under a bound of `bound`, ascending; empty where one of them is not
+    // priced.
     const auto gains_under = [&](std::int32_t bound, std::int32_t streams) {
         std::vector<double> gains;
         for (const LoadEntry& e : entries) {
             const auto gain = gain_under(e, bound, streams);
-            if (!gain || *gain <= 1) { return std::vector<double>{}; }
+            if (!gain || *gain <= 0) { return std::vector<double>{}; }
             gains.push_back(*gain);
         }
         std::sort(gains.begin(), gains.end());
@@ -841,11 +844,15 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
     };
     std::int32_t deepest = 0;
     for (const LoadEntry& e : entries) { deepest = std::max(deepest, e.choice->config.k); }
-    std::vector<std::int32_t> depths; // from 2 streams on, up to the first plain
-    for (std::int32_t streams = 2;
-         streams <= kPricedStreams + 1 && (depths.empty() || depths.back() > 0); ++streams) {
+    std::vector<std::int32_t> depths; // from 2 streams on: the best that drafts
+    // Where plain decode begins: a row turned plain does not resume, so the drafts go on past a
+    // count that loses a little where the counts behind it win more. Under the expert offload they
+    // do: a plain step of eight requests misses nearly what a drafted one does (DECISIONS 355).
+    std::size_t last = 0;
+    double sum = 0, most = 0; // of the least gains in ln, up to here and at `last`
+    for (std::int32_t streams = 2; streams <= kPricedStreams; ++streams) {
         std::int32_t depth = 0;
-        std::vector<double> served; // the entries' gains at `depth` (empty: plain)
+        std::vector<double> served; // the entries' gains at `depth`
         std::int32_t cap = deepest; // Profile::load_cap's bound at this count
         for (const LoadBound& b : p.load_cap) {
             if (b.lanes <= streams) { cap = std::min(deepest, b.depth); }
@@ -863,13 +870,23 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
         const std::int32_t before = depths.empty() ? deepest : depths.back();
         if (depth != 0 && before != depth && before <= cap) {
             const std::vector<double> kept = gains_under(before, streams);
-            if (!kept.empty() && served.front() <= kept.front() * kDepthTie &&
+            if (!kept.empty() && (kept.front() > 1 || served.front() <= 1) &&
+                served.front() <= kept.front() * kDepthTie &&
                 mean_log(served) <= mean_log(kept) + std::log(kDepthTie)) {
-                depth = before;
+                depth  = before;
+                served = kept;
             }
         }
+        if (depth == 0 || std::log(served.front()) < -kAskedLoadLoss) { break; }
         depths.push_back(depth);
+        sum += std::log(served.front());
+        if (sum > most) {
+            most = sum;
+            last = depths.size();
+        }
     }
+    depths.resize(last);
+    depths.push_back(0);
     return banded_load(depths);
 }
 
