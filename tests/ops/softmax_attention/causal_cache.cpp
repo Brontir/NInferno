@@ -3675,6 +3675,47 @@ int run_prompt_schedule_cases(KvCacheStorage storage) {
             ShapedCaches caches(geometry, storage, context);
             const auto wide = shaped_request_output(geometry, storage, context,
                                                     {.width = 1024, .valid = 1024}, caches);
+            // The paired prompt path needs one SM per 32-row CTA. Cross
+            // that boundary without changing the query or the key cuts.
+            if (context == 2900 &&
+                (storage == KvCacheStorage::BFloat16 || storage == KvCacheStorage::Fp8E4M3Row256)) {
+                for (int width : {17, 64}) {
+                    const int rows = geometry.q_heads / geometry.kv_heads * width;
+                    const int wave = (rows + 31) / 32 * geometry.kv_heads * blocks;
+                    for (int sms : {wave - 1, wave}) {
+                        failures += verify_shape_prefix(
+                            name + "paired W=" + std::to_string(width) +
+                                " SM=" + std::to_string(sms),
+                            shaped_request_output(geometry, storage, context,
+                                                  {.width   = width,
+                                                   .valid   = width,
+                                                   .scratch = ops::causal_prompt_partial_bytes(
+                                                       geometry.q_heads, width, blocks),
+                                                   .multiprocessors = sms},
+                                                  caches),
+                            wide);
+                    }
+                }
+            }
+            if (storage == KvCacheStorage::Fp8KeyNvfp4Value && context == 2900) {
+                // A short continued turn on either side of one CTA per SM.
+                // Keep the key cuts and workspace fixed.
+                constexpr int width = 17;
+                const int groups    = geometry.q_heads / geometry.kv_heads;
+                const int wave      = ((groups * width + 31) / 32) * geometry.kv_heads * blocks;
+                for (int sms : {wave - 1, wave}) {
+                    failures += verify_shape_prefix(
+                        name + "short turn on " + std::to_string(sms) + " SMs",
+                        shaped_request_output(geometry, storage, context,
+                                              {.width   = width,
+                                               .valid   = width,
+                                               .scratch = ops::causal_prompt_partial_bytes(
+                                                   geometry.q_heads, width, blocks),
+                                               .multiprocessors = sms},
+                                              caches),
+                        wide);
+                }
+            }
             if (blocks >= 16) {
                 const int limit = 256 / geometry.q_heads;
                 for (int width : {limit, limit + 1}) {
