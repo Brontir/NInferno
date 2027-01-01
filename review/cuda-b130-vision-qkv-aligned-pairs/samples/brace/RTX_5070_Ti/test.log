@@ -1,0 +1,78 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5070 Ti, 580.126.09, P1, 1342 MHz, 36, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+sms=70
+d=64 h=7 t=152 pack=0 stride=451 equal
+d=72 h=15 t=68 pack=0 stride=1083 equal
+d=64 h=7 t=159 pack=0 stride=448 equal
+d=64 h=7 t=160 pack=0 stride=448 equal
+d=64 h=7 t=161 pack=0 stride=448 equal
+d=64 h=7 t=576 pack=0 stride=448 equal
+d=72 h=15 t=74 pack=0 stride=1080 equal
+d=72 h=15 t=75 pack=0 stride=1080 equal
+d=72 h=15 t=76 pack=0 stride=1080 equal
+d=72 h=15 t=576 pack=0 stride=1080 equal
+d=64 h=12 t=9 pack=0 stride=768 equal
+d=72 h=16 t=9 pack=0 stride=1152 equal
+d=64 h=12 t=36 pack=0 stride=768 equal
+d=72 h=16 t=36 pack=0 stride=1152 equal
+d=64 h=12 t=81 pack=0 stride=768 equal
+d=72 h=16 t=81 pack=0 stride=1152 equal
+d=64 h=12 t=144 pack=0 stride=768 equal
+d=72 h=16 t=144 pack=0 stride=1152 equal
+d=64 h=12 t=225 pack=0 stride=768 equal
+d=72 h=16 t=225 pack=0 stride=1152 equal
+d=64 h=12 t=324 pack=0 stride=768 equal
+d=72 h=16 t=324 pack=0 stride=1152 equal
+d=64 h=12 t=576 pack=0 stride=768 equal
+d=72 h=16 t=576 pack=0 stride=1152 equal
+d=64 h=12 t=900 pack=0 stride=768 equal
+d=72 h=16 t=900 pack=0 stride=1152 equal
+d=64 h=12 t=1296 pack=0 stride=768 equal
+d=72 h=16 t=1296 pack=0 stride=1152 equal
+d=64 h=12 t=1764 pack=0 stride=768 equal
+d=72 h=16 t=1764 pack=0 stride=1152 equal
+d=64 h=12 t=2304 pack=0 stride=768 equal
+d=72 h=16 t=2304 pack=0 stride=1152 equal
+d=64 h=12 t=4096 pack=0 stride=768 equal
+d=72 h=16 t=4096 pack=0 stride=1152 equal
+d=64 h=7 t=152 pack=1 stride=1347 equal
+d=72 h=15 t=68 pack=1 stride=3243 equal
+d=64 h=7 t=159 pack=1 stride=1344 equal
+d=64 h=7 t=160 pack=1 stride=1344 equal
+d=64 h=7 t=161 pack=1 stride=1344 equal
+d=64 h=7 t=576 pack=1 stride=1344 equal
+d=72 h=15 t=74 pack=1 stride=3240 equal
+d=72 h=15 t=75 pack=1 stride=3240 equal
+d=72 h=15 t=76 pack=1 stride=3240 equal
+d=72 h=15 t=576 pack=1 stride=3240 equal
+d=64 h=12 t=9 pack=1 stride=2304 equal
+d=72 h=16 t=9 pack=1 stride=3456 equal
+d=64 h=12 t=36 pack=1 stride=2304 equal
+d=72 h=16 t=36 pack=1 stride=3456 equal
+d=64 h=12 t=81 pack=1 stride=2304 equal
+d=72 h=16 t=81 pack=1 stride=3456 equal
+d=64 h=12 t=144 pack=1 stride=2304 equal
+d=72 h=16 t=144 pack=1 stride=3456 equal
+d=64 h=12 t=225 pack=1 stride=2304 equal
+d=72 h=16 t=225 pack=1 stride=3456 equal
+d=64 h=12 t=324 pack=1 stride=2304 equal
+d=72 h=16 t=324 pack=1 stride=3456 equal
+d=64 h=12 t=576 pack=1 stride=2304 equal
+d=72 h=16 t=576 pack=1 stride=3456 equal
+d=64 h=12 t=900 pack=1 stride=2304 equal
+d=72 h=16 t=900 pack=1 stride=3456 equal
+d=64 h=12 t=1296 pack=1 stride=2304 equal
+d=72 h=16 t=1296 pack=1 stride=3456 equal
+d=64 h=12 t=1764 pack=1 stride=2304 equal
+d=72 h=16 t=1764 pack=1 stride=3456 equal
+d=64 h=12 t=2304 pack=1 stride=2304 equal
+d=72 h=16 t=2304 pack=1 stride=3456 equal
+d=64 h=12 t=4096 pack=1 stride=2304 equal
+d=72 h=16 t=4096 pack=1 stride=3456 equal
+all fields equal
