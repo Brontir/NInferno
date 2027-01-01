@@ -161,8 +161,8 @@ double kernel_ns(const CardRates& card, const LinearGroup& group, QType format, 
                                 .queue_law = true};
     try {
         // The exact profile's kernels and those of Volta's experts are fixed, not chosen by speed.
-        const bool chosen     = card.activations != ActivationMode::Exact &&
-                                !(group.expert && card.compute_capability < 75);
+        const bool chosen = card.activations != ActivationMode::Exact &&
+                            !(group.expert && card.compute_capability < 75);
         const double cheapest = chosen ? cheapest_ns(*board, call, policy, settings) : 0.0;
         const generic::Problem problem{format, policy, call.n, call.k, call.epilogue};
         if (const auto route = dispatched_route(card, problem, rows, group.expert)) {
