@@ -31,6 +31,10 @@
 // Races of earlier kernels SHA-256 03ebf473034bc55bbb7ddc053dd3342e6d5abd6ee7c24cefa3730f0d0df54939
 // Races of earlier kernels SHA-256 adaefb3191eecaaecb4a4a236e6faa4ee10f27d564f1554cea9a1082f3186ad6
 // Races of earlier kernels SHA-256 9a6d384d79c7ca3642f884579a875e48025db224bd47b6dfd0b12cc991ca519e
+// Inputs of SM75 SHA-256 22d52264d1bfb36c8f194bc6b0a63372c18f247aa3d2d567117caa097ac5e00d
+// Inputs of SM86 SHA-256 0c3c474c1bf1b9b65ffe23d0d840fd7aef8727f15ba3e1c87c74b1eea6755a7b
+// Inputs of SM89 SHA-256 928c27c5776bc891697d7f85efbd9e1a3d4863482f8e3733066907b04a437422
+// Inputs of SM120 SHA-256 fa1d61681dbfc102459978be34336f321f102f3b399cc61ee47bb0a1fd03ade1
 // Build architecture, the kernels the races timed, the feature exporter of the fit.
 constexpr FitIdentity kFitIdentities[] = {
     {75, "670d2c5e2de91411ff38f9d505077f6d6775ec1c3b20674f3eae1d176927f307",

@@ -7,6 +7,7 @@
 #include "ops/common/arch_limits.h"
 #include "ops/kernel/embed_gather.cuh"
 #include "ops/kernel/embed_hidden.cuh"
+#include "ops/kernel/embed_norm_concat.cuh"
 #include "core/device.h" // CUDA_CHECK
 
 #include <algorithm>
@@ -207,6 +208,30 @@ void embed_gather_fp8_launch(const Tensor& ids, const Weight& table, Tensor& out
         launch_fp8<10, 128>(ids, table, out, stream);
     else
         launch_fp8<5, 128>(ids, table, out, stream);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void embed_norm_concat_launch(const Tensor& ids, const Weight& table, const Tensor& wa,
+                              const Tensor& hidden, const Tensor& wb, float eps, Tensor& out,
+                              cudaStream_t stream) {
+    const dim3 grid(ids.ne[0], 2);
+    const auto run = [&]<EmbeddingCodec Codec>() {
+        embed_norm_concat_kernel<Codec>
+            <<<grid, 256, 0, stream>>>(static_cast<const std::int32_t*>(ids.data),
+                                       static_cast<const std::uint8_t*>(table.qdata),
+                                       static_cast<const std::uint8_t*>(table.qhigh),
+                                       static_cast<const std::uint8_t*>(table.scales),
+                                       static_cast<const __nv_bfloat162*>(wa.data),
+                                       static_cast<const __nv_bfloat162*>(hidden.data),
+                                       static_cast<const __nv_bfloat162*>(wb.data),
+                                       static_cast<__nv_bfloat162*>(out.data), hidden.ne[0], eps);
+    };
+    if (table.qtype == QType::BF16)
+        run.template operator()<EmbeddingCodec::Bf16>();
+    else if (table.qtype == QType::Q6_G64_FP16)
+        run.template operator()<EmbeddingCodec::Q6>();
+    else
+        run.template operator()<EmbeddingCodec::Q8>();
     CUDA_CHECK(cudaGetLastError());
 }
 
