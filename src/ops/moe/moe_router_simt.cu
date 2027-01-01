@@ -71,7 +71,7 @@ struct RouterQuantize {
 };
 
 // Route: 0, or the experts a lane of the routing CTA selects from (route_short's C).
-template <int T, int Route, bool Staged>
+template <int T, int Route, bool Staged, int Whole = 0>
 __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows r, RouterQuantize q,
                                                                      SelectArgs s, PlanArgs p) {
     constexpr int kThreads = kWarps<T> * 32;
@@ -80,11 +80,16 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
     const int lane      = tid & 31;
     const int warp      = tid >> 5;
     const int cta       = static_cast<int>(blockIdx.x);
-    const int k         = r.k;
-    const auto quantize = [&](int from) {
+    // A whole row fits one unrolled turn. The x vectors beside each weight in that turn
+    // are independent loads, so its four warps can skip staging and the CTA barrier.
+    static_assert(Whole >= 0 && Whole <= kSimtSteps);
+    constexpr int kLoads = Whole ? Whole : kSimtSteps;
+    constexpr int kTurn  = Whole ? Whole : kTurnSteps;
+    const int k          = Whole ? Whole * 256 : r.k;
+    const auto quantize  = [&](int from) {
         if (const int task = from * kThreads + tid; task < q.tasks) {
             quantize_x_task(q.x, q.ldx, q.k, q.ld, task, q.codes, q.scales, q.sums, q.lanes,
-                            q.group);
+                             q.group);
         }
     };
     if (cta >= r.ctas) {
@@ -104,10 +109,10 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
         reinterpret_cast<const uint4*>(r.codes + static_cast<std::int64_t>(live ? row : 0) * k * 2);
     // The weights do not come from the previous kernel: the first steps' loads go out before the
     // programmatic wait, x and every store after it.
-    uint4 wv[kSimtSteps];
+    uint4 wv[kLoads];
     const auto ask = [&](int base, int first) {
 #pragma unroll
-        for (int st = first; st < kSimtSteps; ++st) {
+        for (int st = first; st < kLoads; ++st) {
             const int kk = base + st * 256 + lane * 8;
             wv[st]       = live && kk < k ? __ldcs(wrow + kk / 8) : make_uint4(0, 0, 0, 0);
         }
@@ -124,7 +129,7 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
     auto* xs = reinterpret_cast<uint4*>(router_smem);
     if constexpr (Staged) {
         // A thread's words of every token, all asked for before the first is stored.
-        constexpr int kWords = (kSimtSteps * 32 + kThreads - 1) / kThreads;
+        constexpr int kWords = (kLoads * 32 + kThreads - 1) / kThreads;
         const int words      = k / 8;
         for (int from = tid; from < words; from += kWords * kThreads) {
             uint4 v[T][kWords];
@@ -153,9 +158,9 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
 #pragma unroll
     for (int t = 0; t < T; ++t) acc[t] = 0.0F;
 #pragma unroll 1
-    for (int base = 0; base < k; base += kTurnSteps * 256) {
+    for (int base = 0; base < k; base += kTurn * 256) {
 #pragma unroll
-        for (int st = 0; st < kTurnSteps; ++st) {
+        for (int st = 0; st < kTurn; ++st) {
             const int kk = base + st * 256 + lane * 8;
             if (kk >= k) break;
             const auto* wp = reinterpret_cast<const __nv_bfloat162*>(&wv[st]);
@@ -173,8 +178,8 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
             }
         }
 #pragma unroll
-        for (int st = 0; st < kSimtSteps - kTurnSteps; ++st) wv[st] = wv[st + kTurnSteps];
-        ask(base + kTurnSteps * 256, kSimtSteps - kTurnSteps);
+        for (int st = 0; st < kLoads - kTurn; ++st) wv[st] = wv[st + kTurn];
+        if constexpr (!Whole) ask(base + kTurn * 256, kLoads - kTurn);
     }
     // One butterfly step for all tokens at once: their shuffles wait together.
 #pragma unroll
@@ -204,7 +209,7 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
     quantize(cta);
 }
 
-template <int T, int Route, bool Staged>
+template <int T, int Route, bool Staged, int Whole = 0>
 void launch_route(const GemmArgs& args, const SelectArgs& select, const PlanArgs& plan,
                   cudaStream_t stream) {
     constexpr int kThreads = kWarps<T> * 32;
@@ -237,7 +242,7 @@ void launch_route(const GemmArgs& args, const SelectArgs& select, const PlanArgs
     if constexpr (Route != 0) {
         smem = std::max(smem, route_short_smem_bytes<Route, kRoutePlanWarps<T>>(T));
     }
-    const auto kernel = router_simt_kernel<T, Route, Staged>;
+    const auto kernel = router_simt_kernel<T, Route, Staged, Whole>;
     // Urgent: a decode layer's shared expert runs beside it on the branch stream (moe.cpp
     // shared_branch), and its pending CTAs otherwise go first.
     CUDA_CHECK(pdl::launch({dim3(static_cast<unsigned>(ctas)), dim3(kThreads), smem, stream},
@@ -251,6 +256,16 @@ void launch_t(const GemmArgs& args, const SelectArgs* select, const PlanArgs* pl
     const auto launch = [&]<int Route>() {
         const SelectArgs s = select != nullptr ? *select : SelectArgs{};
         const PlanArgs p   = plan != nullptr ? *plan : PlanArgs{};
+        // Two full four-step turns and the next complete stripe. At most four tokens:
+        // the wider unroll still fits a 64 KiB instruction window. The direct loads read
+        // r.ldx, so the input pitch need not equal K. Other sizes keep the loop above.
+        // Not on RTX 50: on an RTX 5090 one to three tokens gain nothing by it, four lose 0.3 to
+        // 0.5 us a layer, and two chats lost 0.6 %. Not measured before RTX 30.
+        if constexpr (Route != 0 && T <= 4 && NINFERNO_BUILD_ARCH >= 80 &&
+                      NINFERNO_BUILD_ARCH < 120) {
+            if (args.w.k == 8 * 256) return launch_route<T, Route, false, 8>(args, s, p, stream);
+            if (args.w.k == 9 * 256) return launch_route<T, Route, false, 9>(args, s, p, stream);
+        }
         if (staged) {
             launch_route<T, Route, true>(args, s, p, stream);
         } else {

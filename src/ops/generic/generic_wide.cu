@@ -35,18 +35,21 @@ void launch_wide_collect(const wide::CallArgs<Gated>& a, const WideGrid& work,
 #if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
     static_assert(std::size(kWideColumns) == 3);
     const int width = work.columns == kWideColumns[0] ? 0 : work.columns == kWideColumns[1] ? 1 : 2;
-    const auto kernel =
-        width == 0   ? wide::wide_collect_kernel<kWideColumns[0], wide::CallArgs<Gated>>
-        : width == 1 ? wide::wide_collect_kernel<kWideColumns[1], wide::CallArgs<Gated>>
-                     : wide::wide_collect_kernel<kWideColumns[2], wide::CallArgs<Gated>>;
-    const int warps = wide_collect_warps(work, device_class().sms);
-    const int ctas  = (work.collectors() + warps - 1) / warps;
-    static ::ninferno::PerDevice<wide::AskedSplit> asked[std::size(kWideColumns)];
-    wide::ask_device(asked[width], kernel, 0, work.under);
-    CUDA_CHECK(
-        pdl::launch_dependent({dim3(static_cast<unsigned>(ctas)),
-                               dim3(static_cast<unsigned>(32 * warps)), kWideOutputBytes, stream},
-                              kernel, a, x, work));
+    const auto launch  = wide_collect_launch(work, device_class().sms);
+    using Args         = wide::CallArgs<Gated>;
+    const auto collect = [groups = launch.groups]<int Columns>() {
+        return groups == 1 ? wide::wide_collect_kernel<Columns, Args, 1>
+                           : wide::wide_collect_kernel<Columns, Args>;
+    };
+    const auto kernel = width == 0   ? collect.template operator()<kWideColumns[0]>()
+                        : width == 1 ? collect.template operator()<kWideColumns[1]>()
+                                     : collect.template operator()<kWideColumns[2]>();
+    static ::ninferno::PerDevice<wide::AskedSplit> asked[2][std::size(kWideColumns)];
+    wide::ask_device(asked[launch.groups == 1][width], kernel, 0, work.under);
+    CUDA_CHECK(pdl::launch_dependent({dim3(static_cast<unsigned>(launch.ctas)),
+                                      dim3(static_cast<unsigned>(32 * launch.warps)),
+                                      kWideOutputBytes, stream},
+                                     kernel, a, x, work));
 #endif
 }
 

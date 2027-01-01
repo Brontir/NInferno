@@ -10,6 +10,7 @@ template <int TokenTile, int Warps, int KeyTile, int MinBlocks = 1, bool Dynamic
 struct K8V4KvGroupedMmaSchedule {
     static_assert(TokenTile > 0 && Warps > 0 && Warps <= 16 && MinBlocks > 0);
     static_assert(KeyTile == 32 || KeyTile == 64);
+    static constexpr int kScoreWarps    = 1;
     static constexpr int kTokenTile     = TokenTile;
     static constexpr int kWarps         = Warps;
     static constexpr int kThreads       = Warps * 32;
