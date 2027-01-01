@@ -1,0 +1,73 @@
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+main.cu(94): warning #177-D: function "ninferno::ops::<unnamed>::warp_max" was declared but never referenced
+  __attribute__((device)) __inline__ __attribute__((always_inline)) float warp_max(float v) {
+                                                                          ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b0199pair_normILi1ELb0EEEvNS1_15ControllerPairsEii' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b0199pair_normILi1ELb0EEEvNS1_15ControllerPairsEii
+    72 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 32 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 8.422 ms
+ptxas info    : Compiling entry function '__nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b0199pair_normILi4ELb1EEEvNS1_15ControllerPairsEii' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b0199pair_normILi4ELb1EEEvNS1_15ControllerPairsEii
+    72 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 55 registers, used 1 barriers, 32 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 12.637 ms
+ptxas info    : Compiling entry function '__nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b0199pair_normILi2ELb1EEEvNS1_15ControllerPairsEii' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b0199pair_normILi2ELb1EEEvNS1_15ControllerPairsEii
+    72 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 32 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 8.544 ms
+ptxas info    : Compiling entry function '__nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b0199pair_normILi1ELb1EEEvNS1_15ControllerPairsEii' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b0199pair_normILi1ELb1EEEvNS1_15ControllerPairsEii
+    72 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 1 barriers, 32 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 7.348 ms
+ptxas info    : Compiling entry function '__nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01923controller_pairs_kernelILi9ELb0EEEvNS1_15ControllerPairsEi' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01923controller_pairs_kernelILi9ELb0EEEvNS1_15ControllerPairsEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 41 registers, used 1 barriers, 32 bytes smem, 428 bytes cmem[0]
+ptxas info    : Compile time = 10.240 ms
+ptxas info    : Compiling entry function '__nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01923controller_pairs_kernelILi16ELb0EEEvNS1_15ControllerPairsEi' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01923controller_pairs_kernelILi16ELb0EEEvNS1_15ControllerPairsEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 55 registers, used 1 barriers, 32 bytes smem, 428 bytes cmem[0]
+ptxas info    : Compile time = 12.970 ms
+ptxas info    : Compiling entry function '__nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01923controller_pairs_kernelILi9ELb1EEEvNS1_15ControllerPairsEi' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01923controller_pairs_kernelILi9ELb1EEEvNS1_15ControllerPairsEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 32 bytes smem, 428 bytes cmem[0]
+ptxas info    : Compile time = 12.301 ms
+ptxas info    : Compiling entry function '__nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01923controller_pairs_kernelILi16ELb1EEEvNS1_15ControllerPairsEi' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01923controller_pairs_kernelILi16ELb1EEEvNS1_15ControllerPairsEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 55 registers, used 1 barriers, 32 bytes smem, 428 bytes cmem[0]
+ptxas info    : Compile time = 16.889 ms
+ptxas info    : Compiling entry function '__nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01925norm_pair_resident_kernelILi9EEEvPK13__nv_bfloat16S5_PS3_i' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01925norm_pair_resident_kernelILi9EEEvPK13__nv_bfloat16S5_PS3_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 42 registers, used 1 barriers, 32 bytes smem, 380 bytes cmem[0]
+ptxas info    : Compile time = 9.476 ms
+ptxas info    : Compiling entry function '__nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01925norm_pair_resident_kernelILi16EEEvPK13__nv_bfloat16S5_PS3_i' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__c6ddb955_7_main_cu_94f9b019__ZN8ninferno3ops39_GLOBAL__N__c6ddb955_7_main_cu_94f9b01925norm_pair_resident_kernelILi16EEEvPK13__nv_bfloat16S5_PS3_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 55 registers, used 1 barriers, 32 bytes smem, 380 bytes cmem[0]
+ptxas info    : Compile time = 11.950 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11down_tripleILi16EEEvNS2_11ControlDownE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11down_tripleILi16EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 9.690 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11down_tripleILi8EEEvNS2_11ControlDownE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11down_tripleILi8EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 8.081 ms
+PASS checks=200
