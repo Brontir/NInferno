@@ -427,6 +427,9 @@ void test_exact_sets() {
         exact_case(70001, 4, 4, 2048, kind, sms); // rows of unequal length, several blocks an SM
         exact_case(6000, 3, 1, 2048, kind, sms);  // a block a column
     }
+    // One column per SM keeps the single-block path. Cross a 32K emission
+    // boundary with ties between warps and a final run of just one key.
+    exact_case(32769, 1, sms, 2048, Scores::Few, sms);
     exact_case(30000, 2, 3, 100, Scores::Few, sms);
     exact_case(150000, 1, 2, 2048, Scores::Spread, sms); // more chunks than warps on a large card
     exact_case(40000, 8, 5, 2048, Scores::Spread, sms);

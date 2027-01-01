@@ -442,6 +442,70 @@ __device__ __forceinline__ void emit_tile(int s, bool valid, std::uint32_t k,
     *ties_seen += total & 0xffff;
 }
 
+// Stream a long row in runs of up to 32 x 1024 keys. A warp owns a consecutive
+// segment, with one key per lane in each of up to 32 stripes. Only its totals
+// cross warp boundaries. Use absolute key order to break ties as in emit_tile.
+__device__ __forceinline__ void emit_runs(int n, const float* row, unsigned threshold, int ties,
+                                          std::int32_t* out, int* warp_sums, int& written,
+                                          int& ties_seen) {
+    constexpr int Stripes   = 32;
+    constexpr unsigned full = 0xffffffffu;
+    static_assert(kSelectThreads == 1024);
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const unsigned below = (1u << lane) - 1;
+    // Each run contains at most 32768 positions. Both counts therefore fit
+    // in the two unsigned 16-bit fields even if every key ties.
+    for (int base = 0; base < n;) {
+        const int length  = min(n - base, Stripes * kSelectThreads);
+        const int stripes = (length + kSelectThreads - 1) / kSelectThreads;
+        const int start   = 32 * warp * stripes + lane;
+        // A lane remembers the comparison bits of one key per stripe.
+        unsigned gt = 0, eq = 0;
+#pragma unroll 4
+        for (int j = 0; j < stripes; ++j) {
+            const int pos = start + 32 * j;
+            if (pos < length) {
+                const unsigned k = order_key(row[base + pos]);
+                gt |= unsigned(k > threshold) << j;
+                eq |= unsigned(k == threshold) << j;
+            }
+        }
+        unsigned count = (unsigned(__popc(gt)) << 16) + __popc(eq);
+#pragma unroll
+        for (int d = 16; d; d >>= 1) count += __shfl_xor_sync(full, count, d);
+        __syncthreads(); // all warps have read the preceding run
+        if (lane == 0) warp_sums[warp] = int(count);
+        __syncthreads();
+        // Each warp scans the same 32 counts and takes its own exclusive prefix.
+        unsigned through = unsigned(warp_sums[lane]);
+#pragma unroll
+        for (int d = 1; d < 32; d <<= 1) {
+            const unsigned v = __shfl_up_sync(full, through, d);
+            if (lane >= d) through += v;
+        }
+        const unsigned total = __shfl_sync(full, through, 31);
+        unsigned prior       = __shfl_sync(full, through, warp) - count;
+        // Ballots now supply both prefixes inside a stripe, without a block scan.
+        const int left = max(0, ties - ties_seen);
+#pragma unroll 4
+        for (int j = 0; j < stripes; ++j) {
+            const unsigned above = __ballot_sync(full, gt & 1);
+            const unsigned equal = __ballot_sync(full, eq & 1);
+            const int before     = int(prior & 0xffffu) + __popc(equal & below);
+            const int larger     = int(prior >> 16) + __popc(above & below);
+            if ((gt & 1) || ((eq & 1) && before < left)) {
+                out[written + larger + min(before, left)] = base + start + 32 * j;
+            }
+            prior += (unsigned(__popc(above)) << 16) + __popc(equal);
+            gt >>= 1;
+            eq >>= 1;
+        }
+        written += int(total >> 16) + min(int(total & 0xffffu), left);
+        ties_seen += int(total & 0xffffu);
+        base += length;
+    }
+}
+
 // One column a block: the exact top_k of its scores by an 8-bit radix select over the order keys
 // (most significant byte first), then the set in increasing key position.
 template <int Tiles>
@@ -506,10 +570,7 @@ __device__ __forceinline__ void select_row(const std::int32_t* positions, int co
         emit_tile(s, s < n, k, threshold, ties, out, warp_sums, &written, &ties_seen);
     };
     if constexpr (Tiles == 0) {
-        for (int base = 0; base < n; base += kSelectThreads) {
-            const int s = base + tid;
-            emit(s, s < n ? order_key(row_scores[s]) : 0U);
-        }
+        emit_runs(n, row_scores, threshold, ties, out, warp_sums, written, ties_seen);
     } else {
 #pragma unroll
         for (int tile = 0; tile < Tiles; ++tile) {

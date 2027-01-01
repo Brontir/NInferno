@@ -4273,6 +4273,36 @@ and standalone controls in the benchmark matched production SASS on SM75/89/120a
 only immutable weights before the wait. Only the matching unclustered BF16 RegisterMma route
 uses this fusion.
 
+### Let one warp publish longer runs of selected DSA positions
+
+Before measuring at 19b8d7187. In a 4096-token Mistral 5 chunk
+ending at 121K keys, scoring and exact top-k together took about
+80 percent of the measured selection and sparse attention sequence.
+The single-block selector currently assigns one thread per score
+and performs three CTA barriers per 1024 positions. Give each warp
+a contiguous segment. Each lane keeps its greater and equal flags
+in two words. One exchange of the warp totals gives the offset of
+every segment. Emit keys in position order with ballots within each
+segment. Also test pooling equal high digits before shared atomics.
+
+Expect 15 to 35% faster selection of long rows, 5 to 15% for the
+combined call with scoring. Compare stock, two segment widths,
+pooled high digits and both together. Keep the 128 MiB scratch,
+all scores and output order. Retain the short resident and split
+paths. Require exact index and count bytes for real launch shapes,
+ties crossing segment boundaries, ragged tails and near-empty rows.
+
+Averaging identical high digits before each shared atomic was slower.
+Eight stripes per warp already helped. Thirty-two let the block scan
+the boundary counts just once per 32768 positions and did best. Across
+RTX 3090, 4070 Ti, 4080 Super, 5070 Ti and 5080 the selector alone
+gained 13.33 to 54.84%, +23.61% at the median over 30 calls. Counts
+and indices were identical. The full dsa_select sequence, including
+the scorer and every partial scratch tile, gained 7.55% at the median
+over 65 calls. At T4096 with 121000 visible keys it gained 7.55 to
+11.77%. The smallest gain was 1.68% at T4096 with 240000 keys on
+4070 Ti. The split path and short resident path stay as they were.
+
 ### AL. Top 16 of a logit column for DFlash2's candidate selector (#1617, PR #1625): built before its entry
 - **Regime.** The DFlash2 round of a dense-family target (Muse Glimmer 1.5).
   - The drafter's head writes one BF16 logit column per draft position: V = 202048 rows, k = 7-15
