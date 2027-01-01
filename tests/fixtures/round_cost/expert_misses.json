@@ -209,5 +209,8 @@
   {"model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4", "type": "nemotron_h", "part": "target", "experts": 128, "used": 6, "held": 0.312, "depth": 2, "streams": 1, "rows": 3, "distinct": 14.0, "missed": 0.3393, "calls": 14904},
   {"model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4", "type": "nemotron_h", "part": "target", "experts": 128, "used": 6, "held": 0.312, "depth": 2, "streams": 2, "rows": 3, "distinct": 25.48, "missed": 0.4241, "calls": 7590},
   {"model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4", "type": "nemotron_h", "part": "target", "experts": 128, "used": 6, "held": 0.312, "depth": 2, "streams": 4, "rows": 3, "distinct": 46.09, "missed": 0.5174, "calls": 2967},
-  {"model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4", "type": "nemotron_h", "part": "target", "experts": 128, "used": 6, "held": 0.312, "depth": 2, "streams": 8, "rows": 3, "distinct": 59.56, "missed": 0.5741, "calls": 3542}
+  {"model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4", "type": "nemotron_h", "part": "target", "experts": 128, "used": 6, "held": 0.312, "depth": 2, "streams": 8, "rows": 3, "distinct": 59.56, "missed": 0.5741, "calls": 3542},
+  {"model": "ggml-org/gpt-oss-20b-GGUF", "type": "moe_decoder", "part": "target", "experts": 32, "used": 4, "held": 0.281, "depth": 0, "streams": 4, "rows": 1, "distinct": 12.75, "missed": 0.5216, "calls": 3072},
+  {"model": "ggml-org/gpt-oss-20b-GGUF", "type": "moe_decoder", "part": "target", "experts": 32, "used": 4, "held": 0.281, "depth": 0, "streams": 8, "rows": 1, "distinct": 16.48, "missed": 0.5812, "calls": 1536},
+  {"model": "ggml-org/gpt-oss-20b-GGUF", "type": "moe_decoder", "part": "target", "experts": 32, "used": 4, "held": 0.594, "depth": 0, "streams": 8, "rows": 1, "distinct": 18.57, "missed": 0.2369, "calls": 4608}
 ]}

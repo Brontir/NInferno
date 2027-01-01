@@ -32,7 +32,7 @@ struct OffloadMisses {
 };
 
 // Of a model that nobody counted: the medians of those counted, and the dearest copies.
-inline constexpr OffloadMisses kOffloadMisses{0.463, 2.63, 0.48, 2.48, 1.117, 1.627};
+inline constexpr OffloadMisses kOffloadMisses{0.463, 2.62, 0.474, 2.48, 1.117, 1.627};
 // The further rows of a request: drafts, half of which are not what the target answers. Beside one
 // request they miss a little more often than its first row, beside several more: kOffloadMissAdded
 // C^kOffloadMissAddedGrowth times.

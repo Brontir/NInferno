@@ -167,14 +167,14 @@ int main() {
                 return m->tokens_per_round() / joint.round_price_one.at(label) *
                        joint.joint_scale.at(label).at(4);
             };
-            // tools/spec/offload_law_mirror.py: 0.920, 0.880, 0.822. At depth 3 a call of Qwen4
+            // tools/spec/offload_law_mirror.py: 0.920, 0.881, 0.823. At depth 3 a call of Qwen4
             // misses 3.6 times what a plain one does at one request and 3.4 times at four, half its
             // experts held (tests/fixtures/round_cost/expert_misses.json).
             const double g1 = gain4("mtp:1"), g2 = gain4("mtp:2"), g3 = gain4("mtp:3");
             expect(joint.load_cap == cap && Profile{}.load_cap.empty(),
                    "the bounds without the offload cap those with it");
             expect(joint.joint_scale != before && std::abs(g1 - 0.920) < 0.01 &&
-                       std::abs(g2 - 0.880) < 0.01 && std::abs(g3 - 0.822) < 0.01,
+                       std::abs(g2 - 0.881) < 0.01 && std::abs(g3 - 0.823) < 0.01,
                    "the misses of four requests price the joint verify as the mirror does: got " +
                        std::to_string(g1) + " " + std::to_string(g2) + " " + std::to_string(g3));
             // Where rounds choose their columns a round's price is over what they add to its tokens
