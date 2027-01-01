@@ -3824,9 +3824,9 @@ int check_own_scale_tiles() {
 int check_prompt_a8(Case c, std::uint32_t seed) {
     c.label += " prompt_a8";
     if (filtered_out(c.label)) return 0;
-    c.expert_policy     = ops::LinearPolicy::A16Only;
-    Layer l             = make_layer(c, seed);
-    l.weights.prompt_a8 = true;
+    c.expert_policy                = ops::LinearPolicy::A16Only;
+    Layer l                        = make_layer(c, seed);
+    l.weights.prompt_a8            = true;
     constexpr std::int32_t kTokens = 130;
     const auto x = random_bf16(static_cast<std::size_t>(kTokens) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
@@ -3841,9 +3841,9 @@ int check_prompt_a8(Case c, std::uint32_t seed) {
             continue;
         }
         const Run run = run_op(c, l, x, 0, kTokens, residual);
-        failures += compare_run(c, l, x, residual, 0, kTokens, run,
-                                prompt ? A8Stages{true, true, false, fp4_banks(c)} : A8Stages{},
-                                name);
+        failures +=
+            compare_run(c, l, x, residual, 0, kTokens, run,
+                        prompt ? A8Stages{true, true, false, fp4_banks(c)} : A8Stages{}, name);
     }
     return failures;
 }
