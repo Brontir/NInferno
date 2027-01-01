@@ -604,6 +604,11 @@ int main(int argc, char** argv) {
     // Two sequences, one partial key tile and a grid just past the expansion limit.
     run_case(397, 1, 64, 151U, false, kHq, false, 8);
     run_case(4097, 2, 64, 152U, false, kHq, false, 8);
+    // Two full BF16 gathers then a single-row tail on both softmax paths.
+    run_case(397, 192, 65, 156U, false, 12);
+    run_case(397, 192, 65, 157U, false, 13);
+    // Split rows and a short final copy with a nonmultiple of 32 winners.
+    run_case(2305, 3, 2047, 158U);
     // The fourth group of probability rows starts at head 13.
     run_case(1300, 3, 1024, 72U, false, 12);
     run_case(1300, 3, 1024, 73U, false, 13);

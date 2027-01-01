@@ -3991,6 +3991,37 @@ Full Gemma 4 graph groups using the new route reached 7/8 ≥1.05× (1.0490–1.
 unchanged D256 and D512 groups span 0.9914–1.1662×. All 6 prompt hashes and non-time counters
 agreed across four starts each. Decode step ratios span 0.9961–1.0014×.
 
+### Overlap adjacent sparse K and V tiles on the default NemoChonk prompt path
+
+Before measuring at 67c01e161. For 16 queries of dimension 256 per
+column with top 2048, the current BF16 kernel makes all four warps
+wait for 32 selected positions, their cache slots and both 16 KiB
+planes before scoring. The position vector is reused by each warp.
+Give each warp exactly the eight key rows it scores and the value
+columns it owns. Then it can issue the next K while using the current
+P and V, fetch V while scoring K, and synchronize only its own copies.
+Keep both exchanges of scores and softmax outputs between warps.
+
+Expect 10 to 30 percent faster complete sparse attention calls with
+32 to 64 tiles of selected keys. Gains should shrink with single
+tiles and high split counts. Compare stock, slot read ahead alone,
+a split gather and warp-owned planes over ring and paged storage.
+Require the same output bytes, partials and unchanged partitioning.
+No additional workspace. The default BF16 path is the priority.
+
+Measured the full sparse attention call, including the split merge. All
+75 cases on RTX 3090, 4070 Ti, 4080 Super, 5070 Ti and 5080 matched the
+stock output and used partials byte for byte. Of these, 73 cleared +5%
+and the median was +20.55%. The two smaller gains were +1.49% at T8
+after 65536 on 3090 and +1.22% at T4096 after 116904 on 4070 Ti.
+
+A separate run used the actual index scorer and selector with generated
+tensors at the default shape. For T4096 after 28672, sparse attention
+took 38 to 45% of that chain. The whole chain gained 6.84 to 10.77%
+on four cards. At 121000 keys selection dominates and the chain gained
+only 0.32 to 3.19%. No model throughput estimate follows from these runs.
+Keep the coded path and the synchronous fallback unchanged.
+
 ### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
   start capped the context at 2048). Per attention layer and query column, as Mistral 5 runs it:
