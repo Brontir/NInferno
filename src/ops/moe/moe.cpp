@@ -786,9 +786,9 @@ bool mx8_banks(const MoeWeights& w) {
 constexpr int kMoeNarrowColumns = 16;
 
 // NVFP4 expert banks take the FP4 block-scaled MMA with the activation in two NVFP4 rows instead of
-// the int8 W4A8 where the build has it (launch_moe_a4x2): a K of whole 64s, jobs of up to 128 slots.
-// Experts of few slots stay on the int8 tile of 16 (a4x2_plan): a prompt of 64 tokens is 2 to 5 %
-// slower on a tile of 128, one of 1,024 takes 20 to 46 % longer on int8 (decision 421).
+// the int8 W4A8 where the build has it (launch_moe_a4x2): a K of whole 64s, jobs of up to 128
+// slots. Experts of few slots stay on the int8 tile of 16 (a4x2_plan): a prompt of 64 tokens is 2
+// to 5 % slower on a tile of 128, one of 1,024 takes 20 to 46 % longer on int8 (decision 421).
 bool a4x2_banks(const MoeWeights& w) {
     const auto whole = [](const Weight& b) {
         return generic::codec_of(b) == generic::WeightCodec::Nvfp4 && b.k % 64 == 0;
