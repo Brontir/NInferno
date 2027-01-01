@@ -407,8 +407,8 @@ const std::vector<Spec>& specs() {
           "kMostPricedRows", // counted: the widest token column the matrices' price covers
           "kPricedStreams",  // a bound, not a fit
           "kStateRow"}},     // counted: the elements of a recurrent state a column
-        {fit::kMoeSpread, Mode::Definitions, {"kMoeTileRows"}}, // the kernels' tile, no fit
-        {fit::kOffloadPrice, Mode::Definitions, {}},
+        {fit::kMoeSpread, Mode::Definitions, {"kMoeTileRows"}},        // the kernels' tile, no fit
+        {fit::kOffloadPrice, Mode::Definitions, {"prompt_copy_wait"}}, // arithmetic on the record
         {fit::kWave,
          Mode::Definitions,
          {"fp8_split_tail", "launch_amortized_tokens"}}, // rules over their parameters
