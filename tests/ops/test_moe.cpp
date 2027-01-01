@@ -3905,6 +3905,36 @@ int check_fp4() {
     return failures;
 }
 
+// MXFP4 experts on the tile of 128 slots: the bytes of the tile of 64 at any length of a job, and
+// relocated experts.
+int check_mx8_wide(const Case& base, std::uint32_t seed) {
+    Case c          = base;
+    c.expert_policy = ops::LinearPolicy::AllowA8;
+    c.label += " wide tile";
+    if (filtered_out(c.label)) return 0;
+    namespace moe  = ops::detail::moe;
+    const Layer l  = make_layer(c, seed);
+    const auto set = [](bool wide) { moe::set_mx8_wide_slots(wide ? 0 : 1 << 20); };
+    const ops::ScopedPrefillRoutes profile(true);
+    int failures = 0;
+    for (const std::int32_t t : {17, 70, 257, 1030}) {
+        const auto x = random_bf16(static_cast<std::size_t>(t) * c.hidden, seed + 31, -1.0, 1.0);
+        const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
+        set(false);
+        const Run narrow = run_op(c, l, x, 0, t, residual);
+        set(true);
+        const Run wide = run_op(c, l, x, 0, t, residual);
+        if (narrow.out != wide.out) {
+            std::cerr << c.label << " T=" << t << ": not the bytes of the tile of 64 slots\n";
+            ++failures;
+        }
+    }
+    failures += check_w4a8(c, seed + 1, {17, 130});
+    failures += check_relocation(c, seed + 2, {1, 2, 5, 8, 24, 40});
+    moe::set_mx8_wide_slots(moe::kMoeMx8WideSlots);
+    return failures;
+}
+
 int main(int argc, char** argv) {
     const std::string part = argc == 3 && std::string_view(argv[1]) == "--part" ? argv[2] : "";
     if (argc != 1 && part != "random0" && part != "random1" && part != "random2" &&
@@ -4010,6 +4040,12 @@ int main(int argc, char** argv) {
         try {
             failures += check_w4a8(oss_like(), 111U, {17, 70, 130, 256, 257});
             failures += check_w4a8(oss_like(), 118U, {33, 200, 300});
+            failures += check_mx8_wide(oss_like(), 126U);
+            Case half   = oss_like(); // both banks end in half a K step, rows inside a CTA's 128
+            half.hidden = 704;
+            half.inter  = 448;
+            half.label += " half a step";
+            failures += check_mx8_wide(half, 130U);
         } catch (const std::exception& e) {
             std::cerr << "mx8: " << e.what() << '\n';
             ++failures;

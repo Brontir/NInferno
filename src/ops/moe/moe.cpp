@@ -34,7 +34,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <mutex>
@@ -133,6 +132,7 @@ namespace {
 // The two route choices tests compare against their alternatives (set_mx8, set_fused_combine).
 std::atomic<bool> g_mx8{true};
 std::atomic<bool> g_fused_combine{true};
+std::atomic<int> g_mx8_wide_slots{kMoeMx8WideSlots};
 std::atomic<int> g_w4a8_ctas{-1}; // a sweep's (set_w4a8_ctas)
 
 } // namespace
@@ -799,6 +799,15 @@ bool a4x2_banks(const MoeWeights& w) {
 
 bool a4x2_plan(const MoeWeights& w, const MoePlan& p) {
     return p.w4a8() && p.job_columns != kMoeNarrowColumns && a4x2_banks(w);
+}
+
+// MXFP4 banks take the same tile of 128 slots (Codes::Mx) where an expert has enough of them to
+// fill it, and the W4A8's of 64 below. The bytes are the same, so a prompt's cut may change it.
+bool mx8_wide_plan(const MoeWeights& w, const MoePlan& p, std::int64_t assignments, int experts) {
+    return p.w4a8_gate_up && p.w4a8_down && mx8_banks(w) && !halves(w) && w.gate_up.k % 64 == 0 &&
+           w.down.k % 64 == 0 && w.gate_up.k == w.router.k &&
+           assignments >= static_cast<std::int64_t>(experts) *
+                              g_mx8_wide_slots.load(std::memory_order_relaxed);
 }
 
 } // namespace
@@ -1821,11 +1830,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     const std::int32_t a = t * c.top_k;
     // The list of jobs is the shorter the more slots a CTA has; the workspace holds the longer one.
-    static const bool lab_mx = std::getenv("LAB_MX") != nullptr;
-    const bool wide_mx       = lab_mx && mx8_banks(w) && w.gate_up.k % 64 == 0 &&
-                         w.down.k % 64 == 0 && w.gate_up.k == w.router.k && !halves(w);
+    const bool mx8_wide = mx8_wide_plan(w, p, a, g.experts);
     const int job_columns =
-        p.w4a8_gate_up && p.w4a8_down && (a4x2_plan(w, p) || wide_mx) ? kMoeA4x2Slots : p.job_columns;
+        mx8_wide || (p.w4a8_gate_up && p.w4a8_down && a4x2_plan(w, p)) ? kMoeA4x2Slots
+                                                                       : p.job_columns;
     const std::int32_t jobs = max_jobs(a, g.experts, job_columns);
 
     // The shared expert, through the generic projection path: x and its own buffers only, and
@@ -2060,7 +2068,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             if (a4x2_plan(w, p)) {
                 launch_moe_a4x2_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
                 launch_moe_a4x2(first, false, args, xq.view(), jobs, stream);
-            } else if (mx && wide_mx) {
+            } else if (mx8_wide) {
                 launch_moe_mx8_wide_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
                 launch_moe_a4x2(first, true, args, xq.view(), jobs, stream);
             } else if (mx) {
@@ -2128,7 +2136,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             if (a4x2_plan(w, p)) {
                 launch_moe_a4x2_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
                 launch_moe_a4x2(Stage::Down, false, args, mq.view(), jobs, stream);
-            } else if (mx8_banks(w) && wide_mx) {
+            } else if (mx8_wide) {
                 launch_moe_mx8_wide_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
                 launch_moe_a4x2(Stage::Down, true, args, mq.view(), jobs, stream);
             } else if (mx8_banks(w)) {
@@ -2245,6 +2253,8 @@ MoeRouterKernel moe_router_kernel(const MoeWeights& weights, const MoeConfig& co
 }
 
 void set_mx8(bool enabled) { g_mx8.store(enabled, std::memory_order_relaxed); }
+
+void set_mx8_wide_slots(int slots) { g_mx8_wide_slots.store(slots, std::memory_order_relaxed); }
 
 void set_fused_combine(bool enabled) { g_fused_combine.store(enabled, std::memory_order_relaxed); }
 

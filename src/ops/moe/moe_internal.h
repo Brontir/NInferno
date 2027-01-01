@@ -788,6 +788,10 @@ bool launch_moe_w4a8_mx(generic::WeightCodec codec, Stage stage, const GemmArgs&
 // the W4A8 tier's, `ld` = K in whole 128s: both rows' codes, both rows' E4M3 scales in the bytes of
 // `scales`, and the row's factor in its first `sums`.
 inline constexpr int kMoeA4x2Slots = 128; // of a CTA; any shorter job will do
+// MXFP4 banks (gpt-oss), us a layer's experts on tiles of 64 and of 128 slots, decision 433: 128
+// slots an expert, RTX 5090 883 and 870, RTX 5070 Ti 1,722 and 1,740; 192, 1,201 and 1,085, 2,379
+// and 2,260; 512, 2,847 and 2,372, 5,733 and 5,238.
+inline constexpr int kMoeMx8WideSlots = 192;
 void launch_moe_a4x2_quantize(const void* x, int ldx, int k, int rows, const MoeW4a8Buffers& out,
                               cudaStream_t stream);
 void launch_moe_mx8_wide_quantize(const void* x, int ldx, int k, int rows,
@@ -932,6 +936,9 @@ void launch_projected_router(const GemmArgs& args, cudaStream_t stream);
 // block-scaled MMA against MXFP8 activations (sm_120a family builds; the int8 W4A8 otherwise) and
 // the R8 down stage's fused combine. Both are on by default.
 void set_mx8(bool enabled);
+// The slots an expert has on average from which MXFP4 banks take the tile of 128
+// (kMoeMx8WideSlots); either tile gives the same bytes.
+void set_mx8_wide_slots(int slots);
 void set_fused_combine(bool enabled);
 // The CTAs of a W4A8 tile an SM holds in the launches from here on (moe_bench --ctas), -1:
 // moe_w4a8_ctas's.
