@@ -926,9 +926,9 @@ __device__ __forceinline__ float rounded_full_sum(float value, float* sums) {
 
 // Preserve the pair reduction order of plain RMSNorm, including D=2048
 // where each lane accumulates four terms in sequence. The scratch is the kernel's: a function's
-// static __shared__ gives the object one debug section of shared memory, and nvlink charged these
-// kernels with another object's 48 KiB (sm_89: "uses too much shared data"; token_column_lse
-// in kernel/token_distribution.cuh has the same cure).
+// static __shared__ gives the object one debug section of shared memory, and with some orders of
+// the objects nvlink charged these kernels with 48 KiB they do not use (#2283; token_column_lse in
+// kernel/token_distribution.cuh has the same cure).
 template <int Block>
 inline constexpr int kRoundedScratch = Block / kWarpSize + 1;
 
