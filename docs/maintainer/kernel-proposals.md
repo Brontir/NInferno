@@ -10025,6 +10025,22 @@ Bytes: every sum adds the same products in the same order; `test_moe_frag` compa
 On our boards (decision 444): kept. Prompts of Inkling 2 Mini UD-IQ3_XXS gain 6 to 8 % on an RTX 3090,
 an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 
+## Retain short BF16 rows through the reduction for two FP8 terms
+
+- **Regime.** The quantizer of decision 441 before row-scaled FP8 projections on
+  the two-term route. In particular K2688 and K4096 of Nemotron 3.5.
+- **Law.** The second read of a row after the block barrier costs one more 64-bit
+  load for every four elements. Four such values per thread cover up to 4096 inputs.
+  Keep them in registers. Larger rows still stream. Use the existing warp reduction
+  for nonnegative magnitudes at both levels.
+- **Prediction.** 10 to 30 % more quantizer throughput at 256 tokens and above,
+  little for short calls. Compare each change alone and an eight-load bound.
+- **Measured.** On RTX 5060 Ti, 5070 Ti and 5080, 1.425 times at K2688 and 1.143
+  at K4096 across two runs, with 25/25 and 20/25 cases over 5 %. The short calls
+  also improved. The low point was 0.952 times at K4096 and 4096 tokens. With
+  the Store projection included those two widths saw under 1 % on average.
+  The larger bound cost more at K2688. Keep the four-load limit.
+
 ## Two E4M3 terms for a 16-bit activation (441)
 
 - **Seen.** A prompt's row-scaled FP8 matrices of Nemotron 3.5 30B NVFP4 run on the register MMA
