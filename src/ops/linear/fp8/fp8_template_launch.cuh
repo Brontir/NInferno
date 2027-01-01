@@ -211,7 +211,10 @@ void launch_fp8_a8_tma_mma(const Fp8A8Call& call, Output output, Epilogue epilog
         }
     }
     using Base = typename Schedule::Base;
-    if constexpr (kFp8HalfSteps > 0 && Base::kBlockTokens == 128 && Base::kBlockK == 128 &&
+    // Only where the rows come one after another: a policy of paired rows lays a block out for the
+    // schedule it was made for (linear_swiglu).
+    if constexpr (kFp8HalfSteps > 0 && std::is_same_v<RowPolicy, Fp8IdentityRows> &&
+                  Base::kBlockTokens == 128 && Base::kBlockK == 128 &&
                   (Base::kBlockRows == 128 || Base::kBlockRows == 256)) {
         const auto launch = [&]<int Rows>() {
             using Tile =

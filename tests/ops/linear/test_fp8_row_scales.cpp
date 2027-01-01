@@ -8,6 +8,7 @@
 //     FP16 products (generic_wide.h) may be off by that format's roundings besides, which are
 //     finer than a BF16 multiplier's;
 //   - the largest sums the codes can make come out exact.
+#include "core/device_class.h"
 #include "core/weight.h"
 #include "core/weight_peak.h"
 #include "core/weight_view.h"
@@ -292,6 +293,22 @@ int check(const Case& c) {
                     ++failures;
                 }
             }
+        }
+    }
+    // A prompt's tile goes by the SMs of the board (fp8_block_rows): every choice on any board.
+    for (const int sms : {24, 60, 66, 128}) {
+        DeviceClass board = device_class();
+        board.sms         = sms;
+        const ScopedDeviceClass other(board);
+        for (const std::int32_t tokens : {129, 193, 256, 512, 768, 1025}) {
+            const auto exact = check_exact(
+                c, full, run(c, f32.weight, one_value, tokens, ops::LinearPolicy::AllowA8), tokens,
+                false);
+            if (exact.wrong == 0) continue;
+            std::cerr << c.name << " [" << c.n << "," << c.k << "] T=" << tokens << " as on " << sms
+                      << " SMs: " << exact.wrong << " outputs are not the nearest, " << exact.first
+                      << '\n';
+            ++failures;
         }
     }
     return failures;
