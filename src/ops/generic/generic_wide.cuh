@@ -332,7 +332,9 @@ inline constexpr unsigned kBlockStep = C::kShort ? 4U : 1U;
 
 template <class C, class Args>
 __device__ __forceinline__ unsigned row_blocks(const Args& a, const WideGrid& grid) {
-    return static_cast<unsigned>(C::kShort ? a.k / kWideQuarterK : grid.superblocks);
+    // A row's bytes may go on past its K (Q8 to whole 128 values): what its blocks say.
+    return static_cast<unsigned>(C::kShort ? a.groups_per_row * 32 / kWideQuarterK
+                                           : grid.superblocks);
 }
 
 template <class C>
