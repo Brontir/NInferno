@@ -1415,8 +1415,8 @@ PreparedPrompt Frontend::continued(const PreparedPrompt& prompt,
     return PreparedPrompt(std::move(data));
 }
 
-PreparedPrompt Frontend::prepare_tokens(std::vector<TokenId> token_ids,
-                                        bool allow_prefix_identity) const {
+PreparedPrompt Frontend::prepare_tokens(std::vector<TokenId> token_ids, bool allow_prefix_identity,
+                                        std::uint32_t anchor) const {
     const auto start = Clock::now();
     if (token_ids.size() > impl_->max_context) {
         throw_context_length_exceeded(impl_->max_context);
@@ -1436,6 +1436,12 @@ PreparedPrompt Frontend::prepare_tokens(std::vector<TokenId> token_ids,
     result.identity.reusable                  = allow_prefix_identity;
     result.context_cache.retention            = runtime::RetentionClass::RecentPrivate;
     result.context_cache.update_session_index = false;
+    if (anchor != 0 && anchor < result.token_ids.size()) {
+        result.context_cache.opportunities.push_back(
+            PreparedCacheOpportunity{.kind     = PromptCacheMarkerKind::PrivateLongAnchor,
+                                     .evidence = SharedCandidateEvidence::None,
+                                     .frontier = anchor});
+    }
     result.prepare.seconds = std::chrono::duration<double>(Clock::now() - start).count();
     return PreparedPrompt(std::move(prepared));
 }

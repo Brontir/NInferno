@@ -63,7 +63,7 @@ Exact mode (`--activations exact`), the same tokens whatever the load: the defau
   leaves room for more context.
 - **Prompt cache:** a repeated prefix (system prompt, chat history, a document) is not computed
   again: its KV state stays in GPU memory, then in pinned host RAM. Never on an SSD†.
-- **API:** OpenAI (`/v1/chat/completions`, `/v1/responses`) and Anthropic (`/v1/messages`) on one
+- **API:** OpenAI (`/v1/chat/completions`, `/v1/responses`, `/v1/completions`) and Anthropic (`/v1/messages`) on one
   server, with tool calls, structured output, vision and PDF documents.
 - **Reproducible output:** `--activations exact` gives the same tokens whatever the load, the batch or
   the drafts.

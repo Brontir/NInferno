@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -1974,6 +1975,33 @@ int test_message_count_limit() {
     return failures;
 }
 
+// Where a raw prompt's next one is expected to part from it.
+int test_raw_prompt_history() {
+    int failures = 0;
+    RawPromptHistory history;
+    std::vector<ninferno::TokenId> file(1000);
+    std::iota(file.begin(), file.end(), 0);
+    const auto typed = [&](std::size_t at, int more) {
+        std::vector<ninferno::TokenId> out(file.begin(), file.begin() + static_cast<long>(at));
+        for (int i = 0; i < more; ++i) { out.push_back(5000 + i); }
+        out.insert(out.end(), {7, 8, 9}); // the text after the gap
+        return out;
+    };
+    failures += check(history.anchor(typed(800, 0)) == 0, "the first prompt has no neighbour");
+    failures += check(history.anchor(typed(800, 2)) == 784, "where two in a row part");
+    failures += check(history.anchor(typed(800, 5)) == 786, "and on, as more is typed");
+    std::vector<ninferno::TokenId> other(900, 3);
+    failures += check(history.anchor(other) == 0, "another file");
+    failures += check(history.anchor(typed(800, 6)) == 789, "the first file is still known");
+    failures += check(history.anchor(typed(100, 1)) == 0, "a short common beginning is no anchor");
+    for (int i = 0; i < 8; ++i) {
+        failures += check(history.anchor(std::vector<ninferno::TokenId>(300, 100 + i)) == 0,
+                          "a file never seen");
+    }
+    failures += check(history.anchor(typed(800, 7)) == 0, "the oldest prompts are forgotten");
+    return failures;
+}
+
 // POST /v1/completions: the prompt as written, the fields it shares with Chat, its own answer.
 int test_text_completions() {
     int failures          = 0;
@@ -2085,6 +2113,7 @@ int main() {
     int failures = 0;
     failures += test_message_count_limit();
     failures += test_text_completions();
+    failures += test_raw_prompt_history();
     failures += test_request_envelope_and_sampling();
     failures += test_standard_field_policy();
     failures += test_auto_system_shared_prefix();

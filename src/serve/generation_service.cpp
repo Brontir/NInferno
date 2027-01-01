@@ -1497,8 +1497,9 @@ ninferno::PreparedPrompt GenerationService::prepare_raw_prompt(const RawPrompt& 
         }
     }
     if (tokens.empty()) { bad_request("prompt is empty", "prompt", "invalid_prompt"); }
+    const std::uint32_t anchor = reuses_prefixes ? raw_prompts_.anchor(tokens) : 0;
     try {
-        return engine_->prepare_tokens(std::move(tokens), reuses_prefixes);
+        return engine_->prepare_tokens(std::move(tokens), reuses_prefixes, anchor);
     } catch (const std::out_of_range& exception) {
         bad_request(exception.what(), "prompt", "invalid_prompt");
     }

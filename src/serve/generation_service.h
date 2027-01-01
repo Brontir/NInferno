@@ -5,6 +5,7 @@
 
 #include "ninferno/engine.h"
 #include "product/speculation/speculation.h"
+#include "serve/raw_prompt_history.h"
 #include "serve/request.h"
 #include "serve/serve_options.h"
 
@@ -385,6 +386,7 @@ private:
     StartupSpeculation startup_speculation_;
     std::string draft_depth_source_;
     std::unique_ptr<ninferno::Engine> engine_;
+    mutable RawPromptHistory raw_prompts_;
     std::shared_ptr<RequestCapacity> request_capacity_;
     // Token counting runs the whole preparation path on handler threads, so it has its own bound:
     // a flood of counts is rejected before it can occupy the threads generation prepares on.

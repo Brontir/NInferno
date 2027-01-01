@@ -63,9 +63,10 @@ public:
         return box(instance_->frontend.prepare(std::move(input), control));
     }
 
-    [[nodiscard]] PreparedBox prepare_tokens(std::vector<TokenId> token_ids,
-                                             bool allow_prefix_identity) const override {
-        return box(instance_->frontend.prepare_tokens(std::move(token_ids), allow_prefix_identity));
+    [[nodiscard]] PreparedBox prepare_tokens(std::vector<TokenId> token_ids, bool allow_prefix_identity,
+                                             std::uint32_t anchor) const override {
+        return box(instance_->frontend.prepare_tokens(std::move(token_ids), allow_prefix_identity,
+                                                      anchor));
     }
 
     [[nodiscard]] std::vector<TokenId> tokenize_text(std::string_view text) const override {
