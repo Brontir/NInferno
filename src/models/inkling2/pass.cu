@@ -297,7 +297,9 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         project(hk, L.key, k, work, s);
         project(hv, L.value, vv, work, s);
         project(hq, L.relative, r, work, s);
-        project(hq, L.sink, sink, work, s);
+        if (L.sink.policy != ops::LinearPolicy::A16Only ||
+            !ops::try_inkling2_sink(hq, L.sink.weight, sink, work, s))
+            project(hq, L.sink, sink, work, s);
         project(hq, L.gate, gate, work, s);
         see("node_14", hq);
         see("node_15", k);

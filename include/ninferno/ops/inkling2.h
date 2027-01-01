@@ -189,6 +189,11 @@ struct Inkling2ControlInput {
 void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tensor (&out)[3],
                             cudaStream_t stream);
 
+// A16 sink projections with few query heads. Return false to keep the
+// selected linear path when its K reduction or the layout does not fit.
+[[nodiscard]] bool try_inkling2_sink(const Tensor& x, const Weight& w, Tensor& out,
+                                     DeviceArena& work, cudaStream_t stream);
+
 /**
  * Op: the attention inputs of one layer visit (the clips, the value norm, the log scaling).
  *
