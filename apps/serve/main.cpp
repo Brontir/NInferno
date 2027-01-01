@@ -476,7 +476,8 @@ int run(int argc, char** argv) {
         }
         // What a refusal for the card's memory adds: the same request with the experts in system
         // RAM, its axes chosen for that.
-        const auto offload_advice = [asked = options] {
+        const auto offload_advice = [&options, asked = options] {
+            if (options.expert_offload != ninferno::ExpertOffload::Off) { return std::string(); }
             ninferno::serve::ServeOptions of_artifact = asked;
             of_artifact.model_source                  = asked.artifact_path;
             return ninferno::serve::offload_advice(std::move(of_artifact));
@@ -491,6 +492,9 @@ int run(int argc, char** argv) {
         // (product/choice/choice.h through serve/plan_offline.h).
         if (const auto axes = ninferno::serve::choose_served_axes(
                 options, [&](const std::string& line) { logger->info("choice | {}", line); })) {
+            if (!axes->offload_why.empty()) {
+                options.expert_offload = ninferno::ExpertOffload::Auto;
+            }
             if (axes->kv) { options.kv_cache = axes->kv; }
             if (axes->activations) { options.activations = *axes->activations; }
             if (axes->state) { options.recurrent_state = axes->state; }

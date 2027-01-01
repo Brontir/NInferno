@@ -378,11 +378,12 @@ int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
 
 // Compare the combined visit with the two operators checked separately
 // against the FP64 references. Include inactive rows and partial history.
-int prepare_append_case(int tokens, bool paged) {
+int prepare_append_case(int tokens, bool paged, bool direct = false) {
     constexpr int d = 128, dr = 16, hq = 12, hkv = 4, c = d * hkv, batch = 3;
     const int n = tokens * batch, size = n * (2 * c + (d + dr) * hq), plane = 128 * c * batch;
     const auto host = bf16_values(size, 753u, -2, 2);
     auto a = to_device_bf16(host), b = to_device_bf16(host);
+    const auto input = from_device<std::uint16_t>(b, size);
     std::vector<float> gains(8 * c + (d + dr) * hq);
     fill_uniform(gains, 754u, -.6f, .6f);
     auto weights = to_device_f32(gains);
@@ -414,7 +415,9 @@ int prepare_append_case(int tokens, bool paged) {
         if (paged) layer.block_tables = Tensor(tables.p, DType::I32, {2, batch});
         ops::Inkling2PrepareParams p{
             22.627417f, 8.f, 1.e-6f, .1f, 8192.f, paged, together ? &layer : nullptr, tokens};
-        if (!paged && tokens < 8) {
+        if (direct && together) {
+            ops::inkling2_prepare_to_cache(q, k, v, r, qc, rc, positions, p, nullptr);
+        } else if (!paged && tokens < 8) {
             ConvRings state(2 * c, 16, batch, 755u);
             const auto ks = state.state(indices, &slots, &counts);
             if (!ops::try_inkling2_conv_prepare(q, k, v, r, qc, rc, positions, p, tokens, kw, vw,
@@ -429,7 +432,9 @@ int prepare_append_case(int tokens, bool paged) {
     };
     if (!run(a, left, false) || !run(b, right, true)) return 1;
     cuda_synchronize();
-    return from_device<std::uint16_t>(a, size) != from_device<std::uint16_t>(b, size) ||
+    auto expected = from_device<std::uint16_t>(a, size);
+    if (direct) std::copy_n(input.begin(), 2 * c * n, expected.begin());
+    return expected != from_device<std::uint16_t>(b, size) ||
            from_device<std::uint16_t>(left, 2 * plane) !=
                from_device<std::uint16_t>(right, 2 * plane);
 }
@@ -1126,6 +1131,14 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
     Tensor raw(draw.p, DType::BF16, {d, hq, tokens, batch});
     ops::inkling2_attention(tq, tr, ts, tb, cache, tp, extent, part, raw, nullptr);
     check_gate(part, raw);
+    if (scratch_bytes && d == 128 && hq == 24 && tokens == 3 && !window) {
+        // A valid FP32 view with no float2 alignment takes the scalar join.
+        DeviceBuffer buffer(scratch_bytes + sizeof(float));
+        Tensor shifted(static_cast<float*>(buffer.p) + 1, DType::FP32,
+                       {static_cast<std::int32_t>(scratch_bytes / sizeof(float))});
+        ops::inkling2_attention(tq, tr, ts, tb, cache, tp, extent, shifted, raw, nullptr);
+        check_gate(shifted, raw);
+    }
     // The invariant profile gives a token the same bytes in the whole call and in one of its own.
     const ops::ScopedInvariantRoutes routes;
     const std::size_t most = ops::inkling2_attention_scratch_bytes(hq, hkv, tokens * batch);
@@ -1237,6 +1250,10 @@ int main() {
         failures += depth_pair_case(2304, 1, states, 1, true);
         failures += depth_pair_case(2304, 4, states, 3, true);
     }
+    for (int h = 256; h <= 2304; h += 256) {
+        failures += depth_pair_case(h, 3, 3, 1, true);
+        failures += depth_pair_case(h, 16, 4, 3, true);
+    }
     failures += depth_pair_case(256, 16, 3, 3, true);
     failures += depth_pair_case(2304, 17, 3, 3, false);
     failures += depth_pair_case(2312, 1, 3, 1, false);
@@ -1288,16 +1305,24 @@ int main() {
     }
     failures += conv_pair_case(33, true, 520);
     for (bool common : {false, true}) {
-        failures += message_pairs_case(2304, 7, common);
+        for (const int t : {1, 4, 7, 8, 9}) failures += message_pairs_case(2304, t, common);
+        failures += message_pairs_case(2302, 4, common);
+        failures += message_pairs_case(2306, 4, common);
         failures += message_pairs_case(1536, 13, common);
         failures += message_pairs_case(512, 1, common);
     }
     failures += control_case(2304, 3, 71u);
+    failures += control_case(2304, 8, 195u);
+    failures += control_case(2304, 9, 196u);
     for (int t = 1; t <= 8; ++t) {
         failures += conv_prepare_case(t, 24, 8, 16);
         failures += prepare_append_case(t, false);
         failures += prepare_append_case(t, true);
         failures += conv_prepare_case(t, 15, 5, 4);
+    }
+    for (int t : {42, 43, 64}) {
+        failures += prepare_append_case(t, false, true);
+        failures += prepare_append_case(t, true, true);
     }
     failures += prepare_case(true, 81u);
     failures += prepare_case(true, 83u, 15, 6);      // two unused warps in the final CTA
@@ -1335,6 +1360,9 @@ int main() {
     // A full layer with 22 columns per request covers repeated pairs per warp
     // and odd tails while staying below the prompt path.
     failures += attention_case(0, 83, 165u, KvLayout::Paged, 22);
+    // A one-key tail and a full group mixing a second key with zero positional bias.
+    failures += attention_case(1, 1, 171u, KvLayout::Ring, 1);
+    failures += attention_case(0, 1, 172u, KvLayout::Paged, 4);
     // A prompt's tiles: the window's edge and the bias's inside one, page pools, fewer rows than a
     // tile's, one to four query heads a key head.
     failures += attention_wide();

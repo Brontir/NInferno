@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -100,6 +101,29 @@ bool offload_priced(const RoundFacts& facts, const OffloadPrice& price) {
         std::ranges::any_of(price.drafter_fraction, [](const auto& own) { return own.second < 1; });
     return facts.target.experts > 0 && facts.target.expert_bytes > 0 &&
            price.link_bytes_per_s > 0 && misses;
+}
+
+// A plain step without misses in the profile's seconds: this card's own, or plain steps
+// (Profile::in_plain_steps), of which one is what this card takes for it; `units`: those seconds
+// over this card's.
+struct PlainStep {
+    double seconds = 0, units = 1;
+};
+
+std::optional<PlainStep> plain_step_of(const Profile& p, const RoundFacts& facts,
+                                       const CardRates& card) {
+    std::map<std::string, double> step; // as the profile holds each corpus section's
+    for (const auto& m : p.measurements) {
+        if (!m.config.enabled() && m.tokens > 0) { step[m.family] = m.seconds / double(m.tokens); }
+    }
+    if (step.empty()) { return std::nullopt; }
+    PlainStep out{.seconds = step.begin()->second};
+    if (p.in_plain_steps) {
+        const auto here = StepPrices(facts, card).plain();
+        if (!here || *here <= 0) { return std::nullopt; }
+        out.units = out.seconds / *here;
+    }
+    return out;
 }
 
 // The rate of a start that serves `runs`, under the profile's load bounds, over that of one without
@@ -252,20 +276,12 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     p.load_asked = 0;
     p.load_cap   = facts_load(p);
     p.load_asked = std::clamp(price.streams, 1, kPricedStreams);
-    // A plain step's seconds as the profile holds each corpus section's.
-    std::map<std::string, double> step;
+    const auto own = plain_step_of(p, facts, card);
+    if (!own) { return false; }
+    const auto [plain, units] = *own;
+    std::set<std::string> plain_sections; // the corpus sections with a plain decode
     for (const auto& m : p.measurements) {
-        if (!m.config.enabled() && m.tokens > 0) { step[m.family] = m.seconds / double(m.tokens); }
-    }
-    if (step.empty()) { return false; }
-    // The misses in the profile's seconds: this card's own, or plain steps
-    // (Profile::in_plain_steps), of which one is what this card takes for it.
-    const double plain = step.begin()->second;
-    double units       = 1.0;
-    if (p.in_plain_steps) {
-        const auto here = StepPrices(facts, card).plain();
-        if (!here || *here <= 0) { return false; }
-        units = plain / *here;
+        if (!m.config.enabled() && m.tokens > 0) { plain_sections.insert(m.family); }
     }
     // What the misses of one round take, in those seconds: its verify's 1 + `drafted` rows with
     // `sides` side drafts beside them.
@@ -356,7 +372,7 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     }
     for (std::size_t i = 0; i < p.measurements.size(); ++i) {
         Measurement& m = p.measurements[i];
-        if (!step.contains(m.family)) { continue; }
+        if (!plain_sections.contains(m.family)) { continue; }
         if (!m.config.enabled()) {
             m.seconds += double(m.tokens) * missed(m.config, 1, 0);
             continue;
@@ -452,6 +468,24 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         }
     }
     return true;
+}
+
+std::optional<double> start_rate(Profile p, const RoundFacts& facts, const CardRates& card,
+                                 OffloadPrice price, bool drafts, const SelectOptions& options) {
+    const auto own = plain_step_of(p, facts, card);
+    if (!own) { return std::nullopt; }
+    if (!offload_priced(facts, price)) {
+        price.cache_fraction = price.plain_fraction = price.link_bytes_per_s = 1; // nothing misses
+    } else if (!price_expert_offload(p, facts, card, price, options)) {
+        return std::nullopt;
+    }
+    const ServedChoices runs = drafts ? engine_runs(p) : ServedChoices{};
+    if (!runs.overall.config.enabled() && !runs.thinking.config.enabled() &&
+        !runs.non_thinking.config.enabled()) {
+        price.cache_fraction = price.plain_fraction; // what the start without one holds
+    }
+    price.plain_fraction = 1;
+    return std::exp(drafter_start_gain(p, runs, facts, price, own->seconds, own->units).asked);
 }
 
 } // namespace ninferno::spec

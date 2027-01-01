@@ -1446,15 +1446,10 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     return out;
 }
 
-// Auto expert offload: the context a request keeps at least beside the cache (tokens), and the
-// slack left beyond the rung that holds it a lane of concurrency: the kernel warm-up keeps more
-// than the rung's allowance (RTX 4070 Ti, Qwen4 UD-Q4_K_M, --max-concurrency 8: 608 MiB kept
-// against a 64 MiB allowance moved the plan from rung 133 to 164).
-constexpr std::uint32_t kExpertOffloadContext   = 32768;
-// The KV tokens the pool holds for each lane beside the cache: the longest request of the mix the
-// pool rule weighs a drafter by. With one full context for four lanes, the rule dropped the MTP
-// head of Qwen3.6 35B on an RTX 5070 Ti, whose KV of 16,384 tokens takes a hundredth of the card.
-constexpr std::uint32_t kExpertOffloadLaneTokens = 16384;
+// Auto expert offload: the slack left beyond the rung that holds the requests' need
+// (request_need) a lane of concurrency: the kernel warm-up keeps more than the rung's allowance
+// (RTX 4070 Ti, Qwen4 UD-Q4_K_M, --max-concurrency 8: 608 MiB kept against a 64 MiB allowance
+// moved the plan from rung 133 to 164).
 constexpr std::uint64_t kExpertOffloadSlack     = std::uint64_t{256} << 20;
 constexpr std::uint64_t kExpertOffloadSlackLane = std::uint64_t{80} << 20;
 
@@ -1465,7 +1460,7 @@ DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFact
 // routed experts live in mapped host memory and the Device holds the expert cache and its staging
 // slots in their place. Returns the cache's bytes (0 without offload) and leaves `model` as the
 // Device holds it. The cache: expert_cache_mib under Fixed; under Auto what the plan leaves free
-// beside a rung of kExpertOffloadContext tokens a request and kExpertOffloadLaneTokens a lane.
+// beside the cheapest rung that holds the requests (request_need).
 std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts& device,
                                    const EngineOptions& options) {
     if (options.expert_offload == ExpertOffload::Off) { return 0; }
@@ -1501,13 +1496,7 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
         const bool outer       = std::exchange(t_whole_ladders, true);
         const DryRunPlan probe = dry_run_plan_tables(bare, device, options);
         t_whole_ladders        = outer;
-        const std::uint32_t target =
-            probe.axes.context_ceiling != 0
-                ? std::min(kExpertOffloadContext, probe.axes.context_ceiling)
-                : kExpertOffloadContext;
-        const std::uint64_t lanes = static_cast<std::uint64_t>(plan_context_pages(
-                                        std::min(target, kExpertOffloadLaneTokens))) *
-                                    std::max(1U, probe.axes.concurrency);
+        const auto [target, lanes] = request_need(probe.axes);
         std::optional<std::uint64_t> needed;
         // A pool pinned smaller has no rung with every lane's tokens: then any.
         for (const std::uint64_t pool : {lanes, std::uint64_t{0}}) {
@@ -1652,6 +1641,15 @@ bool plan_width_holds(const DryRunPlan& wide, std::uint32_t chunk, const DryRunP
            at->rung.prefill_chunk == chunk && at->rung.max_context >= own->rung.max_context &&
            at->rung.kv_pages >= own->rung.kv_pages &&
            at->rung.cached_states >= own->rung.cached_states;
+}
+
+RequestNeed request_need(const PlanAxes& axes, std::uint32_t lane_tokens) noexcept {
+    const std::uint32_t context = axes.context_ceiling != 0
+                                      ? std::min(kExpertOffloadContext, axes.context_ceiling)
+                                      : kExpertOffloadContext;
+    return {context,
+            static_cast<std::uint64_t>(plan_context_pages(std::min(context, lane_tokens))) *
+                std::max(1U, axes.concurrency)};
 }
 
 DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& device,
