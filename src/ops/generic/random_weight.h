@@ -73,7 +73,7 @@ inline RandomWeight random_weight(QType q, std::int32_t rows, std::int32_t k, st
         break;
     case QType::FP8_E4M3FN_ROW_BF16:
         for (std::uint64_t i = 0; i < g.code_bytes; ++i) host[i] &= 0xb7; // finite E4M3
-        fill16(g.scale_offset, g.scale_bytes, 0x3c00);                     // BF16 0.0078
+        fill16(g.scale_offset, g.scale_bytes, 0x3c00);                    // BF16 0.0078
         break;
     case QType::NVFP4:
         for (std::uint64_t i = g.scale_offset; i < g.scale_offset + g.scale_bytes; ++i) {

@@ -340,7 +340,7 @@ void describe(DescribedWeight& out, QType qtype, Epilogue epilogue, std::int32_t
     const std::uint64_t own = epilogue == Epilogue::SwiGlu ? 2ULL * static_cast<std::uint64_t>(n)
                                                            : static_cast<std::uint64_t>(n);
     const bool nvfp4        = qtype == QType::NVFP4;
-    out.parent.data         = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
+    out.parent.data                 = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
     out.parent.weight_scale_divisor = nvfp4 ? 1.0F : 0.0F;
     const std::uint64_t shape[2]    = {own, static_cast<std::uint64_t>(k)};
     out.parent.geometry             = weight_geometry(qtype, default_weight_layout(qtype), shape);

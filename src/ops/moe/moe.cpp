@@ -490,6 +490,9 @@ struct Workspace {
     // empty: none). They were device globals, shared by every engine's MoE on the GPU: two grids in
     // flight on one counter could elect a last CTA early.
     Tensor tickets;
+    // MoePlan::fp16_gate_up, fp16_down: x and `mid` in FP16, a power of two a token.
+    // That of `mid` takes its place, in rows of whole superblocks (mid_row).
+    Tensor x_fp16, x_fp16_scales, mid_fp16_scales;
 };
 
 // The fused combine's run tickets a layer may take: one per CTA column of an R8 down stage at the
@@ -548,6 +551,14 @@ int router_tile(const Geometry& g, int schedule, std::int32_t tokens) {
     return schedule;
 }
 
+// A row of the FP16 tile's copy of an activation of `k` values: whole superblocks of 256.
+std::int32_t fp16_row(std::int32_t k) { return (k + 255) / 256 * 256; }
+
+// The stride of the intermediate's rows.
+std::int32_t mid_row(const Geometry& g, const MoePlan& p) {
+    return p.fp16_down && !p.w4a8_down ? fp16_row(g.inter) : g.inter;
+}
+
 template <class Arena>
 Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int32_t tokens,
                    const MoePlan& p) {
@@ -563,7 +574,7 @@ Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int
     w.job_begin    = arena.alloc(DType::I32, {jobs});
     w.job_count    = arena.alloc(DType::I32, {jobs});
     w.job_total    = arena.alloc(DType::I32, {1});
-    w.mid          = arena.alloc(DType::BF16, {g.inter, a});
+    w.mid                   = arena.alloc(DType::BF16, {mid_row(g, p), a});
     w.y            = arena.alloc(DType::BF16, {g.hidden, a});
     // Volta's HMMA stages read x through the f16 pre-pass, which writes the padding zeros itself,
     // and an R8 gate/up the router's quantized rows.
@@ -590,6 +601,11 @@ Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int
         w.shared_out = arena.alloc(DType::BF16, {g.hidden, tokens});
         if (g.shared_gate) { w.shared_gate = arena.alloc(DType::BF16, {1, tokens}); }
     }
+    if (p.fp16_gate_up && !p.w4a8_gate_up) {
+        w.x_fp16        = arena.alloc(DType::FP16, {fp16_row(g.input), tokens});
+        w.x_fp16_scales = arena.alloc(DType::FP32, {tokens});
+    }
+    if (p.fp16_down && !p.w4a8_down) { w.mid_fp16_scales = arena.alloc(DType::FP32, {a}); }
     // Last, so the buffers above keep their offsets.
     if (const std::int32_t n = combine_ticket_count(g); n > 0) {
         w.tickets = arena.alloc(DType::I32, {n});
@@ -798,6 +814,30 @@ bool a4x2_banks(const MoeWeights& w) {
 
 bool a4x2_plan(const MoeWeights& w, const MoePlan& p) { return p.w4a8() && a4x2_banks(w); }
 
+// Whether a grouped stage over `b` takes the FP16 tile (launch_moe_wide) in a prompt's calls: by
+// the bank and the generation alone, at every width, or a token's bytes would ride on its call's.
+// RTX 30 and 40 alone: RTX 50 has FP4 and faster int8 tiles.
+bool fp16_bank(const MoeWeights& w, const Weight& b, const Tensor& bias) {
+    const DeviceClass& d = device_class();
+    const bool nvfp4     = b.qtype == QType::NVFP4;
+    return build_features().mma_bf16_native && d.major == 8 && (d.minor == 6 || d.minor == 9) &&
+           !halves(w) && (nvfp4 || b.qtype == QType::GGML_Q4_K || b.qtype == QType::GGML_Q5_K) &&
+           bias.data == nullptr && b.k % (nvfp4 ? 64 : 256) == 0 && b.k <= kMoeWideMostK;
+}
+
+bool fp16_layer(const MoeWeights& w) {
+    return fp16_bank(w, w.gate_up, w.gate_up_bias) || fp16_bank(w, w.down, w.down_bias);
+}
+
+// `plan` of a prompt's call with each stage on the FP16 tile whose bank takes it.
+MoePlan with_fp16(MoePlan p, const MoeWeights& w) {
+    p.fp16_gate_up = fp16_bank(w, w.gate_up, w.gate_up_bias);
+    p.fp16_down    = fp16_bank(w, w.down, w.down_bias);
+    p.w4a8_gate_up = p.w4a8_gate_up && !p.fp16_gate_up;
+    p.w4a8_down    = p.w4a8_down && !p.fp16_down;
+    return p;
+}
+
 // MXFP4 banks take the same tile of 128 slots (Codes::Mx) where an expert has enough of them to
 // fill it, and the W4A8's of 64 below. The bytes are the same, so a prompt's cut may change it.
 bool mx8_wide_plan(const MoeWeights& w, const MoePlan& p, std::int64_t assignments, int experts) {
@@ -998,7 +1038,9 @@ std::size_t profile_workspace_bytes(const MoeWeights& weights, const MoeConfig& 
         }
         return layout.peak_bytes(256);
     };
-    std::size_t bytes = bound(max_tokens, narrowest);
+    // A prompt's call copies to FP16 what a wide call outside the prefill profile quantizes.
+    std::size_t bytes =
+        std::max(bound(max_tokens, narrowest), bound(max_tokens, with_fp16(narrowest, weights)));
     if (volta_hmma_admitted(weights, g)) {
         MoePlan v    = narrowest;
         v.volta_hmma = true;
@@ -1176,6 +1218,10 @@ std::string plan_name(const MoePlan& plan) {
            (plan.w4a8_gate_up && plan.w4a8_down ? "|w4a8"
             : plan.w4a8_gate_up                 ? "|w4a8.gate_up"
             : plan.w4a8_down                    ? "|w4a8.down"
+                                                : "") +
+           (plan.fp16_gate_up && plan.fp16_down ? "|fp16"
+            : plan.fp16_gate_up                 ? "|fp16.gate_up"
+            : plan.fp16_down                    ? "|fp16.down"
                                                 : "");
 }
 
@@ -1183,7 +1229,7 @@ MoeStageRoutes stage_routes(const MoeWeights& weights, const MoePlan& plan) {
     const BankRefusal gate_up_w4a8 = w4a8_bank_refusal(weights, weights.gate_up);
     const BankRefusal down_w4a8    = w4a8_bank_refusal(weights, weights.down);
     const auto stage = [&](const Weight& bank, int r8_schedule, int rmma_schedule, BankRefusal w4a8,
-                           bool on_tier) {
+                           bool on_tier, bool fp16) {
         MoeStageRoute s;
         s.r8   = r8_bank_refusal(bank);
         s.w4a8 = w4a8;
@@ -1197,6 +1243,9 @@ MoeStageRoutes stage_routes(const MoeWeights& weights, const MoePlan& plan) {
             s.name   = a4x2_plan(weights, plan) ? "w4a8.a4x2"
                        : mx8_banks(weights)     ? "w4a8.mx8"
                                                 : "w4a8";
+        } else if (fp16) {
+            s.kernel = MoeStageKernel::Fp16;
+            s.name   = "fp16";
         } else if (r8_schedule >= 0) {
             s.kernel   = MoeStageKernel::R8;
             s.schedule = r8_schedule;
@@ -1209,9 +1258,9 @@ MoeStageRoutes stage_routes(const MoeWeights& weights, const MoePlan& plan) {
         return s;
     };
     return {stage(weights.gate_up, plan.gate_up_r8, plan.gate_up_schedule, gate_up_w4a8,
-                  plan.w4a8_gate_up),
-            stage(weights.down, plan.down_r8, plan.down_schedule, down_w4a8,
-                  plan.w4a8_down)};
+                  plan.w4a8_gate_up, plan.fp16_gate_up),
+            stage(weights.down, plan.down_r8, plan.down_schedule, down_w4a8, plan.w4a8_down,
+                  plan.fp16_down)};
 }
 
 MoeRouteKey route_key(const MoeWeights& weights, const MoeConfig& config) {
@@ -1241,6 +1290,8 @@ const char* authority_name(MoeAuthority authority) {
         return "volta-hmma";
     case MoeAuthority::PrefillW4a8:
         return "prefill-w4a8";
+    case MoeAuthority::PrefillFp16:
+        return "prefill-fp16";
     case MoeAuthority::PrefillSchedule:
         return "prefill-schedule";
     case MoeAuthority::SpeedW4a8:
@@ -1428,6 +1479,16 @@ std::optional<MoeAnswer> prefill_schedule_authority(const MoeCall& c) {
                      MoeAuthority::PrefillSchedule, by_rule("prefill-schedule")};
 }
 
+// A prompt's call with a stage on the FP16 tile. The other stage, and with it the jobs' width, is
+// as the two rules above have it; two FP16 stages take jobs of 64 slots.
+std::optional<MoeAnswer> prefill_fp16_authority(const MoeCall& c) {
+    if (!c.prefill_band() || !fp16_layer(c.weights)) { return std::nullopt; }
+    const auto other = c.w4a8_prefill() ? prefill_w4a8_authority(c) : prefill_schedule_authority(c);
+    MoePlan p        = with_fp16(other->plan, c.weights);
+    if (p.fp16_gate_up && p.fp16_down) { p.job_columns = kJobColumns; }
+    return MoeAnswer{p, MoeAuthority::PrefillFp16, by_rule("prefill-fp16")};
+}
+
 std::optional<MoeAnswer> speed_w4a8_authority(const MoeCall& c) {
     const MoePlan wide = c.speed_w4a8(c.p);
     if (!wide.w4a8()) { return std::nullopt; }
@@ -1451,6 +1512,7 @@ std::optional<MoeAnswer> decode_authority(const MoeCall& c) {
 constexpr NamedMoeAuthority kAuthorities[] = {
     {"tuner", tuner_authority},
     {"invariant-profile", invariant_authority},
+    {"prefill-fp16", prefill_fp16_authority},
     {"route-table", table_authority},
     {"volta-hmma", volta_authority},
     {"prefill-w4a8", prefill_w4a8_authority},
@@ -2060,7 +2122,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         args.pdl               = pdl && gate_up_x == x.data && !p.w4a8_gate_up;
         // A non-gated expert reads its one up row once, not as both sets of a gated one.
         const Stage first = halves(w) ? Stage::Half : gated ? Stage::GateUp : Stage::Up;
-        args.ldo          = g.inter;
+        args.ldo          = mid_row(g, p);
         if (p.volta_hmma) {
             if (!second) {
                 launch_volta_x_f16(x.data, g.hidden, t, g.hidden, g.input, ws.x_h.data, stream);
@@ -2100,6 +2162,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                 launch_w4a8(generic::codec_of(bank), is_frag(bank), first, args, xq.view(), grid,
                             stream);
             }
+        } else if (p.fp16_gate_up) {
+            launch_moe_wide(generic::codec_of(bank), is_frag(bank), first, args, t, jobs,
+                            ws.x_fp16.data, static_cast<float*>(ws.x_fp16_scales.data), stream);
         } else if (p.gate_up_r8 >= 0) {
             args.x_codes   = static_cast<const std::int8_t*>(ws.x_codes.data);
             args.x_scales  = static_cast<const float*>(ws.x_scales.data);
@@ -2126,7 +2191,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         args.expert_codes  = staged.down;
         args.table_experts = g.experts;
         args.x             = ws.mid.data;
-        args.ldx         = g.inter;
+        args.ldx           = mid_row(g, p);
         args.rows        = g.hidden;
         args.expert_rows = g.hidden;
         args.bias        = w.down_bias.data;
@@ -2166,6 +2231,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                 launch_w4a8(generic::codec_of(w.down), is_frag(w.down), Stage::Down, args,
                             mq.view(), grid, stream);
             }
+        } else if (p.fp16_down) {
+            launch_moe_wide(generic::codec_of(w.down), is_frag(w.down), Stage::Down, args, a, jobs,
+                            ws.mid.data, static_cast<float*>(ws.mid_fp16_scales.data), stream);
         } else if (p.down_r8 >= 0) {
             args.r8_lanes  = r8_lanes(w.down);
             const int rows = r8_schedule_info(p.down_r8).rows_per_cta() * (32 / args.r8_lanes);

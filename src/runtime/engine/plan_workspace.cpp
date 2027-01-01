@@ -95,9 +95,9 @@ struct DescribedWeight {
     Weight weight;
 
     DescribedWeight(QType qtype, std::uint64_t n, std::uint64_t k) {
-        parent.data = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
+        parent.data                  = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
         const std::uint64_t shape[2] = {n, k};
-        parent.geometry = weight_geometry(qtype, default_weight_layout(qtype), shape);
+        parent.geometry              = weight_geometry(qtype, default_weight_layout(qtype), shape);
         view.shape      = {n, k};
         view.parts      = {WeightRegion{&parent, 0, n * k}};
         weight          = native_weight(view, 0.0F);
