@@ -343,7 +343,7 @@ std::vector<float> half_values(const DeviceBuffer& d, std::size_t n) {
     for (std::size_t i = 0; i < n; ++i) {
         const int e = (bits[i] >> 10) & 31, m = bits[i] & 1023;
         const double v = e == 0 ? std::ldexp(m, -24) : std::ldexp(1024 + m, e - 25);
-        out[i] = static_cast<float>((bits[i] & 0x8000 ? -v : v) * ops::kQwen4HcHalfUnit);
+        out[i]         = static_cast<float>((bits[i] & 0x8000 ? -v : v) * ops::kQwen4HcHalfUnit);
     }
     return out;
 }
@@ -369,10 +369,12 @@ int half_residual_case(const Pair& w, int T, std::uint32_t seed) {
     const ops::ScopedPrefillRoutes routes(true);
     if (!ops::qwen4_hc_half_residual(weights, policy)) { return 0; }
     DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(H, weights, policy, T));
+
     struct Got {
         DeviceBuffer residual;
         std::vector<double> mixed, inject;
     };
+
     const auto run = [&](const DeviceBuffer& from, DType type, DType to,
                          const std::vector<int>& calls) {
         Got got{DeviceBuffer(n * dtype_size(to)), {}, {}};
@@ -383,9 +385,9 @@ int half_residual_case(const Pair& w, int T, std::uint32_t seed) {
         };
         int first = 0;
         for (const int t : calls) {
-            const ops::Qwen4HcEntryInputs entry{Qwen4HcEntry::Combine, part(from, type, K, first, t),
-                                                part(d_block, DType::BF16, H, first, t),
-                                                part(d_inj, DType::FP32, S, first, t)};
+            const ops::Qwen4HcEntryInputs entry{
+                Qwen4HcEntry::Combine, part(from, type, K, first, t),
+                part(d_block, DType::BF16, H, first, t), part(d_inj, DType::FP32, S, first, t)};
             ops::Qwen4HcMixOutputs out{part(got.residual, to, K, first, t),
                                        part(mixed, DType::BF16, H, first, t), Tensor{}};
             if (inject) { out.inject = part(injects, DType::FP32, S, first, t); }
@@ -404,8 +406,8 @@ int half_residual_case(const Pair& w, int T, std::uint32_t seed) {
         bool rounded = true;
         for (std::size_t i = 0; i < n; ++i) {
             const double least = std::ldexp(ops::kQwen4HcHalfUnit, -25);
-            rounded = rounded && std::abs(a[i] - b[i]) <=
-                                     std::max(least, std::ldexp(std::abs(b[i]), -11));
+            rounded            = rounded &&
+                      std::abs(a[i] - b[i]) <= std::max(least, std::ldexp(std::abs(b[i]), -11));
         }
         if (rounded && half.mixed == full.mixed && half.inject == full.inject) { return; }
         std::cerr << "FAIL: " << label << ": " << what << (rounded ? " mixes" : " keeps")
