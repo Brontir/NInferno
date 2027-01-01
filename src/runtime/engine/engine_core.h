@@ -1726,7 +1726,8 @@ private:
         }
         return round_waited_ns() <= kBesideChunkNs &&
                std::any_of(slots_.begin(), slots_.end(), [](const auto& request) {
-                   return request && request->is_decode_ready() && request->capture_pending;
+                   return request && request->capture_pending &&
+                          request->post_capture_state == EngineRequestState::DecodeReady;
                });
     }
 
