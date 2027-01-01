@@ -160,12 +160,11 @@ int main() {
     beyond.expert_offload_given = false;
     beyond.max_context          = 262144;
     beyond.kv_cache             = ninferno::KvCacheStorage::BFloat16;
-    const auto refused          = sv::plan_without_load(beyond);
-    check(!refused.fits && refused.offload_why.empty() && !refused.offloaded &&
-              !refused.json.contains("expert_offload_why") &&
-              !refused.json.contains("fits_offloaded") &&
-              refused.text.find("does not fit: ") != std::string::npos,
-          "a context beyond both starts is refused as the whole model's: " + refused.text);
+    const auto past             = sv::plan_without_load(beyond);
+    check(!past.fits && past.offload_why.empty() && !past.offloaded &&
+              !past.json.contains("expert_offload_why") && !past.json.contains("fits_offloaded") &&
+              past.text.find("does not fit: ") != std::string::npos,
+          "a context beyond both starts is refused as the whole model's: " + past.text);
 
     // The rule, of two plans that fit.
     pr::StartPlan whole_plan, other;
