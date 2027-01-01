@@ -99,9 +99,9 @@ std::size_t wide_workspace_bytes(std::int32_t k, std::int32_t rows, Epilogue epi
 std::size_t wide_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t min_tokens,
                                 std::int32_t max_tokens) {
     if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens) return 0;
-    const bool takes = weight != nullptr
-                           ? wide_refusal(0, *weight) == ScheduleRefusal::None
-                           : wide_supports(p.qtype) && wide_extent(p.qtype, p.n, p.k) && wide_on_device();
+    const bool takes = weight != nullptr ? wide_refusal(0, *weight) == ScheduleRefusal::None
+                                         : wide_supports(p.qtype) &&
+                                               wide_extent(p.qtype, p.n, p.k) && wide_on_device();
     if (!takes) return 0;
     if (min_tokens == max_tokens) { return wide_workspace_bytes(p.k, p.n, p.epilogue, max_tokens); }
     // By steps of the units' columns: what the CTAs leave one another need not grow with the call.

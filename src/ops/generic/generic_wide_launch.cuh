@@ -112,8 +112,8 @@ void launch_pass(const wide::CallArgs<Gated>& a, const WideGrid& work, Workspace
     // Parts handed over; and the flags of those a CTA of the tile waits for.
     if (p.sums > 0) x.sums = static_cast<uint4*>(workspace->alloc_bytes(p.sums, 256).data);
     if (p.flags > 0) x.flags = static_cast<unsigned*>(workspace->alloc_bytes(p.flags, 256).data);
-    launch_wide_prepare(C::kOrder, C::kShort, a, Columns, x, static_cast<int>(p.flags / sizeof(unsigned)),
-                        work.under, stream);
+    launch_wide_prepare(C::kOrder, C::kShort, a, Columns, x,
+                        static_cast<int>(p.flags / sizeof(unsigned)), work.under, stream);
     static ::ninferno::PerDevice<wide::AskedSplit> asked;
     wide::ask_device(asked, kernel, kShared, work.under);
     // Under the preparation where the pass is one for it (wide::kCarveout), else behind it.

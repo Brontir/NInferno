@@ -14,9 +14,9 @@ void launch_wide_prepare(WideOrder order, bool short_rows, const GemmArgs& a, in
 #if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
     // The orders of wide_short_rows' codecs.
     const auto kernel =
-        short_rows ? (order == WideOrder::Nibbles
-                          ? wide::wide_prepare_kernel<WideOrder::Nibbles, true>
-                          : wide::wide_prepare_kernel<WideOrder::Straight, true>)
+        short_rows
+            ? (order == WideOrder::Nibbles ? wide::wide_prepare_kernel<WideOrder::Nibbles, true>
+                                           : wide::wide_prepare_kernel<WideOrder::Straight, true>)
         : order == WideOrder::Halves   ? wide::wide_prepare_kernel<WideOrder::Halves>
         : order == WideOrder::Quarters ? wide::wide_prepare_kernel<WideOrder::Quarters>
         : order == WideOrder::Eighths  ? wide::wide_prepare_kernel<WideOrder::Eighths>
@@ -26,7 +26,8 @@ void launch_wide_prepare(WideOrder order, bool short_rows, const GemmArgs& a, in
     const int ctas    = wide_prepare_ctas(wide_unit_tokens(a.tokens, columns));
     const auto shared = static_cast<std::size_t>(wide::prepare_shared(a.k));
     static ::ninferno::PerDevice<wide::AskedSplit> asked[2][kWideOrders];
-    wide::ask_device(asked[short_rows ? 1 : 0][static_cast<int>(order)], kernel, wide::kPrepareMost, under);
+    wide::ask_device(asked[short_rows ? 1 : 0][static_cast<int>(order)], kernel, wide::kPrepareMost,
+                     under);
     CUDA_CHECK(pdl::launch_dependent(
         {dim3(static_cast<unsigned>(ctas)), dim3(wide::kPrepareThreads), shared, stream}, kernel,
         static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, columns, x, flags, ctas));

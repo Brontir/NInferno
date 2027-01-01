@@ -325,8 +325,8 @@ template <class C>
 inline constexpr bool kAsksAhead = false;
 #endif
 
-// A codec's numbers of a superblock (ShortRows counts quarters): how far one is from the next of its
-// row, how many a row has, and what is added to go from superblock s of a row to s + 1.
+// A codec's numbers of a superblock (ShortRows counts quarters): how far one is from the next of
+// its row, how many a row has, and what is added to go from superblock s of a row to s + 1.
 template <class C>
 inline constexpr unsigned kBlockStep = C::kShort ? 4U : 1U;
 
@@ -353,7 +353,8 @@ __device__ __forceinline__ void prefetch_superblock(const Args& a, unsigned bloc
 #pragma unroll
         for (unsigned at = 0; at < bytes; at += 128) {
             asm volatile("prefetch.global.L2 [%0];"
-                         : : "l"(plane + (block * (bytes / kBlockStep<C>) + at)));
+                         :
+                         : "l"(plane + (block * (bytes / kBlockStep<C>)+at)));
         }
     };
     lines(a.codes, C::kPlanes.codes);
