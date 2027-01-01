@@ -10075,3 +10075,22 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+### Pair Inkling 2 message and attention depth mixes in the repeated core
+
+- **Count.** Both independent inputs are available before the controller.
+  At H2304 each mix uses nine 256-channel chunks. Pairing their grids
+  removes two launches at each of 24 repeated visits. Keep both sets of
+  60 FP32 totals, the existing reduction order and all BF16 outputs.
+- **Prediction.** At least 1.20× at T1, 3 and 4, diminishing at T8 and
+  wider. Require 1.05× over the shipping and competitive alternatives
+  on several devices. Retain the single-query token shortcut.
+- **Measured.** Compare with 897e956df on public Inkling 2 Mini
+  UD-IQ3_XXS queries and generated BF16 states. Moving two sums ahead
+  of both writes gave 1.000× in the pilot. With the paired grids and a
+  new seed across five layer shapes at every T1–16, nine ABBA or BAAB
+  rounds on RTX 3090, 4060 Ti, 4080 S, 5060 Ti and 5080 gave
+  1.739× at T1/3/4 and 1.559× overall. All 400 cells exceed
+  1.05× vs shipping. The lowest margin against the best separate
+  control was 1.036×. All partials and output bytes match. These
+  are isolated pairs. The new route covers one to nine full chunks.

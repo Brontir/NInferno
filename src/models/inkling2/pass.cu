@@ -96,19 +96,22 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
               "stream copy");
         return to;
     };
-    const auto mix = [&](const std::vector<Tensor>& states, const Tensor& cur, const Tensor& query,
-                         std::span<Tensor> outs) {
+    const auto request = [&](const std::vector<Tensor>& states, const Tensor& cur,
+                             const Tensor& query, std::span<Tensor> outs) {
         ops::Inkling2MixStates in;
         for (const auto& b : states) { in.data[static_cast<std::size_t>(in.count++)] = b.data; }
         in.data[static_cast<std::size_t>(in.count++)] = cur.data;
         ops::Inkling2MixOutputs out;
         for (auto& o : outs) { out.data[static_cast<std::size_t>(out.count++)] = o.data; }
         const Tensor q(query.data, DType::FP32, {H, static_cast<std::int32_t>(outs.size())});
+        return ops::Inkling2MixRequest{in, q, out};
+    };
+    const auto mix = [&](const ops::Inkling2MixRequest& job) {
         auto scope           = work.scope();
         const Tensor scratch = work.alloc(
             DType::FP32,
             {static_cast<std::int32_t>(ops::inkling2_depth_mix_scratch_bytes(H, n) / 4)});
-        ops::inkling2_depth_mix(in, q, H, n, out, scratch, s);
+        ops::inkling2_depth_mix(job.states, job.query, H, n, job.out, scratch, s);
     };
     const auto control = [&](const Tensor& cur, const Tensor& msg, const Controller& ctrl,
                              const Tensor& pair, const Tensor& weight) {
@@ -201,9 +204,10 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
 
         // The loop's four messages (q, k, v, ffn) from the previous pass.
         Tensor msg[4];
+        ops::Inkling2MixRequest loop;
         if (messages) {
             for (auto& m : msg) { m = tmp(H); }
-            mix(bank, bank_out, L.message_query, std::span<Tensor>(msg, 4));
+            loop = request(bank, bank_out, L.message_query, std::span<Tensor>(msg, 4));
         }
         // Attention inputs.
         Tensor in[3] = {cur, cur, cur};
@@ -211,8 +215,15 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             const int m = full ? 3 : 1;
             Tensor mixed[3];
             for (int j = 0; j < m; ++j) { mixed[j] = tmp(H); }
-            mix(blocks, cur, L.attention_query, std::span<Tensor>(mixed, std::size_t(m)));
+            const auto attn =
+                request(blocks, cur, L.attention_query, std::span<Tensor>(mixed, std::size_t(m)));
+            if (!messages || !ops::try_inkling2_depth_pair(loop, attn, H, n, work, s)) {
+                if (messages) mix(loop);
+                mix(attn);
+            }
             for (int j = 0; j < 3; ++j) { in[j] = mixed[full ? j : 0]; }
+        } else if (messages) {
+            mix(loop);
         }
         Tensor hq, hk, hv;
         if (full || messages) {
@@ -323,7 +334,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
 
         // MoE.
         Tensor f = tmp(H);
-        mix(blocks, x, L.ffn_query, std::span<Tensor>(&f, 1));
+        mix(request(blocks, x, L.ffn_query, std::span<Tensor>(&f, 1)));
         Tensor fn;
         if (messages) {
             Tensor pair = tmp(2 * H);
@@ -366,7 +377,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     auto scope    = work.scope();
     Tensor mixed  = tmp(H);
     Tensor hidden = P(kHidden);
-    mix(blocks, cur, W.output_query, std::span<Tensor>(&mixed, 1));
+    mix(request(blocks, cur, W.output_query, std::span<Tensor>(&mixed, 1)));
     ops::rmsnorm(mixed, W.final_norm, c_.rms_norm_eps, false, hidden, s);
     give(visits_.size(), hidden);
     return hidden;

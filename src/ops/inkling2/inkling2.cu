@@ -135,11 +135,13 @@ __global__ void depth_mix_token_kernel(MixParams p, int chunks) {
 // after another). The first gathers every sum the weights need over its chunk (each state's sum of
 // squares, its dot with every query) into `part`; the second adds the chunks' sums, takes the
 // softmax, and writes its chunk of every output.
+// Allocate shared storage in each entry point. Function-local shared variables
+// can make nvlink charge unrelated static storage to these kernels under RDC.
 template <int S, int Q>
-__global__ void depth_mix_sums_kernel(MixParams p, float* part) {
+__device__ __forceinline__ void mix_sums(const MixParams& p, float* part,
+                                         float (*warp_part)[S * (Q + 1)]) {
     constexpr int kLive  = S * (Q + 1);
     constexpr int kWarps = kMixThreads / 32;
-    __shared__ float warp_part[kWarps][kLive];
     const int chunk = blockIdx.x, chunks = gridDim.x, t = blockIdx.y;
     const int h             = chunk * kMixThreads + threadIdx.x;
     const std::int64_t base = static_cast<std::int64_t>(t) * p.hidden;
@@ -184,10 +186,9 @@ __global__ void depth_mix_sums_kernel(MixParams p, float* part) {
 }
 
 template <int Live>
-__global__ void depth_mix_out_kernel(MixParams p, const float* part) {
-    constexpr int S = kInkling2MaxMixStates, Q = kInkling2MaxMixQueries;
-    __shared__ float total[kMixSums];
-    __shared__ float weight[Q][Live];
+__device__ __forceinline__ void mix_out(const MixParams& p, const float* part, float* total,
+                                        float (*weight)[Live]) {
+    constexpr int S = kInkling2MaxMixStates;
     const int chunk = blockIdx.x, chunks = gridDim.x, t = blockIdx.y;
     if (threadIdx.x < kMixSums) {
         float sum = 0.0F;
@@ -226,6 +227,45 @@ __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
         // rounded negative zero in the last live state.
         if constexpr (Live < S) { a = __fadd_rn(a, 0.0F); }
         p.out[r][base + h] = __float2bfloat16(a);
+    }
+}
+
+template <int S, int Q>
+__global__ void depth_mix_sums_kernel(MixParams p, float* part) {
+    __shared__ float partial[kMixThreads / 32][S * (Q + 1)];
+    mix_sums<S, Q>(p, part, partial);
+}
+
+template <int Live>
+__global__ void depth_mix_out_kernel(MixParams p, const float* part) {
+    __shared__ float total[kMixSums], weight[kInkling2MaxMixQueries][Live];
+    mix_out<Live>(p, part, total, weight);
+}
+
+// Independent CTAs consume the same two-stage partial format. Axis z is
+// uniform within a block, including every shuffle and barrier.
+template <int Q>
+__global__ void depth_pair_sums_kernel(const __grid_constant__ MixParams msg,
+                                       const __grid_constant__ MixParams attn, float* part,
+                                       float* other) {
+    if (blockIdx.z) {
+        __shared__ float partial[kMixThreads / 32][4 * (Q + 1)];
+        mix_sums<4, Q>(attn, other, partial);
+    } else {
+        __shared__ float partial[kMixThreads / 32][2 * (4 + 1)];
+        mix_sums<2, 4>(msg, part, partial);
+    }
+}
+
+__global__ void depth_pair_out_kernel(const __grid_constant__ MixParams msg,
+                                      const __grid_constant__ MixParams attn, const float* part,
+                                      const float* other) {
+    if (blockIdx.z) {
+        __shared__ float total[kMixSums], weight[kInkling2MaxMixQueries][4];
+        mix_out<4>(attn, other, total, weight);
+    } else {
+        __shared__ float total[kMixSums], weight[kInkling2MaxMixQueries][2];
+        mix_out<2>(msg, part, total, weight);
     }
 }
 
@@ -1045,10 +1085,9 @@ std::size_t inkling2_depth_mix_scratch_bytes(std::int32_t hidden, std::int32_t t
     return chunks * static_cast<std::size_t>(tokens) * kMixSums * sizeof(float);
 }
 
-void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, std::int32_t hidden,
-                        std::int32_t tokens, const Inkling2MixOutputs& out, const Tensor& scratch,
-                        cudaStream_t stream) {
-    const char* op = "inkling2_depth_mix";
+namespace {
+MixParams mix_params(const Inkling2MixStates& states, const Tensor& query, std::int32_t hidden,
+                     std::int32_t tokens, const Inkling2MixOutputs& out, const char* op) {
     need(states.count >= 1 && states.count <= kInkling2MaxMixStates, op, "1..12 states");
     need(out.count >= 1 && out.count <= kInkling2MaxMixQueries, op, "1..4 outputs");
     need_f32(query, op, "query");
@@ -1067,6 +1106,45 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
     p.count   = states.count;
     p.queries = out.count;
     p.hidden  = hidden;
+    return p;
+}
+} // namespace
+
+bool try_inkling2_depth_pair(const Inkling2MixRequest& messages,
+                             const Inkling2MixRequest& attention, std::int32_t hidden,
+                             std::int32_t tokens, DeviceArena& work, cudaStream_t stream) {
+    // At most nine chunks per token. Keep the token shortcut for wider grids.
+    if (hidden < kMixThreads || hidden > 9 * kMixThreads || hidden % kMixThreads || tokens < 1 ||
+        tokens > 16 || messages.states.count != 2 || messages.out.count != 4 ||
+        attention.states.count < 2 || attention.states.count > 4 ||
+        (attention.out.count != 1 && attention.out.count != 3) ||
+        (attention.out.count == 1 && tokens >= 2 * device_sms())) {
+        return false;
+    }
+    const auto request = [&](const Inkling2MixRequest& arg) {
+        return mix_params(arg.states, arg.query, hidden, tokens, arg.out, "inkling2_depth_pair");
+    };
+    const auto msg = request(messages), attn = request(attention);
+    auto scope      = work.scope();
+    const int words = static_cast<int>(inkling2_depth_mix_scratch_bytes(hidden, tokens) / 4);
+    auto* part      = static_cast<float*>(work.alloc(DType::FP32, {2 * words}).data);
+    const dim3 grid(hidden / kMixThreads, tokens, 2);
+    if (attn.queries == 1) {
+        depth_pair_sums_kernel<1><<<grid, kMixThreads, 0, stream>>>(msg, attn, part, part + words);
+    } else {
+        depth_pair_sums_kernel<4><<<grid, kMixThreads, 0, stream>>>(msg, attn, part, part + words);
+    }
+    CUDA_CHECK(cudaGetLastError());
+    depth_pair_out_kernel<<<grid, kMixThreads, 0, stream>>>(msg, attn, part, part + words);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
+void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, std::int32_t hidden,
+                        std::int32_t tokens, const Inkling2MixOutputs& out, const Tensor& scratch,
+                        cudaStream_t stream) {
+    const char* op = "inkling2_depth_mix";
+    const auto p   = mix_params(states, query, hidden, tokens, out, op);
     need(scratch.data != nullptr &&
              scratch.bytes() >= inkling2_depth_mix_scratch_bytes(hidden, tokens),
          op, "scratch of inkling2_depth_mix_scratch_bytes");
