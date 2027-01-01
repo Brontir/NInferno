@@ -414,21 +414,24 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             fn = rms(f, L.ffn_norm);
         see("node_108", fn);
         Tensor y = tmp(H);
-        {
-            auto moe_scope = work.scope();
-            WorkspaceArena scratch(work.alloc_bytes(
-                std::max<std::size_t>(ops::moe_workspace_bytes(L.moe, L.moe_config, n, n), 256)));
-            ops::moe(fn, L.moe, L.moe_config, ops::MoeEpilogue::Store, y, scratch, s);
-        }
-        see("ffn_moe_out-0", y);
         // The next plane never aliases the current residual.
         stream     = cur.data == P(kCur0).data ? kCur1 : kCur0;
         Tensor out = P(stream);
         {
-            Tensor y_rows = y.view({H, T, B}), residual = x.view({H, T, B}),
-                   to = out.view({H, T, B});
-            ops::inkling2_conv(y_rows, L.ffn_conv, Tensor(), 1, conv_at(v.slot, 2 * KV + H), to, s,
-                               &residual);
+            auto moe_scope = work.scope();
+            WorkspaceArena scratch(work.alloc_bytes(
+                std::max<std::size_t>(ops::moe_workspace_bytes(L.moe, L.moe_config, n, n), 256)));
+            Tensor residual = x.view({H, T, B}), to = out.view({H, T, B});
+            const auto state = conv_at(v.slot, 2 * KV + H);
+            if (observe) {
+                ops::moe(fn, L.moe, L.moe_config, ops::MoeEpilogue::Store, y, scratch, s);
+                see("ffn_moe_out-0", y);
+                Tensor y_rows = y.view({H, T, B});
+                ops::inkling2_conv(y_rows, L.ffn_conv, Tensor(), 1, state, to, s, &residual);
+            } else {
+                ops::inkling2_moe_conv(fn, L.moe, L.moe_config, y, scratch, L.ffn_conv, state,
+                                       residual, to, s);
+            }
         }
         cur = out;
         if (observe) {

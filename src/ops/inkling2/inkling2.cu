@@ -12,6 +12,7 @@
 #include "ops/common/math.cuh"
 #include "ops/common/warp.cuh"
 #include "ops/inkling2/prompt_attention.h"
+#include "ops/moe/moe_consumer.h"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
 #include <cuda_bf16.h>
@@ -495,6 +496,85 @@ __global__ void conv_kernel(const __nv_bfloat16* x, const float* w, const __nv_b
                             int tokens, float scale, const __nv_bfloat16* residual) {
     apply_conv<kStep, Dynamic, Add, Tile>(x, w, taps, heads, st, out, channels, tokens, scale,
                                           residual);
+}
+
+struct ExpertFilter {
+    Inkling2ConvState state;
+    const float* weight;
+    const __nv_bfloat16* residual;
+    __nv_bfloat16* out;
+    float scale;
+    int tokens;
+};
+
+// A warp owns 64 channels of one token, a block their history for the call.
+// Keep both BF16 boundaries of the separate Store and convolution.
+__global__ void expert_filter_kernel(detail::moe::CombineArgs a, ExpertFilter p) {
+    constexpr int width = 64;
+    __shared__ float input[8][width];
+    const int t = threadIdx.x / 32, lane = 2 * (threadIdx.x % 32);
+    const int b = blockIdx.y, c = blockIdx.x * width + lane;
+    const int token   = b * p.tokens + t;
+    const auto offset = static_cast<std::int64_t>(token) * a.hidden + c;
+    pdl::wait_for_dependencies();
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const ConvRing ring(p.state, b, p.tokens);
+    float4 coeff[2];
+    float residual[2];
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        coeff[j]    = reinterpret_cast<const float4*>(p.weight)[c + j];
+        residual[j] = bf(p.residual, offset + j);
+    }
+    int slot[8];
+    float weight[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        slot[i]   = a.slot_of[8 * token + i];
+        weight[i] = a.weights[8 * token + i];
+    }
+    const auto* y = static_cast<const __nv_bfloat16*>(a.y);
+    __nv_bfloat162 raw[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        raw[i] = *reinterpret_cast<const __nv_bfloat162*>(
+            y + static_cast<std::int64_t>(slot[i]) * a.hidden + c);
+    }
+    float2 sum{};
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const auto v = __bfloat1622float2(raw[i]);
+        sum.x        = fmaf(weight[i], v.x, sum.x);
+        sum.y        = fmaf(weight[i], v.y, sum.y);
+    }
+    const float2 pair  = __bfloat1622float2(__floats2bfloat162_rn(sum.x, sum.y));
+    input[t][lane]     = pair.x;
+    input[t][lane + 1] = pair.y;
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        const auto w  = coeff[j];
+        const float x = j ? pair.y : pair.x;
+        float prev[3];
+#pragma unroll
+        for (int i = 0; i < 3; ++i) {
+            const int u = t + i - 3;
+            prev[i]     = u < 0 ? ring.read(u, c + j) : input[u][lane + j];
+        }
+        const float z     = x + w.x * prev[0] + w.y * prev[1] + w.z * prev[2] + w.w * x;
+        const auto v      = __float2bfloat16(z * p.scale);
+        p.out[offset + j] = __float2bfloat16(residual[j] + __bfloat162float(v));
+    }
+    // A four-row ring can wrap onto history another warp is still reading.
+    if (!ring.whole) __syncthreads();
+    if (ring.whole ? t < ring.stored : t >= p.tokens - 3) {
+        ring.write(t, c, pair.x);
+        ring.write(t, c + 1, pair.y);
+    }
+    if (!ring.whole && p.tokens == 2 && t == 0) {
+        ring.write(-1, c, ring.read(-1, c));
+        ring.write(-1, c + 1, ring.read(-1, c + 1));
+    }
 }
 
 struct ConvPlane {
@@ -1452,6 +1532,44 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
         launch_static_conv(tokens, [&]<int N>() { launch(conv_kernel<N, false>); });
     }
     CUDA_CHECK(cudaGetLastError());
+}
+
+void inkling2_moe_conv(const Tensor& x, const MoeWeights& weights, const MoeConfig& config,
+                       Tensor& temporary, WorkspaceArena& workspace, const Tensor& weight,
+                       const Inkling2ConvState& state, const Tensor& residual, Tensor& out,
+                       cudaStream_t stream) {
+    const int h = out.ne[0], t = out.ne[1], b = out.ne[2];
+    Tensor rows = temporary.view({h, t, b});
+    check_conv(rows, weight, {}, 1, state, out, &residual);
+    need(x.ne[1] == t * b && temporary.ne[0] == h && temporary.ne[1] == t * b &&
+             !overlaps(out, rows) && !overlaps(out, residual),
+         "inkling2_moe_conv", "matching columns and disjoint output");
+    const ExpertFilter filter{state,
+                              static_cast<const float*>(weight.data),
+                              static_cast<const __nv_bfloat16*>(residual.data),
+                              static_cast<__nv_bfloat16*>(out.data),
+                              1.0F / std::sqrt(5.0F),
+                              t};
+    detail::moe::CombineConsumer consumer{
+        &filter, [](const detail::moe::CombineArgs& a, const void* context, cudaStream_t s) {
+            const auto& p = *static_cast<const ExpertFilter*>(context);
+            if (a.top_k != 8 || a.add_residual || a.shared || a.shared_gate || a.hidden % 64 ||
+                p.tokens < 1 || p.tokens > 8 || a.tokens >= detail::moe::kMoeBandEdgeTokens ||
+                reinterpret_cast<std::uintptr_t>(p.weight) % alignof(float4) != 0) {
+                return false;
+            }
+            const dim3 grid(a.hidden / 64, a.tokens / p.tokens), block(32 * p.tokens);
+            if (a.pdl) {
+                CUDA_CHECK(pdl::launch_dependent({grid, block, 0, s}, expert_filter_kernel, a, p));
+            } else {
+                expert_filter_kernel<<<grid, block, 0, s>>>(a, p);
+                CUDA_CHECK(cudaGetLastError());
+            }
+            return true;
+        }};
+    detail::moe::moe_with_consumer(x, weights, config, MoeEpilogue::Store, temporary, workspace,
+                                   stream, nullptr, &consumer);
+    if (!consumer.used) inkling2_conv(rows, weight, {}, 1, state, out, stream, &residual);
 }
 
 void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key_taps,
