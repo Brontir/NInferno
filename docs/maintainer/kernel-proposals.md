@@ -8727,6 +8727,6 @@ untouched. Decision 388 has the served results.
   the products' time; exponentials of base two, no mask on a tile that every row sees whole; the bias by
   distance in one product. Four warps and 64 rows where the launch would leave SMs empty.
 - Predicted: -40 % at 2,048 tokens over a long cache, where both limits halve; nothing at 64 tokens.
-- **Measured.** -24 to -29 % there on five boards, -1 to -13 % at 64 tokens. FP16 sums without the wider
+- **Measured.** -24 to -29 % there on four boards, -1 to -13 % at 64 tokens; -77 to -80 % on an RTX 2080 Ti, where every product had turned BF16 to FP16 anew. FP16 sums without the wider
   CTA gained nothing.
 - **Decision.** Kept: [425](decisions/425.md).
