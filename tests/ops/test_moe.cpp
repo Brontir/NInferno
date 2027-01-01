@@ -4727,11 +4727,43 @@ int main(int argc, char** argv) {
                                                 f < 1024 ? "rmma.m1.n1.w1x4|rmma.m1.n1.w1x4|a16"
                                                          : "rmma.m1.n1.w1x4|rmma.m1.n1.w1x8|a16");
                 }
+                if (down == QType::GGML_IQ4_NL && f == 704) {
+                    // The speed schedule keeps an unsplit K. Match its own generic
+                    // two-subtile fallback and the CPU reference, then move the bank.
+                    Case rows            = c;
+                    rows.label           = "IQ4_NL row Down F704";
+                    constexpr auto kRows = "rmma.m1.n1.w1x4|rmma.m1.n1.w4x1|a16";
+                    failures += check_iq3_block(rows, 8261U, kRows);
+                    rows.experts = 64;
+                    rows.top_k = rows.config.top_k = 4;
+                    rows.epilogue                  = ops::MoeEpilogue::AddResidual;
+                    failures += check_relocation(rows, 8263U, {1, 3, 4, 8, 17}, kRows);
+                }
                 c.experts = 64;
                 c.top_k = c.config.top_k = 4;
                 failures += check_relocation(c, 5029U, {1, 8, 17},
                                              f < 1024 ? "rmma.m1.n1.w1x4|rmma.m1.n1.w1x4|a16"
                                                       : "rmma.m1.n1.w1x4|rmma.m1.n1.w1x8|a16");
+            }
+            // IQ2_XXS Down at K512. Keep the two K orders separate. Each plan is
+            // compared with its own generic two-subtile fallback and the CPU reference.
+            for (const auto* plan :
+                 {"rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16", "rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16"}) {
+                Case c{};
+                c.label   = std::string("IQ2_XXS short Down ") + plan;
+                c.hidden  = 2048;
+                c.inter   = 512;
+                c.experts = 2;
+                c.top_k = c.config.top_k = 2;
+                c.gate_up                = QType::GGML_IQ1_S;
+                c.down                   = QType::GGML_IQ2_XXS;
+                c.expert_bias            = true;
+                c.epilogue               = ops::MoeEpilogue::Store;
+                failures += check_iq3_block(c, 6127U, plan);
+                c.experts = 64;
+                c.top_k = c.config.top_k = 4;
+                c.epilogue               = ops::MoeEpilogue::AddResidual;
+                failures += check_relocation(c, 6129U, {1, 3, 4, 8, 17}, plan);
             }
             // IQ3_XXS down. The parity bit supplies the fourth sign
             // of each odd lane. Cover activation tails, jobs and expert bias.
