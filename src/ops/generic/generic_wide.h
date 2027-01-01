@@ -72,6 +72,11 @@ namespace ninferno::ops::detail::generic {
 [[nodiscard]] std::optional<Route> wide_prefill_route(const Problem& problem, const Weight& weight,
                                                       std::int32_t tokens);
 
+// An NVFP4 weight's pass beside the four-bit products: another tile, in the same workspace
+// (ops/fp4_pairs/fp4_pairs.cu).
+void launch_fp4_pairs(Epilogue epilogue, const GemmArgs& args, WorkspaceArena* workspace,
+                      cudaStream_t stream);
+
 // Runs the tile: the launch that prepares the activation in `workspace`, then the tile's own. Under
 // a kernel describe (kernel_describe_target) it describes the first pass's tile and reads no
 // workspace.

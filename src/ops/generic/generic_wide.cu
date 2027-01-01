@@ -77,6 +77,13 @@ void launch_wide(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
     for (int first = 0; first < args.tokens; first += kWidePassTokens) {
         const GemmArgs pass =
             token_slice(args, first, std::min(kWidePassTokens, args.tokens - first));
+#ifndef NINFERNO_WITHOUT_NVFP4
+        if (codec == WeightCodec::Nvfp4) {
+            launch_fp4_pairs(epilogue, pass, workspace, stream);
+            if (kernel_describe_target() != nullptr) return;
+            continue;
+        }
+#endif
         switch (codec) {
 #define NINFERNO_WIDE_CASE(CODEC, TYPE)                                                            \
     case WeightCodec::CODEC:                                                                       \
