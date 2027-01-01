@@ -163,6 +163,26 @@ length, so the sliding gain alone would overstate the benefit.
   build can beat this on some workloads. Keep the existing shared layout
   and build. No change in checked split or output bytes.
 
+### Prepare Gemma 4 shared-KV queries without the cache writer
+
+- **Regime.** After the last KV owner, E2B and E4B have 20 and 18
+  query-only layers (decision 277). Decode and verification issue short
+  rows. Only scoring or calls retaining many outputs keep long rows.
+- **Prediction.** On whole groups with one warp per head, fetch Q and
+  gain while forming the angle table. Remove unused cache addressing
+  and role selection. Preserve the FP32 warp reduction and the optional
+  Hadamard basis. Expect 5-20% over prior launches on short calls.
+- **Guard.** No KV or PDL dependency, aligned gain, D256 or D512 and
+  eight whole warps per original block. Split to two four-warp CTAs
+  only if every resulting CTA can start on its own SM. No new workspace.
+- **Results.** On eight heads through T64 with repeated addresses,
+  3.432 to 2.808 us (+21.82% vs dispatch, +15.38% vs the best forced prior
+  entry). Rotating addresses, 3.200 to 2.568 us (+22.33% and +16.50%).
+  All 228 confirmation cases including H16/24/32 gave +20.45% and
+  +14.22%. Rotation across 140 cases gave +19.95% and +13.25%, worst
+  -0.38% vs forced. Complete BF16 output comparison on generated
+  query, gain and position arrays. No generation timing.
+
 ### Reuse D256 text rotary coefficients across adjacent heads
 
 - **Regime.** Qwen-family single-axis text Q/K normalization and rotation.
