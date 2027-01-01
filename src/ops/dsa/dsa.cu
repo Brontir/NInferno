@@ -325,37 +325,100 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     }
     const int row0 = warp % RowTiles * 16;
     const int key0 = warp / RowTiles * Keys;
+    // A wide panel holds 64 query rows, exactly the size of one key page.
+    // Once each warp has read its query fragments, use that storage as the
+    // other side of a two-page key pipeline.
+    constexpr bool Pipeline =
+        NINFERNO_HAS_CP_ASYNC && RowTiles == 4 && (FixedHeads == 4 || FixedHeads == 8);
+    static_assert(kMmaKeys == (1 << kGemma4PageTokensLog2));
+    const auto issue = [&](int s0, __nv_bfloat16* dst) {
+        const auto* start = row_at(keys, a, binding, s0, kDim);
+        const int valid   = min(kMmaKeys, reach - s0);
+        // With flat storage a wrapped row still needs its own slot.
+        const bool ring = a.tables == nullptr && reach > a.capacity;
+#pragma unroll
+        for (int i = tid; i < kMmaKeys * (kDim / 8); i += 128) {
+            const int row = i / (kDim / 8), part = i % (kDim / 8);
+            const auto* ptr = row >= valid ? start
+                              : ring       ? row_at(keys, a, binding, s0 + row, kDim)
+                                           : start + row * kDim;
+            cp_async_zfill<16, Cache::cg>(dst + row * kMmaStride + part * 8, ptr + part * 8,
+                                          row < valid ? 16 : 0);
+        }
+        cp_commit();
+    };
+    unsigned af[kDim / 16][4];
+    if constexpr (Pipeline) {
+        issue(s_begin, sb);
+        __syncthreads();
+#pragma unroll
+        for (int k = 0; k < kDim; k += 16) {
+            auto* frag = af[k / 16];
+            ldmatrix_x4(frag[0], frag[1], frag[2], frag[3],
+                        smem_addr(sa + (row0 + (lane & 15)) * kMmaStride + k + (lane >> 4) * 8));
+        }
+    }
     for (int tile = 0; tile < Tiles; ++tile) {
         const int s0 = s_begin + tile * kMmaKeys;
         if (s0 >= reach) break;
-        __syncthreads(); // the previous tile's keys are read
-        for (int i = tid; i < kMmaKeys * (kDim / 8); i += blockDim.x) {
-            const int row = i / (kDim / 8), part = i % (kDim / 8);
-            uint4 v = make_uint4(0, 0, 0, 0);
-            if (s0 + row < reach) {
-                v = *reinterpret_cast<const uint4*>(row_at(keys, a, binding, s0 + row, kDim) +
-                                                    part * 8);
+        if constexpr (Pipeline) {
+            cp_wait<0>();
+            __syncthreads(); // current keys are ready and previous reads are complete
+            if (tile + 1 < Tiles && reach - s0 > kMmaKeys) {
+                issue(s0 + kMmaKeys, (tile & 1) ? sb : sa);
             }
-            *reinterpret_cast<uint4*>(sb + row * kMmaStride + part * 8) = v;
+        } else {
+            __syncthreads(); // the previous tile's keys are read
+            for (int i = tid; i < kMmaKeys * (kDim / 8); i += blockDim.x) {
+                const int row = i / (kDim / 8), part = i % (kDim / 8);
+                uint4 v = make_uint4(0, 0, 0, 0);
+                if (s0 + row < reach) {
+                    v = *reinterpret_cast<const uint4*>(row_at(keys, a, binding, s0 + row, kDim) +
+                                                        part * 8);
+                }
+                *reinterpret_cast<uint4*>(sb + row * kMmaStride + part * 8) = v;
+            }
+            __syncthreads();
         }
-        __syncthreads();
         float acc[Keys / 8][4];
 #pragma unroll
         for (int n = 0; n < Keys / 8; ++n) acc[n][0] = acc[n][1] = acc[n][2] = acc[n][3] = 0.0F;
+        if constexpr (Pipeline) {
+            const auto* current = (tile & 1) ? sa : sb;
 #pragma unroll
-        for (int k = 0; k < kDim; k += 16) {
-            const auto ld = [&](const __nv_bfloat16* base, int row, int col) {
-                return *reinterpret_cast<const unsigned*>(base + row * kMmaStride + col);
-            };
-            const unsigned a0 = ld(sa, row0 + g, k + 2 * t4);
-            const unsigned a1 = ld(sa, row0 + g + 8, k + 2 * t4);
-            const unsigned a2 = ld(sa, row0 + g, k + 2 * t4 + 8);
-            const unsigned a3 = ld(sa, row0 + g + 8, k + 2 * t4 + 8);
+            for (int k = 0; k < kDim; k += 16) {
+                const auto* qfrag = af[k / 16];
 #pragma unroll
-            for (int n = 0; n < Keys / 8; ++n) {
-                const unsigned b0 = ld(sb, key0 + n * 8 + g, k + 2 * t4);
-                const unsigned b1 = ld(sb, key0 + n * 8 + g, k + 2 * t4 + 8);
-                mma_bf16(acc[n][0], acc[n][1], acc[n][2], acc[n][3], a0, a1, a2, a3, b0, b1);
+                for (int n = 0; n < Keys / 8; n += 2) {
+                    unsigned bf[4];
+                    const auto* ptr = current +
+                                      (n * 8 + (lane & 7) + 8 * (lane >> 4)) * kMmaStride + k +
+                                      (lane & 8);
+                    ldmatrix_x4(bf[0], bf[1], bf[2], bf[3], smem_addr(ptr));
+#pragma unroll
+                    for (int pair = 0; pair < 2; pair++) {
+                        auto* z = acc[n + pair];
+                        mma_bf16(z[0], z[1], z[2], z[3], qfrag[0], qfrag[1], qfrag[2], qfrag[3],
+                                 bf[2 * pair], bf[2 * pair + 1]);
+                    }
+                }
+            }
+        } else {
+#pragma unroll
+            for (int k = 0; k < kDim; k += 16) {
+                const auto ld = [&](const __nv_bfloat16* base, int row, int col) {
+                    return *reinterpret_cast<const unsigned*>(base + row * kMmaStride + col);
+                };
+                const unsigned a0 = ld(sa, row0 + g, k + 2 * t4);
+                const unsigned a1 = ld(sa, row0 + g + 8, k + 2 * t4);
+                const unsigned a2 = ld(sa, row0 + g, k + 2 * t4 + 8);
+                const unsigned a3 = ld(sa, row0 + g + 8, k + 2 * t4 + 8);
+#pragma unroll
+                for (int n = 0; n < Keys / 8; ++n) {
+                    const unsigned b0 = ld(sb, key0 + n * 8 + g, k + 2 * t4);
+                    const unsigned b1 = ld(sb, key0 + n * 8 + g, k + 2 * t4 + 8);
+                    mma_bf16(acc[n][0], acc[n][1], acc[n][2], acc[n][3], a0, a1, a2, a3, b0, b1);
+                }
             }
         }
         // Rows row0 + g and row0 + g + 8: weight times ReLU, summed over each column's H rows
