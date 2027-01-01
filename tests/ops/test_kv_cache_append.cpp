@@ -2037,6 +2037,9 @@ int main(int argc, char** argv) {
         failures += full_append_case(4, KvCacheStorage::Fp8KeyNvfp4Value, tokens);
     }
     failures += full_append_case(2, KvCacheStorage::Int8Group64, 129);
+    // Both INT8 kernels accept BF16 source slices off a 16-byte address.
+    failures += full_append_case(4, KvCacheStorage::Int8Group64, 17, true);
+    failures += full_append_case(2, KvCacheStorage::Int8Group64, 129, true);
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 127);
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 128);
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 129);
