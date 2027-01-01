@@ -329,7 +329,7 @@ void check_readers(const DeviceClass& device, const generic::Problem& problem, c
     } catch (const std::exception& error) { describe_threw(where, a.route, true, error); }
     // Without workspace a W4A4, W4A8, I8 or ring selection runs an A16 route instead
     // (workspace_free_route): the heuristic's, under the invariant profile the one of its own
-    // order of additions. The description names that route, and the evidence is the evidence of the
+    // order of additions, the FP8 tile's the walk's with its tables. The description names that route, and the evidence is the evidence of the
     // walk that gave it, never the selection's of another route.
     ++g_describe_attempts;
     try {
@@ -344,7 +344,9 @@ void check_readers(const DeviceClass& device, const generic::Problem& problem, c
         const generic::Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k,
                                    problem.epilogue};
         const generic::RouteAnswer stand_in =
-            ops::invariant_routes_active()
+            a.route.family == generic::Family::Fp8BlockMma
+                ? generic::auto_answer(generic::ask_below_profiles(t, prefill), a16, w)
+            : ops::invariant_routes_active()
                 ? generic::invariant_a16_answer(a16, w, t)
                 : generic::heuristic_answer(generic::ask_below_profiles(t, prefill), a16, w);
         // The route the run path takes for this call (the description's asked route is that).
