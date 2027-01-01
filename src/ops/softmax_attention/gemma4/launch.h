@@ -53,8 +53,9 @@ struct Gemma4AttentionLaunch {
 };
 
 // Which prefill tile a 512-wide call of group 8 or 16 takes: 32 rows on 2 x 4 warps of 128 columns
-// (Narrow), 64 rows on 4 x 2 warps of 256 columns (Wide), or the device's choice (Auto). Both give
-// the same bytes; the override is for tests.
+// (Narrow), 64 rows on 4 x 2 warps of 256 columns (Wide), or the device's choice (Auto); and which
+// tall tile a prompt call of 64-wide heads, 128 rows (Narrow) or 256 (Wide; fp16_prompt.h). Both
+// give the same bytes; the override is for tests and benchmarks.
 enum class Gemma4PrefillSlices : std::uint8_t { Auto, Narrow, Wide };
 void gemma4_attention_set_prefill_slices(Gemma4PrefillSlices slices) noexcept;
 // Whether a prefill call of this shape takes the wide tile in this build under the current
