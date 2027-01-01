@@ -10,8 +10,11 @@ list (store, add, SwiGLU) and a set of shapes no table lists (a new model's), at
 Then the product's refusals the prices must keep, cell by cell: an rmma route at a K off its codec's step, a K off the
 format's superblock (no route at all), R8 at a K off its own step and past its shared-memory activation at T 1, and an
 sm_80 board (no kernel facts) priced nowhere.
+Last, the price of Volta's HMMA kernel against its calls raced on a Quadro GV100 (tools/fits/data/volta_hmma/calls.csv;
+nothing is fitted to them): how far they stand off together, at every width and in every format (DECISIONS 337).
 
     python3 tests/test_route_analyzer.py <ninferno_route_analyzer_host or ninferno-serve>"""
+import csv
 import json
 import math
 import os
@@ -132,6 +135,31 @@ def refusals(serve, rows, bad):
             bad.append('refusal %s %s: routes %s' % (name, cells[name][1:], routes[name][:8]))
 
 
+def volta_calls(serve, rows, bad):
+    """Volta's raced calls against their price: the mean of ln(price / time), all and by width and format."""
+    board = next(r for r in rows if r['name'] == 'Quadro GV100')
+    with open(os.path.join(ROOT, 'tools', 'fits', 'data', 'volta_hmma', 'calls.csv'), encoding='utf-8') as f:
+        calls = [(r['format'], int(r['rows']), int(r['k']), int(r['tokens']), float(r['us'])) for r in csv.DictReader(f)]
+    ident = str(board['id'])
+    got = price(serve, [(ident, fmt, 'store', n, k, T) for fmt, n, k, T, _ in calls])
+    off = {}
+    for fmt, n, k, T, us in calls:
+        prices = [p for r, p in got.get((ident.lower(), fmt, 'store', n, k, T), []) if r.startswith('rmma.')]
+        if not prices:
+            bad.append('gv100 %s %d x %d at %d: its raced call has no price' % (fmt, n, k, T))
+            continue
+        for group in ('all', '%d columns' % T, fmt):
+            off.setdefault(group, []).append(math.log(min(prices) / 1000 / us))
+    for group, at in off.items():
+        level = sum(at) / len(at)
+        scatter = math.sqrt(sum((x - level) ** 2 for x in at) / len(at))
+        print('gv100 raced, %s: %d calls, level %+.0f %%, scatter %.0f %%' % (
+            group, len(at), 100 * (math.exp(level) - 1), 100 * scatter))
+        # A guard, set a little over what the price reaches: a law that loses its level again fails it.
+        if abs(level) > (0.08 if group == 'all' else 0.15) or scatter > 0.18:
+            bad.append('gv100 raced, %s: level %+.2f, scatter %.2f' % (group, level, scatter))
+
+
 def main():
     serve = sys.argv[1]
     rows = gpu_rows()
@@ -167,6 +195,7 @@ def main():
             if missing:
                 bad.append('%s: no priced table cell of %s' % (row['name'], sorted(missing)))
     refusals(serve, rows, bad)
+    volta_calls(serve, rows, bad)
     for b in bad[:40]:
         print('FAIL ' + b)
     print('%d boards x %d shapes x T 1-8: %d cells, %d prices, %d failures' % (len(priced_boards), len(shapes),

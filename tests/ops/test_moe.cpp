@@ -3399,7 +3399,7 @@ int check_bank_refusals() {
 int check_prefill_columns() {
     if (filtering()) return 0;
     int failures = 0;
-    for (const QType q : {QType::GGML_IQ3_XXS, QType::BF16}) {
+    for (const QType q : {QType::GGML_TQ1_0, QType::BF16}) {
         ops::MoeWeights w;
         w.router        = stand_in_weight(QType::BF16, 256, 2048);
         w.gate_up       = stand_in_weight(q, 256 * 2 * 512, 2048);
@@ -3946,12 +3946,20 @@ int check_prompt_a8(Case c, std::uint32_t seed) {
     return failures;
 }
 
-// The FP16 tile of a prompt's experts (MoePlan::fp16_gate_up, fp16_down): on RTX 30 and 40 every
-// format it reads, rows that end inside a superblock of 256, both row orders, one up row alone, a
-// divisor per expert, and jobs on either side of its two widths; then the byte rule.
+// The FP16 tile of a prompt's experts (MoePlan::fp16_gate_up, fp16_down): on RTX 30, 40 and 50
+// every format it reads, rows that end inside a superblock of 256, both row orders, one up row
+// alone, a divisor per expert, and jobs on either side of its two widths; then the byte rule.
 int check_fp16() {
+    using Q          = QType;
     const auto& d    = device_class();
-    const bool takes = d.major == 8 && (d.minor == 6 || d.minor == 9);
+    const bool older = d.major == 8 && (d.minor == 6 || d.minor == 9);
+    // Of four bits and more RTX 50 takes the published int4 alone, and RTX 30 and 40 the others.
+    const auto takes = [&](Q q, bool down) {
+        if (q == Q::NVFP4 || q == Q::GGML_Q4_K || q == Q::GGML_Q5_K) return older;
+        if (u4_zp_group(q) != 0) return d.major == 12;
+        if (q == Q::GGML_IQ3_S && !down) return older;
+        return older || d.major == 12;
+    };
     Case base;
     base.experts       = 12;
     base.top_k         = 4;
@@ -3969,16 +3977,19 @@ int check_fp16() {
         const ops::ScopedPrefillRoutes profile(true);
         const Layer l   = make_layer(c, seed);
         const auto plan = ops::detail::moe::select_plan(l.weights, c.config, 130, true);
-        if (plan.fp16_gate_up != takes || plan.fp16_down != (takes && down)) {
+        if (plan.fp16_gate_up != takes(c.gate_up, false) ||
+            plan.fp16_down != (down && takes(c.down, true))) {
             std::cerr << c.label << ": took " << ops::detail::moe::plan_name(plan) << '\n';
             ++failures;
         }
         failures += check_case(c, seed, {1, 17, 90, 130, 400});
         failures += check_invariance(c, seed);
-        failures += check_relocation(c, seed, {1, 17, 90});
+        // The expert offload does not move the published int4 banks (moe_expert_plane_bytes).
+        if (u4_zp_group(c.gate_up) == 0 && u4_zp_group(c.down) == 0) {
+            failures += check_relocation(c, seed, {1, 17, 90});
+        }
         seed += 10;
     };
-    using Q           = QType;
     using Act         = ops::MoeActivation;
     const auto shaped = [&](Q gate_up, Q down, int hidden, int inter, Act act) {
         Case c              = base;
@@ -4004,6 +4015,27 @@ int check_fp16() {
     c.frag_experts = true;
     run(c, "q4k in fragment order");
     run(shaped(Q::GGML_Q4_K, Q::GGML_Q6_K, 512, 256, Act::SwiGlu), "q4k beside q6k on int8", false);
+    run(shaped(Q::GGML_Q3_K, Q::GGML_Q2_K, 768, 512, Act::SwiGlu), "q3k, q2k");
+    run(shaped(Q::GGML_Q2_K, Q::GGML_IQ3_S, 512, 256, Act::Relu2), "q2k relu2, iq3s");
+    run(shaped(Q::GGML_IQ3_S, Q::GGML_IQ2_XXS, 512, 512, Act::SwiGlu), "iq3s, iq2xxs");
+    c                       = shaped(Q::GGML_IQ2_XS, Q::GGML_IQ2_XS, 512, 256, Act::SwiGlu);
+    c.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+    run(c, "iq2xs interleaved");
+    run(shaped(Q::GGML_IQ1_S, Q::GGML_IQ1_M, 768, 256, Act::SwiGlu), "iq1s, iq1m");
+    run(shaped(Q::U4_G32_ZP_FP16, Q::U4_G128_ZP_FP16, 768, 512, Act::SwiGlu), "u4 g32, g128");
+    run(shaped(Q::U4_G64_ZP_FP16, Q::GGML_IQ2_S, 512, 256, Act::GeGluTanh), "u4 g64, iq2s");
+    run(shaped(Q::GGML_IQ2_S, Q::GGML_IQ3_XXS, 768, 256, Act::GeGluTanh), "iq2s, iq3xxs");
+    c.frag_experts = true;
+    c.gate_up = Q::GGML_IQ3_XXS, c.down = Q::GGML_IQ2_S;
+    run(c, "iq3xxs, iq2s in fragment order");
+    // The gates and the ups in formats of their own: two launches, the second over the first's.
+    c    = shaped(Q::GGML_IQ2_XXS, Q::GGML_IQ3_S, 512, 256, Act::SwiGlu);
+    c.up = Q::GGML_IQ2_XS;
+    run(c, "iq2xxs, iq2xs halves");
+    c              = shaped(Q::GGML_IQ2_S, Q::GGML_IQ4_NL, 768, 192, Act::GeGluTanh);
+    c.up           = Q::GGML_IQ3_XXS;
+    c.frag_experts = true;
+    run(c, "iq2s, iq3xxs halves beside iq4nl on int8", false);
     return failures;
 }
 
@@ -4101,7 +4133,15 @@ int check_mx8_wide(const Case& base, std::uint32_t seed) {
     const ops::ScopedPrefillRoutes profile(true);
     int failures = 0;
     for (const std::int32_t t : {17, 70, 257, 1030}) {
-        const auto x = random_bf16(static_cast<std::size_t>(t) * c.hidden, seed + 31, -1.0, 1.0);
+        auto x = random_bf16(static_cast<std::size_t>(t) * c.hidden, seed + 31, -1.0, 1.0);
+        if (t == 17) {
+            // Alternate which lane owns a block's largest magnitude. The last
+            // block of a half-step bank can sit next to a padding block.
+            for (std::size_t i = 0; i < x.size(); i += 32) {
+                const std::size_t begin = i + ((i / 32) & 1) * 16;
+                std::fill_n(x.begin() + begin, 16, 0);
+            }
+        }
         const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
         set(false);
         const Run narrow = run_op(c, l, x, 0, t, residual);
@@ -4705,6 +4745,16 @@ int main(int argc, char** argv) {
                 {
                     const ops::ScopedInvariantRoutes invariant(true);
                     failures += check_iq3_block(c, 759U);
+                    if (gate == QType::GGML_IQ3_XXS && k == 2304) {
+                        // Both experts get all eight slots at T=8. The helper warps
+                        // own just Up, at an offset of one instead of F rows.
+                        Case strided = c;
+                        strided.label += " interleaved";
+                        strided.experts               = 2;
+                        strided.expert_bias           = true;
+                        strided.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+                        failures += check_iq3_block(strided, 9217U);
+                    }
                 }
                 // The relocation fixture fills all twelve device-cache slots.
                 c.experts = 64;
@@ -5155,6 +5205,13 @@ int main(int argc, char** argv) {
                 iq4xs.inter       = 512;
                 iq4xs.expert_bias = true;
                 failures += check_single_subtile_down(iq4xs, 797U);
+                // Exercise direct A8 Down at every admitted job width with and without
+                // the four complete K tiles. The A16 and relocated checks run separately.
+                failures += check_w4a8(iq4xs, 821U, {17, 40, 65});
+                Case six_tiles  = iq4xs;
+                six_tiles.label = "IQ4_XS down K=768";
+                six_tiles.inter = 768;
+                failures += check_w4a8(six_tiles, 823U, {17, 65});
                 failures += check_relocation(iq4xs, 809U, {1, 3, 4, 16},
                                              "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
                 Case iq    = q;

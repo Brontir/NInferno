@@ -134,6 +134,21 @@ Json candidate_json(const choice::Candidate& c) {
             {"activations", activation_name(c.activations)}};
 }
 
+// Whether a start of `subject`, chosen for `mode`, keeps its drafter under the expert offload
+// (GenerationService::price_offload): it holds itself against one without, whose cache has the
+// drafter's room too.
+bool start_drafts(SpeculationSubject subject, spec::Mode mode, const SpeculationAsk& ask,
+                  const std::pair<spec::OffloadPrice, spec::GpuKey>& offload) {
+    spec::OffloadPrice price = offload.first;
+    if (const auto own = price.drafter_fraction.find(spec::mode_name(mode));
+        own != price.drafter_fraction.end()) {
+        price.cache_fraction = own->second;
+    }
+    if (!price_offload(subject, price, offload.second)) { return true; }
+    const auto served = served_speculation(subject, ask.thinking, per_request_of(ask, &subject));
+    return served && served->drafts();
+}
+
 } // namespace
 
 DrafterAxis
@@ -172,6 +187,9 @@ drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
             if (price.plain_fraction > 0) { price.cache_fraction = price.plain_fraction; }
             price.plain_fraction = 0;
             price_offload(one, price, offload->second);
+        }
+        if (offload && !start_drafts(subject_of_mode(subject, mode), mode, ask, *offload)) {
+            continue;
         }
         const spec::Profile& p = one.resolved->profile;
         // Per request or not as the server of this mode decides it (its own profile's
@@ -663,45 +681,6 @@ choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::str
         quant.int8_route = !named || std::any_of(named->begin(), named->end(), a8_input);
     }
     return quant;
-}
-
-// The expert offload's price for the drafters of a start planned by `inputs`; nullopt without the
-// offload or where nothing prices it.
-std::optional<std::pair<spec::OffloadPrice, spec::GpuKey>>
-offload_price_of(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
-    const EngineOptions& options = inputs.options;
-    if (options.expert_offload == ExpertOffload::Off || inputs.subject == nullptr ||
-        !inputs.ask.automatic) {
-        return std::nullopt;
-    }
-    OffloadStart start;
-    start.speculation = [&](const SpeculationSubject& drafting) {
-        const auto served = served_speculation(drafting, inputs.ask.thinking,
-                                               per_request_of(inputs.ask, &drafting));
-        return served ? with_given_settings(served->engine, inputs.ask.given) : inputs.ask.given;
-    };
-    start.cache_mib = [&](const SpeculativeOptions& speculative) {
-        if (options.expert_offload != ExpertOffload::Auto) { return options.expert_cache_mib; }
-        EngineOptions planned = options;
-        planned.speculative   = speculative;
-        const auto plan       = runtime::dry_run_plan(facts.model, inputs.device, planned);
-        if (!plan.expert_cache_mib) { throw std::runtime_error("no routed experts to offload"); }
-        return *plan.expert_cache_mib;
-    };
-    start.other_drafters = true;
-    start.model_type     = facts.model.model_type;
-    // A board that is not in this machine: its link at all sixteen lanes.
-    const PcieLink link =
-        inputs.device.cuda_device >= 0
-            ? query_pcie_link(inputs.device.cuda_device)
-            : PcieLink{
-                  static_cast<unsigned>(runtime::plan_device_class(inputs.device).facts.pcie_gen),
-                  16};
-    start.link_bytes_per_s = pcie_copy_bytes_per_s(link);
-    start.streams = static_cast<std::int32_t>(std::max<std::uint32_t>(options.max_concurrency, 1));
-    const auto price = offload_price(*inputs.subject, start);
-    if (!price) { return std::nullopt; }
-    return std::pair{*price, inputs.gpu};
 }
 
 std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,

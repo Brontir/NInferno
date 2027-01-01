@@ -102,6 +102,21 @@ inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules
     return ring_max_columns(schedule) / ring_planes_of(schedule);
 }
 
+// Whether a rule gives a round's call of `tokens` tokens to the schedule whole: one pass, or at 16
+// bits two whole ones, which go in one launch and read the weight once (kRingBatchPasses). 49 to 63
+// tokens are two launches. Those pay on the boards whose memory brings an SM more than its warps
+// take (ring_rich_boards), DECISIONS 462.
+[[nodiscard]] constexpr bool ring_round_whole(int schedule, int tokens, bool rich) noexcept {
+    const int whole = kRingMaxColumns / ring_planes_of(schedule);
+    return tokens <= ring_pass_tokens(schedule) ||
+           (ring_planes_of(schedule) == 2 && tokens <= 2 * whole && (rich || tokens == 2 * whole));
+}
+
+static_assert(ring_round_whole(kRingExact, 48, false) && !ring_round_whole(kRingExact, 56, false) &&
+              ring_round_whole(kRingExact, 56, true) && ring_round_whole(kRingExact, 64, false) &&
+              !ring_round_whole(kRingExact, 65, true) && ring_round_whole(kRingA8, 64, false) &&
+              !ring_round_whole(kRingA8, 65, true));
+
 // The tokens of a call's next pass, with `left` of them to go: all of them where one tile takes
 // them, else those of the tile of kRingMaxColumns. A 16-bit tile past those columns saves a read
 // of the weight and a launch, and the law asks nothing of the weight's size. One tile against two

@@ -2135,7 +2135,8 @@ not take at startup.
     BF16 matrices take the same kernel in a prefill call of any length, and so do FP8 ones on RTX
     30 and 40, from 1,024 rows on (DECISIONS 448, 449).
   - A MoE model's experts in Q4_K, Q5_K and NVFP4 keep 16-bit activations on RTX 30 and 40 in every
-    prefill call, a short one too (DECISIONS 447). Their rounds run as before.
+    prefill call, a short one too (DECISIONS 447). So do those in Q2_K, Q3_K and the IQ2 and IQ3
+    formats, on RTX 50 as well (DECISIONS 470). Their rounds run as before.
   - The long calls of the other GGUF block formats, and every one on RTX 20, run ggml's int8 matrix
     kernel, 512 tokens at a time. It can split each sum across SMs by how many tokens that piece
     has (stream-k).

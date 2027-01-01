@@ -25,6 +25,7 @@
 #include "ops/moe/moe_cost.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/moe/moe_shared_gate.h"
+#include "ops/moe/moe_wide_formats.h"
 #include "ops/common/arch_limits.h"
 
 #include <algorithm>
@@ -816,23 +817,29 @@ bool a4x2_plan(const MoeWeights& w, const MoePlan& p) { return p.w4a8() && a4x2_
 
 // Whether a grouped stage over `b` takes the FP16 tile (launch_moe_wide) in a prompt's calls: by
 // the bank and the generation alone, at every width, or a token's bytes would ride on its call's.
-// RTX 30 and 40 alone: RTX 50 has FP4 and faster int8 tiles.
-bool fp16_bank(const MoeWeights& w, const Weight& b, const Tensor& bias) {
+bool fp16_bank(const Weight& b, const Tensor& bias, bool down) {
     const DeviceClass& d = device_class();
-    const bool nvfp4     = b.qtype == QType::NVFP4;
-    return build_features().mma_bf16_native && d.major == 8 && (d.minor == 6 || d.minor == 9) &&
-           !halves(w) && (nvfp4 || b.qtype == QType::GGML_Q4_K || b.qtype == QType::GGML_Q5_K) &&
-           bias.data == nullptr && b.k % (nvfp4 ? 64 : 256) == 0 && b.k <= kMoeWideMostK;
+    const bool fp4       = d.major == 12;
+    const int step       = moe_wide_step(b.qtype, fp4, down);
+    return build_features().mma_bf16_native &&
+           (fp4 || (d.major == 8 && (d.minor == 6 || d.minor == 9))) && step > 0 &&
+           b.k % step == 0 && b.k <= kMoeWideMostK && bias.data == nullptr;
+}
+
+// That of the gate and up, which may be two banks of two formats (MoeWeights::up).
+bool fp16_gate_up(const MoeWeights& w) {
+    return fp16_bank(w.gate_up, w.gate_up_bias, false) &&
+           (!halves(w) || fp16_bank(w.up, w.gate_up_bias, false));
 }
 
 bool fp16_layer(const MoeWeights& w) {
-    return fp16_bank(w, w.gate_up, w.gate_up_bias) || fp16_bank(w, w.down, w.down_bias);
+    return fp16_gate_up(w) || fp16_bank(w.down, w.down_bias, true);
 }
 
 // `plan` of a prompt's call with each stage on the FP16 tile whose bank takes it.
 MoePlan with_fp16(MoePlan p, const MoeWeights& w) {
-    p.fp16_gate_up = fp16_bank(w, w.gate_up, w.gate_up_bias);
-    p.fp16_down    = fp16_bank(w, w.down, w.down_bias);
+    p.fp16_gate_up = fp16_gate_up(w);
+    p.fp16_down    = fp16_bank(w.down, w.down_bias, true);
     p.w4a8_gate_up = p.w4a8_gate_up && !p.fp16_gate_up;
     p.w4a8_down    = p.w4a8_down && !p.fp16_down;
     return p;

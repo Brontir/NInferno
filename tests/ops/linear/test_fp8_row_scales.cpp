@@ -6,8 +6,12 @@
 //     than the error of rounding it to BF16, so here every token has one nonzero value: its output
 //     is one product, which has to be the BF16 value nearest to the exact one. A prompt's tile of
 //     FP16 products (generic_wide.h) may be off by that format's roundings besides, which are
-//     finer than a BF16 multiplier's.
+//     finer than a BF16 multiplier's;
+//   - the largest sums the codes can make come out exact.
+#include "core/device_class.h"
 #include "core/weight.h"
+#include "core/weight_peak.h"
+#include "core/weight_view.h"
 #include "ninferno/ops/attn_input_proj.h"
 #include "ninferno/ops/gdn_input_proj.h"
 #include "ninferno/ops/linear.h"
@@ -291,7 +295,110 @@ int check(const Case& c) {
             }
         }
     }
+    // A prompt's tile goes by the SMs of the board (fp8_block_rows): every choice on any board.
+    for (const int sms : {24, 60, 66, 128}) {
+        DeviceClass board = device_class();
+        board.sms         = sms;
+        const ScopedDeviceClass other(board);
+        for (const std::int32_t tokens : {129, 193, 256, 512, 768, 1025}) {
+            const auto exact = check_exact(
+                c, full, run(c, f32.weight, one_value, tokens, ops::LinearPolicy::AllowA8), tokens,
+                false);
+            if (exact.wrong == 0) continue;
+            std::cerr << c.name << " [" << c.n << "," << c.k << "] T=" << tokens << " as on " << sms
+                      << " SMs: " << exact.wrong << " outputs are not the nearest, " << exact.first
+                      << '\n';
+            ++failures;
+        }
+    }
     return failures;
+}
+
+// The largest sum of 128 codes (launch_weight_reach) against the host's, NaNs apart.
+int check_reach() {
+    int failures = 0;
+    // The bound an upload finds is the one the matrix's operand carries.
+    for (const QType qtype : {kBf16Scales, kF32Scales}) {
+        const std::uint64_t shape[] = {64, 256};
+        const auto parent =
+            described_weight_parent(weight_geometry(qtype, default_weight_layout(qtype), shape));
+        const WeightView view{{64, 256}, {WeightRegion{&parent, 0, 64 * 256}}};
+        if (weight_has_peak(parent.geometry) != (native_weight(view).peak != nullptr)) {
+            std::cerr << "a row-scaled FP8 matrix's operand loses its bound\n";
+            ++failures;
+        }
+    }
+    for (const auto [rows, k] : {std::array{3, 5120}, std::array{1030, 6144}, std::array{7, 300}}) {
+        std::vector<std::uint8_t> codes(static_cast<std::size_t>(rows) * k);
+        for (std::size_t i = 0; i < codes.size(); ++i)
+            codes[i] = static_cast<std::uint8_t>(qw::detail::mix64(i + k));
+        float want = 0.0F;
+        for (std::int32_t row = 0; row < rows; ++row) {
+            for (std::int32_t begin = 0; begin < k; begin += kWeightReachValues) {
+                float sum = 0.0F;
+                bool nan  = false;
+                for (std::int32_t c = begin; c < std::min(begin + kWeightReachValues, k); ++c) {
+                    auto& code = codes[static_cast<std::size_t>(row) * k + c];
+                    if ((code & 0x7f) == 0x7f) code = begin % 256 == 0 ? 0x7e : code;
+                    const int e = (code >> 3) & 15, m = code & 7;
+                    nan |= (code & 0x7f) == 0x7f;
+                    sum += e == 0 ? std::ldexp(static_cast<float>(m), -9)
+                                  : std::ldexp(static_cast<float>(8 + m), e - 10);
+                }
+                if (!nan) want = std::max(want, sum);
+            }
+        }
+        const DeviceBuffer device = to_device(codes);
+        DeviceBuffer reach(sizeof(float));
+        launch_weight_reach(device.p, rows, k, static_cast<float*>(reach.p), nullptr);
+        cuda_synchronize();
+        float got = 0.0F;
+        reach.copy_to_host(&got, sizeof got);
+        if (got == want) continue;
+        std::cerr << "the largest sum of 128 codes of [" << rows << "," << k << "]: " << got
+                  << " for " << want << '\n';
+        ++failures;
+    }
+    return failures;
+}
+
+// The largest sums there are: every code 448 and every activation its token's largest. A tile that
+// adds in FP16 on the way (kFp8HalfSteps) is at the edge of that format here, and the output is
+// exact: K x code x 2^-9 x 1. Once with no bound given (Weight::peak), and with the matrix's own
+// for codes of 448, 104 and 1, whose activations take other codes.
+int check_sums_of(const Case& c, std::uint8_t code, float value, bool bound) {
+    if (c.op == Op::SwiGlu) return 0; // the same tile; its output is a product of two sums
+    Stored full = store(c, kF32Scales, std::vector<float>(static_cast<std::size_t>(c.n), 0x1p-9F));
+    std::memset(full.host.payload.data(), code, static_cast<std::size_t>(c.n) * c.k);
+    full.payload.copy_from_host(full.host.payload.data(), full.host.payload.size());
+    DeviceBuffer reach(sizeof(float));
+    if (bound) {
+        launch_weight_reach(full.payload.p, c.n, c.k, static_cast<float*>(reach.p), nullptr);
+        full.weight.peak = static_cast<const float*>(reach.p);
+    }
+    const DeviceBuffer ones = to_device(
+        std::vector<std::uint16_t>(static_cast<std::size_t>(c.k) * kWidest, f32_to_bf16(1.0F)));
+    const std::uint16_t want = f32_to_bf16(static_cast<float>(c.k) * value / 512.0F);
+    int failures             = 0;
+    for (const std::int32_t tokens : {17, 64, 128, 192, 256, 512, 1024, 1025}) {
+        const auto got = run(c, full.weight, ones, tokens, ops::LinearPolicy::AllowA8);
+        const auto off = std::count_if(got.begin(), got.end(), [&](auto v) { return v != want; });
+        if (off == 0) continue;
+        std::cerr << c.name << " [" << c.n << "," << c.k << "] T=" << tokens << ": " << off
+                  << " of the largest sums of " << value << " are not exact, the first "
+                  << bf16_to_f32(
+                         *std::find_if(got.begin(), got.end(), [&](auto v) { return v != want; }))
+                  << " for " << bf16_to_f32(want) << '\n';
+        ++failures;
+    }
+    return failures;
+}
+
+int check_largest_sums(const Case& c) {
+    int failures = check_sums_of(c, 0x7e, 448.0F, false);
+    failures += check_sums_of(c, 0x7e, 448.0F, true);
+    failures += check_sums_of(c, 0x6d, 104.0F, true);
+    return failures + check_sums_of(c, 0x38, 1.0F, true);
 }
 
 } // namespace
@@ -302,8 +409,8 @@ int main() {
         return 77;
     }
     try {
-        int failures = 0;
-        for (const Case& c : kCases) failures += check(c);
+        int failures = check_reach();
+        for (const Case& c : kCases) failures += check(c) + check_largest_sums(c);
         std::cout << (failures == 0 ? "OK" : "FAIL") << " FP8 row multipliers\n";
         return failures == 0 ? 0 : 1;
     } catch (const std::exception& error) {
