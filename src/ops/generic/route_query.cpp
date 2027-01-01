@@ -39,14 +39,13 @@ void describe_weight(DescribedWeight& out, QType qtype, Epilogue epilogue, std::
                      std::optional<QuantLayout> layout = std::nullopt, PlaneOffsets planes = {}) {
     const std::uint64_t own = epilogue == Epilogue::SwiGlu ? 2ULL * static_cast<std::uint64_t>(n)
                                                            : static_cast<std::uint64_t>(n);
-    const bool nvfp4 = qtype == QType::NVFP4;
-    out.parent.data                 = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
-    out.parent.weight_scale_divisor = nvfp4 ? 1.0F : 0.0F;
+    const bool nvfp4        = qtype == QType::NVFP4;
     // The stored matrix whole, as the engine passes a projection slice (ops/weight_input.cpp
     // projection_slice: native_weight of the complete parent, the call's rows in Problem::n).
     const std::uint64_t stored = std::max<std::uint64_t>(own, static_cast<std::uint64_t>(parent_rows));
     const std::uint64_t shape[2] = {stored, static_cast<std::uint64_t>(k)};
-    out.parent.geometry = weight_geometry(qtype, layout.value_or(default_weight_layout(qtype)), shape);
+    out.parent                   = described_weight_parent(
+        weight_geometry(qtype, layout.value_or(default_weight_layout(qtype)), shape));
     out.view.shape      = {stored, static_cast<std::uint64_t>(k)};
     out.view.parts      = {WeightRegion{&out.parent, 0, stored * static_cast<std::uint64_t>(k)}};
     out.weight          = native_weight(out.view, nvfp4 ? 1.0F : 0.0F);

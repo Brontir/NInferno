@@ -23,6 +23,7 @@
 #include "core/generation.h"
 #include "core/units.h"
 #include "core/weight.h"
+#include "core/weight_view.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm.h"
@@ -194,15 +195,26 @@ BoardDump dump_body(const GoldenBoard& b, double sm_scale, double memory_scale) 
                 options.weight_scale_divisor = options.input_scale_divisor = 1.0F;
             // A format the test packer cannot build is named in the file, not silently dropped.
             std::optional<quantized_weight::PackedWeight> host;
+            // BF16 has no packing: a plan's description of it.
+            WeightParent plain;
             try {
-                host.emplace(
-                    quantized_weight::make_patterned_weight(qtype, shape.n, shape.k, 7U, options));
+                if (qtype == QType::BF16) {
+                    const std::uint64_t extent[] = {static_cast<std::uint64_t>(shape.n),
+                                                    static_cast<std::uint64_t>(shape.k)};
+                    plain                        = described_weight_parent(
+                        weight_geometry(qtype, default_weight_layout(qtype), extent));
+                } else {
+                    host.emplace(quantized_weight::make_patterned_weight(qtype, shape.n, shape.k,
+                                                                         7U, options));
+                }
             } catch (const std::invalid_argument& error) {
                 out << generic::qtype_name(qtype) << " " << shape.n << "x" << shape.k
                     << " not packed: " << error.what() << '\n';
                 continue;
             }
-            const Weight w = host->device_weight(payload);
+            const WeightView whole{plain.geometry.shape,
+                                   {WeightRegion{&plain, 0, plain.geometry.elements}}};
+            const Weight w = host ? host->device_weight(payload) : native_weight(whole);
             if (!generic::supports(w)) continue;
             for (const LinearPolicy policy :
                  {LinearPolicy::A16Only, LinearPolicy::AllowA8, LinearPolicy::AllowA4}) {

@@ -227,7 +227,8 @@ CapacityMemo::Ask capacity_ask(const Problem& p, bool bound, std::int32_t min_to
 }
 
 // What an admission reads of a weight: its format, shape and layout, of its planes which there are
-// and where they start on 256 bytes, and whether it has a divisor for four-bit activations.
+// and where they start on 256 bytes, and whether it has a divisor for four-bit activations and a
+// bound of its values (Weight::peak).
 bool same_weight(const Weight& a, const Weight& b) {
     const auto place = [](const void* p) {
         const auto at = reinterpret_cast<std::uintptr_t>(p);
@@ -243,7 +244,8 @@ bool same_weight(const Weight& a, const Weight& b) {
            std::ranges::equal(a.scale_ne, b.scale_ne) &&
            std::ranges::equal(a.scale_nb, b.scale_nb) && place(a.qdata) == place(b.qdata) &&
            place(a.qhigh) == place(b.qhigh) && place(a.scales) == place(b.scales) &&
-           place(a.k_order) == place(b.k_order) && divides(a) == divides(b);
+           place(a.k_order) == place(b.k_order) && divides(a) == divides(b) &&
+           (a.peak == nullptr) == (b.peak == nullptr);
 }
 
 } // namespace

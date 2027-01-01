@@ -911,15 +911,16 @@ std::optional<QType> linear_format(const LinearShape& l, const QuantOption& quan
 
 // The kernel the selector runs a trunk linear's prefill call of `tokens` tokens on
 // (ModelFacts::prefill_routes, #613 PR-9); Unknown where none is asked: no query, an expert's bank
-// (its route is QuantOption::expert_banks), a quantization off the int8 route, exact
+// (its route is QuantOption::expert_banks), exact
 // activations (the 16-bit route, priced as such), Volta (its prefill is its CUTLASS route's,
 // volta_linears_seconds, DECISIONS 70), or a linear whose format neither the file nor the label
-// names. Of an NVFP4 quantization the wide tile alone is an answer (decision 446), and none where
-// its prompts run W4A4, which the query does not ask for: its other routes keep the shares' price.
+// names. Of an NVFP4 quantization and of one off the int8 route (BF16, FP8) the wide tile alone is
+// an answer (decisions 446, 448, 449), and none where NVFP4's prompts run W4A4, which the query
+// does not ask for: their other routes keep the shares' price.
 PrefillKernel selected_kernel(const ModelFacts& model, const QuantOption& quant,
                               const CardFacts& card, const LinearShape& l, double tokens,
                               ActivationMode activations) {
-    if (!model.prefill_routes || l.expert || !quant.int8_route ||
+    if (!model.prefill_routes || l.expert ||
         (quant.nvfp4 && route_of(quant, activations, card) == Route::Fp4) ||
         activations == ActivationMode::Exact || tokens <= 0 ||
         (card.major == 7 && card.minor < 5)) {
@@ -933,7 +934,8 @@ PrefillKernel selected_kernel(const ModelFacts& model, const QuantOption& quant,
     }
     const PrefillKernel kernel =
         model.prefill_routes(asked, static_cast<std::uint32_t>(std::ceil(tokens)), activations);
-    return quant.nvfp4 && kernel != PrefillKernel::Wide ? PrefillKernel::Unknown : kernel;
+    const bool tile_alone = quant.nvfp4 || !quant.int8_route;
+    return tile_alone && kernel != PrefillKernel::Wide ? PrefillKernel::Unknown : kernel;
 }
 
 // The share of the trunk's linear weights (a token's: n x k x per_token) the selector runs on a
@@ -1153,6 +1155,19 @@ const TileCost* tile_cost(std::string_view generation, TileKernel kernel) noexce
 double tile_rounds(const TileCost& c, double ctas, double sms) noexcept {
     const double resident = std::max(c.resident, 1);
     return resident > 1 && ctas <= sms ? kLoneTile : std::ceil(ctas / (sms * resident)) * resident;
+}
+
+// The FP16 tile's row where a prompt's routed bank runs on it (ops/moe prefill_fp16_authority: on
+// sm_86 and sm_89 its formats at the K steps they have, but under exact activations), else nullptr.
+const TileCost* fp16_bank_cost(const LinearShape& l, const QuantOption& quant,
+                               std::string_view generation, ActivationMode activations) {
+    const TileCost* cost = tile_cost(generation, TileKernel::Fp16);
+    if (cost == nullptr || activations == ActivationMode::Exact) { return nullptr; }
+    const std::optional<QType> format = linear_format(l, quant);
+    const int step                    = format == QType::NVFP4 ? 64
+                                        : format == QType::GGML_Q4_K || format == QType::GGML_Q5_K ? 256
+                                                                                                   : 0;
+    return step > 0 && std::fmod(l.k, step) == 0 ? cost : nullptr;
 }
 
 // A trunk linear on the tiles of `c` over a chunk of `tokens` (64 tokens x 64 rows a tile, the
@@ -1520,8 +1535,13 @@ double prefill_linears_seconds(const ModelFacts& model, const CardFacts& card,
     // their weights are Q8_0; a K-quant's take a tile by format and card (generic_select.cpp
     // w4a8_ws_wins: Q6_K on Blackwell the 128 x 64 producer-warp tile), not yet priced.
     // A dense model's linears likewise: the int8 tiles for Q8_0 weights (q8_prefill_a8).
-    TileKernel banks = TileKernel::Int8;
-    switch (moe ? quant.expert_banks : ExpertBanks::Int8) {
+    // On RTX 30 and 40 a bank may take the FP16 tile instead, by its format (fp16_bank_cost).
+    const bool fp16 =
+        moe && std::all_of(model.linears.begin(), model.linears.end(), [&](const LinearShape& l) {
+            return !l.expert || fp16_bank_cost(l, quant, gen, activations) != nullptr;
+        });
+    TileKernel banks = TileKernel::Int8; // with fp16 no price: each bank reads its own below
+    switch (fp16 ? ExpertBanks::Int8 : moe ? quant.expert_banks : ExpertBanks::Int8) {
     case ExpertBanks::Int8: banks = TileKernel::Int8; break;
     case ExpertBanks::A16: banks = TileKernel::A16; break;
     case ExpertBanks::Mxfp4: banks = gen == "gb20x" ? TileKernel::Mx : TileKernel::Int8; break;
@@ -1543,7 +1563,7 @@ double prefill_linears_seconds(const ModelFacts& model, const CardFacts& card,
     const TileCost* rest = cost(TileKernel::Int8);
     const TileCost* bank = cost(banks);
     if (rest == nullptr || bank == nullptr) { return 0; }
-    if (transferred != nullptr && (rest->cards < 2 || (moe && bank->cards < 2))) { *transferred = true; }
+    if (transferred != nullptr && rest->cards < 2) { *transferred = true; }
     const double picks = moe ? model.experts_per_token : 1;
     const double slots = std::ceil(tokens) * picks;
     const double jobs  = moe ? std::ceil(slots / kExpertJobSlots) + std::min<double>(slots, model.experts) : 0;
@@ -1555,11 +1575,13 @@ double prefill_linears_seconds(const ModelFacts& model, const CardFacts& card,
     for (const LinearShape& l : model.linears) {
         if (l.expert && moe) {
             // A layer's bank is one call over its jobs; the gate and up come first (K the hidden).
-            const TileCost& c   = *bank;
+            const TileCost* own = fp16_bank_cost(l, quant, gen, activations);
+            const TileCost& c   = own != nullptr ? *own : *bank;
             const double tile   = (c.c0 + l.k * c.c1) / card.clock_hz;
             const double layers = l.per_token / picks;
+            if (transferred != nullptr && c.cards < 2) { *transferred = true; }
             if (hidden == 0) { hidden = l.k, moe_layers = layers; }
-            seconds += layers * tile_rounds(c, jobs * std::ceil(l.n / 64), card.sms) * tile;
+            seconds += layers * tile_rounds(c, jobs * std::ceil(l.n / c.rows), card.sms) * tile;
         } else if (!priced_off_route(model, quant, card, l, tokens, activations,
                                      PrefillKernel::W4a8, true, seconds, moved, transferred)) {
             seconds += trunk_tile_seconds(l, *rest, card, tokens);
@@ -1984,7 +2006,11 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     } else {
         kv_factor = kv_read_factor(gen, candidate.kv, transferred);
     }
-    const double row_bytes = context * kv * kv_factor + 2 * state + window_rows * ring;
+    // Past the keys a sparse attention selects, a row reads those alone, and the index whole.
+    const bool selects     = model.selected_keys > 0 && context > model.selected_keys;
+    const double keys      = selects ? model.selected_keys : context;
+    const double index     = selects ? context * model.index_bytes_per_token : 0;
+    const double row_bytes = keys * kv * kv_factor + index + 2 * state + window_rows * ring;
     // The exact route's compute beyond the fast route's (choice_constants.h kExactComputeEta).
     const double exact = route == Route::Bf16 ? rows * 2 * params /
                                                     (exact_eta(gen, transferred) * peak(card, Route::Int8))

@@ -312,6 +312,8 @@ json model_json(const ModelFacts& m) {
         {"kv_bytes_per_token", storage_table(m.kv_bytes_per_token, kKvStorages)},
         {"ring_bytes_per_token", storage_table(m.ring_bytes_per_token, kKvStorages)},
         {"state_bytes", storage_table(m.state_bytes, kStateStorages)},
+        {"selected_keys", m.selected_keys},
+        {"index_bytes_per_token", m.index_bytes_per_token},
         {"window", m.window},
         {"full_attention_width", m.full_attention_width},
         {"sliding_attention_width", m.sliding_attention_width},
@@ -355,6 +357,11 @@ ModelFacts model_of(const json& j) {
     m.kv_bytes_per_token       = table_fn(j.at("kv_bytes_per_token"), "KV bytes", kKvStorages);
     m.ring_bytes_per_token     = table_fn(j.at("ring_bytes_per_token"), "ring bytes", kKvStorages);
     m.state_bytes              = table_fn(j.at("state_bytes"), "state bytes", kStateStorages);
+    // A record written before a sparse attention was priced has neither: a row read every key.
+    if (j.contains("selected_keys")) { read(m.selected_keys, j.at("selected_keys")); }
+    if (j.contains("index_bytes_per_token")) {
+        read(m.index_bytes_per_token, j.at("index_bytes_per_token"));
+    }
     read(m.window, j.at("window"));
     read(m.full_attention_width, j.at("full_attention_width"));
     read(m.sliding_attention_width, j.at("sliding_attention_width"));

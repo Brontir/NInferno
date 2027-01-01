@@ -651,17 +651,18 @@ void old_columns_refused() {
 
 // The vector kernels' rows through vec_facts (#1033): every arch has one row per launchable
 // instance (18 formats x 8 token counts x 6 forms, 4 ungated K and 2 gated, plus the 18 bounded
-// twins at T 4, the runtime K, ungated: 882), and each row of the section, looked up by its key's
-// fields through VecKernelKey, gives that row's resources. A swapped field in vec_facts' key, or a
-// form the snapshot lacks, fails here and not at describe time.
+// twins at T 4, the runtime K, ungated: 882; Volta has 18 more at T 3), and each row of the
+// section, looked up by its key's fields through VecKernelKey, gives that row's resources. A
+// swapped field in vec_facts' key, or a form the snapshot lacks, fails here and not at describe
+// time.
 void vec_rows_look_up() {
-    constexpr std::size_t kVecInstances = 18 * 8 * 6 + 18;
     for (const auto arch : kf::snapshot_archs()) {
+        const int bounds            = arch == "70" ? 36 : 18;
+        const std::size_t instances = 18 * 8 * 6 + bounds;
         const std::string name = "sm_" + std::string(arch);
         const auto rows        = kf::section_rows(arch, "vec");
-        expect(rows.size() == kVecInstances, name + " vec: " + std::to_string(rows.size()) +
-                                                 " rows, " + std::to_string(kVecInstances) +
-                                                 " launchable instances");
+        expect(rows.size() == instances, name + " vec: " + std::to_string(rows.size()) + " rows, " +
+                                             std::to_string(instances) + " launchable instances");
         int looked = 0, twins = 0;
         for (const auto& [key, f] : rows) {
             std::istringstream in(key);
@@ -673,7 +674,7 @@ void vec_rows_look_up() {
             }
             expect(ks == 0 || ks == 5120 || ks == 6144 || ks == 17408,
                    name + " vec " + key + ": a static K no instance has");
-            expect(bounded == 0 || (t == 4 && ks == 0 && gated == 0),
+            expect(bounded == 0 || ((t == 4 || (t == 3 && arch == "70")) && ks == 0 && gated == 0),
                    name + " vec " + key + ": a bounded twin no launch takes");
             twins += bounded;
             const auto found = kf::vec_facts(arch, {type, t, ks, gated == 1, bounded == 1});
@@ -683,7 +684,8 @@ void vec_rows_look_up() {
                    name + " vec " + key + ": vec_facts gives another row");
             ++looked;
         }
-        expect(twins == 18, name + " vec: " + std::to_string(twins) + " bounded twins, not 18");
+        expect(twins == bounds, name + " vec: " + std::to_string(twins) + " bounded twins, not " +
+                                    std::to_string(bounds));
         std::cout << name << " vec: " << looked << " rows looked up by key\n";
     }
 }
