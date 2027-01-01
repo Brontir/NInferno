@@ -1,0 +1,266 @@
+two formats iq2_xxs+iq2_xs E256 k8 T=1: rel_l2 0.00166585 compared 1 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=2: rel_l2 0.00166079 compared 2 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=5: rel_l2 0.00168846 compared 5 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=8: rel_l2 0.00168053 compared 8 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=17: rel_l2 0.00158383 compared 17 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=40: rel_l2 0.00163145 compared 14 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=70: rel_l2 0.00176657 compared 14 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8: invariant profile, 13 windows x 2 byte-identical to the wide call
+two formats iq2_xxs+iq2_xs E256 k8 T=1 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00159858 compared 1 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=2 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00163393 compared 2 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=5 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00154393 compared 5 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=8 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.0015603 compared 8 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=17 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00153057 compared 17 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=40 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00163378 compared 14 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=70 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00157442 compared 14 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=24: rel_l2 0.00378456 compared 24 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=130: rel_l2 0.00389773 compared 13 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=24 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00381402 compared 24 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 T=130 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00378135 compared 13 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 full block T=1: rel_l2 0.00165842 compared 1 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 full block T=3: rel_l2 0.00165855 compared 3 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 full block T=8: rel_l2 0.00168258 compared 8 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 full block T=17: rel_l2 0.0016629 compared 17 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 full block T=32: rel_l2 0.00166671 compared 16 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 6 calls
+two formats iq2_xxs+iq2_xs E256 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 5 calls
+two formats iq2_xxs+iq2_xs E256 k8 A8 T=8 (r8.w4r1|r8.w4r1): rel_l2 0.0016739 compared 8 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 A8 T=1+7 (r8.w4r1|r8.w4r1): rel_l2 0.00167318 compared 1 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 A8 T=1+7 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.0016844 compared 1 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 A8 T=1+7 (rmma.m1.n1.w1x8|r8.w4r1): rel_l2 0.00166872 compared 1 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 A8 T=4+4 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00169211 compared 4 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 A8 T=4+4 (rmma.m1.n1.w1x8|r8.w4r1): rel_l2 0.00165892 compared 4 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 A8 T=63 (r8.w4r1|r8.w4r1): rel_l2 0.00167124 compared 13 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8 A8 default T=1 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00164903 compared 1 near-ties 0
+two formats iq2_xxs+iq2_xs E256 k8: A8 R8 route, every schedule and width consistent
+two formats iq2_s+iq3_s E256 k8 T=1: rel_l2 0.00112043 compared 1 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=2: rel_l2 0.00138776 compared 2 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=5: rel_l2 0.00147841 compared 5 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=8: rel_l2 0.00152601 compared 8 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=17: rel_l2 0.00161824 compared 17 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=40: rel_l2 0.00176961 compared 14 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=70: rel_l2 0.00157483 compared 14 near-ties 0
+two formats iq2_s+iq3_s E256 k8: invariant profile, 13 windows x 2 byte-identical to the wide call
+two formats iq2_s+iq3_s E256 k8 T=1 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00161981 compared 1 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=2 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00164555 compared 2 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=5 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00164444 compared 5 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=8 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00161485 compared 8 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=17 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00166906 compared 17 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=40 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00192863 compared 14 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=70 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00164552 compared 14 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=24: rel_l2 0.00377451 compared 24 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=130: rel_l2 0.00366158 compared 13 near-ties 0
+two formats iq2_s+iq3_s E256 k8 T=24 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00365921 compared 23 near-ties 1
+two formats iq2_s+iq3_s E256 k8 T=130 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00381358 compared 13 near-ties 0
+two formats iq2_s+iq3_s E256 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 5 calls
+two formats iq2_s+iq3_s E256 k8 A8 T=8 (r8.w4r1|r8.w4r1): rel_l2 0.00165469 compared 8 near-ties 0
+two formats iq2_s+iq3_s E256 k8 A8 T=1+7 (r8.w4r1|r8.w4r1): rel_l2 0.00158858 compared 1 near-ties 0
+two formats iq2_s+iq3_s E256 k8 A8 T=1+7 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.0016629 compared 1 near-ties 0
+two formats iq2_s+iq3_s E256 k8 A8 T=1+7 (rmma.m1.n1.w1x8|r8.w4r1): rel_l2 0.00169823 compared 1 near-ties 0
+two formats iq2_s+iq3_s E256 k8 A8 T=4+4 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00164636 compared 4 near-ties 0
+two formats iq2_s+iq3_s E256 k8 A8 T=4+4 (rmma.m1.n1.w1x8|r8.w4r1): rel_l2 0.00168764 compared 4 near-ties 0
+two formats iq2_s+iq3_s E256 k8 A8 T=63 (r8.w4r1|r8.w4r1): rel_l2 0.00165901 compared 13 near-ties 0
+two formats iq2_s+iq3_s E256 k8 A8 default T=1 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00168055 compared 1 near-ties 0
+two formats iq2_s+iq3_s E256 k8: A8 R8 route, every schedule and width consistent
+two formats iq2_s+iq3_s frag E256 k8 T=1: rel_l2 0.00162431 compared 1 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=2: rel_l2 0.00173252 compared 2 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=5: rel_l2 0.00157331 compared 5 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=8: rel_l2 0.00157977 compared 8 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=17: rel_l2 0.0016242 compared 17 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=40: rel_l2 0.00180785 compared 14 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=70: rel_l2 0.00159597 compared 14 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8: invariant profile, 13 windows x 2 byte-identical to the wide call
+two formats iq2_s+iq3_s frag E256 k8 T=1 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00160415 compared 1 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=2 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00161466 compared 2 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=5 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00168276 compared 5 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=8 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00167575 compared 8 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=17 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00165991 compared 17 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=40 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00181091 compared 14 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=70 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00168452 compared 14 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=24: rel_l2 0.00363076 compared 23 near-ties 1
+two formats iq2_s+iq3_s frag E256 k8 T=130: rel_l2 0.00364736 compared 12 near-ties 1
+two formats iq2_s+iq3_s frag E256 k8 T=24: rel_l2 0.00370207 compared 24 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 T=130: rel_l2 0.00418291 compared 13 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 relocated T=8 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.0016679 compared 8 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 4 calls
+two formats iq2_s+iq3_s frag E256 k8 A8 T=8 (r8.w4r1|r8.w4r1): rel_l2 0.00164493 compared 8 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 A8 T=1+7 (r8.w4r1|r8.w4r1): rel_l2 0.00165965 compared 1 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 A8 T=1+7 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00170563 compared 1 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 A8 T=1+7 (rmma.m1.n1.w1x8|r8.w4r1): rel_l2 0.0017207 compared 1 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 A8 T=4+4 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00168131 compared 4 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 A8 T=4+4 (rmma.m1.n1.w1x8|r8.w4r1): rel_l2 0.00168076 compared 4 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 A8 T=63 (r8.w4r1|r8.w4r1): rel_l2 0.00165356 compared 13 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8 A8 default T=1 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00161061 compared 1 near-ties 0
+two formats iq2_s+iq3_s frag E256 k8: A8 R8 route, every schedule and width consistent
+two formats iq2_xxs+iq2_s E64 k8 T=1: rel_l2 0.00164217 compared 1 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=2: rel_l2 0.00168313 compared 2 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=5: rel_l2 0.00166421 compared 5 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=8: rel_l2 0.00164904 compared 8 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=17: rel_l2 0.0016538 compared 17 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=40: rel_l2 0.00165062 compared 14 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=70: rel_l2 0.00173564 compared 14 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8: invariant profile, 13 windows x 2 byte-identical to the wide call
+two formats iq2_xxs+iq2_s E64 k8 T=1 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.0015889 compared 1 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=2 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00161666 compared 2 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=5 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00163123 compared 5 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=8 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00162918 compared 8 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=17 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00166707 compared 17 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=40: rel_l2 0.00164377 compared 14 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=70 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00164987 compared 14 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=24: rel_l2 0.00352997 compared 24 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=130: rel_l2 0.00380156 compared 13 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=24 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00372798 compared 24 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 T=130 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00355801 compared 13 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 5 calls
+two formats iq2_xxs+iq2_s E64 k8 A8 T=8 (r8.w4r1|r8.w4r1): rel_l2 0.00163593 compared 8 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 A8 T=1+7 (r8.w4r1|r8.w4r1): rel_l2 0.0015911 compared 1 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 A8 T=1+7 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00161677 compared 1 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 A8 T=1+7 (rmma.m1.n1.w1x8|r8.w4r1): rel_l2 0.001695 compared 1 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 A8 T=4+4 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.0016138 compared 4 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 A8 T=4+4 (rmma.m1.n1.w1x8|r8.w4r1): rel_l2 0.00164572 compared 4 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 A8 T=63 (r8.w4r1|r8.w4r1): rel_l2 0.0016522 compared 13 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8 A8 default T=1 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00165173 compared 1 near-ties 0
+two formats iq2_xxs+iq2_s E64 k8: A8 R8 route, every schedule and width consistent
+two formats iq1_s+iq2_xs E64 k8 T=1: rel_l2 0.00169308 compared 1 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=2: rel_l2 0.00165391 compared 2 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=5: rel_l2 0.00166286 compared 5 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=8: rel_l2 0.00166865 compared 8 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=17: rel_l2 0.00166841 compared 17 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=40: rel_l2 0.0016891 compared 14 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=70: rel_l2 0.00168576 compared 14 near-ties 0
+two formats iq1_s+iq2_xs E64 k8: invariant profile, 13 windows x 2 byte-identical to the wide call
+two formats iq1_s+iq2_xs E64 k8 T=1: rel_l2 0.00173911 compared 1 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=2: rel_l2 0.00167918 compared 2 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=5: rel_l2 0.00163225 compared 5 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=8: rel_l2 0.00169587 compared 8 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=17: rel_l2 0.00166291 compared 17 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=40: rel_l2 0.0015733 compared 14 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=70 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00171601 compared 14 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=24: rel_l2 0.00372177 compared 24 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=130: rel_l2 0.00386101 compared 13 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=24 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.0037526 compared 24 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 T=130 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00375892 compared 13 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 full block T=1: rel_l2 0.00167825 compared 1 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 full block T=3: rel_l2 0.00166172 compared 3 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 full block T=8: rel_l2 0.0016613 compared 8 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 full block T=17: rel_l2 0.00166013 compared 17 near-ties 0
+two formats iq1_s+iq2_xs E64 k8 full block T=32: rel_l2 0.00166252 compared 16 near-ties 0
+two formats iq1_s+iq2_xs E64 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 6 calls
+two formats iq1_s+iq2_xs E64 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 5 calls
+two formats iq1_m+iq2_xs E64 k8 T=1: rel_l2 0.00165181 compared 1 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=2: rel_l2 0.0016494 compared 2 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=5: rel_l2 0.00164407 compared 5 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=8: rel_l2 0.0016881 compared 8 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=17: rel_l2 0.00168925 compared 17 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=40: rel_l2 0.0016033 compared 14 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=70: rel_l2 0.00166631 compared 14 near-ties 0
+two formats iq1_m+iq2_xs E64 k8: invariant profile, 13 windows x 2 byte-identical to the wide call
+two formats iq1_m+iq2_xs E64 k8 T=1: rel_l2 0.00162504 compared 1 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=2: rel_l2 0.00167132 compared 2 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=5: rel_l2 0.00166371 compared 5 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=8: rel_l2 0.00167254 compared 8 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=17: rel_l2 0.00165908 compared 17 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=40: rel_l2 0.00166818 compared 14 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=70 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00163634 compared 14 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=24: rel_l2 0.00376997 compared 24 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=130: rel_l2 0.00380226 compared 13 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=24 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00377484 compared 24 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 T=130 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00389687 compared 13 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 full block T=1: rel_l2 0.00163538 compared 1 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 full block T=3: rel_l2 0.00164872 compared 3 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 full block T=8: rel_l2 0.00164802 compared 8 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 full block T=17: rel_l2 0.00165447 compared 17 near-ties 0
+two formats iq1_m+iq2_xs E64 k8 full block T=32: rel_l2 0.00166218 compared 16 near-ties 0
+two formats iq1_m+iq2_xs E64 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 6 calls
+two formats iq1_m+iq2_xs E64 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 5 calls
+two formats q4_k+q6_k gelu E64 k8 T=1: rel_l2 0.00165151 compared 1 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=2: rel_l2 0.00166085 compared 2 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=5: rel_l2 0.00166282 compared 5 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=8: rel_l2 0.00166634 compared 8 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=17: rel_l2 0.00165562 compared 17 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=40: rel_l2 0.00164741 compared 14 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=70: rel_l2 0.00164522 compared 14 near-ties 0
+two formats q4_k+q6_k gelu E64 k8: invariant profile, 13 windows x 2 byte-identical to the wide call
+two formats q4_k+q6_k gelu E64 k8 T=1: rel_l2 0.00164495 compared 1 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=2: rel_l2 0.00165624 compared 2 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=5: rel_l2 0.00169332 compared 5 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=8: rel_l2 0.00164907 compared 8 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=17: rel_l2 0.00165729 compared 17 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=40: rel_l2 0.00172121 compared 14 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=70 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.0016341 compared 14 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=24: rel_l2 0.00166145 compared 24 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=130: rel_l2 0.00166547 compared 13 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=24 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00167393 compared 24 near-ties 0
+two formats q4_k+q6_k gelu E64 k8 T=130 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00166656 compared 13 near-ties 0
+two formats q4_k+q6_k gelu E64 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 5 calls
+two formats q8+q5_k E64 k8 T=1: rel_l2 0.00164225 compared 1 near-ties 0
+two formats q8+q5_k E64 k8 T=2: rel_l2 0.00169124 compared 2 near-ties 0
+two formats q8+q5_k E64 k8 T=5: rel_l2 0.00168106 compared 5 near-ties 0
+two formats q8+q5_k E64 k8 T=8: rel_l2 0.00168393 compared 8 near-ties 0
+two formats q8+q5_k E64 k8 T=17: rel_l2 0.00166572 compared 17 near-ties 0
+two formats q8+q5_k E64 k8 T=40: rel_l2 0.00166207 compared 14 near-ties 0
+two formats q8+q5_k E64 k8 T=70: rel_l2 0.00166614 compared 14 near-ties 0
+two formats q8+q5_k E64 k8: invariant profile, 13 windows x 2 byte-identical to the wide call
+two formats q8+q5_k E64 k8 T=1: rel_l2 0.00170864 compared 1 near-ties 0
+two formats q8+q5_k E64 k8 T=2: rel_l2 0.0016437 compared 2 near-ties 0
+two formats q8+q5_k E64 k8 T=5: rel_l2 0.00162403 compared 5 near-ties 0
+two formats q8+q5_k E64 k8 T=8: rel_l2 0.00164359 compared 8 near-ties 0
+two formats q8+q5_k E64 k8 T=17: rel_l2 0.00163617 compared 17 near-ties 0
+two formats q8+q5_k E64 k8 T=40: rel_l2 0.0016491 compared 14 near-ties 0
+two formats q8+q5_k E64 k8 T=70 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00164812 compared 14 near-ties 0
+two formats q8+q5_k E64 k8 T=24: rel_l2 0.00320885 compared 24 near-ties 0
+two formats q8+q5_k E64 k8 T=130: rel_l2 0.00356356 compared 13 near-ties 0
+two formats q8+q5_k E64 k8 T=24 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00324704 compared 24 near-ties 0
+two formats q8+q5_k E64 k8 T=130 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00308008 compared 13 near-ties 0
+two formats q8+q5_k E64 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 5 calls
+two formats q4_k+q4_0 frag clamped E64 k8 T=1: rel_l2 0.00155031 compared 1 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=2: rel_l2 0.00157969 compared 2 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=5: rel_l2 0.00161304 compared 5 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=8: rel_l2 0.00163573 compared 8 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=17: rel_l2 0.00165273 compared 17 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=40: rel_l2 0.00163274 compared 14 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=70: rel_l2 0.00164908 compared 14 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8: invariant profile, 13 windows x 2 byte-identical to the wide call
+two formats q4_k+q4_0 frag clamped E64 k8 T=1: rel_l2 0.00155714 compared 1 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=2: rel_l2 0.00155062 compared 2 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=5: rel_l2 0.00161158 compared 5 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=8: rel_l2 0.00162058 compared 8 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=17: rel_l2 0.00163195 compared 17 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=40: rel_l2 0.00165234 compared 14 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=70 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00164617 compared 14 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=24: rel_l2 0.00160841 compared 24 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=130: rel_l2 0.00163905 compared 13 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=24 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00163796 compared 24 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 T=130 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00164064 compared 13 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8 relocated T=8 (rmma.m1.n1.w1x8|rmma.m1.n1.w4x1): rel_l2 0.00158693 compared 8 near-ties 0
+two formats q4_k+q4_0 frag clamped E64 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 4 calls
+two formats iq3_xxs+iq4_xs situ E64 k8 T=1: rel_l2 0.00161406 compared 1 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=2: rel_l2 0.00165654 compared 2 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=5: rel_l2 0.00165618 compared 5 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=8: rel_l2 0.0016576 compared 8 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=17: rel_l2 0.0016278 compared 17 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=40: rel_l2 0.00161885 compared 14 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=70: rel_l2 0.00162075 compared 14 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8: invariant profile, 13 windows x 2 byte-identical to the wide call
+two formats iq3_xxs+iq4_xs situ E64 k8 T=1 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00167629 compared 1 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=2 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00163297 compared 2 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=5 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00161923 compared 5 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=8 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.0016107 compared 8 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=17 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00161067 compared 17 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=40: rel_l2 0.00162819 compared 14 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=70 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00161037 compared 14 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=24: rel_l2 0.00162512 compared 24 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=130: rel_l2 0.0016136 compared 13 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=24 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00162205 compared 24 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 T=130 (rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8): rel_l2 0.00163486 compared 13 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8: relocated, staged, clock-cached and file-fetched experts (device and mapped host) equal the banks at 5 calls
+two formats iq3_xxs+iq4_xs situ E64 k8 A8 T=8 (r8.w4r1|r8.w4r1): rel_l2 0.00163062 compared 8 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 A8 T=1+7 (r8.w4r1|r8.w4r1): rel_l2 0.00159695 compared 1 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 A8 T=1+7 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00159715 compared 1 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 A8 T=1+7 (rmma.m1.n1.w1x8|r8.w4r1): rel_l2 0.00152587 compared 1 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 A8 T=4+4 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00163905 compared 4 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 A8 T=4+4 (rmma.m1.n1.w1x8|r8.w4r1): rel_l2 0.00159935 compared 4 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 A8 T=63 (r8.w4r1|r8.w4r1): rel_l2 0.00162962 compared 13 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8 A8 default T=1 (r8.w4r1|rmma.m1.n1.w4x1): rel_l2 0.00162925 compared 1 near-ties 0
+two formats iq3_xxs+iq4_xs situ E64 k8: A8 R8 route, every schedule and width consistent
+moe halves: OK

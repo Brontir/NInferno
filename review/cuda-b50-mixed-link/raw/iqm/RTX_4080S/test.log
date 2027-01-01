@@ -1,0 +1,393 @@
+ptxas info    : 40979 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_32__ab44ea60_7_main_cu_c12deaa4_646__ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_43_GLOBAL__N__ab44ea60_7_main_cu_c12deaa4_6468XxsSignsENS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELb0EEEvNS2_8GemmArgsESA_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ab44ea60_7_main_cu_c12deaa4_646__ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_43_GLOBAL__N__ab44ea60_7_main_cu_c12deaa4_6468XxsSignsENS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELb0EEEvNS2_8GemmArgsESA_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 108 registers, used 1 barriers, 16640 bytes smem, 1472 bytes cmem[0]
+ptxas info    : Compile time = 57.592 ms
+ptxas info    : Compiling entry function '__nv_static_32__ab44ea60_7_main_cu_c12deaa4_646__ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_43_GLOBAL__N__ab44ea60_7_main_cu_c12deaa4_6468XxsSignsENS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELb1EEEvNS2_8GemmArgsESA_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ab44ea60_7_main_cu_c12deaa4_646__ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_43_GLOBAL__N__ab44ea60_7_main_cu_c12deaa4_6468XxsSignsENS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELb1EEEvNS2_8GemmArgsESA_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 122 registers, used 1 barriers, 16640 bytes smem, 1472 bytes cmem[0]
+ptxas info    : Compile time = 61.337 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe11audit_mixedINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS6_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS6_16GgmlIq2XsDecoderELi256EEELb0EEEvNS2_8GemmArgsESE_' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe11audit_mixedINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS6_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS6_16GgmlIq2XsDecoderELi256EEELb0EEEvNS2_8GemmArgsESE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 121 registers, used 1 barriers, 1472 bytes cmem[0]
+ptxas info    : Compile time = 54.632 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe11audit_mixedINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS6_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS6_16GgmlIq2XsDecoderELi256EEELb1EEEvNS2_8GemmArgsESE_' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe11audit_mixedINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS6_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS6_16GgmlIq2XsDecoderELi256EEELb1EEEvNS2_8GemmArgsESE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 120 registers, used 1 barriers, 1472 bytes cmem[0]
+ptxas info    : Compile time = 57.816 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe11finish_planEPii' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe11finish_planEPii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 364 bytes cmem[0]
+ptxas info    : Compile time = 0.790 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEELi8ELNS2_5StageE4ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEELi8ELNS2_5StageE4ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 79 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 32.638 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEELi8ELNS2_5StageE4ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEELi8ELNS2_5StageE4ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 88 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 35.227 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS1_7generic15GgmlIq1MDecoderELi8ELNS2_5StageE4ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS1_7generic15GgmlIq1MDecoderELi8ELNS2_5StageE4ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 37.351 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS1_7generic15GgmlIq1MDecoderELi8ELNS2_5StageE4ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS1_7generic15GgmlIq1MDecoderELi8ELNS2_5StageE4ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 107 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 39.065 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic15GgmlIq1MDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE4EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic15GgmlIq1MDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE4EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 113 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 94.095 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic15GgmlIq1MDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE4EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic15GgmlIq1MDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE4EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 120 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 96.848 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi8ELNS2_5StageE4ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi8ELNS2_5StageE4ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 79 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 32.532 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi8ELNS2_5StageE4ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi8ELNS2_5StageE4ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 87 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 35.119 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic16GgmlIq2XsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE4EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic16GgmlIq2XsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE4EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 106 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 100.432 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic16GgmlIq2XsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE4EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic16GgmlIq2XsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE4EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 116 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 98.296 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1SDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS5_16GgmlIq2XsDecoderELi256EEELb0EEEvNS2_8GemmArgsESD_' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1SDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS5_16GgmlIq2XsDecoderELi256EEELb0EEEvNS2_8GemmArgsESD_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 111 registers, used 1 barriers, 1472 bytes cmem[0]
+ptxas info    : Compile time = 56.983 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1SDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS5_16GgmlIq2XsDecoderELi256EEELb1EEEvNS2_8GemmArgsESD_' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1SDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS5_16GgmlIq2XsDecoderELi256EEELb1EEEvNS2_8GemmArgsESD_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 124 registers, used 1 barriers, 1472 bytes cmem[0]
+ptxas info    : Compile time = 59.591 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS5_16GgmlIq2XsDecoderELi256EEELb0EEEvNS2_8GemmArgsESD_' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS5_16GgmlIq2XsDecoderELi256EEELb0EEEvNS2_8GemmArgsESD_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 116 registers, used 1 barriers, 1472 bytes cmem[0]
+ptxas info    : Compile time = 59.974 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS5_16GgmlIq2XsDecoderELi256EEELb1EEEvNS2_8GemmArgsESD_' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe17mixed_step_kernelINS2_7Iq1GateINS1_7generic15GgmlIq1MDecoderENS5_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEEEENS2_8Iq2SignsINS5_16GgmlIq2XsDecoderELi256EEELb1EEEvNS2_8GemmArgsESD_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 120 registers, used 1 barriers, 1472 bytes cmem[0]
+ptxas info    : Compile time = 63.231 ms
+verified gate.bin 58720256 201c4c564e413aeadca734700ac33a04c643edb31c2509d8be780624ce538a7c
+verified up.bin 77594624 08e3416b9a670e2481037d4d4a55f598c7e86d7f4b2aa5087003912d5dcdf7d5
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BDV samples=7
+gapped=1 pdl=0
+PASS 21 refused shapes
+cases=208 checks=1248 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BDV samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=16 hist 16 0 0 0 0 0 0 0
+T=2 jobs=16 hist 16 0 0 0 0 0 0 0
+T=3 jobs=24 hist 24 0 0 0 0 0 0 0
+T=3 jobs=24 hist 24 0 0 0 0 0 0 0
+T=4 jobs=31 hist 30 1 0 0 0 0 0 0
+T=4 jobs=31 hist 30 1 0 0 0 0 0 0
+T=5 jobs=39 hist 38 1 0 0 0 0 0 0
+T=5 jobs=39 hist 38 1 0 0 0 0 0 0
+T=6 jobs=45 hist 42 3 0 0 0 0 0 0
+T=6 jobs=45 hist 42 3 0 0 0 0 0 0
+T=8 jobs=59 hist 54 5 0 0 0 0 0 0
+T=8 jobs=59 hist 54 5 0 0 0 0 0 0
+T=12 jobs=80 hist 65 14 1 0 0 0 0 0
+T=12 jobs=80 hist 65 14 1 0 0 0 0 0
+T=16 jobs=100 hist 74 24 2 0 0 0 0 0
+T=16 jobs=100 hist 74 24 2 0 0 0 0 0
+T=24 jobs=139 hist 100 26 12 1 0 0 0 0
+T=24 jobs=139 hist 100 26 12 1 0 0 0 0
+T=32 jobs=168 hist 101 48 17 2 0 0 0 0
+T=32 jobs=168 hist 101 48 17 2 0 0 0 0
+T=48 jobs=201 hist 77 75 40 8 1 0 0 0
+T=48 jobs=201 hist 77 75 40 8 1 0 0 0
+T=64 jobs=230 hist 74 76 45 27 5 3 0 0
+T=64 jobs=230 hist 74 76 45 27 5 3 0 0
+cases=13 checks=66 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=DV samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=16 hist 16 0 0 0 0 0 0 0
+T=2 jobs=16 hist 16 0 0 0 0 0 0 0
+T=3 jobs=24 hist 24 0 0 0 0 0 0 0
+T=3 jobs=24 hist 24 0 0 0 0 0 0 0
+T=4 jobs=31 hist 30 1 0 0 0 0 0 0
+T=4 jobs=31 hist 30 1 0 0 0 0 0 0
+T=5 jobs=39 hist 38 1 0 0 0 0 0 0
+T=5 jobs=39 hist 38 1 0 0 0 0 0 0
+T=6 jobs=45 hist 42 3 0 0 0 0 0 0
+T=6 jobs=45 hist 42 3 0 0 0 0 0 0
+T=8 jobs=59 hist 54 5 0 0 0 0 0 0
+T=8 jobs=59 hist 54 5 0 0 0 0 0 0
+T=12 jobs=80 hist 65 14 1 0 0 0 0 0
+T=12 jobs=80 hist 65 14 1 0 0 0 0 0
+T=16 jobs=100 hist 74 24 2 0 0 0 0 0
+T=16 jobs=100 hist 74 24 2 0 0 0 0 0
+T=24 jobs=139 hist 100 26 12 1 0 0 0 0
+T=24 jobs=139 hist 100 26 12 1 0 0 0 0
+T=32 jobs=168 hist 101 48 17 2 0 0 0 0
+T=32 jobs=168 hist 101 48 17 2 0 0 0 0
+T=48 jobs=201 hist 77 75 40 8 1 0 0 0
+T=48 jobs=201 hist 77 75 40 8 1 0 0 0
+T=64 jobs=230 hist 74 76 45 27 5 3 0 0
+T=64 jobs=230 hist 74 76 45 27 5 3 0 0
+cases=13 checks=44 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BDV samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=14 hist 12 2 0 0 0 0 0 0
+T=2 jobs=14 hist 12 2 0 0 0 0 0 0
+T=3 jobs=19 hist 14 5 0 0 0 0 0 0
+T=3 jobs=19 hist 14 5 0 0 0 0 0 0
+T=4 jobs=24 hist 17 6 1 0 0 0 0 0
+T=4 jobs=24 hist 17 6 1 0 0 0 0 0
+T=5 jobs=29 hist 22 3 4 0 0 0 0 0
+T=5 jobs=29 hist 22 3 4 0 0 0 0 0
+T=6 jobs=35 hist 23 11 1 0 0 0 0 0
+T=6 jobs=35 hist 23 11 1 0 0 0 0 0
+T=8 jobs=34 hist 16 10 5 2 1 0 0 0
+T=8 jobs=34 hist 16 10 5 2 1 0 0 0
+T=12 jobs=43 hist 14 11 13 4 1 0 0 0
+T=12 jobs=43 hist 14 11 13 4 1 0 0 0
+T=16 jobs=46 hist 9 13 8 12 3 1 0 0
+T=16 jobs=46 hist 9 13 8 12 3 1 0 0
+T=24 jobs=49 hist 5 10 9 6 8 5 2 4
+T=24 jobs=49 hist 5 10 9 6 8 5 2 4
+T=32 jobs=49 hist 2 9 5 4 3 4 10 12
+T=32 jobs=49 hist 2 9 5 4 3 4 10 12
+T=48 jobs=69 hist 8 6 6 4 4 5 8 28
+T=48 jobs=69 hist 8 6 6 4 4 5 8 28
+T=64 jobs=84 hist 4 6 8 5 6 5 8 42
+T=64 jobs=84 hist 4 6 8 5 6 5 8 42
+cases=13 checks=78 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=DV samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=14 hist 12 2 0 0 0 0 0 0
+T=2 jobs=14 hist 12 2 0 0 0 0 0 0
+T=3 jobs=19 hist 14 5 0 0 0 0 0 0
+T=3 jobs=19 hist 14 5 0 0 0 0 0 0
+T=4 jobs=24 hist 17 6 1 0 0 0 0 0
+T=4 jobs=24 hist 17 6 1 0 0 0 0 0
+T=5 jobs=29 hist 22 3 4 0 0 0 0 0
+T=5 jobs=29 hist 22 3 4 0 0 0 0 0
+T=6 jobs=35 hist 23 11 1 0 0 0 0 0
+T=6 jobs=35 hist 23 11 1 0 0 0 0 0
+T=8 jobs=34 hist 16 10 5 2 1 0 0 0
+T=8 jobs=34 hist 16 10 5 2 1 0 0 0
+T=12 jobs=43 hist 14 11 13 4 1 0 0 0
+T=12 jobs=43 hist 14 11 13 4 1 0 0 0
+T=16 jobs=46 hist 9 13 8 12 3 1 0 0
+T=16 jobs=46 hist 9 13 8 12 3 1 0 0
+T=24 jobs=49 hist 5 10 9 6 8 5 2 4
+T=24 jobs=49 hist 5 10 9 6 8 5 2 4
+T=32 jobs=49 hist 2 9 5 4 3 4 10 12
+T=32 jobs=49 hist 2 9 5 4 3 4 10 12
+T=48 jobs=69 hist 8 6 6 4 4 5 8 28
+T=48 jobs=69 hist 8 6 6 4 4 5 8 28
+T=64 jobs=84 hist 4 6 8 5 6 5 8 42
+T=64 jobs=84 hist 4 6 8 5 6 5 8 42
+cases=13 checks=52 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BDV samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=8 hist 0 8 0 0 0 0 0 0
+T=2 jobs=8 hist 0 8 0 0 0 0 0 0
+T=3 jobs=8 hist 0 0 8 0 0 0 0 0
+T=3 jobs=8 hist 0 0 8 0 0 0 0 0
+T=4 jobs=8 hist 0 0 0 8 0 0 0 0
+T=4 jobs=8 hist 0 0 0 8 0 0 0 0
+T=5 jobs=8 hist 0 0 0 0 8 0 0 0
+T=5 jobs=8 hist 0 0 0 0 8 0 0 0
+T=6 jobs=8 hist 0 0 0 0 0 8 0 0
+T=6 jobs=8 hist 0 0 0 0 0 8 0 0
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=12 jobs=16 hist 0 0 0 8 0 0 0 8
+T=12 jobs=16 hist 0 0 0 8 0 0 0 8
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=24 jobs=24 hist 0 0 0 0 0 0 0 24
+T=24 jobs=24 hist 0 0 0 0 0 0 0 24
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+T=48 jobs=48 hist 0 0 0 0 0 0 0 48
+T=48 jobs=48 hist 0 0 0 0 0 0 0 48
+T=64 jobs=64 hist 0 0 0 0 0 0 0 64
+T=64 jobs=64 hist 0 0 0 0 0 0 0 64
+cases=13 checks=78 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=DV samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=8 hist 0 8 0 0 0 0 0 0
+T=2 jobs=8 hist 0 8 0 0 0 0 0 0
+T=3 jobs=8 hist 0 0 8 0 0 0 0 0
+T=3 jobs=8 hist 0 0 8 0 0 0 0 0
+T=4 jobs=8 hist 0 0 0 8 0 0 0 0
+T=4 jobs=8 hist 0 0 0 8 0 0 0 0
+T=5 jobs=8 hist 0 0 0 0 8 0 0 0
+T=5 jobs=8 hist 0 0 0 0 8 0 0 0
+T=6 jobs=8 hist 0 0 0 0 0 8 0 0
+T=6 jobs=8 hist 0 0 0 0 0 8 0 0
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=12 jobs=16 hist 0 0 0 8 0 0 0 8
+T=12 jobs=16 hist 0 0 0 8 0 0 0 8
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=24 jobs=24 hist 0 0 0 0 0 0 0 24
+T=24 jobs=24 hist 0 0 0 0 0 0 0 24
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+T=48 jobs=48 hist 0 0 0 0 0 0 0 48
+T=48 jobs=48 hist 0 0 0 0 0 0 0 48
+T=64 jobs=64 hist 0 0 0 0 0 0 0 64
+T=64 jobs=64 hist 0 0 0 0 0 0 0 64
+cases=13 checks=52 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BDV samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=8 hist 0 8 0 0 0 0 0 0
+T=2 jobs=8 hist 0 8 0 0 0 0 0 0
+T=3 jobs=8 hist 0 0 8 0 0 0 0 0
+T=3 jobs=8 hist 0 0 8 0 0 0 0 0
+T=4 jobs=8 hist 0 0 0 8 0 0 0 0
+T=4 jobs=8 hist 0 0 0 8 0 0 0 0
+T=5 jobs=8 hist 0 0 0 0 8 0 0 0
+T=5 jobs=8 hist 0 0 0 0 8 0 0 0
+T=6 jobs=8 hist 0 0 0 0 0 8 0 0
+T=6 jobs=8 hist 0 0 0 0 0 8 0 0
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=12 jobs=16 hist 0 0 0 8 0 0 0 8
+T=12 jobs=16 hist 0 0 0 8 0 0 0 8
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=24 jobs=24 hist 0 0 0 0 0 0 0 24
+T=24 jobs=24 hist 0 0 0 0 0 0 0 24
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+T=48 jobs=48 hist 0 0 0 0 0 0 0 48
+T=48 jobs=48 hist 0 0 0 0 0 0 0 48
+T=64 jobs=64 hist 0 0 0 0 0 0 0 64
+T=64 jobs=64 hist 0 0 0 0 0 0 0 64
+cases=13 checks=78 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=DV samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=8 hist 0 8 0 0 0 0 0 0
+T=2 jobs=8 hist 0 8 0 0 0 0 0 0
+T=3 jobs=8 hist 0 0 8 0 0 0 0 0
+T=3 jobs=8 hist 0 0 8 0 0 0 0 0
+T=4 jobs=8 hist 0 0 0 8 0 0 0 0
+T=4 jobs=8 hist 0 0 0 8 0 0 0 0
+T=5 jobs=8 hist 0 0 0 0 8 0 0 0
+T=5 jobs=8 hist 0 0 0 0 8 0 0 0
+T=6 jobs=8 hist 0 0 0 0 0 8 0 0
+T=6 jobs=8 hist 0 0 0 0 0 8 0 0
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=12 jobs=16 hist 0 0 0 8 0 0 0 8
+T=12 jobs=16 hist 0 0 0 8 0 0 0 8
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=24 jobs=24 hist 0 0 0 0 0 0 0 24
+T=24 jobs=24 hist 0 0 0 0 0 0 0 24
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+T=48 jobs=48 hist 0 0 0 0 0 0 0 48
+T=48 jobs=48 hist 0 0 0 0 0 0 0 48
+T=64 jobs=64 hist 0 0 0 0 0 0 0 64
+T=64 jobs=64 hist 0 0 0 0 0 0 0 64
+cases=13 checks=52 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BDV samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=14 hist 12 2 0 0 0 0 0 0
+T=2 jobs=14 hist 12 2 0 0 0 0 0 0
+T=3 jobs=19 hist 14 5 0 0 0 0 0 0
+T=3 jobs=19 hist 14 5 0 0 0 0 0 0
+T=4 jobs=24 hist 17 6 1 0 0 0 0 0
+T=4 jobs=24 hist 17 6 1 0 0 0 0 0
+T=5 jobs=29 hist 22 3 4 0 0 0 0 0
+T=5 jobs=29 hist 22 3 4 0 0 0 0 0
+T=6 jobs=35 hist 23 11 1 0 0 0 0 0
+T=6 jobs=35 hist 23 11 1 0 0 0 0 0
+T=8 jobs=34 hist 16 10 5 2 1 0 0 0
+T=8 jobs=34 hist 16 10 5 2 1 0 0 0
+T=12 jobs=43 hist 14 11 13 4 1 0 0 0
+T=12 jobs=43 hist 14 11 13 4 1 0 0 0
+T=16 jobs=46 hist 9 13 8 12 3 1 0 0
+T=16 jobs=46 hist 9 13 8 12 3 1 0 0
+T=24 jobs=49 hist 5 10 9 6 8 5 2 4
+T=24 jobs=49 hist 5 10 9 6 8 5 2 4
+T=32 jobs=49 hist 2 9 5 4 3 4 10 12
+T=32 jobs=49 hist 2 9 5 4 3 4 10 12
+T=48 jobs=69 hist 8 6 6 4 4 5 8 28
+T=48 jobs=69 hist 8 6 6 4 4 5 8 28
+T=64 jobs=84 hist 4 6 8 5 6 5 8 42
+T=64 jobs=84 hist 4 6 8 5 6 5 8 42
+cases=13 checks=78 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=DV samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=14 hist 12 2 0 0 0 0 0 0
+T=2 jobs=14 hist 12 2 0 0 0 0 0 0
+T=3 jobs=19 hist 14 5 0 0 0 0 0 0
+T=3 jobs=19 hist 14 5 0 0 0 0 0 0
+T=4 jobs=24 hist 17 6 1 0 0 0 0 0
+T=4 jobs=24 hist 17 6 1 0 0 0 0 0
+T=5 jobs=29 hist 22 3 4 0 0 0 0 0
+T=5 jobs=29 hist 22 3 4 0 0 0 0 0
+T=6 jobs=35 hist 23 11 1 0 0 0 0 0
+T=6 jobs=35 hist 23 11 1 0 0 0 0 0
+T=8 jobs=34 hist 16 10 5 2 1 0 0 0
+T=8 jobs=34 hist 16 10 5 2 1 0 0 0
+T=12 jobs=43 hist 14 11 13 4 1 0 0 0
+T=12 jobs=43 hist 14 11 13 4 1 0 0 0
+T=16 jobs=46 hist 9 13 8 12 3 1 0 0
+T=16 jobs=46 hist 9 13 8 12 3 1 0 0
+T=24 jobs=49 hist 5 10 9 6 8 5 2 4
+T=24 jobs=49 hist 5 10 9 6 8 5 2 4
+T=32 jobs=49 hist 2 9 5 4 3 4 10 12
+T=32 jobs=49 hist 2 9 5 4 3 4 10 12
+T=48 jobs=69 hist 8 6 6 4 4 5 8 28
+T=48 jobs=69 hist 8 6 6 4 4 5 8 28
+T=64 jobs=84 hist 4 6 8 5 6 5 8 42
+T=64 jobs=84 hist 4 6 8 5 6 5 8 42
+cases=13 checks=52 mismatches=0
+PASS mixed
