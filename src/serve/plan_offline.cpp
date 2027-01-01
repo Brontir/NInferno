@@ -687,6 +687,62 @@ std::string context_cost_line(const AttachContexts& c) {
            std::to_string(c.without) + " without)";
 }
 
+// What the engine takes without --expert-offload (take_offload).
+struct OffloadWeighed {
+    std::string why; // the experts go to system RAM (product::offload_for_room, _for_price); "":
+                     // they do not
+    // The configuration choice of the start taken, made on the way; not `made`: none was.
+    std::optional<product::ServedChoice> served;
+    bool made = false;
+};
+
+// Without --expert-offload, whether the start planned by `inputs` keeps the experts in system RAM:
+// `options` and `inputs` are then that start's. The cheap questions come first: whether the offload
+// is one at all, then the room of the whole model at its least memory. Only the price needs the
+// whole model's own choice, which a start that stays whole makes anyway.
+OffloadWeighed take_offload(ServeOptions& options, const product::PlanSourceFacts& facts,
+                            product::DryRunInputs& inputs, const std::string& label) {
+    OffloadWeighed out;
+    if (options.expert_offload_given || options.expert_offload != ExpertOffload::Off ||
+        facts.model.routed_expert_bytes == 0 ||
+        !runtime::expert_offload_family(facts.model.model_type)) {
+        return out;
+    }
+    ServeOptions with                 = options;
+    with.expert_offload               = ExpertOffload::Auto;
+    product::DryRunInputs other       = inputs;
+    const std::string drafter         = inputs.options.speculative.drafter;
+    other.options                     = engine_options_of(with);
+    other.options.speculative.drafter = drafter; // planning_of's
+    const product::ChoicePins pins    = pins_of(options);
+    const auto planned = [&](const product::DryRunInputs& at, product::PlannedSpeculation plan) {
+        out.served = product::choose_at_weights(facts, at, pins, label);
+        return out.served ? product::plan_at_choice(facts, at, *out.served, pins, std::move(plan))
+                          : std::move(plan);
+    };
+    try {
+        // The offload is weighed by its default axes: what its choice moves is small beside what
+        // the rule asks for, and a start that stays whole need not make it.
+        const auto there = product::start_plan(facts, other, product::plan_model(facts, other));
+        if (there.pinned_expert_bytes == 0 || there.every_expert_held) { return out; }
+        out.why =
+            product::offload_for_room(product::start_at_least_memory(facts, inputs, pins), there);
+        if (out.why.empty()) {
+            out.why = product::offload_for_price(
+                product::start_plan(facts, inputs,
+                                    planned(inputs, product::plan_model(facts, inputs))),
+                there);
+            out.made = out.why.empty();
+        }
+        if (!out.why.empty()) {
+            out.served.reset();
+            options = std::move(with);
+            inputs  = std::move(other);
+        }
+        return out;
+    } catch (const std::exception&) { return {}; } // the start says what it cannot plan
+}
+
 } // namespace
 
 std::string describe(const OffloadedFit& fit) {
@@ -708,7 +764,9 @@ std::string offload_advice(ServeOptions options) {
     } catch (const std::exception&) { return ""; } // the refusal stands without it
 }
 
-OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::uint64_t> weight_bytes) {
+OfflinePlan plan_without_load(const ServeOptions& asked,
+                              std::optional<std::uint64_t> weight_bytes) {
+    ServeOptions options = asked;
     // The choice, its plan and the plan shown now lay out many rungs alike: one memo of their
     // arenas (#1505).
     const runtime::ScopedPlanWorkspaceMemo memo;
@@ -776,6 +834,13 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     Planning planning       = planning_of(options, model, device, gpu);
     planning.inputs.subject = planning.subject ? &*planning.subject : nullptr;
     OfflinePlan out;
+    // Without --expert-offload, the start that the engine takes by itself. A table of
+    // quantizations is chosen from for the whole model.
+    OffloadWeighed weighed;
+    if (!table) {
+        weighed         = take_offload(options, model.facts, planning.inputs, model.quant);
+        out.offload_why = weighed.why;
+    }
     // `now` of a card that refused a context otherwise than for memory: its reason is the
     // refusal, not the plan's at 0 bytes (reason_code_now card_refused, the CUDA message).
     const std::string refused_reason =
@@ -852,7 +917,9 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
         quants && quants->chosen
             ? product::inputs_for(planning.inputs, quants->rows[*quants->chosen].listing)
             : planning.inputs;
-    const auto served = product::choose_at_weights(facts, at_chosen, pins_of(options), label);
+    const auto served = weighed.made
+                            ? std::move(weighed.served)
+                            : product::choose_at_weights(facts, at_chosen, pins_of(options), label);
     // A start serves the choice's drafter (product::StartAxes::drafter) and storages: the plan
     // shown is of them (a table's row is planned there already: product::plan_quants).
     if (served && !planned_at_row) {
@@ -898,11 +965,11 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
         }
     } else if (!out.fits && out.expert_offload && planned.plan.refused_code.empty()) {
         // What the card's memory refuses may fit with the experts in system RAM.
-        ServeOptions asked   = options;
-        asked.expert_offload = ExpertOffload::Auto;
-        if (quants) { asked.quant = planned_quant; }
+        ServeOptions with   = options;
+        with.expert_offload = ExpertOffload::Auto;
+        if (quants) { with.quant = planned_quant; }
         try {
-            out.offloaded = plan_without_load(asked, weight_bytes).offloaded;
+            out.offloaded = plan_without_load(with, weight_bytes).offloaded;
         } catch (const std::exception&) {} // the plan stands without it
         if (out.offloaded) {
             out.offloaded->quant       = planned_quant;
@@ -917,6 +984,10 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
                 {"host_bytes", fit.host_bytes}};
             out.text += "offload| " + describe(fit) + "\n";
         }
+    }
+    if (!out.offload_why.empty()) {
+        out.json["expert_offload_why"] = out.offload_why;
+        out.text += "offload| " + out.offload_why + "\n";
     }
     if (served) {
         out.json["choice"] = product::choice_json(*served);
@@ -1362,10 +1433,9 @@ std::optional<product::StartAxes>
 choose_served_axes(const ServeOptions& options, const std::function<void(const std::string&)>& log) {
     const product::ChoicePins pins = pins_of(options);
     // Every axis pinned and the drafter given (--spec): nothing left to choose.
-    if (pins.kv && pins.activations && pins.state && pins.ring && pins.chunk &&
-        !options.speculation_from_profile) {
-        return std::nullopt;
-    }
+    const bool pinned = pins.kv && pins.activations && pins.state && pins.ring && pins.chunk &&
+                        !options.speculation_from_profile;
+    if (pinned && options.expert_offload_given) { return std::nullopt; }
     runtime::PlanDeviceFacts device;
     spec::GpuKey gpu;
     try {
@@ -1385,19 +1455,33 @@ choose_served_axes(const ServeOptions& options, const std::function<void(const s
     ServeOptions at_artifact = options;
     at_artifact.model_source = options.artifact_path;
     std::optional<product::ServedChoice> served;
+    product::StartAxes axes;
     try {
         const ModelRead model   = read_model(at_artifact);
         Planning planning       = planning_of(at_artifact, model, device, gpu);
         planning.inputs.subject = planning.subject ? &*planning.subject : nullptr;
-        served                  = product::choose_at_weights(model.facts, planning.inputs, pins);
+        OffloadWeighed weighed  = take_offload(at_artifact, model.facts, planning.inputs, "");
+        axes.offload_why        = weighed.why;
+        if (log && !axes.offload_why.empty()) {
+            log(axes.offload_why + " (--expert-offload off keeps the whole model on the card)");
+        }
+        if (weighed.made) {
+            served = std::move(weighed.served);
+        } else if (!pinned) {
+            served = product::choose_at_weights(model.facts, planning.inputs, pins);
+        }
     } catch (const std::exception& e) {
         if (log) { log(std::string("not planned: ") + e.what()); }
         return std::nullopt;
     }
-    if (!served) { return std::nullopt; }
-    if (log) { log(product::choice_line(*served).substr(9)); }
-    if (!served->choice.chosen) { return std::nullopt; }
-    return product::start_axes(*served, pins);
+    if (log && served) { log(product::choice_line(*served).substr(9)); }
+    if (!served || !served->choice.chosen) {
+        return axes.offload_why.empty() ? std::nullopt : std::optional(std::move(axes));
+    }
+    std::string why  = std::move(axes.offload_why);
+    axes             = product::start_axes(*served, pins);
+    axes.offload_why = std::move(why);
+    return axes;
 }
 
 } // namespace ninferno::serve
