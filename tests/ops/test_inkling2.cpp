@@ -590,7 +590,13 @@ int control_expand_case(int n, int t) {
                     plane(result.p, 2 * j, n), plane(result.p, 2 * j + 1, n)};
     }
     const auto run = [&] { return ops::try_inkling2_control_expand(group, work, device.stream); };
-    if (!device_class().features.mma_bf16_native || t > 8) return run() ? 1 : 0;
+    auto cur = plane(ref.p, 2, n), msg = plane(ref.p, 3, n);
+    const auto update = [&] {
+        auto& c = group[0];
+        return ops::try_inkling2_control_update(c.x, *c.gain, *c.forget, *c.packed, cur, msg,
+                                                c.gain_out, c.forget_out, work, device.stream);
+    };
+    if (!device_class().features.mma_bf16_native || t > 8) return run() || update() ? 1 : 0;
     for (int j = 0; j < 3; ++j) {
         auto g = plane(ref.p, 2 * j, n), f = plane(ref.p, 2 * j + 1, n);
         if (!ops::try_inkling2_control_pair(group[j].x, planes[2 * j], planes[2 * j + 1], pairs[j],
@@ -602,6 +608,20 @@ int control_expand_case(int n, int t) {
     const int failures =
         verify_exact("inkling2_control_expand", from_device<std::uint16_t>(ref, 6 * n * t),
                      from_device<std::uint16_t>(result, 6 * n * t));
+    auto a = plane(ref.p, 0, n), b = plane(ref.p, 1, n), expected = plane(ref.p, 4, n);
+    ops::inkling2_control(cur, msg, a, b, expected, device.stream);
+    if (!update()) return 1;
+    cuda_synchronize(device.stream);
+    if (verify_exact("inkling2_control_update", from_device<std::uint16_t>(expected.data, n * t),
+                     from_device<std::uint16_t>(group[0].gain_out.data, n * t)))
+        return 1;
+    const auto keep = cur;
+    cur             = group[0].gain_out;
+    if (update()) return 1;
+    cur = keep;
+    --pairs[0].payload_bytes;
+    if (update()) return 1;
+    ++pairs[0].payload_bytes;
     const auto saved  = group[2];
     group[2].gain_out = group[1].forget_out;
     if (run()) return 1;
