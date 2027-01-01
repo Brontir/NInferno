@@ -310,6 +310,55 @@ int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
                from_device<std::uint16_t>(sb.device, sb.values.size());
 }
 
+// Compare the combined visit with the two operators checked separately
+// against the FP64 references. Include inactive rows and partial history.
+int conv_prepare_case(int tokens, int hq, int hkv, int rows) {
+    constexpr int d = 128, dr = 16, batch = 3;
+    const int c = d * hkv, n = tokens * batch;
+    const int size  = n * (d * hq + dr * hq + 2 * c);
+    const auto host = bf16_values(size, 271u, -3.f, 3.f);
+    auto a = to_device_bf16(host), b = to_device_bf16(host);
+    std::vector<float> gains(8 * c + (d + dr) * hq);
+    fill_uniform(gains, 272u, -.6f, .6f);
+    auto weights = to_device_f32(gains);
+    auto* w      = static_cast<float*>(weights.p);
+    Tensor kw(w, DType::FP32, {4, c}), vw(w + 4 * c, DType::FP32, {4, c});
+    Tensor qc(w + 8 * c, DType::FP32, {d, hq}), rc(w + 8 * c + d * hq, DType::FP32, {dr, hq});
+    auto indices = conv_positions({15, 27, 6}, tokens), slots = to_device_i32({2, 0, 1});
+    auto counts = to_device_i32({tokens, 0, tokens / 2});
+    const Tensor positions(indices.p, DType::I32, {n});
+    ConvRings sa(2 * c, rows, batch, 273u), sb(2 * c, rows, batch, 273u);
+    const auto run = [&](DeviceBuffer& mem, const ConvRings& state, bool combined) {
+        auto* x = static_cast<std::uint16_t*>(mem.p);
+        Tensor k(x, DType::BF16, {d, hkv, n}), v(x + c * n, DType::BF16, {d, hkv, n});
+        Tensor q(x + 2 * c * n, DType::BF16, {d, hq, n}),
+            r(x + (2 * c + d * hq) * n, DType::BF16, {dr, hq, n});
+        const auto ks = state.state(indices, &slots, rows >= tokens + 3 ? &counts : nullptr),
+                   vs = ks.from(c);
+        ops::Inkling2PrepareParams p{22.627417f, 8.f, 1.e-6f, .1f, 8192.f, false};
+        if (combined) {
+            const auto joined = [&]() {
+                return ops::try_inkling2_conv_prepare(q, k, v, r, qc, rc, positions, p, tokens, kw,
+                                                      vw, ks, vs, nullptr);
+            };
+            p.full = true;
+            if (joined()) return false;
+            p.full = false;
+            if (joined()) return tokens < 8;
+            if (tokens < 8) return false;
+        }
+        auto kr = k.view({c, tokens, batch}), vr = v.view({c, tokens, batch});
+        ops::inkling2_conv_pair(kr, kw, {}, ks, vr, vw, {}, vs, hkv, nullptr);
+        ops::inkling2_attention_prepare(q, k, v, r, qc, rc, positions, p, nullptr);
+        return true;
+    };
+    if (!run(a, sa, false) || !run(b, sb, true)) return 1;
+    cuda_synchronize();
+    return from_device<std::uint16_t>(a, size) != from_device<std::uint16_t>(b, size) ||
+           from_device<std::uint16_t>(sa.device, sa.values.size()) !=
+               from_device<std::uint16_t>(sb.device, sb.values.size());
+}
+
 // A verify whose drafts were not all accepted: the call behind it begins inside it, over columns
 // it wrote, and gives the bytes of a sequence that never held the refused ones.
 int conv_refused_case(int accepted) {
@@ -857,6 +906,10 @@ int main() {
         failures += message_pairs_case(512, 1, common);
     }
     failures += control_case(2304, 3, 71u);
+    for (int t = 1; t <= 8; ++t) {
+        failures += conv_prepare_case(t, 24, 8, 16);
+        failures += conv_prepare_case(t, 15, 5, 4);
+    }
     failures += prepare_case(true, 81u);
     failures += prepare_case(true, 83u, 15, 6);      // two unused warps in the final CTA
     failures += prepare_case(false, 84u, 12, 4, 17); // generic relative width

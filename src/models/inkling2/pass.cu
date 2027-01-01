@@ -256,25 +256,30 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         see("node_15", k);
         see("node_30", q);
         see("node_65", sink);
-        Tensor ktaps, vtaps;
-        if (full) {
-            ktaps = tmp(Hkv * c_.conv_taps), vtaps = tmp(Hkv * c_.conv_taps);
-            project(hk, L.key_taps, ktaps, work, s);
-            project(hv, L.value_taps, vtaps, work, s);
-        }
-        {
-            Tensor k_rows = k.view({KV, T, B}), v_rows = vv.view({KV, T, B});
-            const Tensor kt = full ? ktaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
-            const Tensor vt = full ? vtaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
-            ops::inkling2_conv_pair(k_rows, L.key_conv, kt, conv_at(v.slot, 0), v_rows,
-                                    L.value_conv, vt, conv_at(v.slot, KV), Hkv, s);
-        }
         Tensor q3(q.data, DType::BF16, {D, Hq, n}), k3(k.data, DType::BF16, {D, Hkv, n});
         Tensor v3(vv.data, DType::BF16, {D, Hkv, n}), r3(r.data, DType::BF16, {Dr, Hq, n});
         const ops::Inkling2PrepareParams prep{
             c_.qk_clip, c_.rel_clip, c_.rms_norm_eps, c_.log_scale_alpha, c_.log_scale_floor, full};
-        ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip, positions,
-                                        prep, s);
+        const auto ks = conv_at(v.slot, 0), vs = conv_at(v.slot, KV);
+        if (!ops::try_inkling2_conv_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
+                                            positions, prep, T, L.key_conv, L.value_conv, ks, vs,
+                                            s)) {
+            Tensor ktaps, vtaps;
+            if (full) {
+                ktaps = tmp(Hkv * c_.conv_taps), vtaps = tmp(Hkv * c_.conv_taps);
+                project(hk, L.key_taps, ktaps, work, s);
+                project(hv, L.value_taps, vtaps, work, s);
+            }
+            {
+                Tensor k_rows = k.view({KV, T, B}), v_rows = vv.view({KV, T, B});
+                const Tensor kt = full ? ktaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
+                const Tensor vt = full ? vtaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
+                ops::inkling2_conv_pair(k_rows, L.key_conv, kt, ks, v_rows, L.value_conv, vt, vs,
+                                        Hkv, s);
+            }
+            ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
+                                            positions, prep, s);
+        }
         see("Qcur-0", q);
         see("Kcur-0", k);
         see("Vcur-0", vv);

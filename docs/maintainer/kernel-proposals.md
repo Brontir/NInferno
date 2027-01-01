@@ -10363,3 +10363,25 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   The minimum over 374 selected private launches of all state
   types was 0.961×. Changing the shared reservation alone explains
   little. These measurements cover the recurrence only.
+
+### Combine the short static K/V filter and Inkling 2 attention preparation
+
+- **Regime and cost.** For T1–7 at D128 and relative width 16, avoid
+  a launch and 8192 logical bytes per column with eight K/V heads.
+  Keep the intermediate BF16 rounding and original warp sums. Store
+  one filtered head in shared memory (at most 3584 bytes). Q and
+  relative stripes run independently. Keep dynamic and long calls.
+- **Prediction before timing.** Expect 1.15–1.65× over the two
+  kernels at T1–4 B1 and 0.95–1.35× at T7 B8. Require exact output
+  and state, gains above 5% on multiple boards and follow up on
+  repeated losses above 3%.
+- **Revision.** Grouping the filter CTAs by sequence reached only
+  0.785× and 0.787× on RTX 4060 Ti at T7 B4. Listing all long CTAs
+  first across sequences reached 1.258× and 1.256× on the same pair.
+- **Measured.** Against db7fdd607 including the short filter, nine
+  paired ABBA/BAAB samples per cell, FP32 tensors from Inkling 2 Mini
+  UD-IQ3_XXS blocks 15 and 20, generated BF16 inputs, T1–7 and
+  B1/2/3/4/6/8/12/16. Geometric means of paired speedups on 3090,
+  4060 Ti, 4080 S, 5070 Ti and 5080 are 1.309×, 1.308×, 1.321×,
+  1.386× and 1.383×. T3–4 reaches 1.352–1.402×. All 560 cells
+  clear 1.05× and 740 full comparisons pass. Isolated operations.
