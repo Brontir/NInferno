@@ -744,7 +744,7 @@ int main() {
 
     // The split entry: both channel geometries, across the column counts that select each of its
     // two routes and the boundary between them.
-    for (const std::int32_t T : {1, 2, 7, 15, 16, 17, 32, 33, 63, 64, 65, 257, 1024}) {
+    for (const std::int32_t T : {1, 2, 7, 15, 16, 17, 32, 33, 36, 37, 63, 64, 65, 257, 1024}) {
         failures += split_case(kQwen27Channels, 2048, 2048, 6144, T, false, false,
                                6000U + static_cast<std::uint32_t>(T));
         failures += split_case(kQwen35Channels, 2048, 2048, 4096, T, false, false,
@@ -752,7 +752,7 @@ int main() {
     }
 
     // The exact-alias state form, on both geometries, across every route boundary.
-    for (const std::int32_t T : {1, 2, 15, 16, 17, 32, 33, 64, 65, 257}) {
+    for (const std::int32_t T : {1, 2, 15, 16, 17, 32, 33, 36, 37, 64, 65, 257}) {
         failures += split_case(kQwen27Channels, 2048, 2048, 6144, T, true, false,
                                6100U + static_cast<std::uint32_t>(T));
         failures += split_case(kQwen35Channels, 2048, 2048, 4096, T, true, false,

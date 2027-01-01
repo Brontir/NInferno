@@ -10458,3 +10458,23 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   across six boards, 742 of 792 cells above 5 %. Mapped IQ4_NL reached 4.34 %
   median, with a noisy 0.875× tree case on a 5080. All measured BF16 bytes agreed.
   The address probe covered 98,304 indices per device including a unit divisor.
+
+## Elide the split GDN convolution tail checks for complete strips
+
+**Forecast.** In Qwen prefill, a four-token stripe already reuses the
+three history taps. A full-stripe specialization should remove four
+guarded addresses and stores per lane. I expected 5–15 % on long
+tiles. Sweeping channel packing, tile width and CTA order did not
+find a reliable long-prompt winner. The control after a synthetic
+projection was predeclared separately to distinguish producer cache
+residency from repeated warm output.
+
+**Result.** Keep the four-position BF16 pair kernel. For even split
+channels, T > 32 and T divisible by 4, every tap and store is valid
+inside the existing stripe grid. Hoist this fact into its template.
+Leave all other routes unchanged. In a second run with freshly
+written QKV and Z, T256–1024 gave 1.033, 1.042, 1.099, 1.173 and
+1.116× over 1bf0bcb3b on RTX 3090, 4060 Ti, 4080 SUPER, 5070 Ti
+and 5080 across the two Qwen geometries. Long calls near the DRAM
+limit were often flat. The worst written-input comparison across
+both runs was 0.984×. No end-to-end speed is inferred.
