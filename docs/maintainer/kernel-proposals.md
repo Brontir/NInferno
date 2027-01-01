@@ -8741,3 +8741,20 @@ untouched. Decision 388 has the served results.
   logits and bars agreed. Two on RTX 3070 lost time (worst 0.987x).
   The geometry and sampling options change the absolute saving.
   Measure the service separately, especially for greedy calls.
+
+## Wide verification on a Q6 copy, fetch four K steps together
+
+- **Regime.** A complete sixteen-row turn, one rank and four token tiles.
+  The copy has a fixed grid. The exact BF16 rescore has a list of rows
+  and may revisit the same shared storage, so it keeps the original loop.
+- **Prediction.** Grouping loads and dropping the first scratch barrier
+  should save at least 5% on Ada and newer with T17–32. Do not change
+  K accumulation order. Leave shorter tiles and partial turns alone.
+- **Checks.** Before and after with the same seed scan. Full CUDA files,
+  generated BF16 matrices turned into actual Q6 planes. Compare all
+  logits, seed words, round state and bounds. Nine reversed timing pairs.
+- **Result.** Across twelve K values at all sixteen widths the copy gets
+  1.249× on RTX 4060 Ti, 1.420× on 4080S, 1.020× on 5070 Ti and
+  1.253× on 5080. 561/768 clear 5%. The 21 slower cases on 5070 Ti
+  reach 0.980×. The complete head with four K warps and one rank gets
+  1.094× across 320 cases, minimum 0.987×. No served claim.

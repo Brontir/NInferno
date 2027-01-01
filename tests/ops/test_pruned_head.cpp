@@ -45,8 +45,9 @@ Bits normal_values(std::size_t count, std::uint32_t seed, float scale) {
 
 struct Head {
     Bits bits;
-    DeviceBuffer device{static_cast<std::size_t>(kRows) * kWidth * 2};
-    DeviceBuffer storage{ops::head_bound_bytes(kRows, kWidth).total()};
+    const int rows = static_cast<int>(bits.size() / kWidth);
+    DeviceBuffer device{static_cast<std::size_t>(rows) * kWidth * 2};
+    DeviceBuffer storage{ops::head_bound_bytes(rows, kWidth).total()};
     Weight weight;
     ops::HeadBound bound;
 
@@ -54,9 +55,9 @@ struct Head {
 
     void make() {
         device.copy_from_host(bits.data(), device.bytes);
-        direct_bf16_weight::HostWeight host{.n = kRows, .k = kWidth, .bits = bits};
+        direct_bf16_weight::HostWeight host{.n = rows, .k = kWidth, .bits = bits};
         weight = host.device_weight(device.p);
-        bound  = ops::head_bound_view(kRows, kWidth, {storage.p, storage.bytes});
+        bound  = ops::head_bound_view(rows, kWidth, {storage.p, storage.bytes});
         ops::fill_head_bound(weight, bound, nullptr);
         cuda_synchronize();
     }
@@ -67,23 +68,23 @@ struct Head {
 Bits full_logits(const Head& head, const Bits& hidden, std::optional<generic::Route> route = {}) {
     const int columns = static_cast<int>(hidden.size() / kWidth);
     DeviceBuffer x    = to_device(hidden);
-    DeviceBuffer out(static_cast<std::size_t>(kRows) * columns * 2);
+    DeviceBuffer out(static_cast<std::size_t>(head.rows) * columns * 2);
     Tensor tx(x.p, DType::BF16, {kWidth, columns});
-    Tensor tout(out.p, DType::BF16, {kRows, columns});
+    Tensor tout(out.p, DType::BF16, {head.rows, columns});
     WorkspaceArena workspace(1 << 20);
     if (route) {
         generic::Call call;
         call.x               = &tx;
         call.weight          = &head.weight;
-        call.rows            = kRows;
+        call.rows            = head.rows;
         call.out[0]          = &tout;
-        call.segment_rows[0] = kRows;
+        call.segment_rows[0] = head.rows;
         generic::run_route(*route, call, &workspace, nullptr);
     } else {
         ops::linear(tx, head.weight, tout, ops::LinearPolicy::A16Only, workspace, nullptr);
     }
     cuda_synchronize();
-    return from_device<std::uint16_t>(out, static_cast<std::size_t>(kRows) * columns);
+    return from_device<std::uint16_t>(out, static_cast<std::size_t>(head.rows) * columns);
 }
 
 struct Reading {
@@ -98,9 +99,9 @@ Bits pruned_logits(const Head& head, const Bits& hidden, const Reading& reading,
                    std::optional<ops::detail::SumOrder> order = {}, bool fresh = true) {
     const int columns = static_cast<int>(hidden.size() / kWidth);
     DeviceBuffer x    = to_device(hidden);
-    DeviceBuffer out(static_cast<std::size_t>(kRows) * columns * 2);
+    DeviceBuffer out(static_cast<std::size_t>(head.rows) * columns * 2);
     Tensor tx(x.p, DType::BF16, {kWidth, columns});
-    Tensor tout(out.p, DType::BF16, {kRows, columns});
+    Tensor tout(out.p, DType::BF16, {head.rows, columns});
     std::vector<int> ids = reading.ids;
     ids.resize(columns, -1);
     DeviceBuffer device_ids = to_device_i32(ids);
@@ -130,7 +131,7 @@ Bits pruned_logits(const Head& head, const Bits& hidden, const Reading& reading,
         return {};
     }
     cuda_synchronize();
-    return from_device<std::uint16_t>(out, static_cast<std::size_t>(kRows) * columns);
+    return from_device<std::uint16_t>(out, static_cast<std::size_t>(head.rows) * columns);
 }
 
 // The rows of `logits` that hold a column's `count` largest `adjusted` values, ties by row.
@@ -151,15 +152,15 @@ struct Outcome {
 
 // Every computed logit has the whole head's bits, a row is left out of all columns or of none, and
 // of a column's best `count` rows, all of whose logits are numbers, none is left out.
-Outcome compare(const Bits& full, const Bits& pruned, int count) {
+Outcome compare(const Bits& full, const Bits& pruned, int count, int rows = kRows) {
     Outcome out;
     if (pruned.size() != full.size()) { return {.kept = 0, .wrong = 1}; }
-    const int columns = static_cast<int>(full.size() / kRows);
-    for (int r = 0; r < kRows; ++r) {
+    const int columns = static_cast<int>(full.size() / rows);
+    for (int r = 0; r < rows; ++r) {
         const bool kept = pruned[r] != kLeftOut;
         out.kept += kept;
         for (int t = 0; t < columns; ++t) {
-            const std::size_t at = static_cast<std::size_t>(t) * kRows + r;
+            const std::size_t at = static_cast<std::size_t>(t) * rows + r;
             if (kept ? pruned[at] != full[at] : pruned[at] != kLeftOut) { ++out.wrong; }
         }
     }
@@ -167,13 +168,13 @@ Outcome compare(const Bits& full, const Bits& pruned, int count) {
         std::vector<float> logits(kDomain);
         bool numbers = true;
         for (int r = 0; r < kDomain; ++r) {
-            logits[r] = bf16_to_f32(full[static_cast<std::size_t>(t) * kRows + r]);
+            logits[r] = bf16_to_f32(full[static_cast<std::size_t>(t) * rows + r]);
             numbers   = numbers && !std::isnan(logits[r]);
         }
         if (!numbers) { continue; }
         for (const int r : best_rows(logits, count)) {
-            out.wrong += pruned[static_cast<std::size_t>(t) * kRows + r] !=
-                         full[static_cast<std::size_t>(t) * kRows + r];
+            out.wrong += pruned[static_cast<std::size_t>(t) * rows + r] !=
+                         full[static_cast<std::size_t>(t) * rows + r];
         }
     }
     return out;
@@ -244,7 +245,7 @@ int orders(const Head& head) {
 
 // The op as served: the route's own order, every width, greedy and sampled columns.
 int widths(const Head& head) {
-    constexpr int kFew = kRows / 8 * 3; // past them all rows are computed
+    const int kFew     = head.rows / 8 * 3; // past them all rows are computed
     int failures       = 0;
     for (const int columns : {1, 2, 4, 5, 8, 9, 16, 17, 24, 32}) {
         for (const bool alike : {false, true}) {
@@ -261,7 +262,8 @@ int widths(const Head& head) {
                 }
                 failures += report(std::to_string(columns) + (alike ? " alike" : "") +
                                        " columns, best " + std::to_string(count),
-                                   compare(full, pruned, count), count, alike ? kFew : kRows);
+                                   compare(full, pruned, count, head.rows), count,
+                                   alike ? kFew : head.rows);
             }
         }
     }
@@ -708,6 +710,11 @@ int main() {
     int failures = 0;
     failures += orders(head);
     failures += widths(head);
+    // Keep the half-turn case above. With complete turns, T17/24/32 take
+    // the four-step copy. The shorter widths still use the original path.
+    constexpr int kWholeRows = kRows - kRows % 16;
+    static_assert(kWholeRows >= kDomain);
+    failures += widths(Head(normal_values(std::size_t{kWholeRows} * kWidth, 12, 0.02F)));
     failures += adversaries();
     for (const std::uint32_t seed : {31U, 41U, 51U, 61U}) {
         failures += tight(seed, 1.0F, false);

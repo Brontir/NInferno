@@ -385,7 +385,7 @@ __global__ __launch_bounds__(kMarkThreads) void head_mark_kernel(PrunedHeadCall 
 // So the bits are that route's, whatever tiles it has (tests/ops/test_pruned_head.cpp). A row
 // below zero is none. Warp 0 ends with the sums in `total`: rows `group` and `group` + 8, tokens
 // 2 quad and 2 quad + 1 of each tile.
-template <class Decoder, int WK, int NT>
+template <class Decoder, int WK, int NT, bool Whole = false>
 __device__ __forceinline__ void tile_sums(const generic::GemmArgs& args, const int (&row)[2],
                                           const __nv_bfloat16* const (&col)[NT], int ranks,
                                           float (*partial)[NT][4][32], float (&total)[NT][4]) {
@@ -394,11 +394,11 @@ __device__ __forceinline__ void tile_sums(const generic::GemmArgs& args, const i
     constexpr int kMmas = Decoder::kRun / 4;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, quad = lane & 3;
     const int steps = args.k / kStep;
-    Run ring[2][1][1][2];
+    Run ring[Whole ? 4 : 2][1][1][2];
     const auto fetch = [&](Run(&slot)[1][1][2], int step) {
 #pragma unroll
         for (int h = 0; h < 2; ++h)
-            slot[0][0][h] = row[h] < 0
+            slot[0][0][h] = (!Whole && row[h] < 0)
                                 ? Decoder::zero()
                                 : Decoder::load(args, row[h], step * kStep + quad * Decoder::kRun);
     };
@@ -409,17 +409,33 @@ __device__ __forceinline__ void tile_sums(const generic::GemmArgs& args, const i
         const auto compute     = [&](const Run(&slot)[1][1][2], int step) {
             generic::mma_step<Decoder, NT, kMmas, 1, 1>(acc, slot, col, step * kStep, quad, args.k);
         };
-        if (first < end) fetch(ring[0], first);
+        if constexpr (Whole) {
+            // With four token tiles the MMA of a step already has enough
+            // independent work. Issue four steps of codes, high bits and
+            // scales together, then visit them in the usual K order.
 #pragma unroll 1
-        for (int step = first; step < end; step += 2 * WK) {
-            if (step + WK < end) fetch(ring[1], step + WK);
-            compute(ring[0], step);
-            if (step + WK >= end) break;
-            if (step + 2 * WK < end) fetch(ring[0], step + 2 * WK);
-            compute(ring[1], step + WK);
+            for (int step = first; step < end; step += 4 * WK) {
+#pragma unroll
+                for (int i = 0; i < 4; ++i)
+                    if (step + i * WK < end) fetch(ring[i], step + i * WK);
+#pragma unroll
+                for (int i = 0; i < 4; ++i)
+                    if (step + i * WK < end) compute(ring[i], step + i * WK);
+            }
+        } else {
+            if (first < end) fetch(ring[0], first);
+#pragma unroll 1
+            for (int step = first; step < end; step += 2 * WK) {
+                if (step + WK < end) fetch(ring[1], step + WK);
+                compute(ring[0], step);
+                if (step + WK >= end) break;
+                if (step + 2 * WK < end) fetch(ring[0], step + 2 * WK);
+                compute(ring[1], step + WK);
+            }
         }
         if constexpr (WK > 1) {
-            __syncthreads(); // warp 0 has read the sums before these
+            // The one-turn copy cannot reuse the scratch for another rank or turn.
+            if constexpr (!Whole) { __syncthreads(); }
             if (warp > 0) {
 #pragma unroll
                 for (int n = 0; n < NT; ++n)
@@ -454,9 +470,11 @@ __device__ __forceinline__ int ranked(int row, float logit, int place) {
 // The copy's product with every row, or the head's with the rows kept (every row where they are too
 // many, and in a round that sits the bound out). The rows are dealt to the CTAs sixteen a turn: a
 // graph fixes the grid, not their count. WK * 32 threads, sixteen warps' worth of them an SM.
-template <class Decoder, int WK, int NT>
+template <class Decoder, int WK, int NT, bool Whole = false>
 __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadCall a, int ranks) {
     constexpr bool kCopy = !std::is_same_v<Decoder, generic::Bf16Decoder>;
+    // The full copy has one rank and exactly one turn per CTA.
+    static_assert(!Whole || (kCopy && NT == 4 && WK == 4));
     __shared__ float partial[WK > 1 ? WK - 1 : 1][NT][4][32];
     if (kCopy && *a.rest > 0) return;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -465,10 +483,10 @@ __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadC
     // The copy took two fifths of the whole head's time, and a kept row, which lies alone, takes
     // half as much again as it does there: past three eighths of the rows nothing is won, and all
     // of them are quicker than most.
-    const int kept  = *a.count;
-    const bool wide = kept > a.rows / 8 * 3;
-    const bool all  = kCopy || kept < 0 || wide;
-    const int count = all ? a.rows : kept;
+    const int kept                   = *a.count;
+    const bool wide                  = kept > a.rows / 8 * 3;
+    const bool all                   = kCopy || kept < 0 || wide;
+    [[maybe_unused]] const int count = all ? a.rows : kept;
     if (!kCopy && kept >= 0 && blockIdx.x + blockIdx.y + threadIdx.x == 0) {
         if (wide) *a.rest = *a.pause;
         *a.pause = wide ? min(2 * *a.pause + 1, kRestRounds) : 0;
@@ -480,17 +498,22 @@ __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadC
         const int token = token0 + n * 8 + group;
         col[n]          = token < a.columns ? x + static_cast<std::int64_t>(token) * a.k : nullptr;
     }
-    for (int turn = blockIdx.x; turn * 16 < count; turn += gridDim.x) {
+    // With complete Q6 turns, the grid proves the loop runs exactly
+    // once. Both the writer and the other warps return after that turn.
+    for (int turn = blockIdx.x; Whole || turn * 16 < count; turn += gridDim.x) {
         int row[2];
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
             const int at = turn * 16 + h * 8 + group;
-            row[h]       = at >= count ? -1 : all ? at : a.kept[at];
+            row[h]       = Whole ? at : at >= count ? -1 : all ? at : a.kept[at];
         }
         float total[NT][4];
-        tile_sums<Decoder, WK, NT>(kCopy ? a.copy : a.head, row, col, kCopy ? 1 : ranks, partial,
-                                   total);
-        if (warp > 0) continue;
+        tile_sums<Decoder, WK, NT, Whole>(kCopy ? a.copy : a.head, row, col, kCopy ? 1 : ranks,
+                                          partial, total);
+        if (warp > 0) {
+            if constexpr (Whole) { return; }
+            continue;
+        }
         if constexpr (kCopy) {
             // The best of the sixteen rows in each column, for head_bar_kernel.
 #pragma unroll
@@ -519,6 +542,7 @@ __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadC
                     __float2bfloat16_rn(total[n][e]);
             }
         }
+        if constexpr (Whole) { return; }
     }
 }
 
@@ -540,6 +564,14 @@ void launch_rows(const PrunedHeadCall& call, int ranks, int sm_count, cudaStream
     } else if (call.columns <= 16) {
         launch(head_rows_kernel<Decoder, WK, 2>, 2);
     } else {
+        if constexpr (kCopy && WK == 4) {
+            // NINFERNO-SPECIAL(arch:sm89): hiding four loads pays for
+            // the extra registers from Ada on. Leave smaller tiles alone.
+            if (NINFERNO_BUILD_ARCH >= 89 && call.rows % 16 == 0) {
+                launch(head_rows_kernel<Decoder, WK, 4, true>, 4);
+                return;
+            }
+        }
         launch(head_rows_kernel<Decoder, WK, 4>, 4);
     }
 }
