@@ -779,10 +779,10 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
             return 1;
         }
     }
-    ReductionCriterion criterion = linear_criterion(
-        as_fp4_pairs(taken, f.qtype, weight_rows_n)          ? ActivationCompute::A8
-        : compute == ActivationCompute::A8 && !mmq_route ? ActivationCompute::A16
-                                                             : compute);
+    ReductionCriterion criterion =
+        linear_criterion(as_fp4_pairs(taken, f.qtype, weight_rows_n)      ? ActivationCompute::A8
+                         : compute == ActivationCompute::A8 && !mmq_route ? ActivationCompute::A16
+                                                                          : compute);
     // A projection with an error of its own beside its output's rounding: an activation quantized
     // to four bits or to ggml's q8_1, or sums in FP16.
     const bool own_error = compute == ActivationCompute::A4 ||
@@ -1803,9 +1803,8 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
             }
         }
         // The extra four steps are available to loads only.
-        if (!pairs &&
-            !std::all_of(marks.begin() + prepared, marks.begin() + prepared + 4 * step,
-                         [](std::uint16_t v) { return v == 0xffffU; })) {
+        if (!pairs && !std::all_of(marks.begin() + prepared, marks.begin() + prepared + 4 * step,
+                                   [](std::uint16_t v) { return v == 0xffffU; })) {
             throw std::runtime_error("wide wrote into the lookahead steps");
         }
         if (!std::all_of(marks.end() - 128, marks.end(),
@@ -3709,8 +3708,9 @@ int main() {
             }
             failures += check_wide_widths(f, Op::Linear, 520, k, 230, 73U);
         }
-        // Rows enough for the FP4 pairs where the build has them: a last tile of rows part empty, up
-        // rows off a tile of scales, calls of less than a tile of tokens, of some and of two passes.
+        // Rows enough for the FP4 pairs where the build has them: a last tile of rows part empty,
+        // up rows off a tile of scales, calls of less than a tile of tokens, of some and of two
+        // passes.
         if (f.qtype == QType::NVFP4) {
             for (const std::int32_t k : {512, 2688, 2880, 4096}) {
                 for (const std::int32_t t : {17, 64, 97, 200, generic::kWidePassTokens + 9}) {

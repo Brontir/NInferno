@@ -1,5 +1,6 @@
-// The wide tile's prompt calls of an NVFP4 weight where the chip has the four-bit products (sm_120a):
-// an activation of 16 or 8 bits is given as two NVFP4 rows (nvfp4_a4_terms.cuh, decision 455).
+// The wide tile's prompt calls of an NVFP4 weight where the chip has the four-bit products
+// (sm_120a): an activation of 16 or 8 bits is given as two NVFP4 rows (nvfp4_a4_terms.cuh, decision
+// 455).
 //
 // The tile is generic_w4a4.cu's with half the tokens: eight tokens' first rows and then their
 // second ones are the sixteen rows of one product, so a thread holds both sums of a token and its
@@ -27,12 +28,16 @@
 namespace ninferno::ops::detail::generic {
 namespace {
 
-constexpr int kThreads = 256; // of the quantizer's CTA, one a token
-constexpr int kTogether = 8;  // tokens whose first rows lie together, before their second ones
+constexpr int kThreads  = 256; // of the quantizer's CTA, one a token
+constexpr int kTogether = 8;   // tokens whose first rows lie together, before their second ones
 
-__host__ __device__ constexpr int first_row(int token) { return token / kTogether * (2 * kTogether) + token % kTogether; }
+__host__ __device__ constexpr int first_row(int token) {
+    return token / kTogether * (2 * kTogether) + token % kTogether;
+}
 
-__host__ __device__ constexpr int pair_rows(int tokens) { return div_up(tokens, kTogether) * (2 * kTogether); }
+__host__ __device__ constexpr int pair_rows(int tokens) {
+    return div_up(tokens, kTogether) * (2 * kTogether);
+}
 
 struct Planes {
     std::uint8_t* codes;
@@ -44,8 +49,7 @@ struct Planes {
 // them the products of what the codes' plane holds there.
 template <Nvfp4ScaleLayout Layout>
 __global__ __launch_bounds__(kThreads) void quantize_kernel(const __nv_bfloat16* __restrict__ x,
-                                                            int ldx, int k, int tokens,
-                                                            Planes to) {
+                                                            int ldx, int k, int tokens, Planes to) {
     __shared__ float part[kThreads / 32];
     const int token = static_cast<int>(blockIdx.x), tid = static_cast<int>(threadIdx.x);
     const int groups = token < tokens ? k / 16 : 0;
@@ -153,8 +157,9 @@ void launch_tile(const GemmArgs& a, WorkspaceArena* workspace, cudaStream_t stre
         return;
     }
     if (workspace == nullptr) throw std::invalid_argument("FP4 tile of two rows: no workspace");
-    // Less than the wide tile's own planes of the call, which the plans hold (wide_workspace_bytes):
-    // 5/8 K bytes a token of a whole tile of 128 against 2 K a token of a whole unit of 32.
+    // Less than the wide tile's own planes of the call, which the plans hold
+    // (wide_workspace_bytes): 5/8 K bytes a token of a whole tile of 128 against 2 K a token of a
+    // whole unit of 32.
     auto scope        = workspace->scope();
     const auto planes = allocate_nvfp4_a4_workspace(*workspace, rows, a.k);
     const Planes x{planes.codes, planes.scales,
@@ -182,10 +187,12 @@ void launch_fp4_pairs(Epilogue epilogue, const GemmArgs& a, WorkspaceArena* work
                       cudaStream_t stream) {
     const auto launch = [&]<class S>() {
         switch (epilogue) {
-        case Epilogue::Store: return launch_tile<S, Epilogue::Store>(a, workspace, stream);
+        case Epilogue::Store:
+            return launch_tile<S, Epilogue::Store>(a, workspace, stream);
         case Epilogue::AddResidual:
             return launch_tile<S, Epilogue::AddResidual>(a, workspace, stream);
-        case Epilogue::SwiGlu: return launch_tile<S, Epilogue::SwiGlu>(a, workspace, stream);
+        case Epilogue::SwiGlu:
+            return launch_tile<S, Epilogue::SwiGlu>(a, workspace, stream);
         }
         throw std::invalid_argument("FP4 tile of two rows: unknown epilogue");
     };

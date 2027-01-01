@@ -72,10 +72,10 @@ namespace ninferno::ops::detail::generic {
 [[nodiscard]] std::optional<Route> wide_prefill_route(const Problem& problem, const Weight& weight,
                                                       std::int32_t tokens);
 
-// Beside the four-bit products an NVFP4 matrix of this many output rows or more runs on another tile,
-// its activation as two FP4 rows (ops/fp4_pairs/fp4_pairs.cu, decision 455). One of fewer fills too
-// few of its CTAs: 256 rows took 20 us for 10 of a short call. By the shape alone, so that a token's
-// bytes do not depend on the call's width.
+// Beside the four-bit products an NVFP4 matrix of this many output rows or more runs on another
+// tile, its activation as two FP4 rows (ops/fp4_pairs/fp4_pairs.cu, decision 455). One of fewer
+// fills too few of its CTAs: 256 rows took 20 us for 10 of a short call. By the shape alone, so
+// that a token's bytes do not depend on the call's width.
 inline constexpr std::int32_t kFp4PairRows = 1024;
 
 // A pass of it, in the workspace of the wide tile's.
