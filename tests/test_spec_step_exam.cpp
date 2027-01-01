@@ -77,8 +77,7 @@ void expect(bool ok, const std::string& what) {
 
 // What the exam allows, percent: what it finds and little more, so that a part of the law that
 // stops working shows. A build of another architecture finds as much within a tenth, one choice
-// aside: the dispatch knows the calls of the boards it is built for best (route_query). Under
-// "steady exact" are the light formats at 16 bits, whose price is that much too low.
+// aside: the dispatch knows the calls of the boards it is built for best (route_query).
 constexpr double kRefitGain    = 0.1;                    // three times it of the level
 constexpr double kMissRefitGain = 0.3;                    // of the misses' error in a step's price
 constexpr double kHoldoutDrift = 0.5;                    // of the score its record states
@@ -93,7 +92,7 @@ struct Allowed {
 constexpr Allowed kAllowed[] = {
     {"tune", 2.7, 5.6, 23.0, 0.45, 3.3},
     {"registry", 2.9, 5.2, 24.0, 0.6, 4.6},
-    {"steady exact", 4.6, 16.6, 25.0, 0.8, 4.4},
+    {"steady exact", 3.2, 5.2, 25.0, 0.8, 4.4},
     {"steady", 4.1, 6.7, 27.0, 0.3, 4.8},
 };
 constexpr double kUntimed = 20; // of a source's choices, those that ran nowhere there
