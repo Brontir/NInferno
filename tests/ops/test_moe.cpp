@@ -1267,48 +1267,6 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
 
 const char* qname(QType q);
 
-// NVFP4 experts on the FP4 MMA, the activation in two NVFP4 rows (moe_a4x2.cu): every activation
-// and both row orders, biases, a divisor per matrix, rows that end inside a CTA's 128, K steps of
-// 128 to more than are in flight, and relocated experts.
-int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths);
-int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths,
-                     const char* forced = nullptr);
-int check_fp4() {
-    Case c;
-    c.experts = 16;
-    c.top_k = c.config.top_k = 4;
-    c.hidden                 = 640;
-    c.inter                  = 384;
-    c.shared_inter           = 0;
-    c.gate_up = c.down       = QType::NVFP4;
-    c.config.scoring         = ops::MoeScoring::Sigmoid;
-    c.router_bias = c.expert_scale = c.expert_bias = c.shared_gate = false;
-    c.selection_bias                                               = true;
-    c.epilogue                                                     = ops::MoeEpilogue::Store;
-    std::uint32_t seed                                             = 400;
-    int failures                                                   = 0;
-    for (const auto activation : {ops::MoeActivation::SwiGlu, ops::MoeActivation::GeGluTanh,
-                                  ops::MoeActivation::Situ, ops::MoeActivation::Relu2}) {
-        c.config.activation = activation;
-        c.config.alpha      = 0.25F; // Situ's caps, small enough to bind
-        c.config.limit      = 0.75F;
-        c.label             = "fp4 " + std::to_string(static_cast<int>(activation));
-        failures += check_w4a8(c, seed++, {17, 70, 130, 257});
-        Case hard           = c;
-        hard.expert_bias    = true;
-        hard.split_divisors = true;
-        hard.hidden         = 256;
-        hard.inter          = 128;
-        if (activation == ops::MoeActivation::SwiGlu) {
-            hard.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
-        }
-        hard.label = c.label + " biased, a divisor per matrix";
-        failures += check_w4a8(hard, seed++, {17, 96});
-        failures += check_relocation(hard, seed++, {8, 40, 96}, nullptr);
-    }
-    return failures;
-}
-
 // The grouped W4A8 (MoePlan::w4a8): the prefill plan with both expert stages on the int8 tier,
 // against the oracle with both stages' activations quantized per 32 values, and each token's bytes
 // those of the widest call at any T and position and on every tile the layer admits (no K split; a
@@ -2113,6 +2071,45 @@ int check_combine_order(int tokens, int hidden) {
     return 0;
 }
 
+// NVFP4 experts on the FP4 MMA, the activation in two NVFP4 rows (moe_a4x2.cu): every activation
+// and both row orders, biases, a divisor per matrix, rows that end inside a CTA's 128, K steps of
+// 128 to more than are in flight, and relocated experts.
+int check_fp4() {
+    Case c;
+    c.experts = 16;
+    c.top_k = c.config.top_k = 4;
+    c.hidden                 = 640;
+    c.inter                  = 384;
+    c.shared_inter           = 0;
+    c.gate_up = c.down       = QType::NVFP4;
+    c.config.scoring         = ops::MoeScoring::Sigmoid;
+    c.router_bias = c.expert_scale = c.expert_bias = c.shared_gate = false;
+    c.selection_bias                                               = true;
+    c.epilogue                                                     = ops::MoeEpilogue::Store;
+    std::uint32_t seed                                             = 400;
+    int failures                                                   = 0;
+    for (const auto activation : {ops::MoeActivation::SwiGlu, ops::MoeActivation::GeGluTanh,
+                                  ops::MoeActivation::Situ, ops::MoeActivation::Relu2}) {
+        c.config.activation = activation;
+        c.config.alpha      = 0.25F; // Situ's caps, small enough to bind
+        c.config.limit      = 0.75F;
+        c.label             = "fp4 " + std::to_string(static_cast<int>(activation));
+        failures += check_w4a8(c, seed++, {17, 70, 130, 257});
+        Case hard           = c;
+        hard.expert_bias    = true;
+        hard.split_divisors = true;
+        hard.hidden         = 256;
+        hard.inter          = 128;
+        if (activation == ops::MoeActivation::SwiGlu) {
+            hard.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+        }
+        hard.label = c.label + " biased, a divisor per matrix";
+        failures += check_w4a8(hard, seed++, {17, 96});
+        failures += check_relocation(hard, seed++, {8, 40, 96}, nullptr);
+    }
+    return failures;
+}
+
 } // namespace
 
 // The load-time tuner (ops::tune_moe): its plans are in place after it runs and moe() takes them
@@ -2567,7 +2564,7 @@ int check_iq3_block(const Case& c, std::uint32_t seed,
 // (R8 at decode widths, the register MMA wider) and, at the widest, the forced grouped W4A8.
 // Where the ups are a bank of their own (MoeWeights::up) it moves as the other two do.
 int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths,
-                     const char* forced) {
+                     const char* forced = nullptr) {
     if (filtered_out(base.label + " relocated")) return 0;
     namespace moe             = ops::detail::moe;
     Case c                    = base;

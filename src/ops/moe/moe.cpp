@@ -1000,7 +1000,9 @@ std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& conf
 namespace detail::moe {
 
 BankRefusal w4a8_bank_refusal(const MoeWeights& w, const Weight& b) {
-    if (!allows_a8(w.expert_policy)) { return BankRefusal::Policy; }
+    const LinearPolicy policy =
+        w.prompt_a8 && prefill_routes_active() ? LinearPolicy::AllowA8 : w.expert_policy;
+    if (!allows_a8(policy)) { return BankRefusal::Policy; }
     if (!generic::w4a8_supports(b.qtype)) { return BankRefusal::Format; }
     // The bank's K and the activation the stage quantizes in whole 32-value blocks
     // (core/moe_w4a8_blocks.h, the rule product/plan reads too): the gate/up stage quantizes x at
@@ -1009,7 +1011,7 @@ BankRefusal w4a8_bank_refusal(const MoeWeights& w, const Weight& b) {
     if (!moe_w4a8_whole_blocks(b.k, &b == &w.gate_up || &b == &w.up ? w.router.k : b.k)) {
         return BankRefusal::KGroup;
     }
-    if (b.qtype == QType::NVFP4 && !generic::nvfp4_prefill_a8_policy(b.qtype, w.expert_policy)) {
+    if (b.qtype == QType::NVFP4 && !generic::nvfp4_prefill_a8_policy(b.qtype, policy)) {
         return BankRefusal::Nvfp4A4;
     }
     if (is_frag(b) && !(ggml_frag_format(b.qtype) && w4a8_frag_admits(b.qtype))) {

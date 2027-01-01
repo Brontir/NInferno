@@ -7,6 +7,7 @@
 #include "ninferno/ops/linear.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -156,7 +157,9 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
     }
 
     model->backing_ = device != nullptr ? demands.materialize(*device) : demands.describe();
-    const Prepare prepare(demands, *model->backing_, /*recorded*/ false);
+    const int lab = std::getenv("LAB_INK") != nullptr ? std::atoi(std::getenv("LAB_INK")) : 0;
+    const Prepare prepare(demands, *model->backing_, (lab & 4) != 0);
+    const Prepare expert_prepare(demands, *model->backing_, (lab & 1) != 0);
     auto& w                  = model->weights_;
     w.token_embedding.weight = native_weight(prepare.view(embedding));
     w.embedding_norm         = table(prepare, embed_norm);
@@ -202,8 +205,8 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         ops::MoeWeights& m = layer.moe;
         m.router           = prepare.projection(l.router).weight;
         m.selection_bias   = table(prepare, l.selection_bias);
-        const auto gate_up = prepare.packed(l.gate_up);
-        const auto down    = prepare.packed(l.down);
+        const auto gate_up = expert_prepare.packed(l.gate_up);
+        const auto down    = expert_prepare.packed(l.down);
         if (!gate_up || !down) {
             throw std::invalid_argument(
                 "inkling2 layer " + std::to_string(i) +
@@ -212,6 +215,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         m.gate_up          = gate_up->weight;
         m.down             = down->weight;
         m.expert_policy    = loading::expert_policy(*gate_up, *down);
+        m.prompt_a8        = (lab & 2) != 0;
         m.offloaded        = offload.mapped;
         ops::MoeConfig& mc = layer.moe_config;
         mc.top_k           = c.experts_per_tok;
