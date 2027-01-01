@@ -63,6 +63,33 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Bound Inkling 2 depth mixes by live state count
+
+- **Regime.** The two-launch BF16 depth mix on RTX 3090, RTX 4060 Ti, RTX 4080 SUPER, RTX 5080. For
+  Inkling 2 Mini, 108 of 120 visits use two to four states. The per-token
+  single-query route for wide grids stays unchanged.
+- **Law.** At H2304 each token uses nine 256-thread CTAs. A two-state message
+  with four queries spends 30 warp reductions on ten live terms. Its output
+  serially adds twelve broadcasts and folds twelve state values per channel.
+  Bound both kernels at 2, 4, 6 or 12 states while retaining the scratch pitch,
+  chunk order and a final positive-zero addition for the sign of a rounded zero.
+- **Prediction and refutation.** The earlier one-barrier experiment missed.
+  Its best whole-mix mean was 1.024×. For the compact path predict 5–12% on
+  output and 6–15% on both kernels. Require byte identity and a 1.05×
+  whole-mix mean over stock on at least two GPUs.
+- **A/B.** Block 11 then block 17 from Inkling 2 Mini UD-IQ3_XXS with
+  generated BF16 states. Seven then nine shuffled forward/reverse pairs.
+  Block 17 at T1/2/3/4/8/16/32, nine state-query shapes, gave
+  RTX 3090 1.214×, RTX 4060 Ti 1.280×,
+  RTX 4080 SUPER 1.206×, RTX 5080 1.183×.
+  Output alone 1.151×, both kernels 1.220×, T3–4 1.177×.
+  219/252 shape-device cells reached 1.05×. The five-state mean was
+  1.044×. Synthetic H256/1024/2312/4096 minimum 0.982×.
+- **Cost.** The exact-count control averaged 1.257× but requires separate
+  three- and five-state instantiations. The rounded bounds add seven kernels
+  and 49,536 / 60,544 bytes of text in CUDA 13.4.59 SM86+89 / SM120a builds.
+  No added launches, scratch or device facts. Token latency is unmeasured.
+
 ### Resolve wide INT8 QSA bitmaps without serial bit enumeration
 
 - **Regime.** A live Qwen3.8-Flash-Next Q2_0 graph at width one and batch

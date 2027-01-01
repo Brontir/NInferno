@@ -183,10 +183,11 @@ __global__ void depth_mix_sums_kernel(MixParams p, float* part) {
     }
 }
 
+template <int Live>
 __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
     constexpr int S = kInkling2MaxMixStates, Q = kInkling2MaxMixQueries;
     __shared__ float total[kMixSums];
-    __shared__ float weight[Q][S];
+    __shared__ float weight[Q][Live];
     const int chunk = blockIdx.x, chunks = gridDim.x, t = blockIdx.y;
     if (threadIdx.x < kMixSums) {
         float sum = 0.0F;
@@ -207,20 +208,23 @@ __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
         const float e     = lane < p.count ? expf(score - m) : 0.0F;
         float z           = 0.0F;
 #pragma unroll
-        for (int st = 0; st < S; ++st) { z += __shfl_sync(0xffffffffU, e, st); }
-        if (lane < S) { weight[query][lane] = lane < p.count ? e / z * inv : 0.0F; }
+        for (int st = 0; st < Live; ++st) { z += __shfl_sync(0xffffffffU, e, st); }
+        if (lane < Live) { weight[query][lane] = lane < p.count ? e / z * inv : 0.0F; }
     }
     __syncthreads();
     const int h = chunk * kMixThreads + threadIdx.x;
     if (h >= p.hidden) { return; }
     const std::int64_t base = static_cast<std::int64_t>(t) * p.hidden;
-    float x[S];
+    float x[Live];
 #pragma unroll
-    for (int st = 0; st < S; ++st) { x[st] = st < p.count ? bf(p.states[st], base + h) : 0.0F; }
+    for (int st = 0; st < Live; ++st) { x[st] = st < p.count ? bf(p.states[st], base + h) : 0.0F; }
     for (int r = 0; r < p.queries; ++r) {
         float a = 0.0F;
 #pragma unroll
-        for (int st = 0; st < S; ++st) { a += weight[r][st] * x[st]; }
+        for (int st = 0; st < Live; ++st) { a += weight[r][st] * x[st]; }
+        // Trailing zero-weight terms are all +0. Keep one for the sign of a
+        // rounded negative zero in the last live state.
+        if constexpr (Live < S) { a = __fadd_rn(a, 0.0F); }
         p.out[r][base + h] = __float2bfloat16(a);
     }
 }
@@ -1023,20 +1027,26 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
         CUDA_CHECK(cudaGetLastError());
         return;
     }
-    if (p.count <= S / 2) {
+    // Only the live state count changes. Scratch rows always hold all 60 totals.
+    auto launch = [&]<int Live>() {
         if (p.queries == 1) {
-            depth_mix_sums_kernel<S / 2, 1><<<grid, kMixThreads, 0, stream>>>(p, part);
+            depth_mix_sums_kernel<Live, 1><<<grid, kMixThreads, 0, stream>>>(p, part);
         } else {
-            depth_mix_sums_kernel<S / 2, Q><<<grid, kMixThreads, 0, stream>>>(p, part);
+            depth_mix_sums_kernel<Live, Q><<<grid, kMixThreads, 0, stream>>>(p, part);
         }
-    } else if (p.queries == 1) {
-        depth_mix_sums_kernel<S, 1><<<grid, kMixThreads, 0, stream>>>(p, part);
+        CUDA_CHECK(cudaGetLastError());
+        depth_mix_out_kernel<Live><<<grid, kMixThreads, 0, stream>>>(p, part);
+        CUDA_CHECK(cudaGetLastError());
+    };
+    if (p.count <= 2) {
+        launch.operator()<2>();
+    } else if (p.count <= 4) {
+        launch.operator()<4>();
+    } else if (p.count <= S / 2) {
+        launch.operator()<S / 2>();
     } else {
-        depth_mix_sums_kernel<S, Q><<<grid, kMixThreads, 0, stream>>>(p, part);
+        launch.operator()<S>();
     }
-    CUDA_CHECK(cudaGetLastError());
-    depth_mix_out_kernel<<<grid, kMixThreads, 0, stream>>>(p, part);
-    CUDA_CHECK(cudaGetLastError());
 }
 
 namespace {
