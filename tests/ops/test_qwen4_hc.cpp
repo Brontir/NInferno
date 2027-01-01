@@ -624,7 +624,7 @@ int main() {
         for (int t : {3, 17}) { failures += mix_case(q8, Qwen4HcEntry::Plain, t, 4000 + t); }
         {
             const ops::ScopedInvariantRoutes exact(true);
-            for (int t : {2, 3, 4, 5, 8, 9, 11, 12, 15, 16, 17}) {
+            for (int t : {1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 15, 16, 17}) {
                 failures += mix_case(q8, Qwen4HcEntry::Combine, t, 8100 + t);
             }
             failures += mix_case(q8, Qwen4HcEntry::Plain, 13, 8140, false);
