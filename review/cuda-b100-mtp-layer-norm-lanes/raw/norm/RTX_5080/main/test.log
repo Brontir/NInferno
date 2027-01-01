@@ -1,0 +1,88 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 580.196.07, P8, 180 MHz, 42, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13tested_kernelILi256ELi32EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13tested_kernelILi256ELi32EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 91 registers, used 1 barriers, 2048 bytes smem
+ptxas info    : Compile time = 33.086 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13tested_kernelILi256ELi16EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13tested_kernelILi256ELi16EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 2048 bytes smem
+ptxas info    : Compile time = 18.047 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops17layer_norm_kernelILi256EEEvPK13__nv_bfloat16S4_S4_PS2_ilf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops17layer_norm_kernelILi256EEEvPK13__nv_bfloat16S4_S4_PS2_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 3072 bytes smem
+ptxas info    : Compile time = 24.312 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb0EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb0EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 2048 bytes smem
+ptxas info    : Compile time = 15.030 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb1EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb1EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 29 registers, used 1 barriers, 2048 bytes smem
+ptxas info    : Compile time = 16.289 ms
+OK 2048 elements 54 exact layer comparisons
+OK 2176 elements 54 exact layer comparisons
+OK 2304 elements 54 exact layer comparisons
+OK 2432 elements 54 exact layer comparisons
+OK 2560 elements 54 exact layer comparisons
+OK 2688 elements 54 exact layer comparisons
+OK 2816 elements 54 exact layer comparisons
+OK 2944 elements 54 exact layer comparisons
+OK 3072 elements 54 exact layer comparisons
+OK 3200 elements 54 exact layer comparisons
+OK 3328 elements 54 exact layer comparisons
+OK 3456 elements 54 exact layer comparisons
+OK 3584 elements 54 exact layer comparisons
+OK 3712 elements 54 exact layer comparisons
+OK 3840 elements 54 exact layer comparisons
+OK 3968 elements 54 exact layer comparisons
+OK 4096 elements 54 exact layer comparisons
+OK 4224 elements 54 exact layer comparisons
+OK 4352 elements 54 exact layer comparisons
+OK 4480 elements 54 exact layer comparisons
+OK 4608 elements 54 exact layer comparisons
+OK 4736 elements 54 exact layer comparisons
+OK 4864 elements 54 exact layer comparisons
+OK 4992 elements 54 exact layer comparisons
+OK 5120 elements 54 exact layer comparisons
+OK 5248 elements 54 exact layer comparisons
+OK 5376 elements 54 exact layer comparisons
+OK 5504 elements 54 exact layer comparisons
+OK 5632 elements 54 exact layer comparisons
+OK 5760 elements 54 exact layer comparisons
+OK 5888 elements 54 exact layer comparisons
+OK 6016 elements 54 exact layer comparisons
+OK 6144 elements 54 exact layer comparisons
+OK 6272 elements 54 exact layer comparisons
+OK 6400 elements 54 exact layer comparisons
+OK 6528 elements 54 exact layer comparisons
+OK 6656 elements 54 exact layer comparisons
+OK 6784 elements 54 exact layer comparisons
+OK 6912 elements 54 exact layer comparisons
+OK 7040 elements 54 exact layer comparisons
+OK 7168 elements 54 exact layer comparisons
+OK 7296 elements 54 exact layer comparisons
+OK 7424 elements 54 exact layer comparisons
+OK 7552 elements 54 exact layer comparisons
+OK 7680 elements 54 exact layer comparisons
+OK 7808 elements 54 exact layer comparisons
+OK 7936 elements 54 exact layer comparisons
+OK 8064 elements 54 exact layer comparisons
+OK 8192 elements 54 exact layer comparisons

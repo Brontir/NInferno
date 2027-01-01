@@ -1,0 +1,75 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13tested_kernelILi256ELi32EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops13tested_kernelILi256ELi32EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 89 registers, used 1 barriers, 2048 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 118.487 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13tested_kernelILi256ELi16EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops13tested_kernelILi256ELi16EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 2048 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 66.494 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops17layer_norm_kernelILi256EEEvPK13__nv_bfloat16S4_S4_PS2_ilf' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops17layer_norm_kernelILi256EEEvPK13__nv_bfloat16S4_S4_PS2_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 3072 bytes smem, 404 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 81.571 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb0EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb0EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, used 1 barriers, 2048 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 39.354 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb1EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb1EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 1 barriers, 2048 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 44.191 ms
+OK 2048 elements 54 exact layer comparisons
+OK 2176 elements 54 exact layer comparisons
+OK 2304 elements 54 exact layer comparisons
+OK 2432 elements 54 exact layer comparisons
+OK 2560 elements 54 exact layer comparisons
+OK 2688 elements 54 exact layer comparisons
+OK 2816 elements 54 exact layer comparisons
+OK 2944 elements 54 exact layer comparisons
+OK 3072 elements 54 exact layer comparisons
+OK 3200 elements 54 exact layer comparisons
+OK 3328 elements 54 exact layer comparisons
+OK 3456 elements 54 exact layer comparisons
+OK 3584 elements 54 exact layer comparisons
+OK 3712 elements 54 exact layer comparisons
+OK 3840 elements 54 exact layer comparisons
+OK 3968 elements 54 exact layer comparisons
+OK 4096 elements 54 exact layer comparisons
+OK 4224 elements 54 exact layer comparisons
+OK 4352 elements 54 exact layer comparisons
+OK 4480 elements 54 exact layer comparisons
+OK 4608 elements 54 exact layer comparisons
+OK 4736 elements 54 exact layer comparisons
+OK 4864 elements 54 exact layer comparisons
+OK 4992 elements 54 exact layer comparisons
+OK 5120 elements 54 exact layer comparisons
+OK 5248 elements 54 exact layer comparisons
+OK 5376 elements 54 exact layer comparisons
+OK 5504 elements 54 exact layer comparisons
+OK 5632 elements 54 exact layer comparisons
+OK 5760 elements 54 exact layer comparisons
+OK 5888 elements 54 exact layer comparisons
+OK 6016 elements 54 exact layer comparisons
+OK 6144 elements 54 exact layer comparisons
+OK 6272 elements 54 exact layer comparisons
+OK 6400 elements 54 exact layer comparisons
+OK 6528 elements 54 exact layer comparisons
+OK 6656 elements 54 exact layer comparisons
+OK 6784 elements 54 exact layer comparisons
+OK 6912 elements 54 exact layer comparisons
+OK 7040 elements 54 exact layer comparisons
+OK 7168 elements 54 exact layer comparisons
+OK 7296 elements 54 exact layer comparisons
+OK 7424 elements 54 exact layer comparisons
+OK 7552 elements 54 exact layer comparisons
+OK 7680 elements 54 exact layer comparisons
+OK 7808 elements 54 exact layer comparisons
+OK 7936 elements 54 exact layer comparisons
+OK 8064 elements 54 exact layer comparisons
+OK 8192 elements 54 exact layer comparisons

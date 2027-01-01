@@ -1,0 +1,11 @@
+# Bounded Welford lanes in the unshifted MTP head
+
+Recompute with Python 3 from this folder, `python -B verify.py > rebuilt.csv`. The output is cells.csv. Unpack each kit into its own empty directory on Linux. With a matching toolkit and a free GPU, use e.g. `bash run.sh 89 11 74863 > run.csv 2> check.log` for norm. Use 75, 86, 89 (CUDA 12.8) or 120a (CUDA 13.4) for the corresponding devices. The runner checks the embedded sources. CUDA-event times are in microseconds per invocation. Synthetic BF16 inputs, no model files.
+
+## Protocol
+
+Build current kernels from b42c20b54 plus one competing implementation in the same TU. Arm 0 is the selected unshifted kernel. Arm 1 is the general LayerNorm with a pre-existing zero bias, no materialization charge. Both use a 256-thread block. Compare all output bits and source buffers against arm 0, including 16 boundary words on either side. Check ordinary signed magnitudes plus sequential bit patterns, arbitrary 16-bit words and a constant row, including both epsilons. Timing uses only ordinary signed values. Each round permutes the arms and then reverses them. Average these two times before computing paired ratios. The median of those ratios is median_ratio vs arm 0, vs_best uses the faster control *each round*. Before/after columns are separate medians. Warm is a graph of 24 calls. For cold, touch 192 MiB before the start event and launch a graph with one call. This is cache pressure, not a model trace.
+
+* layer (7 rounds, seed 74810, warm). Arms 2/3 partially unroll by 4/8. Arms 4/5 and 6/7 handle two and four virtual lanes per thread with different unrolling. Arms 8/9 retain FP32 data through 4096 elements and reuse arms 2/5 above it.
+* cache (7 rounds, seed 74832). Arms 2/3 and 4/5 retain inputs and gains in FP32 or BF16 respectively. Arms 6/7 and 8/9 retain BF16 or FP32 inputs but reread the gain. Even arms bound per-thread storage to 16 or 32 values. Odd arms use 32 everywhere. Both pilots use ten widths and T = 1,3,8,16.
+* norm (11 rounds, seed 74863). Fresh run of the proposed kernel as arm 2, all 49 supported widths in steps of 128 and T = 1,2,3,4,8,16. The additional bit-pattern checks use T = 1 and 16. The 54 checks per width count each arm including controls. This validates the operation, not a full MTP or model speedup.

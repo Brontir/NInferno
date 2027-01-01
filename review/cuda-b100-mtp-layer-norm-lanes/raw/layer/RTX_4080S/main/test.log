@@ -1,0 +1,66 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops7layeredILi2ELi1ELb1EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops7layeredILi2ELi1ELb1EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 87 registers, used 1 barriers, 1024 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 67.081 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops7layeredILi1ELi1ELb1EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops7layeredILi1ELi1ELb1EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 2048 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 40.116 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops7layeredILi4ELi4ELb0EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops7layeredILi4ELi4ELb0EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 512 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 37.906 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops7layeredILi4ELi1ELb0EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops7layeredILi4ELi1ELb0EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 33 registers, used 1 barriers, 512 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 23.760 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops7layeredILi2ELi4ELb0EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops7layeredILi2ELi4ELb0EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 1 barriers, 1024 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 26.209 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops7layeredILi2ELi1ELb0EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops7layeredILi2ELi1ELb0EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 1 barriers, 1024 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 18.913 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops7layeredILi1ELi8ELb0EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops7layeredILi1ELi8ELb0EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 2048 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 24.968 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops7layeredILi1ELi4ELb0EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops7layeredILi1ELi4ELb0EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 1 barriers, 2048 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 21.773 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops17layer_norm_kernelILi256EEEvPK13__nv_bfloat16S4_S4_PS2_ilf' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops17layer_norm_kernelILi256EEEvPK13__nv_bfloat16S4_S4_PS2_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 3072 bytes smem, 404 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 39.521 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb0EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb0EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, used 1 barriers, 2048 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 20.116 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb1EEEvPK13__nv_bfloat16S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops27layer_norm_unshifted_kernelILi256ELb1EEEvPK13__nv_bfloat16S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 1 barriers, 2048 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 21.394 ms
+OK 2048 elements 100 exact layer comparisons
+OK 2176 elements 100 exact layer comparisons
+OK 2304 elements 100 exact layer comparisons
+OK 2688 elements 100 exact layer comparisons
+OK 3072 elements 100 exact layer comparisons
+OK 4096 elements 100 exact layer comparisons
+OK 4608 elements 100 exact layer comparisons
+OK 5376 elements 100 exact layer comparisons
+OK 6144 elements 100 exact layer comparisons
+OK 8192 elements 100 exact layer comparisons
