@@ -114,9 +114,12 @@ inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules
 // The tokens of the last pass of a call of `tokens`, whose passes before it are all those of
 // kRingMaxColumns.
 [[nodiscard]] constexpr int ring_last_pass(int schedule, int tokens) noexcept {
-    int left = tokens;
-    while (left > ring_pass_tokens(schedule)) left -= ring_next_pass(schedule, left);
-    return left;
+    const int limit = ring_pass_tokens(schedule);
+    if (tokens <= limit) return tokens;
+    // From 17 to 48 of 16 bits, from 1 to 64 of int8.
+    const int each  = ring_next_pass(schedule, tokens);
+    const int least = limit - each + 1;
+    return least + (tokens - least) % each;
 }
 
 static_assert(ring_next_pass(kRingExact, 48) == 48 && ring_next_pass(kRingExact, 49) == 32 &&
@@ -131,27 +134,31 @@ static_assert(ring_next_pass(kRingExact, 48) == 48 && ring_next_pass(kRingExact,
 // weight). Eight leave an eighth of them, and more ask for more workspace than that costs.
 inline constexpr int kRingBatchPasses = 8;
 
-// Those of the next launch, of a call with `tokens` to go: whole passes before the call's last one,
-// or that one alone. As many as the board's L2 holds the planes of, `pass_bytes` a pass
-// (ring_pass_bytes): the tile reads them back once the quantizer is done. One where the L2 is not
-// known.
+// Those of the next launch, of a call with `tokens` to go: its whole passes, the last one among
+// them where it is whole too, or the last one alone. As many as the board's L2 holds the planes of,
+// `pass_bytes` a pass (ring_pass_bytes): the tile reads them back once the quantizer is done. One
+// where the L2 is not known.
 [[nodiscard]] constexpr int ring_batch_passes(int schedule, int tokens, std::size_t pass_bytes,
                                               std::size_t l2_bytes) noexcept {
     if (ring_planes_of(schedule) == 1 || tokens <= ring_pass_tokens(schedule)) return 1;
-    const int whole =
-        (tokens - ring_last_pass(schedule, tokens)) / ring_next_pass(schedule, tokens);
+    const int each         = ring_next_pass(schedule, tokens);
+    const int last         = ring_last_pass(schedule, tokens);
+    const int whole        = (tokens - last) / each + (last == each);
     const std::size_t held = pass_bytes > 0 ? l2_bytes / pass_bytes : kRingBatchPasses;
     const int most         = held < kRingBatchPasses ? static_cast<int>(held) : kRingBatchPasses;
     return whole < most ? whole : most > 1 ? most : 1;
 }
 
-static_assert(ring_batch_passes(kRingExact, 48, 1, 8) == 1 &&
-              ring_batch_passes(kRingExact, 49, 1, 8) == 1 &&
-              ring_batch_passes(kRingExact, 96, 1, 8) == 2 &&
-              ring_batch_passes(kRingExact, 512, 1, 8) == 8 &&
-              ring_batch_passes(kRingExact, 512, 1, 3) == 3 &&
-              ring_batch_passes(kRingExact, 512, 2, 1) == 1 &&
-              ring_batch_passes(kRingA8, 512, 1, 8) == 1);
+static_assert(
+    ring_batch_passes(kRingExact, 48, 1, 8) == 1 && ring_batch_passes(kRingExact, 49, 1, 8) == 1 &&
+    ring_batch_passes(kRingExact, 63, 1, 8) == 1 && ring_batch_passes(kRingExact, 64, 1, 8) == 2 &&
+    ring_batch_passes(kRingExact, 65, 1, 8) == 1 && ring_batch_passes(kRingExact, 80, 1, 8) == 1 &&
+    ring_batch_passes(kRingExact, 95, 1, 8) == 2 && ring_batch_passes(kRingExact, 96, 1, 8) == 3 &&
+    ring_batch_passes(kRingExact, 97, 1, 8) == 2 && ring_batch_passes(kRingExact, 256, 1, 8) == 8 &&
+    ring_batch_passes(kRingExact, 256, 1, 0) == 1 &&
+    ring_batch_passes(kRingExact, 512, 1, 8) == 8 &&
+    ring_batch_passes(kRingExact, 512, 1, 3) == 3 &&
+    ring_batch_passes(kRingExact, 512, 2, 1) == 1 && ring_batch_passes(kRingA8, 512, 1, 8) == 1);
 
 // The bytes of a column's scales and of its BF16 group sums a stage (generic_ring_quantize.cuh
 // Activation): a sum is two BF16 in both schedules.
@@ -1095,11 +1102,11 @@ static_assert([] {
     };
     // A gate and up of 24576 x 4096 in tiles of 64 rows, on the 128 SMs of an RTX 4090 and the 60
     // of an RTX 4070 Ti; in tiles of 128 on the 82 of an RTX 3090. A matrix of two tiles.
-    const RingGrid ada{384, 16, 60}, ampere{192, 16, 82}, small{2, 16, 30};
+    const RingGrid ada{384, 16, 60}, ampere{192, 16, 82}, two_tiles{2, 16, 30};
     return is(ring_passes_together(ada, 128, 8), 8, 128) &&
            is(ring_passes_together(ada, 60, 8), 6, 60) &&
            is(ring_passes_together(ampere, 82, 8), 8, 80) &&
-           is(ring_passes_together(small, 128, 8), 8, 128) &&
+           is(ring_passes_together(two_tiles, 128, 8), 8, 128) &&
            is(ring_passes_together(ada, 128, 1), 1, 60);
 }());
 

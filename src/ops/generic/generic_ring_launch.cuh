@@ -346,15 +346,15 @@ template <class C, bool Gated>
 void launch_passes(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* workspace,
                    cudaStream_t stream) {
     const auto launch = [&](const ring::Activation& x) {
-        if (l.passes > 1) {
-            ring::PassArgs<Gated> together{a};
-            together.tokens = a.tokens / l.passes;
-            together.passes = l.passes;
-            launch_columns<C, kRingExact, kRingMaxColumns>(together, x, l, stream);
-        } else {
+        if (l.passes == 1) {
             launch_kernel<C>(a, x, l, stream,
                              std::make_integer_sequence<int, kRingMaxExactColumns / 8>{});
+            return;
         }
+        ring::PassArgs<Gated> together{a};
+        together.tokens = a.tokens / l.passes;
+        together.passes = l.passes;
+        launch_columns<C, kRingExact, kRingMaxColumns>(together, x, l, stream);
     };
     if (kernel_describe_target() != nullptr) {
         launch(ring::Activation{});

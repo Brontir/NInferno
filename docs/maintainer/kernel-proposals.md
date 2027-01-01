@@ -7788,3 +7788,40 @@ also improved in every case. These are isolated kernel results.
   and board combinations sampled, 110 cleared 5 % against stock and 102 against the best
   control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
   4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.
+
+### A complete final pass in an exact prompt
+
+- Before measurement on #2457 at 09b0587115e3. A call of 64 tokens
+  still launches one quantizer and one exact tile for each half.
+  The second half is a complete pass. The same happens at any multiple
+  of 32. For 512 tokens on 128 SMs a gate of 24576 by 4096 has
+  groups of 8, 7 and 1. On a board with room for eight it could
+  instead run 8 and 8. For one group of 2 the weight can come from
+  DRAM once, as in decision 399. No extra width, extra partial plane
+  or new kernel is required. With one SM share per pass the cut may
+  change as on every longer prompt, so check the exact output bytes.
+- Expect 5 to 18 percent on 64 or 96 tokens, less on many groups
+  or warm weights. Compare to the existing sizing law on actual
+  weights and all whole counts up to eight, plus an unaligned width
+  and a long chunk. Include a separate control where the last pass
+  joins the group, but the cost law is bypassed. For a maximum width
+  of 65 a workspace must also hold the group of 64. Verify interval
+  coverage and the one-pass boundary.
+- Result against #2457, Q4_K_M on Qwen3.5 9B and Qwen3.6 27B.
+  Layer 8, three projections each on RTX 3090, 4070 Ti, 4090, 5080
+  and 5090. At 64 tokens all 30 improved, 19 by at least 5 percent.
+  Median paired speedup 6.72 percent, at 96 tokens 3.99, at 128
+  through 512 tokens 1.68. The prediction ran high. The gate and up
+  of the 27B on the 4070 Ti at 64 went from 488.96 to 368.51 us
+  and on a second board from 488.70 to 366.59. On the 4090 that
+  gate gained 0.91 and 22.33 percent on two boards. On the 5090 it
+  lost 1.90 and 1.49 percent at 128 and 160. For the 512-token
+  example 8, 7 and 1 were upper bounds. The CTA cost rule actually
+  gives 8, 4, 3 and 1 before, then 8 and 8.
+- Fresh GDN weights with the converter's value heads in order at 64
+  tokens. A separate Z gained 6.11 to 32.87 percent, QKV and Z
+  together 1.51 to 13.53. All calls used generated BF16 inputs
+  and real weights. This measures a projection including its quantizers
+  and epilogue in a graph. Every output word matched, and all signals
+  were reset. At K=4096 the second set of Q4_K activation planes needs
+  296,960 more bytes, with the same cap on passes and signal bytes.
