@@ -141,8 +141,8 @@ struct CopyRecord {
     return tokens;
 }
 
-// The chance that a request's own draft holds where the round reaches it, by its rounds so far: each
-// ends at one miss at most. Before them 0.8, which counts as five drafts.
+// The chance that a request's own draft holds where the round reaches it, by its rounds so far:
+// each ends at one miss at most. Before them 0.8, which counts as five drafts.
 [[nodiscard]] inline float draft_hold_chance(std::uint64_t accepted,
                                              std::uint64_t rounds) noexcept {
     return (static_cast<float>(accepted) + 4.0F) / (static_cast<float>(accepted + rounds) + 5.0F);

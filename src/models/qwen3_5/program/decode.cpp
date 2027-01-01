@@ -879,8 +879,8 @@ void ProgramImpl::dictate_chain(std::uint32_t lane, std::size_t unit_row,
     std::copy_n(out.begin(), dictated.length, request.copy.begin());
     request.copy_count    = static_cast<std::uint32_t>(dictated.length);
     request.dictated_from = static_cast<std::uint32_t>(dictated.from);
-    request.copy_match = kDictatedMatch;
-    request.dictated   = true;
+    request.copy_match    = kDictatedMatch;
+    request.dictated      = true;
 }
 
 std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::MaskedUnit& masks,
@@ -923,12 +923,12 @@ std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::Mask
         // What the row's chain or its copy brings at a window's width.
         const auto tokens = [&](std::size_t of) {
             const std::uint32_t drafts = launch_windows[of].drafts;
-            return request.dictated
-                       ? dictated_tokens(request.copy_drafts(), request.dictated_from,
-                                         draft_hold_chance(request.speculative_stats.accepted_tokens,
-                                                           request.speculative_stats.rounds),
-                                         drafts)
-                       : copy_tokens(request.copy_drafts(), drafts);
+            return request.dictated ? dictated_tokens(request.copy_drafts(), request.dictated_from,
+                                                      draft_hold_chance(
+                                                          request.speculative_stats.accepted_tokens,
+                                                          request.speculative_stats.rounds),
+                                                      drafts)
+                                    : copy_tokens(request.copy_drafts(), drafts);
         };
         gain += tokens(tree) - tokens(window);
     }

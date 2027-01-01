@@ -1806,12 +1806,13 @@ void dictated_drafts_contract() {
         request.commit(bytes_of(written));
         check(!request.violated(), "dictated drafts: the text is admitted");
         std::vector<TokenId> chain(room);
-        const auto given        = bytes_of(drafts);
+        const auto given         = bytes_of(drafts);
         const DictatedChain made = request.dictate(given, chain);
         const std::size_t count  = made.length;
-        check(count == 0 || (made.from < count && made.from <= given.size() &&
-                             std::equal(given.begin(), given.begin() + static_cast<std::ptrdiff_t>(made.from),
-                                        chain.begin())),
+        check(count == 0 ||
+                  (made.from < count && made.from <= given.size() &&
+                   std::equal(given.begin(), given.begin() + static_cast<std::ptrdiff_t>(made.from),
+                              chain.begin())),
               "dictated drafts: the drafts come first");
         // The matcher is where it was: the same call again says the same.
         std::vector<TokenId> again(room);

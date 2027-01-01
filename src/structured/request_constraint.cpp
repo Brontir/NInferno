@@ -647,7 +647,7 @@ DictatedChain RequestConstraint::dictate(std::span<const TokenId> drafts,
             const std::string dictation =
                 dictated_text(text, std::move(forced), (chain.size() - count) * kDraftBytes);
             const std::string_view ahead = whole_characters(dictation);
-            from = count;
+            from                         = count;
             if (!ahead.empty()) {
                 for (const TokenId token : view_.vocabulary->encode(ahead)) {
                     if (!take(token)) { break; }
