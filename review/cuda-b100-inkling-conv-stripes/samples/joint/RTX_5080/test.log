@@ -1,0 +1,69 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.99.02, P8, 180 MHz, 45, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+verified 9_attn_rel_clip.bin 1536 67eec52c00d864430fb6660462a2cd761d66a3117c9fdc18839e269368cf6eb0
+verified 9_attn_k_conv.bin 16384 f19c9e31930698375794938a2e189cc62f0a135909d989949e4099282899c30d
+verified 9_attn_v_conv.bin 16384 a99f50850e2c26da5d91655313c048155501356118bca1006523c5e2de19147d
+verified 9_attn_q_clip.bin 12288 7fd1897ff2d4c35d019e4f1d6e5b2857a73d979b178f3abf319af6cee386ee31
+verified 12_attn_k_conv.bin 16384 f1be16624d6d41653702a420cd383c89716392e307995917b4fcacf203a2e961
+verified 12_attn_v_conv.bin 16384 fb53b43935ad78abf03d594d209c96686f29fefd744d5eae4c5c724f12505858
+verified 12_attn_q_clip.bin 12288 8fb7fdfd31567b251f36493a0464012de395eb44e17d587a1529a37f1d8aac43
+verified 12_attn_rel_clip.bin 1536 87b95862dffc55b54defede11b7e28cf861353a1d1d94825548ec22f98f895c7
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_Z16conv_pair_kernelILi7ELb0EEv9ConvPlaneS0_iiif' for 'sm_120a'
+ptxas info    : Function properties for _Z16conv_pair_kernelILi7ELb0EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 9.233 ms
+ptxas info    : Compiling entry function '_Z12joint_kernelILi7EEv13PrepareParams9ConvPlaneS1_if' for 'sm_120a'
+ptxas info    : Function properties for _Z12joint_kernelILi7EEv13PrepareParams9ConvPlaneS1_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 3584 bytes smem
+ptxas info    : Compile time = 25.126 ms
+ptxas info    : Compiling entry function '_Z16conv_pair_kernelILi4ELb0EEv9ConvPlaneS0_iiif' for 'sm_120a'
+ptxas info    : Function properties for _Z16conv_pair_kernelILi4ELb0EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers
+ptxas info    : Compile time = 6.650 ms
+ptxas info    : Compiling entry function '_Z12joint_kernelILi4EEv13PrepareParams9ConvPlaneS1_if' for 'sm_120a'
+ptxas info    : Function properties for _Z12joint_kernelILi4EEv13PrepareParams9ConvPlaneS1_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 31 registers, used 1 barriers, 2048 bytes smem
+ptxas info    : Compile time = 20.301 ms
+ptxas info    : Compiling entry function '_Z16conv_pair_kernelILi1ELb0EEv9ConvPlaneS0_iiif' for 'sm_120a'
+ptxas info    : Function properties for _Z16conv_pair_kernelILi1ELb0EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 9.700 ms
+ptxas info    : Compiling entry function '_Z12joint_kernelILi1EEv13PrepareParams9ConvPlaneS1_if' for 'sm_120a'
+ptxas info    : Function properties for _Z12joint_kernelILi1EEv13PrepareParams9ConvPlaneS1_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 512 bytes smem
+ptxas info    : Compile time = 16.668 ms
+ptxas info    : Compiling entry function '_Z17stock_pair_kernelILi1ELb0EEv9ConvPlaneS0_iiif' for 'sm_120a'
+ptxas info    : Function properties for _Z17stock_pair_kernelILi1ELb0EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 9.768 ms
+ptxas info    : Compiling entry function '_Z21static_prepare_kernel13PrepareParams' for 'sm_120a'
+ptxas info    : Function properties for _Z21static_prepare_kernel13PrepareParams
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 0 barriers
+ptxas info    : Compile time = 8.938 ms
+ptxas info    : Compiling entry function '_Z22prepare_stripes_kernel13PrepareParams' for 'sm_120a'
+ptxas info    : Function properties for _Z22prepare_stripes_kernel13PrepareParams
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 0 barriers
+ptxas info    : Compile time = 11.191 ms
+GPU NVIDIA GeForce RTX 5080 sm=120 sms=84 seed=65011 reps=7
+PASS 210 byte comparisons, 70 CPU ring checks
