@@ -10383,3 +10383,28 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+### Give the two longest IQ3_XXS GateUp streams their own Up warps
+
+- **Regime.** Exact ggml_frag_v1 GateUp with 18 whole steps, one 16-row
+  by eight-slot tile and eight K partitions (377). In Inkling 2 Mini
+  UD-IQ3_XXS revision 8078d149 this covers 29 of 48 narrow A16 visits.
+- **Count.** The current CTA processes 36 projection steps. Two warps do
+  six and the other six do four. Give an extra warp to each long Up
+  stream, lowering peak work to four. It costs six additional activation
+  reads per 18 steps. Keep the 16 logical partials and their order.
+- **Prediction before timing.** 5–17% faster at T3/4. Require identical
+  BF16 output and at least 5% over stock on multiple GPUs. Reject broad
+  losses. Compare the scale-only control and splitting every pair.
+- **Measured.** The complete block 9 GateUp weights with their F32 scales
+  folded into d (306), synthetic activations and top-8 plans. Nine
+  alternating ABBA/BAAB repetitions each, geometric mean of paired
+  median ratios at T3/4 on RTX 3090, 4060 Ti, 4070 Ti, 4080 SUPER respectively
+  1.087×, 1.120×, 1.084×, 1.098×. Across 27 direct cases
+  at T1–32 the ratios are 1.075×, 1.102×, 1.070×, 1.085×.
+  The raw screening run gave 0.997× and register spills on RTX 5080.
+  The unchanged eight-warp fallback gives 1.000× with folded weights.
+- **Scope.** Propose native BF16 before SM90. Two extra bodies add 51,968
+  bytes per measured SM86/89 build, with the original 9,472 shared bytes.
+  No new plan, price input, workspace or launch. R8 and wide jobs keep
+  their routes. No served timing.
