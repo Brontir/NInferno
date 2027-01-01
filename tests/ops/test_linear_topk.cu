@@ -479,11 +479,9 @@ int run_q4(const DeviceBuffer& hidden, const std::vector<double>& base_score) {
 
 // A projected Q4 subset ties by local row, unlike the specialized 131072 x 5120
 // producer. Reverse the map so ranking by vocabulary id would invert every tie.
-int run_projected_subset(const DeviceBuffer& hidden) {
-    constexpr int rows    = 4096;
-    constexpr int columns = 129;
+int run_projected_subset(const DeviceBuffer& hidden, int rows, int columns) {
     auto fixture          = make_rowsplit(QType::Q4_G64_FP16, rows);
-    for (int row : {1, 1024, 4095}) {
+    for (int row : {1, 1024, rows - 1}) {
         patch_rowsplit_row(fixture, fixture.weight.qtype, row, row == 1024 ? 1.0F : 2.0F);
     }
     std::vector<std::int32_t> host_map(rows);
@@ -506,7 +504,7 @@ int run_projected_subset(const DeviceBuffer& hidden) {
     cuda_check(cudaStreamDestroy(stream), "projected subset destroy stream");
     const auto got    = from_device<int>(ids.data(), kTopK * columns);
     const auto values = from_device<float>(scores.data(), kTopK * columns);
-    constexpr int expected[kTopK]{1, 4095, 1024, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+    const int expected[kTopK]{1, rows - 1, 1024, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
     int failures = 0;
     for (int c = 0; c < columns; ++c) {
         const int base = c * kTopK;
@@ -540,7 +538,9 @@ int main() {
                              base_scores(QType::Q8_G32_FP16, host_hidden));
         failures += run_full(QType::FP8_E4M3FN_ROW_BF16, "fp8-full", hidden,
                              base_scores(QType::FP8_E4M3FN_ROW_BF16, host_hidden));
-        failures += run_projected_subset(hidden);
+        failures += run_projected_subset(hidden, 4096, 129);
+        // The last of 33 producer lists ties for first with the first list.
+        failures += run_projected_subset(hidden, 33 * 1024, 3);
         failures += run_q4(hidden, base_scores(QType::Q4_G64_FP16, host_hidden));
         std::cout << (failures == 0 ? "OK" : "FAIL") << " linear_topk\n";
         return failures == 0 ? 0 : 1;

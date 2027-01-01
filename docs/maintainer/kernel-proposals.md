@@ -10055,3 +10055,17 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## A single final CTA for 33 to 64 DFlash2 candidate lists
+
+- **Use.** Qwen DFlash2, full or reduced proposal head. Merge the sixteen best scores
+  per producer list, ordered by score then local ID. Translate IDs only after reduction.
+- **Prediction.** A full head with 1,940 lists needs three launches, of 61, two and
+  one blocks per column. A final CTA with 512 threads can merge all 61 lists without
+  the two-block launch or its global loads and stores. Estimate 8 to 23 % on the warm
+  merge at 8 to 32 columns. Avoid doubling the earlier CTAs and losing occupancy.
+- **Measured.** Across eight boards, a median 11.47 % on the warm 1,940-list chain
+  and 5.28 % after clearing L2. At 2,048 lists and 24 to 128 columns, 4.98 % and
+  1.87 %. On the 61-list final stage alone, 41.85 % warm. Doubling the width of
+  every level slowed 22 of 40 long pilot cases. Keep 256 threads up to 32 lists and
+  at every intermediate level, 512 only for the final 33 to 64. No projection timing.
