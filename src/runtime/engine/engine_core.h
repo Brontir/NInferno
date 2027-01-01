@@ -2421,7 +2421,8 @@ private:
                      idle.ring);
     }
 
-    // A request resumable from text: its prompt has no media. What it generated shapes its answer
+    // A request resumable from its prompt and text: all but one whose images and videos are too
+    // large to keep for the answer (Frontend::resumable). What it generated shapes its answer
     // in more ways than the text says, and the resumed request keeps them (preempt_lease_victim):
     // the grammar state of a constraint and the count of a thinking budget, in the request's own
     // RequestConstraint and OutputSession, and the tokens that presence and frequency penalties

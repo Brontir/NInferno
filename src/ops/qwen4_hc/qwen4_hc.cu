@@ -1308,13 +1308,31 @@ __global__ void __launch_bounds__(32 * kPacketWarps, 1) up_q8_packet_kernel(UpPa
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, q = lane & 3;
     const int c0 = (int(blockIdx.x) * kPacketWarps + warp) * 4, c = c0 + (g & 3);
     const int sa = g >> 2, sb = sa + 2, ra = sa * p.hidden + c, rb = sb * p.hidden + c;
-    pdl::trigger_dependents();
-    pdl::wait_for_dependencies();
     // Exactly eight scales per row. All four lanes of a quad use the same vector.
     const auto scales = [&](int row) {
         return __ldg(reinterpret_cast<const uint4*>(p.w.scales + 16 * row));
     };
     const auto scaleA = scales(ra), scaleB = scales(rb);
+    const auto code = [&](int row, int i, int h) {
+        return __ldg(reinterpret_cast<const unsigned*>(p.w.codes) + row * (L / 4) + i * 8 + h * 4 +
+                     q);
+    };
+#if NINFERNO_HAS_PDL
+    // Immutable weight rows can arrive while Down runs: these matrices are bound in Device memory
+    // for the whole run (the expert offload moves the routed experts' banks alone). Keep the codes
+    // packed across the wait. All residual and activation reads follow it.
+    unsigned data[kUpChunks][2][2];
+#    pragma unroll
+    for (int i = 0; i < kUpChunks; ++i) {
+#    pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            data[i][h][0] = code(ra, i, h);
+            data[i][h][1] = code(rb, i, h);
+        }
+    }
+#endif
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
     const int stream_id = lane >> 3, ix = lane & 7;
     const int row = stream_id * p.hidden + c0;
     float4 residual[NT];
@@ -1357,10 +1375,6 @@ __global__ void __launch_bounds__(32 * kPacketWarps, 1) up_q8_packet_kernel(UpPa
         unsigned frag[2][4];
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
-            const auto code = [&](int row) {
-                return __ldg(reinterpret_cast<const unsigned*>(p.w.codes) + row * (L / 4) + i * 8 +
-                             h * 4 + q);
-            };
             // Interleave each byte with 0x43. The first mask gives 128 + (x & 127),
             // the second 128 for a nonnegative byte and 256 for a negative one.
             // Their BF16 difference is the exact signed integer, including -128.
@@ -1372,7 +1386,11 @@ __global__ void __launch_bounds__(32 * kPacketWarps, 1) up_q8_packet_kernel(UpPa
                 asm("fma.rn.bf16x2 %0, %1, %2, %3;" : "=r"(z) : "r"(b), "r"(0xbf80bf80U), "r"(a));
                 return z;
             };
-            const auto a = code(ra), b = code(rb);
+#if NINFERNO_HAS_PDL
+            const auto a = data[i][h][0], b = data[i][h][1];
+#else
+            const auto a = code(ra, i, h), b = code(rb, i, h);
+#endif
             frag[h][0] = pair(a, 0);
             frag[h][1] = pair(b, 0);
             frag[h][2] = pair(a, 1);
@@ -2358,12 +2376,21 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
             const auto aligned = [](const void* q) {
                 return reinterpret_cast<std::uintptr_t>(q) % 16 == 0;
             };
-            if (fu == Fmt::Q8 && !pdl::supported() && tokens > 4 && tokens <= 16 && hidden > 1024 &&
-                hidden % 32 == 0 && hidden / 32 <= device_class().sms && u.w.row_stride == L &&
-                u.w.blocks == kUpChunks && aligned(u.w.scales) && aligned(u.res) && aligned(u.lo) &&
-                aligned(u.gamma)) {
-                // Choose the smaller CTA that finishes in one wave.
-                const bool four_warps = hidden / 16 <= device_class().sms;
+            const int sms         = device_class().sms;
+            const bool multi_wave = hidden / 32 > sms;
+            // A second packet stages eight columns even if only one is live. When the
+            // eight-warp grid already exceeds one CTA per SM, keep the old kernel
+            // until at least half the second packet is useful.
+            const bool filled = tokens <= 8 || tokens >= 12;
+            // With dependent launch use one packet and a grid that fits
+            // alongside Down. The larger block saves repeated input staging.
+            const bool early      = pdl::supported();
+            const bool use_packet = early ? !multi_wave && tokens <= 8 : !multi_wave || filled;
+            if (fu == Fmt::Q8 && use_packet && tokens > 4 && tokens <= 16 && hidden > 1024 &&
+                hidden % 32 == 0 && u.w.row_stride == L && u.w.blocks == kUpChunks &&
+                aligned(u.w.scales) && aligned(u.res) && aligned(u.lo) && aligned(u.gamma)) {
+                // Without early launch prefer the smaller block unless doubling fits the grid.
+                const bool four_warps = !early && (hidden / 16 <= sms || multi_wave);
                 const int warps       = four_warps ? 4 : 8;
                 const UpFn packet =
                     four_warps

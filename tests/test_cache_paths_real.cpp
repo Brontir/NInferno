@@ -9,7 +9,8 @@
 //
 // Each of the last three must be seen in the counters, or the test fails. Four
 // conversations of two turns: tools called and answered, a long text with a question, a short
-// question with the model's own thinking, a file written by one call.
+// question with the model's own thinking, a file written by one call. A fifth, about a picture,
+// where the artifact sees and under exact alone: a scorer takes no picture.
 //
 // Under --activations exact the answers are equal token for token. Under fast a prompt that goes on
 // from the cache runs calls of another width than a cold one, and int8 or 4-bit activations are
@@ -24,6 +25,7 @@
 // skips. NINFERNO_TEST_CACHE_PATHS_ACTIVATIONS: exact, fast or both (the default).
 // NINFERNO_TEST_CACHE_PATHS_CONVERSATIONS: only some of the conversations, by name.
 
+#include "artifact/reader.h"
 #include "ninferno/engine.h"
 #include "support/engine_options.h"
 
@@ -97,9 +99,10 @@ struct Conversation {
     std::optional<bool> thinking;
     std::uint32_t outputs = kOutputs;
     std::string next; // the user's second turn, after the tools' answers where there are calls
+    bool picture = false;
 };
 
-std::vector<Conversation> conversations() {
+std::vector<Conversation> conversations(bool sees) {
     std::vector<Conversation> out;
     out.push_back(
         {.name     = "tools",
@@ -136,6 +139,34 @@ std::vector<Conversation> conversations() {
          .thinking = false,
          .outputs  = 1500,
          .next     = "Which of the four classes needs the most code? Answer in one sentence."});
+    if (sees) {
+        ChatMessage picture = said(ChatRole::User, "Describe this picture in detail, colour by "
+                                                   "colour, then write a long story about it.");
+        ninferno::MessagePart image;
+        image.kind              = ninferno::MessagePartKind::Media;
+        image.media.kind        = ninferno::MediaKind::Image;
+        image.media.media_type  = "image/x-portable-pixmap";
+        image.media.source_name = "picture.ppm";
+        constexpr int kSide     = 448;
+        const std::string head  = "P6\n448 448\n255\n";
+        image.media.bytes.assign(head.begin(), head.end());
+        for (int y = 0; y < kSide; ++y) { // a red disc on stripes of green and blue
+            for (int x = 0; x < kSide; ++x) {
+                const bool disc   = (x - 224) * (x - 224) + (y - 160) * (y - 160) < 90 * 90;
+                const bool stripe = y / 32 % 2 == 0;
+                for (const int value :
+                     {disc ? 220 : 20, stripe && !disc ? 180 : 30, stripe || disc ? 30 : 200}) {
+                    image.media.bytes.push_back(static_cast<std::uint8_t>(value));
+                }
+            }
+        }
+        picture.parts.insert(picture.parts.begin(), std::move(image));
+        out.push_back({.name     = "a picture",
+                       .messages = {std::move(picture)},
+                       .thinking = false,
+                       .next     = "Now tell the story again from the disc's side.",
+                       .picture  = true});
+    }
     // NINFERNO_TEST_CACHE_PATHS_CONVERSATIONS: only these, by their names joined by ':'.
     if (const char* const only = std::getenv("NINFERNO_TEST_CACHE_PATHS_CONVERSATIONS")) {
         const std::string named = ':' + std::string(only) + ':';
@@ -187,6 +218,12 @@ ninferno::RequestOptions greedy(std::uint32_t outputs, bool reuse = true) {
     return options;
 }
 
+// Whether the picture is asked about.
+bool sees(const std::string& artifact, ActivationMode mode) {
+    return mode == ActivationMode::Exact &&
+           ninferno::artifact::Reader(artifact).directory().components.contains("vision");
+}
+
 ninferno::EngineOptions options_for(const std::string& artifact, ActivationMode mode,
                                     std::uint32_t lanes) {
     ninferno::EngineOptions options = ninferno::test::engine_options();
@@ -197,6 +234,7 @@ ninferno::EngineOptions options_for(const std::string& artifact, ActivationMode 
     options.prefill_chunk = 128; // a KV lease grows by a chunk at least: one of 512 takes what is
                                  // left of the pool at once, and nobody is preempted
     options.max_concurrency                         = lanes;
+    options.enable_vision                           = sees(artifact, mode);
     options.speculative.backend                     = ninferno::SpeculativeBackend::None;
     options.context_cache.device_state_slots        = 2;
     options.context_cache.host_state_slots          = 24;
@@ -240,6 +278,8 @@ struct Subject {
     Path cached, host, preempted;
     double largest_gap   = 0.0; // of the divergences that are judged
     std::uint32_t unheld = 0;   // those that are not
+
+    bool sees() const { return ::sees(artifact, mode); }
 
     std::string name() const {
         return artifact.substr(artifact.find_last_of('/') + 1U) +
@@ -322,7 +362,7 @@ std::vector<Turn> alone(Subject& subject) {
                         result.reused_prompt_tokens > 0 && pages + states > 0, subject.host);
     };
     std::vector<Turn> turns;
-    for (Conversation& conversation : conversations()) {
+    for (Conversation& conversation : conversations(subject.sees())) {
         const std::string name = conversation.name;
         if (!conversation.tools.empty()) {
             try {
@@ -390,13 +430,17 @@ std::vector<TokenId> older_prompt(const ninferno::Engine& engine, std::uint32_t 
     }
 }
 
-// Beside an older answer, on pages that end about a hundred tokens into the subject's.
-void preempted(Subject& subject, const std::vector<Turn>& turns) {
+// Beside an older answer, on pages that end about a hundred tokens into the subject's. Without a
+// cache the resumed prompt is computed whole, its picture encoded once more: only the picture's
+// turns are asked so.
+void preempted(Subject& subject, const std::vector<Turn>& turns, bool cache = true) {
     ninferno::EngineOptions options = options_for(subject.artifact, subject.mode, 2);
     options.kv_lease_window         = 64;
-    ninferno::Engine engine         = open(options);
+    if (!cache) { options.context_cache = {.enabled = false}; }
+    ninferno::Engine engine = open(options);
     for (std::size_t i = 0; i < turns.size(); ++i) {
         const Turn& turn = turns[i];
+        if (!cache && !turn.conversation.picture) { continue; }
         if (turn.cold.generated_token_ids.size() < kLongEnough) {
             std::cout << "  " << turn.label << ", preempted: too short an answer to interrupt\n";
             continue;
@@ -420,7 +464,8 @@ void preempted(Subject& subject, const std::vector<Turn>& turns) {
                   << beside.generated_token_ids.size() << " tokens " << beside.preemptions
                   << " times" << std::endl;
         // The one admitted last goes, unless it is still at its prompt: then it is the older one.
-        const std::string label = turn.label + ", beside another and preempted";
+        const std::string label =
+            turn.label + ", beside another and preempted" + (cache ? "" : ", no cache");
         if (beside.preemptions != 0) {
             runs_on.execution.allow_prefix_reuse = false;
             subject.compare(older, engine.generate(engine.prepare_tokens(older), runs_on), beside,
@@ -510,6 +555,7 @@ void run(const std::string& artifact, ActivationMode mode) {
     Subject subject{.artifact = artifact, .mode = mode};
     const std::vector<Turn> turns = alone(subject);
     preempted(subject, turns);
+    if (subject.sees()) { preempted(subject, turns, false); }
     score(subject);
     std::cout << subject.name() << ": cached " << subject.cached.taken << " of "
               << subject.cached.asked << ", host " << subject.host.taken << " of "
