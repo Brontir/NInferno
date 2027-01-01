@@ -96,24 +96,29 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
               "stream copy");
         return to;
     };
-    const auto mix = [&](const std::vector<Tensor>& states, const Tensor& cur, const Tensor& query,
-                         std::span<Tensor> outs) {
+    const auto request = [&](const std::vector<Tensor>& states, const Tensor& cur,
+                             const Tensor& query, std::span<Tensor> outs) {
         ops::Inkling2MixStates in;
         for (const auto& b : states) { in.data[static_cast<std::size_t>(in.count++)] = b.data; }
         in.data[static_cast<std::size_t>(in.count++)] = cur.data;
         ops::Inkling2MixOutputs out;
         for (auto& o : outs) { out.data[static_cast<std::size_t>(out.count++)] = o.data; }
         const Tensor q(query.data, DType::FP32, {H, static_cast<std::int32_t>(outs.size())});
+        return ops::Inkling2MixRequest{in, q, out};
+    };
+    const auto mix = [&](const ops::Inkling2MixRequest& job) {
         auto scope           = work.scope();
         const Tensor scratch = work.alloc(
             DType::FP32,
             {static_cast<std::int32_t>(ops::inkling2_depth_mix_scratch_bytes(H, n) / 4)});
-        ops::inkling2_depth_mix(in, q, H, n, out, scratch, s);
+        ops::inkling2_depth_mix(job.states, job.query, H, n, job.out, scratch, s);
     };
     const auto control = [&](const Tensor& cur, const Tensor& msg, const Controller& ctrl,
-                             const Tensor& pair, const Tensor& weight) {
-        Tensor z = tmp(c_.gate_rank), gain = tmp(H), forget = tmp(H);
-        project(pair, ctrl.down, z, work, s);
+                             const Tensor& pair, const Tensor& weight, Tensor z = {},
+                             bool projected = false) {
+        if (!z.data) z = tmp(c_.gate_rank);
+        Tensor gain = tmp(H), forget = tmp(H);
+        if (!projected) project(pair, ctrl.down, z, work, s);
         if (!ctrl.packed ||
             !ops::try_inkling2_control_pair(z, ctrl.gain.weight, ctrl.forget.weight,
                                             ctrl.packed->weight, gain, forget, work, s)) {
@@ -201,9 +206,10 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
 
         // The loop's four messages (q, k, v, ffn) from the previous pass.
         Tensor msg[4];
+        ops::Inkling2MixRequest loop;
         if (messages) {
             for (auto& m : msg) { m = tmp(H); }
-            mix(bank, bank_out, L.message_query, std::span<Tensor>(msg, 4));
+            loop = request(bank, bank_out, L.message_query, std::span<Tensor>(msg, 4));
         }
         // Attention inputs.
         Tensor in[3] = {cur, cur, cur};
@@ -211,8 +217,15 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             const int m = full ? 3 : 1;
             Tensor mixed[3];
             for (int j = 0; j < m; ++j) { mixed[j] = tmp(H); }
-            mix(blocks, cur, L.attention_query, std::span<Tensor>(mixed, std::size_t(m)));
+            const auto attn =
+                request(blocks, cur, L.attention_query, std::span<Tensor>(mixed, std::size_t(m)));
+            if (!messages || !ops::try_inkling2_depth_pair(loop, attn, H, n, work, s)) {
+                if (messages) mix(loop);
+                mix(attn);
+            }
             for (int j = 0; j < 3; ++j) { in[j] = mixed[full ? j : 0]; }
+        } else if (messages) {
+            mix(loop);
         }
         Tensor hq, hk, hv;
         if (full || messages) {
@@ -224,10 +237,22 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             if (messages) {
                 Tensor pairs[3] = {tmp(2 * H), tmp(2 * H), tmp(2 * H)};
                 ops::inkling2_message_pairs(in, msg, pairs, s);
+                // Only the Q/K/V pairs are ready together. The FFN projection stays separate.
+                Tensor z[3]{};
+                bool projected = false;
+                const auto& c  = L.control;
+                if (n <= 8 && c[0].down.policy == ops::LinearPolicy::A16Only &&
+                    c[1].down.policy == ops::LinearPolicy::A16Only &&
+                    c[2].down.policy == ops::LinearPolicy::A16Only) {
+                    const Weight* down[3] = {&c[0].down.weight, &c[1].down.weight,
+                                             &c[2].down.weight};
+                    for (auto& plane : z) plane = tmp(c_.gate_rank);
+                    projected = ops::try_inkling2_control_down(pairs, down, z, work, s);
+                }
                 ops::Inkling2ControlInput inputs[3];
                 for (int j = 0; j < 3; ++j)
                     inputs[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)],
-                                        pairs[j], weights[j]);
+                                        pairs[j], weights[j], z[j], projected);
                 done = ops::try_inkling2_control_norm(inputs, normalized, c_.rms_norm_eps, s);
                 if (!done)
                     for (int j = 0; j < 3; ++j) in[j] = rounded(inputs[j]);
@@ -256,32 +281,43 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         see("node_15", k);
         see("node_30", q);
         see("node_65", sink);
-        Tensor ktaps, vtaps;
-        if (full) {
-            ktaps = tmp(Hkv * c_.conv_taps), vtaps = tmp(Hkv * c_.conv_taps);
-            project(hk, L.key_taps, ktaps, work, s);
-            project(hv, L.value_taps, vtaps, work, s);
-        }
-        {
-            Tensor k_rows = k.view({KV, T, B}), v_rows = vv.view({KV, T, B});
-            const Tensor kt = full ? ktaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
-            const Tensor vt = full ? vtaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
-            ops::inkling2_conv_pair(k_rows, L.key_conv, kt, conv_at(v.slot, 0), v_rows,
-                                    L.value_conv, vt, conv_at(v.slot, KV), Hkv, s);
-        }
         Tensor q3(q.data, DType::BF16, {D, Hq, n}), k3(k.data, DType::BF16, {D, Hkv, n});
         Tensor v3(vv.data, DType::BF16, {D, Hkv, n}), r3(r.data, DType::BF16, {Dr, Hq, n});
+        const ops::Gemma4KvLayer& kv = bound.kv[static_cast<std::size_t>(v.slot)];
+        // Fold the short BF16 column append into the warp that prepared the row.
+        // Preserve the observer boundary before a separate append.
+        const bool append = !observe && D == 128 && Dr == 16 && Hkv >= 2 && Hkv <= 16 && n <= 128 &&
+                            kv.k.dtype == DType::BF16;
         const ops::Inkling2PrepareParams prep{
-            c_.qk_clip, c_.rel_clip, c_.rms_norm_eps, c_.log_scale_alpha, c_.log_scale_floor, full};
-        ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip, positions,
-                                        prep, s);
+            c_.qk_clip,         c_.rel_clip, c_.rms_norm_eps,        c_.log_scale_alpha,
+            c_.log_scale_floor, full,        append ? &kv : nullptr, T};
+        const auto ks = conv_at(v.slot, 0), vs = conv_at(v.slot, KV);
+        if (!ops::try_inkling2_conv_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
+                                            positions, prep, T, L.key_conv, L.value_conv, ks, vs,
+                                            s)) {
+            Tensor ktaps, vtaps;
+            if (full) {
+                ktaps = tmp(Hkv * c_.conv_taps), vtaps = tmp(Hkv * c_.conv_taps);
+                project(hk, L.key_taps, ktaps, work, s);
+                project(hv, L.value_taps, vtaps, work, s);
+            }
+            {
+                Tensor k_rows = k.view({KV, T, B}), v_rows = vv.view({KV, T, B});
+                const Tensor kt = full ? ktaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
+                const Tensor vt = full ? vtaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
+                ops::inkling2_conv_pair(k_rows, L.key_conv, kt, ks, v_rows, L.value_conv, vt, vs,
+                                        Hkv, s);
+            }
+            ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
+                                            positions, prep, s);
+        }
         see("Qcur-0", q);
         see("Kcur-0", k);
         see("Vcur-0", vv);
         see("Rcur-0", r);
-        const ops::Gemma4KvLayer& kv = bound.kv[static_cast<std::size_t>(v.slot)];
-        const Tensor rows_pos        = positions.view({T, B});
-        ops::gemma4_kv_append(k.view({D, Hkv, T, B}), vv.view({D, Hkv, T, B}), rows_pos, kv, s);
+        const Tensor rows_pos = positions.view({T, B});
+        if (!append)
+            ops::gemma4_kv_append(k.view({D, Hkv, T, B}), vv.view({D, Hkv, T, B}), rows_pos, kv, s);
         Tensor context = tmp(Hq * D);
         Tensor c4      = context.view({D, Hq, T, B});
         {
@@ -292,10 +328,13 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                              : work.alloc(DType::FP32, {static_cast<std::int32_t>(scratch / 4)});
             ops::inkling2_attention(q.view({D, Hq, T, B}), r.view({Dr, Hq, T, B}),
                                     sink.view({Hq, T, B}), L.relative_bias, kv, rows_pos,
-                                    c_.extent(v.layer), part, c4, s);
+                                    c_.extent(v.layer), part, c4, s,
+                                    observe ? Tensor{} : gate.view({D, Hq, T, B}));
         }
-        see("kqv_out-0", context);
-        ops::sigmoid_mul(gate, context, s);
+        if (observe) {
+            see("kqv_out-0", context);
+            ops::sigmoid_mul(gate, context, s);
+        }
         see("node_83", context);
         Tensor attn = P(kAttn);
         project(context, L.output, attn, work, s);
@@ -323,7 +362,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
 
         // MoE.
         Tensor f = tmp(H);
-        mix(blocks, x, L.ffn_query, std::span<Tensor>(&f, 1));
+        mix(request(blocks, x, L.ffn_query, std::span<Tensor>(&f, 1)));
         Tensor fn;
         if (messages) {
             Tensor pair = tmp(2 * H);
@@ -366,7 +405,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     auto scope    = work.scope();
     Tensor mixed  = tmp(H);
     Tensor hidden = P(kHidden);
-    mix(blocks, cur, W.output_query, std::span<Tensor>(&mixed, 1));
+    mix(request(blocks, cur, W.output_query, std::span<Tensor>(&mixed, 1)));
     ops::rmsnorm(mixed, W.final_norm, c_.rms_norm_eps, false, hidden, s);
     give(visits_.size(), hidden);
     return hidden;
