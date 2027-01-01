@@ -100,6 +100,16 @@ int route_analyzer_main(int argc, char** argv) {
         const Epilogue e       = ep == "swiglu" ? Epilogue::SwiGlu
                                  : ep == "add"  ? Epilogue::AddResidual
                                                 : Epilogue::Store;
+        // One side of Qwen4's hyper-connection mix, which is no route (route_analyzer.h mix_ns).
+        if (q && card && (ep == "mix.down" || ep == "mix.up")) {
+            const auto ns =
+                ra::mix_ns(*card, ep == "mix.up" ? ra::MixSide::Up : ra::MixSide::Down, *q,
+                           static_cast<std::int32_t>(n), static_cast<std::int32_t>(k),
+                           static_cast<std::int32_t>(T), s);
+            std::snprintf(buf, sizeof buf, "%.17g", ns.value_or(0));
+            std::cout << head << " mix " << (ns ? buf : "-") << '\n';
+            continue;
+        }
         if (!q || !card || (ep != "store" && ep != "add" && ep != "swiglu")) {
             std::cout << head << " - -\n";
             continue;

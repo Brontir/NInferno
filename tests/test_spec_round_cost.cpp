@@ -578,7 +578,9 @@ int main() {
                                                         tensor("rates", {8, 24}, "ggml_iq3_s", 72),
                                                         tensor("shared_score", {1, 24}, "bf16", 48),
                                                         tensor("shared", {12, 16}, "ggml_q8_0", 204),
-                                                        tensor("router", {4, 24}, "bf16", 192)};
+                                                        tensor("router", {4, 24}, "bf16", 192),
+                                                        tensor("mix_down", {4, 12}, "ggml_q5_0", 33),
+                                                        tensor("mix_up", {12, 4}, "ggml_q5_0", 33)};
         dir.bindings["text/layers/0/attn/q"]         = whole(0);
         dir.uses[{"text/layers/0/attn/q", "text/x"}] = {.parameter = "text/layers/0/attn/q",
                                                         .input     = "text/x"};
@@ -624,6 +626,8 @@ int main() {
         sliced(9, 24, {"text/layers/0/moe/shared_score"});
         sliced(10, 96, {"text/layers/0/moe/shared/gate", "text/layers/0/moe/shared/up"});
         sliced(11, 96, {"text/layers/0/moe/router"});
+        sliced(12, 48, {"text/layers/0/hc_ffn/down_inject"});
+        sliced(13, 48, {"text/layers/0/hc_ffn/up"});
         dir.bindings["mtp/layers/0/q"]               = whole(3);
         dir.uses[{"mtp/layers/0/q", "mtp/x"}] = {.parameter = "mtp/layers/0/q", .input = "mtp/x"};
 
@@ -649,7 +653,7 @@ int main() {
         expect(facts.has_value(), "an artifact's round facts read");
         if (facts) {
             const sp::PassFacts& t = facts->target;
-            expect(t.bytes == 1380 && t.params == 2008 && t.recurrent == 24 &&
+            expect(t.bytes == 1446 && t.params == 2104 && t.recurrent == 24 &&
                        t.expert_bytes == 512 && t.expert_params == 512 && t.experts == 4 &&
                        t.experts_used == 2,
                    "the target: its matrices once, the head in, a recurrent layer's columns, the "
@@ -680,6 +684,13 @@ int main() {
             };
             expect(parts(t, sp::MoePart::Router) == 4 && parts(t, sp::MoePart::Shared) == 12,
                    "a layer's router and its shared expert are known by their names");
+            const auto side = [&](sp::MixPart part) {
+                std::int64_t rows = 0;
+                for (const auto& g : t.linears) { rows += g.mix == part ? g.n * g.count : 0; }
+                return rows;
+            };
+            expect(side(sp::MixPart::Down) == 4 && side(sp::MixPart::Up) == 12,
+                   "a hyper-connection mix's two matrices are known by their names");
             auto other                                    = dir;
             other.components["text"].config["model_type"] = "qwen4_moe_text";
             const auto qwen4 = sp::artifact_round_facts(other, separate);
