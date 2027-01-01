@@ -1700,6 +1700,14 @@ private:
         progress.pending.reset();
     }
 
+    // Whether a waiting prompt with this many tokens to read goes before the round that is due
+    // (prompt_joins_next_round). --concurrent-prefill shares the GPU by its own credit.
+    [[nodiscard]] bool prompt_joins_round(std::uint64_t tokens) const noexcept {
+        return !scheduler_.concurrent_prefill() &&
+               prompt_joins_next_round(prompts_since_round_ns_, tokens, last_unit_tokens_,
+                                       last_unit_ns_);
+    }
+
     // Returns the prefill work the step ran.
     PrefillWork
     run_prefill_step(const std::array<bool, kMaximumConcurrency>& cancelled_at_unit_start) {
@@ -1746,6 +1754,9 @@ private:
         if (progress.work.tokens >= kBesideChunkTokens && progress.work.vision_items == 0) {
             prompt_token_ns_ = unit_ns / progress.work.tokens;
         }
+        last_unit_tokens_ = progress.work.vision_items == 0 ? progress.work.tokens : 0;
+        last_unit_ns_     = unit_ns;
+        prompts_since_round_ns_ += unit_ns;
         // Nothing is owed after a prompt's last chunk: its request decodes with the rest.
         answers_owed_ns_ = 0;
         if (beside) { request->beside_answers_ns += unit_ns; }
@@ -2818,8 +2829,8 @@ private:
                 if (!any_lease_parked() &&
                     scheduler_.should_attempt_admission(have_pending, admission_check_pending,
                                                         !membership.empty(),
-                                                        previous_unit_was_decode,
-                                                        planning_blocked) &&
+                                                        previous_unit_was_decode, planning_blocked,
+                                                        prompt_joins_round(1)) &&
                     consume_admission_check()) {
                     (void)try_admit_one();
                     membership = scheduler_.build_round_membership(slots_, max_concurrency_);
@@ -2843,16 +2854,22 @@ private:
                 membership = scheduler_.build_round_membership(slots_, max_concurrency_);
 
                 bool prefill_runnable = false;
+                bool prompt_joins     = false;
                 for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
                     if (!scheduler_.owns_prefill_lane(lane)) { continue; }
                     if (slots_[lane] == nullptr || !slots_[lane]->is_prefilling()) {
                         throw std::logic_error("prefill owner has no active Engine request");
                     }
                     prefill_runnable = prefill_runnable || !slots_[lane]->capture_pending;
+                    if (const auto& begin = slots_[lane]->admitted_begin) {
+                        prompt_joins =
+                            prompt_joins_round(begin->prompt_tokens - begin->reused_prompt_tokens);
+                    }
                 }
                 const ExecutionAction action = scheduler_.choose_execution(
                     !membership.empty(), prefill_runnable, previous_unit_was_decode,
-                    scheduler_.concurrent_prefill() ? decode_credit > 0 : answers_owed_ns_ > 0);
+                    scheduler_.concurrent_prefill() ? decode_credit > 0 : answers_owed_ns_ > 0,
+                    prompt_joins);
                 if (action == ExecutionAction::Prefill) {
                     set_host_work_class(HostWorkClass::Prefill);
                     finish_engine_phase(boundary, EngineHostPhase::Boundary);
@@ -2900,6 +2917,7 @@ private:
                             std::chrono::steady_clock::now() - round_started)
                             .count());
                     answers_owed_ns_ -= std::min(answers_owed_ns_, took);
+                    prompts_since_round_ns_  = 0;
                     previous_unit_was_decode = true;
                     continue;
                 }
@@ -3005,6 +3023,10 @@ private:
     const std::uint32_t answer_share_;  // percent of the GPU beside a prompt (EngineOptions)
     std::uint64_t prompt_token_ns_ = 0; // of the last wide prefill unit, as timed
     std::uint64_t answers_owed_ns_ = 0; // decode owed before the prompt's next chunk
+    // The last prefill unit as timed (no tokens: it read an image), and all since the last round.
+    std::uint64_t last_unit_tokens_       = 0;
+    std::uint64_t last_unit_ns_           = 0;
+    std::uint64_t prompts_since_round_ns_ = 0;
     const std::size_t max_outstanding_;
     const std::chrono::milliseconds pending_timeout_;
     const bool kv_lease_;

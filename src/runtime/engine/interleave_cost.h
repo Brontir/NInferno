@@ -146,6 +146,20 @@ inline constexpr std::uint32_t kBesideChunkTokens = 1024;
     return chunk;
 }
 
+// Whether a waiting prompt of `tokens` is read before the next round. Requests whose prompts are read
+// one after another share every round from their first one on; with a round after each prompt, eight
+// clients that ask for one word each were answered no faster than one (RTX 4070 Ti, Qwen3.5 9B). The
+// others wait meanwhile, no longer than one chunk may keep them: `waited_ns` passed in prompts since
+// the last round, and the next one is expected to take what the last unit did, or more by its tokens.
+[[nodiscard]] constexpr bool prompt_joins_next_round(std::uint64_t waited_ns, std::uint64_t tokens,
+                                                     std::uint64_t last_unit_tokens,
+                                                     std::uint64_t last_unit_ns) noexcept {
+    if (last_unit_tokens == 0) { return false; }
+    const std::uint64_t expected =
+        interleave_detail::mul(last_unit_ns, std::max(tokens, last_unit_tokens)) / last_unit_tokens;
+    return interleave_detail::add(waited_ns, expected) <= kBesideChunkNs;
+}
+
 // Predicted device nanoseconds of a prefill unit of this work.
 [[nodiscard]] inline std::uint64_t prefill_unit_ns(const ContextMachineCostModel& model,
                                                    const PrefillWork& work) noexcept {
