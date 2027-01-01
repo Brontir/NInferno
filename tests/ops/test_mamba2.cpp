@@ -22,6 +22,7 @@
 #include "ninferno/ops/prefill_routes.h"
 
 #include "ops/op_tester.h"
+#include "core/device.h"
 #include "core/fnv.h"
 
 #include <cuda_fp16.h>
@@ -69,7 +70,8 @@ struct Result {
 Result run(const Case& c, const std::vector<float>& xbc, const std::vector<float>& dt,
            const std::vector<float>& dt_bias, const std::vector<float>& a_log,
            const std::vector<float>& d, const std::vector<float>& states0,
-           const std::vector<int>& slots, bool split, DType state_dtype = DType::FP32) {
+           const std::vector<int>& slots, bool split, DType state_dtype = DType::FP32,
+           int graph_columns = 0) {
     const auto& g   = c.g;
     const int rows  = g.heads * g.head_dim + 2 * g.groups * g.state;
     const int T     = c.batch * c.row_tokens;
@@ -97,8 +99,29 @@ Result run(const Case& c, const std::vector<float>& xbc, const std::vector<float
         Tensor tx(dx.p, DType::BF16, {rows, T});
         Tensor tdt(ddt.p, DType::BF16, {g.heads, T});
         Tensor ty(dy.p, DType::BF16, {inner, T});
-        ops::mamba2_scan(tx, tdt, tb, ta, td, ts, tslots, c.batch, g, ty, nullptr);
-        cuda_synchronize();
+        if (graph_columns) {
+            cuda_synchronize();
+            cudaStream_t stream;
+            cudaGraph_t graph;
+            cudaGraphExec_t executable;
+            CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+            CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+            for (int j = 0; j < T; j += graph_columns) {
+                Tensor out = ty.slice(1, j, graph_columns);
+                ops::mamba2_scan(tx.slice(1, j, graph_columns), tdt.slice(1, j, graph_columns), tb,
+                                 ta, td, ts, tslots, c.batch, g, out, stream);
+            }
+            CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
+            CUDA_CHECK(cudaGraphInstantiate(&executable, graph, nullptr, nullptr, 0));
+            CUDA_CHECK(cudaGraphLaunch(executable, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            CUDA_CHECK(cudaGraphExecDestroy(executable));
+            CUDA_CHECK(cudaGraphDestroy(graph));
+            CUDA_CHECK(cudaStreamDestroy(stream));
+        } else {
+            ops::mamba2_scan(tx, tdt, tb, ta, td, ts, tslots, c.batch, g, ty, nullptr);
+            cuda_synchronize();
+        }
         dy.copy_to_host(r.y.data(), r.y.size() * sizeof(std::uint16_t));
     } else {
         // Token j of every row, as a call of B columns (one per row).
@@ -294,6 +317,19 @@ int check_case(const Case& c, std::uint32_t seed) {
             ++failures;
         }
     }
+    // Captured calls share a recurrent state. Exercise the dedicated step,
+    // general and complete-tile launchers without an intervening convolution.
+    if (g.heads == 64 && c.batch == 1 && c.row_tokens == 40) {
+        for (const int width : {1, 2, 5, 8}) {
+            const Result chain =
+                run(c, xbc, dt, dt_bias, a_log, d, states0, slots, false, DType::FP32, width);
+            if (chain.y != one.y || std::memcmp(chain.states.data(), one.states.data(),
+                                                one.states.size() * sizeof(float))) {
+                std::printf("FAIL %s: captured scans of width %d differ\n", label.c_str(), width);
+                ++failures;
+            }
+        }
+    }
     if (failures == 0) std::printf("ok   %s (worst y error %.2f of limit)\n", label.c_str(), worst);
     return failures;
 }
@@ -334,7 +370,8 @@ std::vector<std::uint16_t> run_in_place(const Chain& c, Pools& pools, int slot, 
     Tensor tslot(dslot.p, DType::I32, {1});
     Tensor tout(dout.p, DType::BF16, {c.channels, count}), ty(dy.p, DType::BF16, {inner, count});
     ops::mamba2_conv(tx, tw, tb, tconv, tslot, 1, tout, nullptr);
-    ops::mamba2_scan(tout, tdt, tbias, talog, td, tssm, tslot, 1, g, ty, nullptr);
+    ops::mamba2_scan(tout, tdt, tbias, talog, td, tssm, tslot, 1, g, ty, nullptr, true, nullptr,
+                     true);
     cuda_synchronize();
     dconv.copy_to_host(pools.conv.data(), pools.conv.size() * sizeof(std::uint16_t));
     dssm.copy_to_host(pools.ssm.data(), pools.ssm.size() * sizeof(float));
@@ -388,7 +425,8 @@ int check_fold(const ops::Mamba2Geometry& g, int batch, int width, std::uint32_t
     Tensor tin_rec(din_rec.p, DType::BF16, {c.channels, T}), txbc_rec(dxbc_rec.p, DType::BF16, {c.channels, T});
     Tensor tdt_rec(ddt_rec.p, DType::BF16, {g.heads, T}), ty(dy.p, DType::BF16, {inner, T});
     ops::mamba2_conv(tx, tw, tb, tconv, tslots, batch, txbc_rec, nullptr, &tin_rec);
-    ops::mamba2_scan(txbc_rec, tdt, tbias, talog, td, tssm, tslots, batch, g, ty, nullptr, false, &tdt_rec);
+    ops::mamba2_scan(txbc_rec, tdt, tbias, talog, td, tssm, tslots, batch, g, ty, nullptr, false,
+                     &tdt_rec, true);
     cuda_synchronize();
     Pools after_verify{start.conv, start.ssm};
     dconv.copy_to_host(after_verify.conv.data(), after_verify.conv.size() * sizeof(std::uint16_t));

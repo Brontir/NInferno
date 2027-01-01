@@ -726,7 +726,7 @@ void launch_scan(ScanArgs& a, const Mamba2Geometry& g, const Tensor& dt_bias, co
 void mamba2_scan(const Tensor& xbc, const Tensor& dt, const Tensor& dt_bias, const Tensor& a_log,
                  const Tensor& d, Tensor& states, const Tensor& slots, std::int32_t batch,
                  const Mamba2Geometry& g, Tensor& y, cudaStream_t stream, bool store_state,
-                 Tensor* dt_record) {
+                 Tensor* dt_record, bool join_previous) {
     const std::int32_t inner = g.heads * g.head_dim;
     const std::int32_t t     = xbc.ne[1];
     check_scan_operands(g, dt_bias, a_log, d, states);
@@ -770,8 +770,9 @@ void mamba2_scan(const Tensor& xbc, const Tensor& dt, const Tensor& dt_bias, con
     a.row_tokens = t / batch;
     a.row_stride = t / batch;
     a.store      = store_state ? 1 : 0;
-    // The conv runs right before (models/nemotron_h/pass.cu); a fold keeps stream order.
-    a.pdl = device_class().features.pdl ? 1 : 0;
+    // Only the conv leaves the recurrent state independent of its own writes.
+    // The step and general kernels read that state before their dependency wait.
+    a.pdl = join_previous && device_class().features.pdl ? 1 : 0;
     launch_scan(a, g, dt_bias, a_log, d, states, batch, stream);
 }
 
