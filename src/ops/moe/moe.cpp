@@ -817,10 +817,10 @@ bool a4x2_plan(const MoeWeights& w, const MoePlan& p) { return p.w4a8() && a4x2_
 
 // Whether a grouped stage over `b` takes the FP16 tile (launch_moe_wide) in a prompt's calls: by
 // the bank and the generation alone, at every width, or a token's bytes would ride on its call's.
-bool fp16_bank(const Weight& b, const Tensor& bias) {
+bool fp16_bank(const Weight& b, const Tensor& bias, bool down) {
     const DeviceClass& d = device_class();
     const bool fp4       = d.major == 12;
-    const int step       = moe_wide_step(b.qtype, fp4);
+    const int step       = moe_wide_step(b.qtype, fp4, down);
     return build_features().mma_bf16_native &&
            (fp4 || (d.major == 8 && (d.minor == 6 || d.minor == 9))) && step > 0 &&
            b.k % step == 0 && b.k <= kMoeWideMostK && bias.data == nullptr;
@@ -828,15 +828,18 @@ bool fp16_bank(const Weight& b, const Tensor& bias) {
 
 // That of the gate and up, which may be two banks of two formats (MoeWeights::up).
 bool fp16_gate_up(const MoeWeights& w) {
-    return fp16_bank(w.gate_up, w.gate_up_bias) && (!halves(w) || fp16_bank(w.up, w.gate_up_bias));
+    return fp16_bank(w.gate_up, w.gate_up_bias, false) &&
+           (!halves(w) || fp16_bank(w.up, w.gate_up_bias, false));
 }
 
-bool fp16_layer(const MoeWeights& w) { return fp16_gate_up(w) || fp16_bank(w.down, w.down_bias); }
+bool fp16_layer(const MoeWeights& w) {
+    return fp16_gate_up(w) || fp16_bank(w.down, w.down_bias, true);
+}
 
 // `plan` of a prompt's call with each stage on the FP16 tile whose bank takes it.
 MoePlan with_fp16(MoePlan p, const MoeWeights& w) {
     p.fp16_gate_up = fp16_gate_up(w);
-    p.fp16_down    = fp16_bank(w.down, w.down_bias);
+    p.fp16_down    = fp16_bank(w.down, w.down_bias, true);
     p.w4a8_gate_up = p.w4a8_gate_up && !p.fp16_gate_up;
     p.w4a8_down    = p.w4a8_down && !p.fp16_down;
     return p;

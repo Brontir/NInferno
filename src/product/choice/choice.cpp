@@ -1160,12 +1160,16 @@ double tile_rounds(const TileCost& c, double ctas, double sms) noexcept {
 
 // The FP16 tile's row where a prompt's routed bank runs on it (ops/moe prefill_fp16_authority: the
 // generation's formats at the K steps they have, but under exact activations), else nullptr.
-const TileCost* fp16_bank_cost(const LinearShape& l, const QuantOption& quant,
-                               std::string_view generation, ActivationMode activations) {
+const TileCost* fp16_bank_cost(const ModelFacts& model, const LinearShape& l,
+                               const QuantOption& quant, std::string_view generation,
+                               ActivationMode activations) {
     const TileCost* cost = tile_cost(generation, TileKernel::Fp16);
     if (cost == nullptr || activations == ActivationMode::Exact) { return nullptr; }
     const std::optional<QType> format = linear_format(l, quant);
-    const int step = format ? ops::detail::moe::moe_wide_step(*format, generation == "gb20x") : 0;
+    // The Down gives the hidden size's rows.
+    const int step = format ? ops::detail::moe::moe_wide_step(*format, generation == "gb20x",
+                                                              l.n == model.hidden)
+                            : 0;
     return step > 0 && std::fmod(l.k, step) == 0 ? cost : nullptr;
 }
 
@@ -1537,7 +1541,7 @@ double prefill_linears_seconds(const ModelFacts& model, const CardFacts& card,
     // On RTX 30 and 40 a bank may take the FP16 tile instead, by its format (fp16_bank_cost).
     const bool fp16 =
         moe && std::all_of(model.linears.begin(), model.linears.end(), [&](const LinearShape& l) {
-            return !l.expert || fp16_bank_cost(l, quant, gen, activations) != nullptr;
+            return !l.expert || fp16_bank_cost(model, l, quant, gen, activations) != nullptr;
         });
     TileKernel banks = TileKernel::Int8; // with fp16 no price: each bank reads its own below
     switch (fp16 ? ExpertBanks::Int8 : moe ? quant.expert_banks : ExpertBanks::Int8) {
@@ -1574,7 +1578,7 @@ double prefill_linears_seconds(const ModelFacts& model, const CardFacts& card,
     for (const LinearShape& l : model.linears) {
         if (l.expert && moe) {
             // A layer's bank is one call over its jobs; the gate and up come first (K the hidden).
-            const TileCost* own = fp16_bank_cost(l, quant, gen, activations);
+            const TileCost* own = fp16_bank_cost(model, l, quant, gen, activations);
             const TileCost& c   = own != nullptr ? *own : *bank;
             const double tile   = (c.c0 + l.k * c.c1) / card.clock_hz;
             const double layers = l.per_token / picks;

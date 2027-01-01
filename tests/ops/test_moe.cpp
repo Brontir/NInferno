@@ -3954,9 +3954,10 @@ int check_fp16() {
     const auto& d    = device_class();
     const bool older = d.major == 8 && (d.minor == 6 || d.minor == 9);
     // Of four bits and more RTX 50 takes the published int4 alone, and RTX 30 and 40 the others.
-    const auto takes = [&](Q q) {
+    const auto takes = [&](Q q, bool down) {
         if (q == Q::NVFP4 || q == Q::GGML_Q4_K || q == Q::GGML_Q5_K) return older;
         if (u4_zp_group(q) != 0) return d.major == 12;
+        if (q == Q::GGML_IQ3_S && !down) return older;
         return older || d.major == 12;
     };
     Case base;
@@ -3976,7 +3977,8 @@ int check_fp16() {
         const ops::ScopedPrefillRoutes profile(true);
         const Layer l   = make_layer(c, seed);
         const auto plan = ops::detail::moe::select_plan(l.weights, c.config, 130, true);
-        if (plan.fp16_gate_up != takes(c.gate_up) || plan.fp16_down != (down && takes(c.down))) {
+        if (plan.fp16_gate_up != takes(c.gate_up, false) ||
+            plan.fp16_down != (down && takes(c.down, true))) {
             std::cerr << c.label << ": took " << ops::detail::moe::plan_name(plan) << '\n';
             ++failures;
         }
