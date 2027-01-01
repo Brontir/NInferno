@@ -11761,3 +11761,17 @@ increase the spills.
 - **Measured.** Across seven boards, all 336 direct cases cleared 5% against the quickest
   control with a 1.309x geometric mean. Including RMS the mean was 1.177x. Including input
   normalization and Down as well it was 1.054x, with 106/168 clearing 5%.
+
+### Split the paired score tree after the first XOR in Inkling 2 attention
+
+In the width-128, three-head decode path the first butterfly makes duplicate
+partials. One half-warp per key can finish the two trees in the same order.
+Broadcast scores on SM86/89. On SM12x exchange maxima, evaluate one weight
+per half and broadcast both before zeroing an absent key.
+
+Predicted over 5% in both groups. With public block 14 and 17 biases and
+generated cache data, 360 paired timing cells gave 1.113× including the
+existing split join, 1.056× on SM86/89 and 1.172× on SM120a. The slowest
+cell was 1.001×. The previous conditional shuffle yielded only 1.026× on
+SM120a. Output and FP32 split records agreed byte for byte across eight
+boards. These numbers concern the isolated attention call.

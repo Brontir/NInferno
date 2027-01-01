@@ -986,6 +986,8 @@ __global__ void attention_kernel(AttnParams p) {
     // Three 128-channel query heads share each KV row in Inkling 2 Mini. Stage the next
     // pair while reducing this one. An odd tail loads its last valid row twice, as before.
     constexpr bool pipeline = Wide && G == 3;
+    // On SM12x the extra shuffle pays for itself by avoiding one expf per head.
+    constexpr bool split_weights = pipeline && NINFERNO_BUILD_ARCH / 10 == 12;
     int key                 = k0 + 2 * warp;
     AttnPair lead;
     if constexpr (pipeline) {
@@ -1026,17 +1028,52 @@ __global__ void attention_kernel(AttnParams p) {
                 s[u][hh] = t;
             }
         }
+        if constexpr (pipeline) {
+            // The first butterfly duplicates each partial in lanes l and l+16.
+            // Finish one key in each half, in the same XOR order as warp_sum.
 #pragma unroll
-        for (int u = 0; u < 2; ++u) {
+            for (int hh = 0; hh < G; ++hh) {
+                float a = s[0][hh], b = s[1][hh];
+                a += __shfl_xor_sync(0xffffffffU, a, 16);
+                b += __shfl_xor_sync(0xffffffffU, b, 16);
+                float t = lane < 16 ? a : b;
 #pragma unroll
-            for (int hh = 0; hh < G; ++hh) { s[u][hh] = warp_sum(s[u][hh]); }
+                for (int o = 8; o > 0; o >>= 1) { t += __shfl_xor_sync(0xffffffffU, t, o); }
+                if constexpr (split_weights) {
+                    s[0][hh] = t;
+                } else {
+                    s[0][hh] = __shfl_sync(0xffffffffU, t, 0);
+                    s[1][hh] = __shfl_sync(0xffffffffU, t, 16);
+                }
+            }
+        } else {
+#pragma unroll
+            for (int u = 0; u < 2; ++u) {
+#pragma unroll
+                for (int hh = 0; hh < G; ++hh) { s[u][hh] = warp_sum(s[u][hh]); }
+            }
         }
 #pragma unroll
         for (int hh = 0; hh < G; ++hh) {
-            const float s1 = two ? s[1][hh] : -INFINITY;
-            const float mn = fmaxf(m[hh], fmaxf(s[0][hh], s1));
-            const float c = expf(m[hh] - mn), e0 = expf(s[0][hh] - mn),
-                        e1 = two ? expf(s1 - mn) : 0.0F;
+            float mn, c, e0, e1;
+            if constexpr (split_weights) {
+                // Both halves use the same max. Broadcast the two weights instead of
+                // the scores. Keep an odd tail's missing second weight exactly zero.
+                const float live   = (two || lane < 16) ? s[0][hh] : -INFINITY;
+                const float both   = fmaxf(live, __shfl_xor_sync(0xffffffffU, live, 16));
+                mn                 = fmaxf(m[hh], both);
+                c                  = expf(m[hh] - mn);
+                const float weight = expf(live - mn);
+                e0                 = __shfl_sync(0xffffffffU, weight, 0);
+                const float second = __shfl_sync(0xffffffffU, weight, 16);
+                e1                 = two ? second : 0.0F;
+            } else {
+                const float s1 = two ? s[1][hh] : -INFINITY;
+                mn             = fmaxf(m[hh], fmaxf(s[0][hh], s1));
+                c              = expf(m[hh] - mn);
+                e0             = expf(s[0][hh] - mn);
+                e1             = two ? expf(s1 - mn) : 0.0F;
+            }
             z[hh]          = z[hh] * c + e0 + e1;
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
