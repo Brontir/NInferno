@@ -11,6 +11,7 @@
 //                  (wide_asks_ahead);
 //   kAllRuns       whether the body of the kernel's loop holds a superblock's four runs at 64
 //                  columns and fewer too, as timed (generic_wide.cuh, kPairsOfRuns);
+//   kOneRun        a 32-column tile keeps one run of activations (generic_wide.cuh, kHeld);
 //   kTable         bytes of its table in the CTA's shared memory, which tables() fills; none, 0;
 //   Head, head     what a superblock is scaled by, as it lies in the planes of the call's weight;
 //   largest        a bound of the superblock's weights over 64 (kWideWeightBound), one number for
@@ -113,6 +114,7 @@ struct PlaneBytes {
 };
 
 struct NoTable {
+    static constexpr bool kOneRun     = false;
     static constexpr int kTable    = 0;
     static constexpr bool kAhead   = false;
     static constexpr bool kAllRuns = true;
@@ -599,6 +601,7 @@ struct Iq4Xs : NoTable {
 // the shared memory of ggml's words of four bytes.
 template <class Codec, int Entries>
 struct Grid {
+    static constexpr bool kOneRun     = false;
     static constexpr WideOrder kOrder = WideOrder::Straight;
     static constexpr int kTable       = 8 * Entries;
     static constexpr bool kAhead      = true;
@@ -763,6 +766,7 @@ __device__ __forceinline__ unsigned with_eighth_signs(unsigned seven) {
 // word as IQ3_XXS's, signs under ls (codes); an FP16 d (scales). A value is d (2 ls + 1) / 8 times
 // its magnitude. An entry of the table is half an entry of the grid, here as below.
 struct Iq2Xxs : Grid<Iq2Xxs, 512> {
+    static constexpr bool kOneRun = true;
     static constexpr PlaneBytes kPlanes{64, 0, 2};
 
     struct Head {
@@ -815,6 +819,7 @@ struct Iq2Xxs : Grid<Iq2Xxs, 512> {
 // an FP16 d (scales). A value is d (2 ls + 1) / 8 times its magnitude.
 template <class Codec, int Entries>
 struct RunScales : Grid<Codec, Entries> {
+    static constexpr bool kOneRun = true;
     struct Scales {
         unsigned pair[2], more; // of runs 0 and 1, 2 and 3; what else the head has
     };

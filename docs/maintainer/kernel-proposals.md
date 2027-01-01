@@ -10387,6 +10387,19 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 43 to 54 % less a call on an RTX 5070 Ti; the outputs differ from the BF16 ones by a
   rounding here and there. Decision 441.
 
+## One run of activations for IQ2 on the 32-column prompt tile
+
+- **Seen.** The wide tile keeps eight steps at 32 columns. Each IQ2 grid index yields eight
+  magnitudes. Its lookups can cover a shorter lookahead.
+- **Idea.** Hold four steps on IQ2_XXS, IQ2_XS and IQ2_S at 32 columns. Load the next three after
+  consuming the current products and the fourth as the run starts. Keep IQ3, 64 and 96 unchanged.
+- **Prediction.** 1.04–1.08x on IQ2_XXS and 1.06–1.18x on IQ2_XS and IQ2_S against the selected
+  32-column schedule on Qwen3.8 27B's SSM output with residual addition.
+- **Measured.** Isolated Qwen3.8 27B ordinary passes on 4 GPU types with pinned weights and
+  generated activations. 1.136x geometric mean against the selected width (0/51 slower). 27/51
+  cleared 1.05x against all three stock widths and the stock repeat on 4 boards. The strict
+  comparison lost 19/51. Byte checks passed.
+
 ## IQ2 formats on the wide prompt tile (445)
 
 - **Seen.** Dense IQ2_S, IQ2_XS and IQ2_XXS matrices of a prompt run on ggml's int8 kernel; decision 135

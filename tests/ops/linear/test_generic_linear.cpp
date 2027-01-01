@@ -3699,6 +3699,11 @@ int main() {
         }
         // Parts of two superblocks, the last of one.
         failures += check_wide_widths(f, Op::Linear, 264, 4864, 230, 71U);
+        if (f.qtype == QType::GGML_IQ2_XXS || f.qtype == QType::GGML_IQ2_XS ||
+            f.qtype == QType::GGML_IQ2_S) {
+            // A full pass and a 31-token last pass exercise both activation schedules.
+            check(Op::Add, 264, 512, generic::kWidePassTokens + 31);
+        }
     }
     std::cout << "wide tile: " << wide_calls << " calls against the oracle\n";
     if (selected(format_of(QType::BF16))) failures += check_wide_bf16_bound();
