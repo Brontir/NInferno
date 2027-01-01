@@ -8754,3 +8754,22 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+### Pop the winning list when choosing a drafter's eight tokens
+
+- **Regime.** Decision 359, BF16 draft_choices over 4,096-row tiles on SM80+.
+  Each MTP step and each DFlash block without a selector reports eight IDs per
+  column. Test both 90,112 mapped rows and 248,077 public rows at stride 248,320.
+- **Law.** A merge of descending lists uses eight shuffles per tree level,
+  five levels in a warp and three across warps. Repeat in the last CTA.
+  At either level extract eight maxima with REDUX. Live keys are distinct by
+  row or by tile and rank, so only one list advances. A zero winner ends the
+  live entries. Keep the same order and the original floating point path.
+- **Prediction.** 10–30 % on the kernel. Require at least 5 % on multiple boards
+  and byte agreement on choices, probabilities, records, counters and guards.
+- **Measured.** Four confirmation boards, six reversed pairs, direct and mapped
+  heads, MTP at one to eight requests and DFlash at 3, 5, 7 and 11 steps.
+  Freshly written logits gave 1.123×. All 48 fresh cases at eight requests
+  reached 1.05× with a minimum of 1.080×. Including warm and cold replay,
+  14 of 480 were slower, the lowest 0.959× on a cold single column. The pilot
+  reached as low as 0.913×. These are isolated kernel timings.
