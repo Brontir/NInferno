@@ -10062,3 +10062,23 @@ On our boards (decision 430): kept on RTX 30. Gemma 4 26B UD-IQ3_XXS in `fast` o
   shared allocation in the pilot gave 1.201× against 1.201×
   with the smaller one. The gain is from the removed stores. These
   are kernel measurements.
+
+## Stage the scaled X and mix planes separately in the Mamba2 scan
+
+- **Regime.** On top of #2523, chunked BF16 MMA with P64 N128,
+  T≥32 and ordinary prompt routes. Nemotron 3.5 Lightning 30B
+  runs H64 G8 with FP32 state.
+- **Counted law.** Spend 8 KiB to separate H from scaled inputs
+  and another 128 bytes for warp zero's 32 decay factors. This
+  cuts a block barrier. Pair the two BF16 stores to each mix and
+  scaled X plane, transposing mix on read. Expect 5–10 % for the
+  barrier alone, then 3–6 % more for the X pairs if store issue
+  limits throughput. Keep the 44 MMA instructions and rounding.
+- **Measured.** The barrier alone gave at most 3.1 % in the
+  first long screen. Pairing scaled X added about 1.5–3.4 % to
+  separation with shared decay and paired mix. Against #2523 the
+  combined T4096 cold gains were 11.0 %, 8.0 %, 5.6 % and 5.2 %
+  on RTX 3090, 4070 Ti, 5070 Ti and 5080. Of 160 cold and warm
+  comparisons, 85 reached 1.05× and 7 fell below parity, all at
+  T33 or T64. Minimum 0.960×. Byte comparisons included all
+  three state types. Times are for the scan alone.

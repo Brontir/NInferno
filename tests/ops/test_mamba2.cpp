@@ -154,6 +154,10 @@ int check_chunk_transpose() {
             const auto entry    = [g](int t) { return g * n + (31 * t + 43 * g) % n; };
             p[inner + entry(j)] = 1.0F;
             p[inner + groups * n + entry(j / 2)] = 1.0F;
+            // A second signed tap permutes all 32 input times of this chunk.
+            // Entries pointing into the future must be masked by the mix.
+            const int tap = (j / 32) * 32 + (29 * j + 3 * g) % 32;
+            p[inner + groups * n + entry(tap)] -= 1.0F;
         }
     }
     const ops::ScopedPrefillRoutes prefill(true);
