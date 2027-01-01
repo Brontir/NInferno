@@ -2,6 +2,7 @@
 #include "runtime/engine/family_experts.h"
 
 #include "runtime/engine/hf_text_frontend.h"
+#include "runtime/engine/prompt_activations_note.h"
 
 #include "core/startup.h"
 #include "models/inkling2/model.h"
@@ -100,6 +101,8 @@ FamilyLoad load_inkling2(const EngineOptions& options, DeviceContext& device) {
     summary.prefill_signature    = "inkling2-prefill-1:" + std::to_string(config.visits()) + "x" +
                                 std::to_string(config.hidden_size) + ":" +
                                 std::to_string(config.vocab_size);
+    summary.prompt_activations =
+        prompt_activations_note(model.prompt_experts(), "inkling2_text", "the experts'");
     summary.drafter = std::move(drafter_note);
     out.model       = std::move(loaded);
     return out;

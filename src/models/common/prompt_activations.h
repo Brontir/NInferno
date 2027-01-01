@@ -18,9 +18,10 @@
 
 namespace ninferno::models {
 
-// One board's measurement of a family's attention matrices, everything else of the prompt as it
-// is served: the mean KL divergence of a prompt's calls from --activations exact with the marked
-// matrices on 16-bit and on int8 activations, and the share of a prompt's time int8 saves.
+// One board's measurement of a family's marked matrices, everything else of the prompt as it is
+// served: the mean KL divergence of a prompt's calls from --activations exact with them on 16-bit
+// and on the short activations of their kernels (int8; experts of NVFP4, two FP4 terms, decision
+// 421), and the share of a prompt's time the short ones save.
 struct PromptInt8Measurement {
     std::string_view source_model_type; // the checkpoint's text model_type
     QType format;
@@ -34,6 +35,8 @@ inline constexpr PromptInt8Measurement kPromptInt8Measurements[] = {
     // Muse Glimmer 1.5 30B NVFP4 (decision 297).
     {"muse_glimmer_text", QType::NVFP4, "RTX 4090", 0.00103, 0.00123, 0.17},
     {"muse_glimmer_text", QType::NVFP4, "RTX 5090", 0.01684, 0.01724, 0.29},
+    // Inkling 2 Mini NVFP4, the experts (decision 421).
+    {"inkling2_text", QType::NVFP4, "RTX 5090", 0.00284, 0.00303, 0.10},
 };
 
 // A unit of KL divergence in shares of a request's time, as the configuration choice weighs the
