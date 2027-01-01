@@ -333,9 +333,9 @@ int main() {
                    "a depth that loses over 1 % at the requests asked for is out; got " +
                        std::to_string(four) + " for four and " + std::to_string(alone) +
                        " for one");
-            // Two lead by 0.4 % over the loads, less than the price can tell, and three by 0.8 % at
-            // the four requests asked for.
-            const int level = depth(4, 0.35, 1.0, 0.3);
+            // Two lead by 3.2 % at one request and by 0.2 % over the loads, less than the price can
+            // tell, and three by 0.4 % at the four requests asked for.
+            const int level = depth(4, 0.35, 1.39, 0.08);
             expect(level == 3, "of depths level over the loads the one ahead at the requests asked "
                                "for is taken; got " +
                                    std::to_string(level));
