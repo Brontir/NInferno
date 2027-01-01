@@ -195,11 +195,23 @@ public:
         table_ = read<std::int32_t>(images.ring_table(0).slice(1, slot, 1), stream);
     }
 
+    // Of the pool no more than these rows: it is megabytes, and every row of every round asks.
     [[nodiscard]] std::vector<Text> range(std::size_t first, std::size_t count) const {
-        const std::vector<std::byte> plane = read<std::byte>(keys_, stream_);
+        const auto bytes = static_cast<std::size_t>(keys_.nb[1]);
+        std::vector<std::byte> rows(count * bytes);
+        for (std::size_t from = 0, to = 0; from < count; from = to) { // a run that lies together
+            const std::size_t at = offset(first + from);
+            for (to = from + 1; to < count && offset(first + to) == at + (to - from) * bytes;) {
+                ++to;
+            }
+            CUDA_CHECK(cudaMemcpyAsync(rows.data() + from * bytes,
+                                       static_cast<const std::byte*>(keys_.data) + at,
+                                       (to - from) * bytes, cudaMemcpyDeviceToHost, stream_));
+        }
+        CUDA_CHECK(cudaStreamSynchronize(stream_));
         std::vector<Text> out(count);
         for (std::size_t i = 0; i < count; ++i) {
-            std::memcpy(&out[i], plane.data() + offset(first + i), sizeof(Text));
+            std::memcpy(&out[i], rows.data() + i * bytes, sizeof(Text));
         }
         return out;
     }
