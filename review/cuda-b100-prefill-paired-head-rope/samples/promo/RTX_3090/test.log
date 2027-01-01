@@ -1,0 +1,21 @@
+Q=16 K=2 T=17 arms=8 equal
+Q=24 K=4 T=17 arms=8 equal
+Q=16 K=2 T=1 arms=8 equal
+Q=24 K=4 T=1 arms=8 equal
+Q=16 K=2 T=4 arms=8 equal
+Q=24 K=4 T=4 arms=8 equal
+Q=16 K=2 T=16 arms=8 equal
+Q=24 K=4 T=16 arms=8 equal
+Q=16 K=2 T=64 arms=8 equal
+Q=24 K=4 T=64 arms=8 equal
+Q=16 K=2 T=128 arms=8 equal
+Q=24 K=4 T=128 arms=8 equal
+Q=16 K=2 T=256 arms=8 equal
+Q=24 K=4 T=256 arms=8 equal
+Q=16 K=2 T=512 arms=8 equal
+Q=24 K=4 T=512 arms=8 equal
+Q=16 K=2 T=1024 arms=8 equal
+Q=24 K=4 T=1024 arms=8 equal
+Q=16 K=2 T=4096 arms=8 equal
+Q=24 K=4 T=4096 arms=8 equal
+all fields equal
