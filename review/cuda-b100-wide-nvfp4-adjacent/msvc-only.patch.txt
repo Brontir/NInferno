@@ -1,0 +1,14 @@
+--- a/src/ops/generic/generic_wide_launch.cuh
++++ b/src/ops/generic/generic_wide_launch.cuh
+@@ -95,9 +95,8 @@
+ void launch_pass(const wide::CallArgs<Gated>& a, const WideGrid& work, WorkspaceArena* workspace,
+                  cudaStream_t stream) {
+     // 96 columns leave no registers for the second code run.
+-    using Codec =
+-        std::conditional_t <
+-        Columns<96 && std::is_same_v<C, wide::Nvfp4<C::kShort>>, wide::Nvfp4<C::kShort, true>, C>;
++    constexpr bool kPaired = (Columns < 96 && std::is_same_v<C, wide::Nvfp4<C::kShort>>);
++    using Codec = std::conditional_t<kPaired, wide::Nvfp4<C::kShort, true>, C>;
+     const auto kernel = wide::wide_kernel<Codec, Columns, wide::CallArgs<Gated>>;
+     const dim3 grid(static_cast<unsigned>(work.ctas()));
+     constexpr std::size_t kShared = kWideOutputBytes + Codec::kTable;
