@@ -336,6 +336,10 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     out.kv_bytes_per_token = [m](KvCacheStorage storage) {
         return runtime::plan_kv_bytes_per_token(m, storage);
     };
+    if (m.state.indexer_dense_keys != 0) {
+        out.selected_keys         = m.state.indexer_dense_keys;
+        out.index_bytes_per_token = 2.0 * m.state.indexer_width * m.full_layers; // BF16 keys
+    }
     if (m.sliding_layers != 0) {
         out.ring_bytes_per_token = [m](KvCacheStorage storage) {
             return runtime::plan_ring_bytes_per_token(m, storage);
