@@ -1,0 +1,104 @@
+edge m=521 k=1280 t=1 cols=32 active=24 equal
+edge_add m=521 k=4096 t=1 cols=32 active=24 equal
+edge_relu m=521 k=4096 t=1 cols=32 active=24 equal
+edge_gate m=265 k=2816 t=1 cols=32 active=24 equal
+edge_gelu m=265 k=17408 t=1 cols=32 active=24 equal
+edge m=521 k=1280 t=15 cols=32 active=24 equal
+edge_add m=521 k=4096 t=15 cols=32 active=24 equal
+edge_relu m=521 k=4096 t=15 cols=32 active=24 equal
+edge_gate m=265 k=2816 t=15 cols=32 active=24 equal
+edge_gelu m=265 k=17408 t=15 cols=32 active=24 equal
+edge m=521 k=1280 t=17 cols=32 active=24 equal
+edge_add m=521 k=4096 t=17 cols=32 active=24 equal
+edge_relu m=521 k=4096 t=17 cols=32 active=24 equal
+edge_gate m=265 k=2816 t=17 cols=32 active=24 equal
+edge_gelu m=265 k=17408 t=17 cols=32 active=24 equal
+edge m=521 k=1280 t=49 cols=32 active=48 equal
+edge_add m=521 k=4096 t=49 cols=32 active=48 equal
+edge_relu m=521 k=4096 t=49 cols=32 active=48 equal
+edge_gate m=265 k=2816 t=49 cols=32 active=48 equal
+edge_gelu m=265 k=17408 t=49 cols=32 active=48 equal
+edge m=521 k=1280 t=93 cols=32 active=72 equal
+edge_add m=521 k=4096 t=93 cols=32 active=72 equal
+edge_relu m=521 k=4096 t=93 cols=32 active=72 equal
+edge_gate m=265 k=2816 t=93 cols=32 active=72 equal
+edge_gelu m=265 k=17408 t=93 cols=32 active=72 equal
+edge m=521 k=1280 t=1 cols=64 active=24 equal
+edge_add m=521 k=4096 t=1 cols=64 active=24 equal
+edge_relu m=521 k=4096 t=1 cols=64 active=24 equal
+edge_gate m=265 k=2816 t=1 cols=64 active=24 equal
+edge_gelu m=265 k=17408 t=1 cols=64 active=24 equal
+edge m=521 k=1280 t=15 cols=64 active=24 equal
+edge_add m=521 k=4096 t=15 cols=64 active=24 equal
+edge_relu m=521 k=4096 t=15 cols=64 active=24 equal
+edge_gate m=265 k=2816 t=15 cols=64 active=24 equal
+edge_gelu m=265 k=17408 t=15 cols=64 active=24 equal
+edge m=521 k=1280 t=17 cols=64 active=24 equal
+edge_add m=521 k=4096 t=17 cols=64 active=24 equal
+edge_relu m=521 k=4096 t=17 cols=64 active=24 equal
+edge_gate m=265 k=2816 t=17 cols=64 active=24 equal
+edge_gelu m=265 k=17408 t=17 cols=64 active=24 equal
+edge m=521 k=1280 t=49 cols=64 active=24 equal
+edge_add m=521 k=4096 t=49 cols=64 active=24 equal
+edge_relu m=521 k=4096 t=49 cols=64 active=24 equal
+edge_gate m=265 k=2816 t=49 cols=64 active=24 equal
+edge_gelu m=265 k=17408 t=49 cols=64 active=24 equal
+edge m=521 k=1280 t=93 cols=64 active=48 equal
+edge_add m=521 k=4096 t=93 cols=64 active=48 equal
+edge_relu m=521 k=4096 t=93 cols=64 active=48 equal
+edge_gate m=265 k=2816 t=93 cols=64 active=48 equal
+edge_gelu m=265 k=17408 t=93 cols=64 active=48 equal
+edge m=521 k=1280 t=1 cols=96 active=24 equal
+edge_add m=521 k=4096 t=1 cols=96 active=24 equal
+edge_relu m=521 k=4096 t=1 cols=96 active=24 equal
+edge_gate m=265 k=2816 t=1 cols=96 active=24 equal
+edge_gelu m=265 k=17408 t=1 cols=96 active=24 equal
+edge m=521 k=1280 t=15 cols=96 active=24 equal
+edge_add m=521 k=4096 t=15 cols=96 active=24 equal
+edge_relu m=521 k=4096 t=15 cols=96 active=24 equal
+edge_gate m=265 k=2816 t=15 cols=96 active=24 equal
+edge_gelu m=265 k=17408 t=15 cols=96 active=24 equal
+edge m=521 k=1280 t=17 cols=96 active=24 equal
+edge_add m=521 k=4096 t=17 cols=96 active=24 equal
+edge_relu m=521 k=4096 t=17 cols=96 active=24 equal
+edge_gate m=265 k=2816 t=17 cols=96 active=24 equal
+edge_gelu m=265 k=17408 t=17 cols=96 active=24 equal
+edge m=521 k=1280 t=49 cols=96 active=24 equal
+edge_add m=521 k=4096 t=49 cols=96 active=24 equal
+edge_relu m=521 k=4096 t=49 cols=96 active=24 equal
+edge_gate m=265 k=2816 t=49 cols=96 active=24 equal
+edge_gelu m=265 k=17408 t=49 cols=96 active=24 equal
+edge m=521 k=1280 t=93 cols=96 active=24 equal
+edge_add m=521 k=4096 t=93 cols=96 active=24 equal
+edge_relu m=521 k=4096 t=93 cols=96 active=24 equal
+edge_gate m=265 k=2816 t=93 cols=96 active=24 equal
+edge_gelu m=265 k=17408 t=93 cols=96 active=24 equal
+op=q4k_ink k=2304 t=65 n=96 flags=0 output=399360 bytes equal
+op=q5k_ink k=2304 t=65 n=96 flags=0 output=399360 bytes equal
+op=q4k_ink k=2304 t=72 n=96 flags=0 output=442368 bytes equal
+op=q5k_ink k=2304 t=72 n=96 flags=0 output=442368 bytes equal
+op=q4k_ink k=2304 t=80 n=96 flags=0 output=491520 bytes equal
+op=q5k_ink k=2304 t=80 n=96 flags=0 output=491520 bytes equal
+op=q4k_ink k=2304 t=96 n=96 flags=0 output=589824 bytes equal
+op=q5k_ink k=2304 t=96 n=96 flags=0 output=589824 bytes equal
+op=q5k_q36 k=6144 t=112 n=128 flags=0 output=1146880 bytes equal
+op=down17408 k=17408 t=112 n=128 flags=0 output=1146880 bytes equal
+op=q5k_q36 k=6144 t=128 n=128 flags=0 output=1310720 bytes equal
+op=down17408 k=17408 t=128 n=128 flags=0 output=1310720 bytes equal
+op=down17408 k=17408 t=144 n=192 flags=0 output=1474560 bytes equal
+op=down17408 k=17408 t=192 n=192 flags=0 output=1966080 bytes equal
+op=gate4096 k=4096 t=209 n=256 flags=0 output=5136384 bytes equal
+op=down17408 k=17408 t=209 n=256 flags=0 output=2140160 bytes equal
+op=gate4096 k=4096 t=256 n=256 flags=0 output=6291456 bytes equal
+op=down17408 k=17408 t=256 n=256 flags=0 output=2621440 bytes equal
+op=gate4096 k=4096 t=337 n=384 flags=0 output=8282112 bytes equal
+op=down17408 k=17408 t=337 n=384 flags=0 output=3450880 bytes equal
+op=gate4096 k=4096 t=384 n=384 flags=0 output=9437184 bytes equal
+op=down17408 k=17408 t=384 n=384 flags=0 output=3932160 bytes equal
+op=q4k_q4 k=2048 t=512 n=512 flags=0 output=12582912 bytes equal
+op=q4k_q4 k=2048 t=768 n=768 flags=0 output=18874368 bytes equal
+op=q5k_q4 k=2048 t=1024 n=1056 flags=0 output=16777216 bytes equal
+op=q5k_q4 4K and 8K equal
+op=gate4096 k=4096 t=1024 n=1056 flags=0 output=25165824 bytes equal
+op=gate4096 4K and 8K equal
+whole projection and activation planes equal
