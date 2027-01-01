@@ -1,0 +1,38 @@
+{
+  "url": "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/f5d175de2cf7f720d45d6064019a81fcf056e986/UD-Q2_0/Qwen3.8-Flash-Next-UD-Q2_0-00002-of-00003.gguf",
+  "model": "unsloth/Qwen3.8-Flash-Next-GGUF",
+  "revision": "f5d175de2cf7f720d45d6064019a81fcf056e986",
+  "shard_bytes": 41738806688,
+  "header_bytes": 77728,
+  "header_sha256": "b89500521d22264a157654fec0f8be4afe64d3d366c5167615b25b4a1829ae98",
+  "ranges": [
+    {
+      "file": "row0.bf16",
+      "name": "blk.0.hc_attn_inject.weight",
+      "start": 1815547808,
+      "bytes": 81920,
+      "sha256": "97548dcae39b501c2958bb607d3954b484fce8abe4ae758e8bb09e988d37abc9"
+    },
+    {
+      "file": "row1.bf16",
+      "name": "blk.31.hc_ffn_inject.weight",
+      "start": 28522874784,
+      "bytes": 81920,
+      "sha256": "2370890099d2b4bb0427d2ba731d1aed6ebcb2f6a639e6bf07cf154879646e60"
+    },
+    {
+      "file": "row2.bf16",
+      "name": "blk.15.hc_ffn_inject.weight",
+      "start": 14579821984,
+      "bytes": 81920,
+      "sha256": "073bce28e0680060a697d289a1fe74a4556abc4bd5123179c65bdd8e073d3eb7"
+    },
+    {
+      "file": "row3.bf16",
+      "name": "blk.47.hc_attn_inject.weight",
+      "start": 41724838304,
+      "bytes": 81920,
+      "sha256": "6b21bf436af7f675fa4fa1135ef20e6fb26bd7bd4c818adc219fa4cefcb8fda3"
+    }
+  ]
+}

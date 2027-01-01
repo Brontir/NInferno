@@ -1,0 +1,21 @@
+id=-1 K=6144 t=17 count=1 equal
+id=-1 K=8192 t=17 count=1 equal
+id=-1 K=10240 t=17 count=1 equal
+id=-1 K=12288 t=17 count=1 equal
+id=0 K=10240 t=1 count=2 equal
+id=0 K=10240 t=8 count=2 equal
+id=0 K=10240 t=17 count=2 equal
+id=0 K=10240 t=64 count=2 equal
+id=0 K=10240 t=128 count=2 equal
+id=0 K=10240 t=255 count=2 equal
+id=0 K=10240 t=256 count=2 equal
+id=0 K=10240 t=257 count=2 equal
+id=0 K=10240 t=512 count=2 equal
+id=0 K=10240 t=768 count=2 equal
+id=0 K=10240 t=1024 count=2 equal
+id=0 K=10240 t=2048 count=2 equal
+id=0 K=10240 t=4096 count=2 equal
+id=-1 K=8192 t=256 count=1 equal
+id=-1 K=8192 t=512 count=1 equal
+id=-1 K=8192 t=1024 count=1 equal
+all fields equal
