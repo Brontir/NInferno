@@ -301,6 +301,10 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
                 }
             }
         }
+        if (!gpu.block_drafters) {
+            out.components.erase("dflash");
+            out.components.erase("dflash2");
+        }
         out.resolved = spec::resolve_planned_speculation(
             manifest, entry, out.components, gpu, label, target.weights, target.quant, engine,
             target.repo.empty() || target.commit.empty()

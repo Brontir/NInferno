@@ -37,22 +37,19 @@ using Bf = __nv_bfloat16;
 
 // What a CTA shares. Rows of eight consecutive indices lie in distinct 16-byte banks.
 struct Shared {
-    union {
-        struct {
-            Bf high[kRows * kState], low[kRows * kState]; // H [p][n]
-        } state;
+    struct {
+        Bf high[kRows * kState], low[kRows * kState]; // H [p][n]
+    } state;
 
-        struct {
-            Bf mix_high[kChunk * kChunk], mix_low[kChunk * kChunk]; // [j][i]: x_i's share of y_j
-            Bf in_high[kRows * kChunk], in_low[kRows * kChunk];     // [p][i]: x_i's share of H'
-        } scaled;
-    };
+    struct {
+        Bf mix_high[kChunk * kChunk], mix_low[kChunk * kChunk]; // [i][j]: x_i's share of y_j
+        Bf in_high[kRows * kChunk], in_low[kRows * kChunk];     // [p][i]: x_i's share of H'
+    } scaled;
 
     Bf b[kChunk * kState];   // [i][n]
     Bf c[kChunk * kState];   // [j][n]
-    Bf b_t[kState * kChunk]; // [n][i]
     Bf x[kRows * kChunk];    // [p][i]
-    float step[kChunk], time[kChunk];
+    float step[kChunk], time[kChunk], factor[kChunk];
 };
 
 struct Wide {
@@ -197,8 +194,6 @@ __global__ __launch_bounds__(kThreads, 2) void chunked_scan_kernel(ChunkedScanAr
             const int token = u * (kThreads / 64) + (t >> 6), n = (t & 63) * 2;
             *reinterpret_cast<unsigned*>(s.b + wide(token, n)) = next_b[u];
             *reinterpret_cast<unsigned*>(s.c + wide(token, n)) = next_c[u];
-            s.b_t[narrow(n, token)]     = __ushort_as_bfloat16(next_b[u] & 0xffffU);
-            s.b_t[narrow(n + 1, token)] = __ushort_as_bfloat16(next_b[u] >> 16);
         }
 #pragma unroll
         for (int u = 0; u < kStagedX; ++u) {
@@ -215,6 +210,10 @@ __global__ __launch_bounds__(kThreads, 2) void chunked_scan_kernel(ChunkedScanAr
             }
             s.step[lane] = next_dt;
             s.time[lane] = sum;
+            // All 32 channels use the same second multiplier for token i.
+            // Keep the first multiplier separate to preserve the FP32 rounding.
+            const float final_time = __shfl_sync(0xffffffffU, sum, 31);
+            s.factor[lane]         = __expf(A * (final_time - sum));
         }
 #pragma unroll
         for (int i = 0; i < kTiles; ++i)
@@ -249,22 +248,24 @@ __global__ __launch_bounds__(kThreads, 2) void chunked_scan_kernel(ChunkedScanAr
             y[e] *= __expf(A * time[e & 1]);
             dot[e] = i <= j ? dot[e] * s.step[i] * __expf(A * (time[e & 1] - s.time[i])) : 0.0F;
         }
-        __syncthreads();
 
-        // 3. Each token's share of the later outputs and of the state, where H was.
+        // 3. The scaled planes have their own storage. They can be written
+        // before the other warps finish reading the state.
 #pragma unroll
-        for (int e = 0; e < 4; ++e) {
-            const int at          = narrow(column + two + (e & 1), row + g + (e >> 1) * 8);
-            const Split m         = split(dot[e]);
-            s.scaled.mix_high[at] = m.high;
-            s.scaled.mix_low[at]  = m.low;
+        for (int r = 0; r < 2; ++r) {
+            const Split m0 = split(dot[r * 2]), m1 = split(dot[r * 2 + 1]);
+            const int at = narrow(row + g + r * 8, column + two);
+            *reinterpret_cast<unsigned*>(s.scaled.mix_high + at) = pack(m0.high, m1.high);
+            *reinterpret_cast<unsigned*>(s.scaled.mix_low + at)  = pack(m0.low, m1.low);
         }
 #pragma unroll
-        for (int u = 0; u < kRows * kChunk / kThreads; ++u) {
-            const int i = (t & 7) * 4 + u, at = narrow(t >> 3, i);
-            const Split m = split(value(s.x[at]) * s.step[i] * __expf(A * (end - s.time[i])));
-            s.scaled.in_high[at] = m.high;
-            s.scaled.in_low[at]  = m.low;
+        for (int r = 0; r < kStagedX; ++r) {
+            // A warp covers two complete rows, one word per bank.
+            const int i = (t & 15) * 2, at = narrow((t >> 4) + r * (kThreads / 16), i);
+            const Split a0 = split(value(s.x[at]) * s.step[i] * s.factor[i]);
+            const Split a1 = split(value(s.x[at + 1]) * s.step[i + 1] * s.factor[i + 1]);
+            *reinterpret_cast<unsigned*>(s.scaled.in_high + at) = pack(a0.high, a1.high);
+            *reinterpret_cast<unsigned*>(s.scaled.in_low + at)  = pack(a0.low, a1.low);
         }
         const float decay = __expf(A * end);
         __syncthreads();
@@ -274,9 +275,12 @@ __global__ __launch_bounds__(kThreads, 2) void chunked_scan_kernel(ChunkedScanAr
         for (int k = 0; k < kChunk; k += 16) {
             unsigned x[4], m[2];
             load_a(s.x, narrow, row, k, lane, x);
-            load_b(s.scaled.mix_high, narrow, column, k, lane, m);
+            // Each lane stored a pair of successive j in step 3. Read the
+            // transposed [j][i] fragment from the [i][j] plane here.
+            const int at = narrow(k + (lane & 15), column);
+            ldmatrix_x2_t(m[0], m[1], smem_addr(s.scaled.mix_high + at));
             multiply(y, x, m);
-            load_b(s.scaled.mix_low, narrow, column, k, lane, m);
+            ldmatrix_x2_t(m[0], m[1], smem_addr(s.scaled.mix_low + at));
             multiply(y, x, m);
         }
 #pragma unroll
@@ -291,7 +295,10 @@ __global__ __launch_bounds__(kThreads, 2) void chunked_scan_kernel(ChunkedScanAr
 #pragma unroll
             for (int i = 0; i < kTiles; ++i) {
                 unsigned b[2];
-                load_b(s.b_t, narrow, entry + i * 8, k, lane, b);
+                // B already serves B . C in token-major order. Load its 8x8 tiles
+                // transposed here for x B, with one row address per token.
+                const int token = k + (lane & 15);
+                ldmatrix_x2_t(b[0], b[1], smem_addr(s.b + wide(token, entry + i * 8)));
                 multiply(state[i], high, b);
                 multiply(state[i], low, b);
             }

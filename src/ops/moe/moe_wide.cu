@@ -1,0 +1,461 @@
+// The grouped wide tile: a prompt's experts in FP16, sums too (generic_wide.cuh's arithmetic), on
+// the jobs the plan wrote. Each token's activation is prepared once, below a power of two of its
+// own, and a job gathers its tokens from that copy.
+#include "core/pdl.cuh"
+#include "ops/generic/generic_wide_call.cuh"
+#include "ops/moe/moe_gemm.cuh"
+
+#include <type_traits>
+
+namespace ninferno::ops::detail::moe {
+
+namespace wide = generic::wide;
+
+namespace {
+
+// A token's row of the copy, FP16 [superblock][pair of K steps][lane column c][8 values]: four
+// lanes read 64 bytes that lie together, and a load brings two steps.
+inline constexpr int kPairBytes = 64;
+inline constexpr int kPairs     = 8; // of a superblock
+
+inline constexpr int kKeptBytes = generic::wide_sum_chunks(64) * 16 * generic::kWideThreads;
+
+inline constexpr int kPrepareWarps = 4; // of a CTA, a token each
+
+// Q4_K in fragment order: a superblock's 16 bytes of head as published, then each half's 64 bytes
+// of nibbles as four chunks of 16, the q-th of bytes 16i + 4q .. + 3 (i = 0 .. 3). A lane has two
+// chunks of one half, so that it needs the scales of four blocks.
+struct Q4KFrag : wide::Q45K<4> {
+    using Base = wide::Q45K<4>;
+
+    struct Scales {
+        Base::Scales of[2]; // of the half's blocks 0 and 1, 2 and 3
+    };
+
+    using Run = uint2;
+
+    // Of a step, by its run's place: the half's two pairs of blocks in turn, then the second chunk.
+    __host__ __device__ static constexpr int value(int c, int step) {
+        const int u = step >> 2;
+        return 128 * (c >> 1) + 64 * (u & 1) + 32 * ((step >> 1) & 1) + 16 * (step & 1) +
+               8 * (c & 1) + 4 * (u >> 1);
+    }
+
+    __device__ __forceinline__ static Scales scales(int c, const Head& h, float by) {
+        const int half = c & 2;
+        return {{Base::scales(half, h, by), Base::scales(half + 1, h, by)}};
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
+        return wide::plane_load<uint2>(a.codes, block, kBytes,
+                                       16 + 32 * c + 16 * (u >> 1) + 8 * (u & 1));
+    }
+
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
+                                                   unsigned (&out)[2]) {
+        const unsigned low          = (step & 1) != 0 ? r.y : r.x;
+        const unsigned* const block = s.of[u & 1].block;
+        if (step < 2) {
+            wide::scaled_rest<8>(low & 0x0f0f0f0fU, block[0], out);
+        } else {
+            wide::scaled_rest<128>(low & 0xf0f0f0f0U, block[1], out);
+        }
+    }
+};
+
+// The same values of K a step from a block as ggml stores it, so that a bank gives the same bytes
+// in either layout: a run's two words lie 16 bytes apart.
+struct Q4KPublished : Q4KFrag {
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
+        const int at = 16 + 64 * (c >> 1) + 32 * (u & 1) + 8 * (c & 1) + 4 * (u >> 1);
+        return make_uint2(wide::plane_load<unsigned>(a.codes, block, kBytes, at),
+                          wide::plane_load<unsigned>(a.codes, block, kBytes, at + 16));
+    }
+};
+
+// NVFP4's head with the row's factor as the tile keeps it: one over a divisor, a call of the
+// compiler's that saves every register of the loop around it, is asked for before the loop.
+template <class C>
+__device__ __forceinline__ typename C::Head head_of(const generic::GemmArgs& w, int c,
+                                                    unsigned block, float unit) {
+    if constexpr (C::kRowNumbers) {
+        const int have        = C::quarters(w, block);
+        const int at          = 4 * (static_cast<int>(C::quarter_of(block)) + (c < have ? c : 0));
+        const unsigned scales = *reinterpret_cast<const unsigned*>(
+            w.scales + generic::nvfp4_scale_offset(w, static_cast<int>(C::row_of(block)), at));
+        return {c < have ? scales : 0U, unit};
+    } else {
+        return C::head(w, c, block);
+    }
+}
+
+// The first of the four values of K that a lane's column multiplies at a step.
+template <class C>
+__host__ __device__ constexpr int value_of(int c, int step) {
+    if constexpr (requires { C::value(c, step); }) {
+        return C::value(c, step);
+    } else {
+        static_assert(C::kOrder != generic::WideOrder::Pairs);
+        return generic::wide_value(C::kOrder, c, step);
+    }
+}
+
+// The copy may take the place of x: a token's row waits in shared memory (prepare_bytes) between
+// its reading and its writing.
+template <class C>
+__global__ void __launch_bounds__(32 * kPrepareWarps)
+    moe_wide_prepare(const __nv_bfloat16* x, int ldx, int k, int tokens, std::uint8_t* values,
+                     float* scales) {
+    const int warp = threadIdx.x >> 5, token = blockIdx.x * kPrepareWarps + warp;
+    if (token >= tokens) return;
+    const int lane   = threadIdx.x & 31;
+    const int padded = generic::wide_superblocks(k) * generic::kWideStageK;
+    const auto* from = reinterpret_cast<const uint4*>(x + static_cast<std::int64_t>(token) * ldx);
+    auto* const row  = wide::wide_smem + warp * padded * 2;
+    float most       = 0.0F;
+    for (int i = lane; i < padded / 8; i += 32) {
+        const uint4 v                    = i < k / 8 ? from[i] : make_uint4(0U, 0U, 0U, 0U);
+        reinterpret_cast<uint4*>(row)[i] = v;
+        const unsigned pairs[4]          = {v.x, v.y, v.z, v.w};
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            most = fmaxf(most, fmaxf(fabsf(wide::first_value(pairs[j])),
+                                     fabsf(wide::second_value(pairs[j]))));
+        }
+    }
+    most = __uint_as_float(__reduce_max_sync(0xffffffffU, __float_as_uint(most)));
+    __syncwarp();
+    const float half  = 0.5F * generic::wide_activation_bound(padded);
+    const float power = wide::power_below(fmaxf(most, wide::kLeast));
+    const float by    = half * wide::inverse_power(power);
+    if (lane == 0) scales[token] = power * wide::inverse_power(half);
+    auto* const to =
+        reinterpret_cast<uint4*>(values + static_cast<std::size_t>(token) * padded * 2);
+    // Lane 4p + c: pair p of column c.
+    const int p = lane >> 2, c = lane & 3;
+    const int first = value_of<C>(c, 2 * p), second = value_of<C>(c, 2 * p + 1);
+    for (int s = 0; s < padded / generic::kWideStageK; ++s) {
+        const auto four = [&](int value) {
+            const uint2 v =
+                *reinterpret_cast<const uint2*>(row + 2 * (generic::kWideStageK * s + value));
+            return make_uint2(
+                wide::two_halves(wide::first_value(v.x) * by, wide::second_value(v.x) * by),
+                wide::two_halves(wide::first_value(v.y) * by, wide::second_value(v.y) * by));
+        };
+        const uint2 one = four(first), two = four(second);
+        to[32 * s + lane] = make_uint4(one.x, one.y, two.x, two.y);
+    }
+}
+
+// The token whose copy a slot multiplies.
+__device__ __forceinline__ int copy_of(const GemmArgs& a, int slot) {
+    return a.packed_token != nullptr ? a.packed_token[slot] : slot;
+}
+
+// A job's tokens (at most 8 * Eights) by 256 rows of the grid: of GateUp eight of the gate, then
+// the same eight of the up.
+template <class C, Stage S, int Eights>
+__device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::GemmArgs& w,
+                                          int first_row, const std::uint8_t* values,
+                                          const float* token_scales, int col0, int count) {
+    constexpr int kSixteens  = wide::kSixteens;
+    constexpr unsigned kStep = C::kShort ? 4U : 1U;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, q = lane >> 2, c = lane & 3;
+    const int superblocks = generic::wide_superblocks(w.k);
+    const int local0 =
+        static_cast<int>(blockIdx.x) * generic::kWideRows + warp * generic::kWideWarpRows;
+    constexpr bool kGated = S == Stage::GateUp;
+    // The output row of the lane's rows f, i.
+    const auto output_row = [&](int f, int i) {
+        return kGated ? local0 / 2 + 8 * f + q : local0 + 16 * f + 8 * i + q;
+    };
+    const auto weight_row = [&](int f, int i) {
+        return first_row + min(output_row(f, i), a.rows - 1) * a.row_step +
+               (kGated && i == 1 ? a.up_offset : 0);
+    };
+    // A codec's number of a row's first superblock, a row.
+    unsigned row_blocks = static_cast<unsigned>(superblocks);
+    if constexpr (C::kRowNumbers) row_blocks = C::kNumbers;
+    // Where the lane's token of each eight lies in the copy, in pairs of steps.
+    unsigned at[Eights];
+#pragma unroll
+    for (int n = 0; n < Eights; ++n) {
+        const int token = copy_of(a, col0 + min(8 * n + q, count - 1));
+        at[n] = static_cast<unsigned>(token) * static_cast<unsigned>(superblocks * kPairs);
+    }
+    typename C::Head head[kSixteens][2];
+    typename C::Scales scales[kSixteens][2];
+    typename C::Run runs[2][kSixteens][2];
+    unsigned block[kSixteens][2];
+    float unit[kSixteens][2]; // of NVFP4's rows
+#pragma unroll
+    for (int f = 0; f < kSixteens; ++f) {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            block[f][i] = static_cast<unsigned>(weight_row(f, i)) * row_blocks;
+            if constexpr (C::kShort) {
+                if (superblocks == 1) block[f][i] |= C::kTail;
+            }
+            unit[f][i] =
+                C::kRowNumbers ? generic::Nvfp4Decoder::row_scale(w, weight_row(f, i)) : 1.0F;
+            head[f][i]    = head_of<C>(w, c, block[f][i], unit[f][i]);
+            runs[0][f][i] = C::run(w, c, block[f][i], 0, {});
+        }
+    }
+    uint4 x[4][Eights]; // of the pairs of steps of two runs
+    const std::uint8_t* from = values + c * 16;
+    // A superblock's four runs lie in one line, so that memory is asked once in a superblock's time
+    // and idles for the rest of it. Q4_K's gate/up of few slots, which waits for its weights, asks
+    // for the next superblock's line early on sm_89; nobody reads the word that comes. 13 % less
+    // time at 32 tokens there (RTX 4070 Ti SUPER). It costs 5 % with 64 slots, 15 % in Q5_K, and
+    // half the time again on sm_86 (RTX 3090).
+    const auto touch = [&]([[maybe_unused]] int f, [[maybe_unused]] int i) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 890
+        if constexpr (std::is_base_of_v<wide::Q45K<4>, C> && S != Stage::Down && Eights == 4) {
+            (void)*reinterpret_cast<const volatile unsigned*>(
+                static_cast<const std::uint8_t*>(w.codes) + (block[f][i] + 1) * C::kBytes + 16 +
+                32 * c);
+        }
+#endif
+    };
+    // Pair `pair` of a superblock whose row begins `skip` bytes on.
+    const auto ask = [&](int pair, int n, int skip) {
+        x[pair & 3][n] = *reinterpret_cast<const uint4*>(
+            from + skip + static_cast<std::size_t>(at[n]) * kPairBytes + pair * kPairBytes);
+    };
+#pragma unroll
+    for (int pair = 0; pair < 2; ++pair) {
+#pragma unroll
+        for (int n = 0; n < Eights; ++n) ask(pair, n, 0);
+    }
+    wide::Sums<Eights> sum = {};
+    auto* const kept       = reinterpret_cast<uint4*>(wide::wide_smem) + threadIdx.x;
+#pragma unroll
+    for (int f = 0; f < kSixteens; ++f) {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            sum.unit[f][i] = wide::unit_of<C>(head[f][i]);
+            scales[f][i]   = C::scales(c, head[f][i], wide::inverse_power(sum.unit[f][i]));
+        }
+    }
+#pragma unroll 1
+    for (int s = 0;; ++s) {
+        const bool last = s + 1 == superblocks;
+        unsigned ahead  = last ? 0U : kStep;
+        if constexpr (C::kShort) {
+            if (s + 2 == superblocks) ahead += C::kTail;
+        }
+        const int onward = last ? 0 : kPairs * kPairBytes;
+        __syncwarp();
+#pragma unroll
+        for (int u = 0; u < 4; ++u) {
+            const int r          = u & 1;
+            const auto ask_codes = [&](int f, int i) {
+                const unsigned of = block[f][i] + (u == 3 ? ahead : 0U);
+                runs[1 - r][f][i] = C::run(w, c, of, (u + 1) & 3, runs[r][f][i]);
+            };
+#pragma unroll
+            for (int step = 0; step < 4; ++step) {
+#pragma unroll
+                for (int f = 0; f < kSixteens; ++f) {
+                    unsigned words[4];
+#pragma unroll
+                    for (int i = 0; i < 2; ++i) {
+                        unsigned two[2];
+                        C::weights(runs[r][f][i], scales[f][i], u, step, two);
+                        words[i]     = two[0];
+                        words[i + 2] = two[1];
+                    }
+                    // The compiler takes no load across it.
+                    __syncwarp();
+#pragma unroll
+                    for (int n = 0; n < Eights; ++n) {
+                        const uint4 v = x[(2 * r + (step >> 1)) & 3][n];
+                        wide::multiply(sum.at[f][n], words,
+                                       (step & 1) == 0 ? make_uint2(v.x, v.y)
+                                                       : make_uint2(v.z, v.w));
+                        constexpr int kEvery = Eights == 8 ? 2 : 1;
+                        const int mma        = (step * kSixteens + f) * Eights + n;
+                        const int k = mma / kEvery, of_values = k - 4;
+                        if (mma == 2 && u == 2) {
+#pragma unroll
+                            for (int i = 0; i < 4; ++i) {
+                                head[i / 2][i % 2] = head_of<C>(w, c, block[i / 2][i % 2] + ahead,
+                                                                unit[i / 2][i % 2]);
+                            }
+                        }
+                        if (mma == 1 && u == 0 && !last) {
+#pragma unroll
+                            for (int i = 0; i < 4; ++i) touch(i / 2, i % 2);
+                        }
+                        if (mma % kEvery + 1 != kEvery) continue;
+                        if (of_values < 0) {
+                            ask_codes(k / 2, k % 2);
+                        } else if (of_values < 2 * Eights) {
+                            // The next run's pairs, the two halves of a line. Past the last
+                            // superblock nobody uses them: they come from this one.
+                            ask(2 * ((u + 1) & 3) + of_values % 2, of_values / 2,
+                                u == 3 ? onward : 0);
+                        }
+                    }
+                }
+            }
+        }
+        from += kPairs * kPairBytes;
+        if (s > 0) {
+            wide::Sums<Eights> before;
+            wide::load_part(before, kept);
+            wide::add_part(sum, before);
+        }
+        if (last) break;
+        wide::store_part(sum, kept);
+#pragma unroll
+        for (int f = 0; f < kSixteens; ++f) {
+#pragma unroll
+            for (int n = 0; n < Eights; ++n) sum.at[f][n][0] = sum.at[f][n][1] = 0U;
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                block[f][i] += ahead;
+                sum.unit[f][i] = wide::unit_of<C>(head[f][i]);
+                scales[f][i]   = C::scales(c, head[f][i], wide::inverse_power(sum.unit[f][i]));
+            }
+        }
+    }
+    const auto cell = [&](int slot, int row) {
+        return static_cast<__nv_bfloat16*>(a.out_bf16) + static_cast<std::int64_t>(slot) * a.ldo +
+               row;
+    };
+    if constexpr (S == Stage::Down) {
+#pragma unroll
+        for (int n = 0; n < Eights; ++n) {
+#pragma unroll
+            for (int t = 0; t < 2; ++t) {
+                const int column = 8 * n + 2 * c + t;
+                if (column >= count) continue;
+                const float by = token_scales[copy_of(a, col0 + column)];
+#pragma unroll
+                for (int f = 0; f < kSixteens; ++f) {
+#pragma unroll
+                    for (int i = 0; i < 2; ++i) {
+                        if (output_row(f, i) >= a.rows) continue;
+                        const float2 two = __half22float2(wide::half2_of(sum.at[f][n][i]));
+                        *cell(col0 + column, output_row(f, i)) =
+                            __float2bfloat16_rn((t == 0 ? two.x : two.y) * sum.unit[f][i] * by);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    // The activation, a turn of a loop for a pair of tokens by the lane's two rows of a sixteen.
+    // With every output spelt out the code left the SM's cache at each CTA's end: a gate and up of
+    // NVFP4 took 18 % longer (RTX 3090, 2,048 by 2,048 values).
+    wide::store_part(sum, kept);
+    const auto word = [&](int at, int i) {
+        return reinterpret_cast<const unsigned*>(kept + at * generic::kWideThreads)[i];
+    };
+#pragma unroll 1
+    for (int v = 0; v < Eights * kSixteens; ++v) {
+        const int n = v / kSixteens, f = v % kSixteens, column = 8 * n + 2 * c;
+        if (column >= count) break;
+        if (output_row(f, 0) >= a.rows) continue;
+        float value[2][2]; // of row i, token t
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const float unit = __uint_as_float(word(Eights, 2 * f + i));
+            const float2 two = __half22float2(wide::half2_of(word(n, 2 * f + i)));
+            value[i][0]      = two.x * unit;
+            value[i][1]      = two.y * unit;
+        }
+#pragma unroll
+        for (int t = 0; t < 2; ++t) {
+            if (column + t >= count) break;
+            const int slot  = col0 + column + t;
+            const float by  = token_scales[copy_of(a, slot)];
+            const float one = value[0][t] * by, other = value[1][t] * by;
+            if constexpr (kGated) {
+                *cell(slot, output_row(f, 0)) = __float2bfloat16_rn(moe_activation(a, one, other));
+            } else {
+                *cell(slot, output_row(f, 0)) = __float2bfloat16_rn(moe_up_activation(a, one));
+                if (output_row(f, 1) < a.rows) {
+                    *cell(slot, output_row(f, 1)) =
+                        __float2bfloat16_rn(moe_up_activation(a, other));
+                }
+            }
+        }
+    }
+}
+
+template <class C, Stage S, bool kRelocated>
+__global__ void __launch_bounds__(generic::kWideThreads, 1)
+    moe_wide_kernel(GemmArgs a, const std::uint8_t* values, const float* scales) {
+    const int job = blockIdx.y;
+    if (job >= *a.job_total) return;
+    const int count = a.job_count[job], col0 = a.job_begin[job], expert = a.job_expert[job];
+    const auto run = [&](const generic::GemmArgs& w, int first_row) {
+        if (count > 32) {
+            wide_tile<C, S, 8>(a, w, first_row, values, scales, col0, count);
+        } else {
+            wide_tile<C, S, 4>(a, w, first_row, values, scales, col0, count);
+        }
+    };
+    if constexpr (kRelocated) {
+        run(moe_expert_planes<true>(a, expert), 0);
+    } else {
+        run(a.w, expert * a.expert_rows);
+    }
+}
+
+template <class C, bool kRelocated>
+auto kernel_of(Stage stage) {
+    return stage == Stage::GateUp ? moe_wide_kernel<C, Stage::GateUp, kRelocated>
+           : stage == Stage::Up   ? moe_wide_kernel<C, Stage::Up, kRelocated>
+                                  : moe_wide_kernel<C, Stage::Down, kRelocated>;
+}
+
+template <class C>
+void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* values,
+            float* scales, cudaStream_t stream) {
+    CUDA_CHECK(
+        pdl::launch({dim3((tokens + kPrepareWarps - 1) / kPrepareWarps), dim3(32 * kPrepareWarps),
+                     static_cast<unsigned>(kPrepareWarps * 2 * generic::kWideStageK *
+                                           generic::wide_superblocks(a.w.k)),
+                     stream},
+                    false, false, moe_wide_prepare<C>, static_cast<const __nv_bfloat16*>(a.x),
+                    a.ldx, a.w.k, tokens, values, scales));
+    const int rows = stage == Stage::GateUp ? 2 * a.rows : a.rows;
+    const dim3 grid((rows + generic::kWideRows - 1) / generic::kWideRows, jobs);
+    CUDA_CHECK(pdl::launch(
+        {grid, dim3(generic::kWideThreads), kKeptBytes, stream}, false, false,
+        a.expert_codes != nullptr ? kernel_of<C, true>(stage) : kernel_of<C, false>(stage), a,
+        static_cast<const std::uint8_t*>(values), static_cast<const float*>(scales)));
+}
+
+} // namespace
+
+// The copy of `tokens` rows of a.x, then the stage over `jobs` jobs of at most 64 slots.
+void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const GemmArgs& a,
+                     int tokens, int jobs, void* values, float* scales, cudaStream_t stream) {
+// The boards that take it (moe.cpp fp16_bank) run builds for sm_80 to sm_89.
+#if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH / 10 == 8
+    auto* const copy = static_cast<std::uint8_t*>(values);
+    const auto with  = [&]<class C>() { launch<C>(stage, a, tokens, jobs, copy, scales, stream); };
+    switch (codec) {
+    case generic::WeightCodec::Nvfp4:
+        return a.w.k % generic::kWideStageK == 0 ? with.operator()<wide::Nvfp4<false>>()
+                                                 : with.operator()<wide::Nvfp4<true>>();
+    case generic::WeightCodec::GgmlQ4K:
+        return frag ? with.operator()<Q4KFrag>() : with.operator()<Q4KPublished>();
+    case generic::WeightCodec::GgmlQ5K:
+        return with.operator()<wide::Q45K<5>>();
+    default:
+        throw std::logic_error("moe: no FP16 tile for this expert format");
+    }
+#endif
+}
+
+} // namespace ninferno::ops::detail::moe

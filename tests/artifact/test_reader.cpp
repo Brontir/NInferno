@@ -1,6 +1,7 @@
 #include "artifact/binder.h"
 #include "artifact/file_io.h"
 #include "artifact/reader.h"
+#include "artifact/table_rows.h"
 #include "artifact/fixture.h"
 #include "core/weight_view.h"
 
@@ -59,6 +60,36 @@ void file_set_and_bindings() {
     require(plan.device_objects.size() == 1 && plan.device_capacity_bytes == 528 &&
                 plan.host_objects.size() == 1,
             "selected parent deduplication or residency failed");
+}
+
+// A table left in its files (Residency::File) whose bytes the artifact's first file ends in the
+// middle of: every row's planes read as they lie in the payload (#2532).
+void table_over_two_files() {
+    Fixture fixture;
+    fixture.write(true);
+    Reader reader(fixture.entry);
+    Binder binder(reader);
+    const auto table         = binder.parameter("matrix", {2, 130}, Residency::File);
+    const TableRowsLayout at = table_rows_layout(reader, table);
+    require(at.parts.size() == 2 && at.rows == 2 && at.path == fixture.entry,
+            "the fixture's table is not cut by a file");
+    TableRowReader rows(at, 0, 2);
+    const std::array<std::int32_t, 2> asked{1, 0};
+    std::vector<std::vector<std::byte>> planes;
+    std::vector<std::byte*> to;
+    for (const auto& plane : at.planes) { planes.emplace_back(2 * plane.row_bytes); }
+    for (auto& plane : planes) { to.push_back(plane.data()); }
+    rows.gather(asked, to);
+    for (std::size_t p = 0; p < planes.size(); ++p) {
+        const auto bytes = at.planes[p].row_bytes;
+        for (std::size_t i = 0; i < asked.size(); ++i) {
+            const auto row = fixture.payload.begin() + 256 +
+                             static_cast<std::ptrdiff_t>(at.planes[p].offset + asked[i] * bytes);
+            require(std::equal(row, row + bytes,
+                               planes[p].begin() + static_cast<std::ptrdiff_t>(i * bytes)),
+                    "a row of a table over two files changed");
+        }
+    }
 }
 
 // Strict load: a binding the artifact carries in a component the model loads, but the
@@ -527,6 +558,7 @@ void payload_reads_in_every_mode() {
 int main(int argc, char** argv) {
     try {
         file_set_and_bindings();
+        table_over_two_files();
         unused_bindings();
         geometry_and_views();
         invalid_directories();

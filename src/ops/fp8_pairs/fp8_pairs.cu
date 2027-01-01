@@ -12,6 +12,7 @@
 
 #include "core/device.h"
 #include "ops/common/math.cuh"
+#include "ops/common/warp_magnitude.cuh"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_tile_finish.cuh"
@@ -41,6 +42,11 @@ __device__ __forceinline__ float scale_of(float largest) {
     return __uint_as_float((bits + 0x7fffffU) & 0x7f800000U);
 }
 
+// Four uint2 loads per lane cover a row of 4096 values. Keep them across the
+// reduction instead of reading the same row again. Longer rows stream as before.
+constexpr int kHeldParts = 4;
+
+template <bool Keep>
 __global__ __launch_bounds__(kThreads, 2) void quantize_kernel(const __nv_bfloat16* __restrict__ x,
                                                                int ldx, int k, int tokens,
                                                                std::uint8_t* __restrict__ codes,
@@ -61,17 +67,22 @@ __global__ __launch_bounds__(kThreads, 2) void quantize_kernel(const __nv_bfloat
     }
     const auto* from = reinterpret_cast<const uint2*>(x + static_cast<std::int64_t>(token) * ldx);
 
+    uint2 values[kHeldParts];
+    const int parts = Keep ? kHeldParts : div_up(quarter, kThreads);
     auto held = __float2bfloat162_rn(0.0F);
-    for (int i = tid; i < quarter; i += kThreads) {
+    for (int part = 0; part < parts; ++part) {
+        const int i = part * kThreads + tid;
+        if (i >= quarter) continue;
         const uint2 v = load_ldg<uint2>(from + i);
+        if constexpr (Keep) values[part] = v;
         held          = __hmax2(held, __habs2(load_vec<__nv_bfloat162>(&v.x)));
         held          = __hmax2(held, __habs2(load_vec<__nv_bfloat162>(&v.y)));
     }
     const float2 pair = __bfloat1622float2(held);
-    const float most  = warp_max(fmaxf(pair.x, pair.y));
+    const float most  = warp_max_magnitude(fmaxf(pair.x, pair.y));
     if (lane == 0) maxima[tid >> 5] = most;
     __syncthreads();
-    const float largest = warp_max(lane < kThreads / 32 ? maxima[lane] : 0.0F);
+    const float largest = warp_max_magnitude(lane < kThreads / 32 ? maxima[lane] : 0.0F);
     const float scale   = largest > 0.0F ? scale_of(largest) : 0.0F;
     const float inverse = scale > 0.0F ? 1.0F / scale : 0.0F;
     const auto code     = [](float2 v) {
@@ -83,13 +94,15 @@ __global__ __launch_bounds__(kThreads, 2) void quantize_kernel(const __nv_bfloat
         const float2 v    = make_float2(raw.x * inverse, raw.y * inverse);
         const auto first  = code(v);
         const __half2 had = __nv_cvt_fp8x2_to_halfraw2(first, __NV_E4M3);
-        const float2 near = __half22float2(had);
-        const auto second = code(make_float2((v.x - near.x) * (1.0F / kSecondTerm),
-                                             (v.y - near.y) * (1.0F / kSecondTerm)));
+        const float2 rounded = __half22float2(had);
+        const auto second    = code(make_float2((v.x - rounded.x) * (1.0F / kSecondTerm),
+                                                (v.y - rounded.y) * (1.0F / kSecondTerm)));
         return static_cast<unsigned>(first) | (static_cast<unsigned>(second) << 16);
     };
-    for (int i = tid; i < quarter; i += kThreads) {
-        const uint2 v      = load_ldg<uint2>(from + i);
+    for (int part = 0; part < parts; ++part) {
+        const int i = part * kThreads + tid;
+        if (i >= quarter) continue;
+        const uint2 v      = Keep ? values[part] : load_ldg<uint2>(from + i);
         const unsigned low = encode(v.x), high = encode(v.y);
         to[i]   = (low & 0xffffU) | (high << 16);
         rest[i] = (low >> 16) | (high & 0xffff0000U);
@@ -245,7 +258,9 @@ void launch_fp8_row_pairs(int schedule, Epilogue epilogue, const GemmArgs& a, bo
     auto scope     = workspace->scope();
     const int rows = fp8_pair_rows(a.tokens);
     const auto x   = allocate_fp8_a8_workspace(*workspace, rows, a.k);
-    quantize_kernel<<<static_cast<unsigned>(rows / 2), kThreads, 0, stream>>>(
+    const auto quantize =
+        a.k <= kHeldParts * kThreads * 4 ? quantize_kernel<true> : quantize_kernel<false>;
+    quantize<<<static_cast<unsigned>(rows / 2), kThreads, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, x.codes, x.scales);
     CUDA_CHECK(cudaGetLastError());
     note_fp8_block_a8_call();
