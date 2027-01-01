@@ -27,3 +27,6 @@
 # registers its loop leaves free (SpareRegisters) 0.03 to 2.24 by 13.4.92, and before it was compiled
 # to its SM's registers 0.30 to 3.5 by the three.
 ring | 100 | 0.25 | ring_kernelINS\d_\d*(?P<codec>\w+?)(?:ILi(?P<bits>\d+)EE)?ELi(?P<columns>\d+)ELi(?P<rows>\d+)ELi(?P<superblocks>\d+)ELi(?P<planes>\d+)ELb(?P<direct>\d)ENS\d_8CallArgsILb(?P<gated>\d) | {codec}{bits} {rows}x{superblocks} {columns} columns {planes:?,8,16} bits {direct:launch,own} {gated:plain,gated} | LDGSTS, FMNMX if direct=1
+#
+# ring passes: the same kernel for several passes of a prompt in one launch (PassArgs).
+ring passes | 30 | 0.25 | ring_kernelINS\d_\d*(?P<codec>\w+?)(?:ILi(?P<bits>\d+)EE)?ELi(?P<columns>\d+)ELi(?P<rows>\d+)ELi(?P<superblocks>\d+)ELi(?P<planes>\d+)ELb(?P<direct>\d)ENS\d_8PassArgsILb(?P<gated>\d) | {codec}{bits} {rows}x{superblocks} {columns} columns {planes:?,8,16} bits {direct:launch,own} {gated:plain,gated} | LDGSTS, FMNMX if direct=1

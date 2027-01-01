@@ -137,11 +137,22 @@ RingBoard ring_board(const DeviceClass& board) {
 
 RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
                        Epilogue epilogue, std::int32_t tokens) {
-    const RingBoard board = ring_board(device_class());
+    const DeviceClass& device = device_class();
+    const RingBoard board     = ring_board(device);
+    const int pass            = ring_next_pass(schedule, tokens);
     RingLaunch out{.codec = ring_codec(codec), .plane_bytes = plane_bytes_of(codec)};
-    out.tile        = ring_schedule_tile(out.codec, schedule, ring_columns(schedule, tokens), k);
-    out.grid        = ring_grid(out.codec, ring_work(codec), out.tile,
+    out.tile = ring_schedule_tile(out.codec, schedule, ring_columns(schedule, pass), k);
+    out.grid = ring_grid(out.codec, ring_work(codec), out.tile,
                          epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k, board);
+    if (const int most = ring_batch_passes(
+            schedule, tokens, ring_pass_bytes(out.codec, out.tile, k), class_l2_bytes(device));
+        most > 1) {
+        const RingTogether together = ring_passes_together(
+            out.grid, ring_most_ctas(out.codec, ring_work(codec), out.tile, board, out.grid.tiles),
+            most);
+        out.passes    = together.passes;
+        out.grid.ctas = together.ctas;
+    }
     out.block_bytes = ring_block_bytes(out.codec, ring_work(codec), out.tile, board, out.grid.ctas);
     // A 16-bit tile's form is its architecture's (RingExactForm).
     out.direct = ring_direct(out.tile) &&
@@ -162,25 +173,19 @@ bool ring_verify_takes(int schedule, WeightCodec codec, std::int32_t k, std::int
                             board);
 }
 
-RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k, int passes) {
+RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {
     const RingTile& tile = launch.tile;
     const auto columns   = static_cast<std::size_t>(tile.columns);
     // Of the columns; a 16-bit tile that quantizes its own activation has no launch before it.
     const auto stages = tile.planes == 2 && ring_direct(tile)
                             ? std::size_t{0}
                             : static_cast<std::size_t>(k / kRingStageK) * columns *
-                                  static_cast<std::size_t>(passes);
+                                  static_cast<std::size_t>(launch.passes);
     return {.codes  = stages * kRingStageK,
             .scales = stages * static_cast<std::size_t>(ring_scale_bytes(tile.planes)),
             .sums   = stages * static_cast<std::size_t>(ring_sum_bytes(launch.codec)),
             .parts  = static_cast<std::size_t>(launch.grid.ctas) * columns *
                      static_cast<std::size_t>(tile.rows) * sizeof(float)};
-}
-
-int ring_launch_passes(const RingLaunch& launch, std::int32_t k, int schedule,
-                       std::int32_t tokens) {
-    return ring_batch_passes(schedule, tokens, ring_pass_bytes(launch.codec, launch.tile, k),
-                             class_l2_bytes(device_class()));
 }
 
 std::size_t ring_signal_bytes() {
@@ -213,9 +218,7 @@ std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k
                                  Epilogue epilogue, std::int32_t tokens) {
     // With `left` tokens to go, as launch_ring launches them.
     const auto pass_bytes = [&](std::int32_t left) {
-        const RingLaunch launch =
-            ring_launch(schedule, codec, k, rows, epilogue, ring_next_pass(schedule, left));
-        const RingPlanes p = ring_planes(launch, k, ring_launch_passes(launch, k, schedule, left));
+        const RingPlanes p = ring_planes(ring_launch(schedule, codec, k, rows, epilogue, left), k);
         WorkspaceLayoutBuilder layout;
         for (const std::size_t bytes : {p.codes, p.scales, p.sums, p.parts}) {
             (void)layout.alloc_bytes(bytes, 256);
@@ -225,9 +228,17 @@ std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k
     // The passes of a call are its last and, of a wider one, those before it (ring_next_pass).
     // The last may take more than they do, narrower or wider: its tile has 128 rows where a block
     // does not hold as many of the codec's beside a whole pass's activation (Q8_0, 32 and 24
-    // tokens of 16 bits).
-    const std::size_t last = pass_bytes(ring_last_pass(schedule, tokens));
-    return tokens > ring_pass_tokens(schedule) ? std::max(last, pass_bytes(tokens)) : last;
+    // tokens of 16 bits). So may fewer passes together than the first launch's: of a K of 512 their
+    // activation is less than the sums of a few CTAs more (ring_passes_together). As many whole
+    // passes as go into the tokens, not those of this call alone: a capacity for 65 tokens also
+    // serves a call of 64, two whole passes together.
+    const int last = ring_last_pass(schedule, tokens), whole = ring_next_pass(schedule, tokens);
+    std::size_t most = pass_bytes(last);
+    if (tokens <= ring_pass_tokens(schedule)) return most;
+    for (int i = 1; i <= std::min(tokens / whole, kRingBatchPasses); ++i) {
+        most = std::max(most, pass_bytes(i * whole));
+    }
+    return most;
 }
 
 std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t min_tokens,
