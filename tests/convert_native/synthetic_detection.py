@@ -19,6 +19,8 @@ Every conversion runs without --recipe, as a user would:
   qwen-bf16-shared       NVFP4 routed experts with a BF16 shared expert: qwen3_6_35b_a3b_nvfp4 has
                          no NVFP4 source for the shared expert, so qwen3_5_published runs it as
                          published (routed NVFP4, shared BF16: the generic MoE op), with a note;
+  qwen-fp8, qwen-int4    a dense Qwen3.5 checkpoint whose layer projections are FP8 (channel scales)
+                         or AWQ int4: qwen3_5_published, every one kept as published;
   qwen-cached-text       NVFP4 experts with FP8 MTP attention: --components=text plans the text
                          alone and keeps qwen3_6_35b_a3b_nvfp4 (converted into the checkpoint's
                          cache); a default conversion keeps the MTP layers, which that text-only
@@ -103,6 +105,19 @@ def fp8_mtp_attention(root: Path) -> None:
                      and n.endswith("_proj.weight")]:
             n, k = t[name][1]
             del t[name]
+            for suffix, value in encode(n, k, rng).q.items():
+                t[name[:-len(".weight")] + suffix] = value
+    rewrite_checkpoint(root, change)
+
+
+def qwen_dense(root: Path, encode) -> None:
+    """A dense Qwen3.5 checkpoint whose layer projections `encode` publishes."""
+    qwen.base_checkpoint(root, moe_model=False, nested=True, tied=True, vision=False, seed=23)
+    rng = np.random.default_rng(29)
+
+    def change(t):
+        for name in [n for n in t if ".layers." in n and n.endswith("_proj.weight")]:
+            n, k = t.pop(name)[1]
             for suffix, value in encode(n, k, rng).q.items():
                 t[name[:-len(".weight")] + suffix] = value
     rewrite_checkpoint(root, change)
@@ -359,6 +374,32 @@ def main() -> int:
                     any(format != "bf16" for format, _ in banks["shared"]):
                 errors.append(f"expected every routed bank NVFP4 kept and the shared expert BF16: {banks}")
         case("qwen-bf16-shared", errors)
+
+        for name, encode, config, want in (
+            ("qwen-fp8", fmt.enc_fp8("channel", "BF16"), None, "fp8_e4m3fn_row_bf16"),
+            ("qwen-int4", fmt.enc_awq(32),
+             {"quant_method": "awq", "bits": 4, "group_size": 32}, "u4"),
+        ):
+            root = work / name
+            qwen_dense(root, encode)
+            if config is not None:
+                fields = json.loads((root / "config.json").read_text(encoding="utf-8"))
+                fields["quantization_config"] = config
+                (root / "config.json").write_text(json.dumps(fields), encoding="utf-8")
+            out = work / (name + ".ninferno")
+            run = convert(native, repository, root, out)
+            errors = []
+            if run.returncode:
+                errors.append(f"conversion failed: {(run.stdout + run.stderr).strip()[-400:]}")
+            else:
+                if "recipe qwen3_5_published (chosen" not in run.stdout + run.stderr:
+                    errors.append("expected qwen3_5_published")
+                layers = [m for m in methods(out) if any(
+                    p.startswith("text/layers/") and "/mlp/" in p for p in m["parameters"])]
+                if not layers or any(not m["format"].startswith(want)
+                                     or m["method"] != "import_encoded" for m in layers):
+                    errors.append(f"projections not kept: {[(m['parameters'][0], m['format'], m['method']) for m in layers][:6]}")
+            case(name, errors)
 
         root = work / "qwen-cached-text"
         qwen_moe(root, nvfp4=True, quantization_config=ignore_only_head)
