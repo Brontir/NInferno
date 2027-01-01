@@ -7,8 +7,8 @@
 //   * q . k and the values' MMA in FP16, which the tensor cores sum at twice the rate of FP32: the
 //     rows of the cache turn from BF16 to FP16 where they land (exact from 2^-14 to FP16's
 //     largest), a sum runs over half a head or one tile of keys, and FP32 adds those up.
-//   * r . B by distance: a row's distances to 32 keys are neighbours, so a warp multiplies its rows
-//     by a strip of B and each score takes its own from the strip. B goes in two BF16 halves.
+//   * r . B by distance: a row's distances to the keys of a tile are neighbours, so a warp
+//     multiplies its rows by a strip of B and each score takes its own from the strip.
 //   * The softmax runs along: the sink is the state it starts from, a value of zero at the sink's
 //     logit. The probabilities are rounded to FP16 for the values' MMA.
 #include "ops/inkling2/prompt_attention.h"
@@ -31,17 +31,16 @@ namespace {
 
 constexpr int kDim = 128, kRel = 16;
 constexpr int kKeys = 64;
-constexpr int kStripKeys = 32; // keys a strip of distances serves
 
 // The strip's columns: the keys', and as many more as a warp's first and last token are apart.
 template <int G>
-constexpr int kStrip = (kStripKeys + (15 + G - 1) / G + 7) / 8 * 8;
+constexpr int kStrip = (kKeys + (15 + G - 1) / G + 7) / 8 * 8;
 
 template <int G, int Warps>
 struct PromptTile {
     __nv_bfloat16 k[kKeys][kDim]; // the queries at first, 128 rows over both
     __nv_bfloat16 v[kKeys][kDim];
-    float strip[Warps][16][kStrip<G>];
+    __half strip[Warps][16][kStrip<G>];
 };
 
 // The pieces of 16 bytes that a thread has of 64 rows of 128 values: a row is shared by two threads
@@ -65,10 +64,14 @@ __device__ __forceinline__ void load_rows(__nv_bfloat16 (&to)[kKeys][kDim],
         [&](int j, int i) { cp_async_zfill<16>(&to[j][swizzle_128(j, i)], from + i, bytes); });
 }
 
+__device__ __forceinline__ unsigned pack_f16(float low, float high) {
+    const __half2 h = __floats2half2_rn(low, high);
+    return *reinterpret_cast<const unsigned*>(&h);
+}
+
 // A pair of BF16 values as FP16.
 __device__ __forceinline__ unsigned as_f16(unsigned v) {
-    const __half2 h = __floats2half2_rn(__uint_as_float(v << 16), __uint_as_float(v & 0xffff0000U));
-    return *reinterpret_cast<const unsigned*>(&h);
+    return pack_f16(__uint_as_float(v << 16), __uint_as_float(v & 0xffff0000U));
 }
 
 // The pieces this thread loaded (load_rows), as FP16 where they stand.
@@ -141,7 +144,7 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
         m[e] = has[e] ? __bfloat162float(p.sink[at]) * kLog2E : 0.0F, z[e] = 1.0F;
         if (has[e]) {
             const auto* source = reinterpret_cast<const unsigned*>(p.r + at * kRel);
-            r[e] = source[t], r[2 + e] = source[4 + t];
+            r[e] = as_f16(source[t]), r[2 + e] = as_f16(source[4 + t]);
         }
     }
     float o[kDim / 8][4];
@@ -206,52 +209,43 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
 
         // The scale, the bias by distance and the mask, which a tile that every row sees whole
         // needs not.
-        const bool seen = key0 + kKeys - 1 <= nearest && (p.window == 0 || key0 > last - p.window);
+        const bool seen   = key0 + kKeys - 1 <= nearest && (p.window == 0 || key0 > last - p.window);
+        const int nearer  = origin - (key0 + kKeys - 1); // the strip's first distance
+        const bool biased = nearer < p.extent && nearer + kStrip<G> > 0;
+        __half (&strip)[16][kStrip<G>] = tile.strip[warp];
+        if (biased) {
 #pragma unroll
-        for (int half = 0; half < kKeys / kStripKeys; ++half) {
-            const int key     = key0 + half * kStripKeys;
-            const int nearer  = origin - (key + kStripKeys - 1); // the strip's first distance
-            const bool biased = nearer < p.extent && nearer + kStrip<G> > 0;
-            float (&strip)[16][kStrip<G>] = tile.strip[warp];
-            if (biased) {
-#pragma unroll
-                for (int n = 0; n < kStrip<G> / 8; ++n) {
-                    const int distance = nearer + n * 8 + quad;
-                    float2 low = {0.0F, 0.0F}, high = {0.0F, 0.0F};
-                    if (distance >= 0 && distance < p.extent) {
-                        const auto* source = reinterpret_cast<const float2*>(
-                            p.bias + static_cast<std::int64_t>(distance) * kRel);
-                        low = source[t], high = source[4 + t];
-                    }
-                    float c[4]        = {0.0F, 0.0F, 0.0F, 0.0F};
-                    const unsigned b0 = pack_bf16x2(low.x, low.y), b1 = pack_bf16x2(high.x, high.y);
-                    const float2 l = bf16x2_bits_to_float2(b0), h = bf16x2_bits_to_float2(b1);
-                    mma_bf16(c[0], c[1], c[2], c[3], r[0], r[1], r[2], r[3], b0, b1);
-                    mma_bf16(c[0], c[1], c[2], c[3], r[0], r[1], r[2], r[3],
-                             pack_bf16x2(low.x - l.x, low.y - l.y),
-                             pack_bf16x2(high.x - h.x, high.y - h.y));
-                    *reinterpret_cast<float2*>(&strip[quad][n * 8 + 2 * t])     = {c[0], c[1]};
-                    *reinterpret_cast<float2*>(&strip[quad + 8][n * 8 + 2 * t]) = {c[2], c[3]};
+            for (int n = 0; n < kStrip<G> / 8; ++n) {
+                const int distance = nearer + n * 8 + quad;
+                unsigned b[2] = {0U, 0U}, sum[2] = {0U, 0U};
+                if (distance >= 0 && distance < p.extent) {
+                    const auto* source = reinterpret_cast<const float2*>(
+                        p.bias + static_cast<std::int64_t>(distance) * kRel);
+                    const float2 low = source[t], high = source[4 + t];
+                    b[0] = pack_f16(low.x, low.y), b[1] = pack_f16(high.x, high.y);
                 }
-                __syncwarp();
+                mma_f16_acc16(sum[0], sum[1], r[0], r[1], r[2], r[3], b[0], b[1]);
+                *reinterpret_cast<unsigned*>(&strip[quad][n * 8 + 2 * t])     = sum[0];
+                *reinterpret_cast<unsigned*>(&strip[quad + 8][n * 8 + 2 * t]) = sum[1];
             }
-            if (seen && !biased) {
+            __syncwarp();
+        }
 #pragma unroll
-                for (int j = 0; j < kStripKeys / 8; ++j) {
+        for (int j = 0; j < kKeys / 8; ++j) {
 #pragma unroll
-                    for (int i = 0; i < 4; ++i) { s[half * (kStripKeys / 8) + j][i] *= scale; }
-                }
-                continue;
-            }
+            for (int i = 0; i < 4; ++i) { s[j][i] *= scale; }
+        }
+        if (biased || !seen) {
 #pragma unroll
-            for (int j = 0; j < kStripKeys / 8; ++j) {
+            for (int j = 0; j < kKeys / 8; ++j) {
 #pragma unroll
                 for (int i = 0; i < 4; ++i) {
                     const int e        = i >> 1;
-                    const int distance = position[e] - (key + j * 8 + 2 * t + (i & 1));
-                    float& x           = s[half * (kStripKeys / 8) + j][i];
-                    x *= scale;
-                    if (biased) { x += strip[quad + 8 * e][distance - nearer] * kLog2E; }
+                    const int distance = position[e] - (key0 + j * 8 + 2 * t + (i & 1));
+                    float& x           = s[j][i];
+                    if (biased) {
+                        x += __half2float(strip[quad + 8 * e][distance - nearer]) * kLog2E;
+                    }
                     if (distance < 0 || (p.window != 0 && distance >= p.window) || !has[e]) {
                         x = -INFINITY;
                     }
@@ -274,10 +268,8 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
             float sum        = 0.0F;
 #pragma unroll
             for (int j = 0; j < kKeys / 8; ++j) {
-                const __half2 pair =
-                    __floats2half2_rn(exp2_approx_ftz(s[j][2 * e] - most),
-                                      exp2_approx_ftz(s[j][2 * e + 1] - most));
-                share[j][e] = *reinterpret_cast<const unsigned*>(&pair);
+                share[j][e] = pack_f16(exp2_approx_ftz(s[j][2 * e] - most),
+                                       exp2_approx_ftz(s[j][2 * e + 1] - most));
                 // The sum of what multiplies the values, so that a lone key's share stays one.
                 const float2 rounded = halves(share[j][e]);
                 sum += rounded.x + rounded.y;
