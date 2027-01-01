@@ -1235,7 +1235,7 @@ struct Nvfp4 : NoTable {
     }
 
     __device__ __forceinline__ static float scale_value(unsigned scales, int u) {
-        if constexpr (!Paired) return e4m3_value((scales >> (8 * u)) & 255U);
+        if constexpr (!Paired) return e4m3_scale((scales >> (8 * u)) & 255U);
         const unsigned word = scales >> (16 * (u >> 1));
         __half2 h           = e4m3x2_to_half2(word);
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ < 890
