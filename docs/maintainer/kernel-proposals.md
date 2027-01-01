@@ -133,6 +133,29 @@ length, so the sliding gain alone would overstate the benefit.
   build can beat this on some workloads. Keep the existing shared layout
   and build. No change in checked split or output bytes.
 
+### Reuse D256 text rotary coefficients across adjacent heads
+
+- **Regime.** Qwen-family single-axis text Q/K normalization and rotation.
+  Keep the original three-warp kernel through 256 tokens. Above that
+  width, admit the five registered geometries while the Q and K input
+  and output occupy at most a quarter of reported L2. Missing L2 leaves
+  the original cutoff in place. Keep the pending calibrated law separate.
+- **Count.** Each head reads and writes 256 BF16 elements. A warp works
+  on two consecutive heads, cutting 64 angle evaluations to 32. Even Q
+  and K counts prevent crossing the gain boundary. Each head keeps its
+  own sum, inverse, intermediate BF16 rounding and original rotation.
+  Four warps flatten eight heads per block without a shared table.
+- **Prediction.** After a dedicated producer lost on small calls and
+  unbounded pairs lost on long rows, predict 10 to 45 percent against
+  the current split inside the quarter-cache limit. Check the last
+  admitted width and its successor with a fresh seed.
+- **Result.** Six cards and 212 admitted cells gave +27.70% over the
+  dispatched split and +14.29% over the faster of split and forced old
+  fusion. All 106 warm cells exceeded +5% over both. After a 128 MiB
+  sweep the latter gain fell to +3.52% and 14 cells lost up to 10%.
+  Every Q and K field matched. These are isolated operation timings.
+  The fitted constant is recorded in fitted_holdouts.h.
+
 ### Bound Inkling 2 depth mixes by live state count
 
 - **Regime.** The two-launch BF16 depth mix on RTX 3090, RTX 4060 Ti, RTX 4080 SUPER, RTX 5080. For

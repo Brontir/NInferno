@@ -20,24 +20,29 @@ void launch_fixed(const Tensor& positions, const Tensor* q_norm_weight, const Te
         static_cast<__nv_bfloat16*>(k.data));
 }
 
-// One warp per head, three heads per block (kTextHeadsPerBlock, launch.h). Measured optimum on
-// sm_120a; the plateau is flat from two to nine heads per block, and both ends are worse - one warp
-// per block does not hide the load latency, all eighteen heads in one block leaves four blocks for
-// the whole card.
+// Short rows use one warp per head, three per block (kTextHeadsPerBlock, launch.h). Measured
+// optimum on sm_120a; the plateau is flat from two to nine heads per block, and both ends are worse
+// - one warp per block does not hide the load latency, all eighteen heads in one block leaves four
+// blocks for the whole card.
 
 template <int QHeads, int KHeads>
 void launch_text(const Tensor& positions, const Tensor& q_norm_weight, const Tensor& k_norm_weight,
                  const Tensor& q_in, const Tensor& k_in, Tensor& q_out, Tensor& k_out,
-                 std::int32_t tokens, cudaStream_t stream) {
-    constexpr int kGroups = (QHeads + KHeads + kTextHeadsPerBlock - 1) / kTextHeadsPerBlock;
-    rmsnorm_rope_d256_text_kernel<QHeads, KHeads, kTextHeadsPerBlock>
-        <<<static_cast<unsigned>(tokens * kGroups), kTextHeadsPerBlock * 32, 0, stream>>>(
-            static_cast<const std::int32_t*>(positions.data),
-            static_cast<const __nv_bfloat162*>(q_norm_weight.data),
-            static_cast<const __nv_bfloat162*>(k_norm_weight.data),
-            static_cast<const __nv_bfloat162*>(q_in.data),
-            static_cast<const __nv_bfloat162*>(k_in.data), static_cast<__nv_bfloat162*>(q_out.data),
-            static_cast<__nv_bfloat162*>(k_out.data), tokens);
+                 std::int32_t tokens, bool paired, cudaStream_t stream) {
+    constexpr int heads  = QHeads + KHeads;
+    constexpr int warps  = 4;
+    constexpr int groups = (heads + kTextHeadsPerBlock - 1) / kTextHeadsPerBlock;
+    const unsigned blocks =
+        paired ? (tokens * heads + 2 * warps - 1) / (2 * warps) : tokens * groups;
+    const auto fn = paired ? rmsnorm_rope_d256_text_kernel<QHeads, KHeads, warps, 2>
+                           : rmsnorm_rope_d256_text_kernel<QHeads, KHeads, kTextHeadsPerBlock>;
+    fn<<<blocks, (paired ? warps : kTextHeadsPerBlock) * 32, 0, stream>>>(
+        static_cast<const std::int32_t*>(positions.data),
+        static_cast<const __nv_bfloat162*>(q_norm_weight.data),
+        static_cast<const __nv_bfloat162*>(k_norm_weight.data),
+        static_cast<const __nv_bfloat162*>(q_in.data),
+        static_cast<const __nv_bfloat162*>(k_in.data), static_cast<__nv_bfloat162*>(q_out.data),
+        static_cast<__nv_bfloat162*>(k_out.data), tokens);
 }
 
 } // namespace
@@ -84,11 +89,11 @@ void rmsnorm_rope_single_launch(const Tensor& positions, const Tensor& norm_weig
 
 void rmsnorm_rope_text_launch(const Tensor& positions, const Tensor& q_norm_weight,
                               const Tensor& k_norm_weight, const Tensor& q_in, const Tensor& k_in,
-                              Tensor& q_out, Tensor& k_out, std::int32_t tokens,
+                              Tensor& q_out, Tensor& k_out, std::int32_t tokens, bool paired,
                               cudaStream_t stream) {
     const auto run = [&]<int QHeads, int KHeads>() {
         launch_text<QHeads, KHeads>(positions, q_norm_weight, k_norm_weight, q_in, k_in, q_out,
-                                    k_out, tokens, stream);
+                                    k_out, tokens, paired, stream);
     };
     // The pairs of rmsnorm_rope_text_heads; the Op has validated the geometry.
     const std::int32_t q = q_in.ne[1], k = k_in.ne[1];

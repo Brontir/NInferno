@@ -885,8 +885,12 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
     {kRmsNormRopeBound, "kFusedTextDefaultMaximumTokens",
      Holdout::none("the RTX 5090: the fused form wins by 22 to 52 % through 256 tokens and loses "
                    "by up to 22 % at 1024; the bound a doubling below the crossover",
-                   "one board: none left out; every board takes the bound",
+                   "one board: this is now the floor for uncalibrated text widths",
                    "rmsnorm_rope/rmsnorm_rope.cpp at kFusedTextDefaultMaximumTokens")},
+    {kRmsNormRopeBound, "kTextPairCacheFraction",
+     Holdout::none("the paired-head working set on 3090, 4080 SUPER, 5060 Ti and 5080",
+                   "a quarter of L2 chosen from warm and cache-evicted rows above 256 tokens",
+                   "rmsnorm_rope/rmsnorm_rope.cpp at text_default_width")},
     {kAttnInputPlan, "kBf16AttnInputSmallTMinTokens",
      Holdout::none("the attention epilogue's own measured crossover (with "
                    "kBf16AttnInputSmallTMaxTokens)",
