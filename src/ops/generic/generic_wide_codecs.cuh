@@ -950,8 +950,7 @@ struct Ternary : Grid<Codec, 2048> {
     // `unit` is an eighth of the scale.
     __device__ __forceinline__ static Values values(float unit, bool minus) {
         const float delta = minus ? -unit : unit;
-        return {two_halves(delta - 8.0F * unit, delta),
-                two_halves(delta + 8.0F * unit, 0.0F)};
+        return {two_halves(delta - 8.0F * unit, delta), two_halves(delta + 8.0F * unit, 0.0F)};
     }
 
     // Weights of at most 15 * 9 / 8 d.
@@ -962,10 +961,9 @@ struct Ternary : Grid<Codec, 2048> {
 
     __device__ __forceinline__ static void pick(unsigned index, int step, const Values& v,
                                                 unsigned (&out)[2]) {
-        const unsigned two =
-            shared_load<unsigned>(kWideOutputBytes + 8U * index + 4U * (step & 1));
-        out[0] = __byte_perm(v.low, v.high, two);
-        out[1] = __byte_perm(v.low, v.high, two >> 16);
+        const unsigned two = shared_load<unsigned>(kWideOutputBytes + 8U * index + 4U * (step & 1));
+        out[0]             = __byte_perm(v.low, v.high, two);
+        out[1]             = __byte_perm(v.low, v.high, two >> 16);
     }
 };
 
@@ -997,9 +995,9 @@ struct Iq1S : Ternary<Iq1S> {
     }
 
     __device__ __forceinline__ static Scales scales(int /*c*/, const Head& h, float by) {
-        const float d  = 0.125F * half_value(h.d) * by;
-        const float2 s = two_bytes(((h.words >> 11) & 0xeU) | ((h.words >> 19) & 0xe00U) | 0x0101U,
-                                   false);
+        const float d = 0.125F * half_value(h.d) * by;
+        const float2 s =
+            two_bytes(((h.words >> 11) & 0xeU) | ((h.words >> 19) & 0xe00U) | 0x0101U, false);
         return {{values(d * s.x, (h.words & 0x8000U) != 0U),
                  values(d * s.y, (h.words & 0x80000000U) != 0U)},
                 h.low,
@@ -1079,8 +1077,8 @@ struct Iq1M : Ternary<Iq1M> {
             kWideOutputBytes + 8U * (low | ((nibble & 7U) << 8)) + 4U * (step & 1));
         const bool minus    = (nibble & 8U) != 0U;
         const unsigned mine = minus ? 0x64646464U - two : two, sign = minus ? 0x80008000U : 0U;
-        out[0]              = __byte_perm(s.run[u].low, s.run[u].high, mine) ^ sign;
-        out[1]              = __byte_perm(s.run[u].low, s.run[u].high, mine >> 16) ^ sign;
+        out[0] = __byte_perm(s.run[u].low, s.run[u].high, mine) ^ sign;
+        out[1] = __byte_perm(s.run[u].low, s.run[u].high, mine >> 16) ^ sign;
     }
 };
 
