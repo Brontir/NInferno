@@ -722,39 +722,69 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
     float acc[8][4];
 #pragma unroll
     for (int i = 0; i < 8; ++i) acc[i][0] = acc[i][1] = acc[i][2] = acc[i][3] = 0.0F;
+    // In BF16, let each warp load exactly the K rows it scores and the V columns it
+    // multiplies. It can then reuse each plane after its own last read, with only the
+    // two CTA exchanges for scores and probabilities left.
+    static_assert(kAttnTile == 32 && kAttnDim == 256 && kAttnThreads == 128);
+    constexpr bool Pipeline = !Fp8 && NINFERNO_HAS_CP_ASYNC;
+    const auto slot_of      = [&](int from) {
+        return lane < n - from ? gemma4_kv_slot(a, binding, set[from + lane]) : 0;
+    };
+    const auto gather = [&](bool values, int slot, int live) {
+        const auto start = gemma4_kv_plane_offset(a, binding);
+        // K takes a whole row at once. For V, four groups of eight lanes each
+        // read this warp's 64 columns in one row.
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int r       = values ? i * 4 + (lane >> 3) : warp * 8 + i;
+            const int d       = values ? warp * 64 + (lane & 7) * 8 : lane * 8;
+            const int address = __shfl_sync(0xffffffffu, slot, r);
+            const auto idx    = start + static_cast<std::int64_t>(address) * kAttnDim + d;
+            cp_async_zfill<16>((values ? sv : sk) + r * kAttnStride + d,
+                               static_cast<const __nv_bfloat16*>(values ? v : k) + idx,
+                               r < live ? 16 : 0);
+        }
+        cp_commit();
+    };
+    int next_slot = 0;
+    if constexpr (Pipeline) {
+        if (begin < n) {
+            next_slot = slot_of(begin);
+            gather(false, next_slot, n - begin);
+        }
+    }
     for (int base = begin; base < n; base += kAttnTile) {
         const int tile = min(kAttnTile, n - base);
-        __syncthreads(); // the previous tile's keys, values and P are read
-        if constexpr (!Fp8 && !NINFERNO_HAS_CP_ASYNC) {
-            // The tile's keys and values: a warp a row at a time (32 lanes x 8 values).
-            for (int r = warp; r < kAttnTile; r += kAttnThreads / 32) {
-                uint4 kp = make_uint4(0, 0, 0, 0), vp = make_uint4(0, 0, 0, 0);
-                if (r < tile) {
-                    const int p = set[base + r];
-                    kp          = load_bf16_row8(k, a, binding, p, lane);
-                    vp          = load_bf16_row8(v, a, binding, p, lane);
-                }
-                *reinterpret_cast<uint4*>(sk + r * kAttnStride + lane * 8) = kp;
-                *reinterpret_cast<uint4*>(sv + r * kAttnStride + lane * 8) = vp;
-            }
+        if constexpr (Pipeline) {
+            __syncwarp(); // the previous V has been read
+            gather(true, next_slot, tile);
+            next_slot = slot_of(base + kAttnTile);
+            cp_wait<1>(); // K is ready while V travels
+            __syncwarp();
         } else {
-            // Resolve all 32 slot addresses together, one key per lane.
-            const int pos    = lane < tile ? set[base + lane] : 0;
-            const int own    = lane < tile ? gemma4_kv_slot(a, binding, pos) : 0;
-            const auto start = gemma4_kv_plane_offset(a, binding);
+            __syncthreads(); // the previous tile's keys, values and P are read
+            if constexpr (!Fp8) {
+                // The tile's keys and values: a warp a row at a time (32 lanes x 8 values).
+                for (int r = warp; r < kAttnTile; r += kAttnThreads / 32) {
+                    uint4 kp = make_uint4(0, 0, 0, 0), vp = make_uint4(0, 0, 0, 0);
+                    if (r < tile) {
+                        const int p = set[base + r];
+                        kp          = load_bf16_row8(k, a, binding, p, lane);
+                        vp          = load_bf16_row8(v, a, binding, p, lane);
+                    }
+                    *reinterpret_cast<uint4*>(sk + r * kAttnStride + lane * 8) = kp;
+                    *reinterpret_cast<uint4*>(sv + r * kAttnStride + lane * 8) = vp;
+                }
+            } else {
+                // Resolve all 32 slot addresses together, one key per lane.
+                const int pos    = lane < tile ? set[base + lane] : 0;
+                const int own    = lane < tile ? gemma4_kv_slot(a, binding, pos) : 0;
+                const auto start = gemma4_kv_plane_offset(a, binding);
 #pragma unroll
-            for (int r = warp; r < kAttnTile; r += kAttnThreads / 32) {
-                uint4 kp = make_uint4(0, 0, 0, 0), vp = make_uint4(0, 0, 0, 0);
-                const int slot = __shfl_sync(0xffffffffu, own, r);
-                const auto idx = start + static_cast<std::int64_t>(slot) * kAttnDim + lane * 8;
-                if constexpr (!Fp8) {
-                    cp_async_zfill<16>(sk + r * kAttnStride + lane * 8,
-                                       static_cast<const __nv_bfloat16*>(k) + idx,
-                                       r < tile ? 16 : 0);
-                    cp_async_zfill<16>(sv + r * kAttnStride + lane * 8,
-                                       static_cast<const __nv_bfloat16*>(v) + idx,
-                                       r < tile ? 16 : 0);
-                } else {
+                for (int r = warp; r < kAttnTile; r += kAttnThreads / 32) {
+                    uint4 kp = make_uint4(0, 0, 0, 0), vp = make_uint4(0, 0, 0, 0);
+                    const int slot = __shfl_sync(0xffffffffu, own, r);
+                    const auto idx = start + static_cast<std::int64_t>(slot) * kAttnDim + lane * 8;
                     if (r < tile) {
                         const auto widen = [&](const void* plane, const float* scales) {
                             const auto codes = static_cast<const std::uint8_t*>(plane);
@@ -771,12 +801,8 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
                     store_vec(sv + r * kAttnStride + lane * 8, vp);
                 }
             }
-            if constexpr (!Fp8) {
-                cp_commit();
-                cp_wait<0>();
-            }
+            __syncthreads();
         }
-        __syncthreads();
         // Logits of keys 8w..8w+7 for the 16 heads.
         {
             float c0 = 0.0F, c1 = 0.0F, c2 = 0.0F, c3 = 0.0F;
@@ -792,6 +818,10 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
             ss[g][key + 1]     = c1;
             ss[g + 8][key]     = c2;
             ss[g + 8][key + 1] = c3;
+        }
+        if constexpr (Pipeline) {
+            __syncwarp(); // the current K has been read
+            if (n - base > kAttnTile) { gather(false, next_slot, n - base - kAttnTile); }
         }
         __syncthreads();
         if constexpr (FullRows) {
@@ -825,6 +855,14 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
                 sl[h]             = sl[h] * alpha + sum;
                 sm[h]             = m_new;
             }
+            }
+        }
+        if constexpr (Pipeline) {
+            // Finish V. The following K, when present, stays in flight through PV.
+            if (n - base > kAttnTile) {
+                cp_wait<1>();
+            } else {
+                cp_wait<0>();
             }
         }
         __syncthreads();
