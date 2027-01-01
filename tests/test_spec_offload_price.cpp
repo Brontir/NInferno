@@ -301,10 +301,12 @@ int main() {
             const auto depth = [&](std::int32_t streams, double held = 0.5, double three = 0.95,
                                    double rise = 0.12, double prose = 1) {
                 Profile p         = profile_of();
-                for (auto& m : p.measurements) { // three drafts: prose's loss is mathematics' gain
-                    if (m.config.k != 3) { continue; }
-                    if (m.family == "prose") { m.seconds *= prose; }
-                    if (m.family == "math") { m.seconds *= 2 - prose; }
+                // Three drafts: what prose loses code and mathematics gain, by section_weight.
+                const double others = 1 - (prose - 1) * section_weight("prose") /
+                                              (section_weight("code") + section_weight("math"));
+                for (auto& m : p.measurements) {
+                    if (m.config.k != 3 || m.family == "thinking") { continue; }
+                    m.seconds *= m.family == "prose" ? prose : others;
                 }
                 p.round_price_one = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
                 for (std::int32_t c = 2; c <= 8; ++c) {
@@ -333,7 +335,7 @@ int main() {
             // So does a depth under the floor of one section, where another depth of its drafter
             // holds it: Gemma 4's prose with a fifth of its experts held turned a start for four
             // plain.
-            const int uneven = depth(4, 0.35, 1.0, 0.4, 1.4);
+            const int uneven = depth(4, 0.35, 1.0, 0.4, 1.8);
             expect(uneven == 3, "the loads choose among the depths of a drafter that holds the "
                                 "floor at one of them; got " +
                                     std::to_string(uneven));
