@@ -18,7 +18,7 @@ void rope_single_launch(const Tensor& positions, int rotary_dim, float theta, Te
 
 // rope_scaled: the generic kernel over the caller's frequencies; q or k may be null.
 void rope_scaled_launch(const Tensor& positions, int rotary_dim, const Tensor& inverse_frequencies,
-                        float attention_scale, Tensor* q, Tensor* k, cudaStream_t stream);
+                        float attention_scale, Tensor* q, Tensor* k, DeviceExecutionView execution);
 
 void vision_bias_rope_launch(const Tensor& positions, const Tensor& bias, int d, Tensor& packed,
                              cudaStream_t stream);
