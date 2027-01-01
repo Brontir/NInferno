@@ -1,0 +1,45 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5090, 610.57.04, P1, 2910 MHz, 49, 575.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+op=q4k_q4 k=2048 t=72 n=96 flags=0 output=1769472 bytes equal
+op=q4k_nm k=4096 t=72 n=96 flags=0 output=387072 bytes equal
+op=q4k_ink k=2304 t=72 n=96 flags=0 output=442368 bytes equal
+op=q5k_q36 k=6144 t=72 n=96 flags=3360 output=737280 bytes equal
+op=q5k_q35 k=4096 t=72 n=96 flags=3840 output=1179648 bytes equal
+op=q5k_q4 k=2048 t=72 n=96 flags=2304 output=1179648 bytes equal
+op=q5k_ink k=2304 t=72 n=96 flags=0 output=442368 bytes equal
+op=gate4096 k=4096 t=72 n=96 flags=4608 output=1769472 bytes equal
+op=down17408 k=17408 t=72 n=96 flags=0 output=737280 bytes equal
+op=q4k_q4 k=2048 t=128 n=128 flags=2304 output=3145728 bytes equal
+op=q4k_nm k=4096 t=128 n=128 flags=3872 output=688128 bytes equal
+op=q4k_ink k=2304 t=128 n=128 flags=0 output=786432 bytes equal
+op=q5k_q36 k=6144 t=128 n=128 flags=0 output=1310720 bytes equal
+op=q5k_q35 k=4096 t=128 n=128 flags=3072 output=2097152 bytes equal
+op=q5k_q4 k=2048 t=128 n=128 flags=1024 output=2097152 bytes equal
+op=q5k_ink k=2304 t=128 n=128 flags=0 output=786432 bytes equal
+op=gate4096 k=4096 t=128 n=128 flags=0 output=3145728 bytes equal
+op=down17408 k=17408 t=128 n=128 flags=0 output=1310720 bytes equal
+op=q4k_q4 k=2048 t=337 n=384 flags=1888 output=8282112 bytes equal
+op=q4k_nm k=4096 t=337 n=352 flags=2904 output=1811712 bytes equal
+op=q4k_ink k=2304 t=337 n=352 flags=1056 output=2070528 bytes equal
+op=q5k_q36 k=6144 t=337 n=384 flags=2880 output=3450880 bytes equal
+op=q5k_q35 k=4096 t=337 n=384 flags=3072 output=5521408 bytes equal
+op=q5k_q4 k=2048 t=337 n=384 flags=1024 output=5521408 bytes equal
+op=q5k_ink k=2304 t=337 n=352 flags=1056 output=2070528 bytes equal
+op=gate4096 k=4096 t=337 n=384 flags=3872 output=8282112 bytes equal
+op=down17408 k=17408 t=337 n=384 flags=3840 output=3450880 bytes equal
+op=q4k_q4 k=2048 t=1024 n=1056 flags=0 output=25165824 bytes equal
+op=q4k_nm k=4096 t=1024 n=1056 flags=3872 output=5505024 bytes equal
+op=q4k_ink k=2304 t=1024 n=1056 flags=1056 output=6291456 bytes equal
+op=q5k_q36 k=6144 t=1024 n=1024 flags=1200 output=10485760 bytes equal
+op=q5k_q35 k=4096 t=1024 n=1056 flags=0 output=16777216 bytes equal
+op=q5k_q4 k=2048 t=1024 n=1056 flags=0 output=16777216 bytes equal
+op=q5k_ink k=2304 t=1024 n=1056 flags=1056 output=6291456 bytes equal
+op=gate4096 k=4096 t=1024 n=1056 flags=0 output=25165824 bytes equal
+op=down17408 k=17408 t=1024 n=1024 flags=1200 output=10485760 bytes equal
+whole projection and activation planes equal
