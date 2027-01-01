@@ -11508,6 +11508,16 @@ increase the spills.
 - **Measured.** 602 to 687 us at first: 1.5 TB/s of weights from L2. With four lanes to one line of the
   cache 384 us, and half the time on RTX 3090 and 4060 Ti. Decision 448.
 
+## Finalize an ordinary one-candidate sample with a direct maximum
+
+Both partial paths already publish one winner per tile when top_k is
+one. The ordinary finalizer still merges up to 32 lists twice and draws
+from a one-item distribution. Take the same maximum as the greedy row.
+A positive temperature does not change the result, the draw is stateless
+and the winning count still increments once. Compare to the original
+finalizer before changing the partial layout. Require matching tied,
+masked and mixed rows and measure both kernels together as a control.
+
 ## FP8 on the wide prompt tile (449)
 
 - **Seen.** With BF16 on the tile, FP8 is the last format of a prompt whose products add to FP32 on RTX

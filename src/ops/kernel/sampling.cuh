@@ -200,7 +200,10 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void sampling_group_finalize_sa
     if (group_partials < 0) { group_partials = 0; }
     if (group_partials > kSamplerPartialsPerGroup) { group_partials = kSamplerPartialsPerGroup; }
 
-    if (greedy) {
+    // Both partial paths already emit only rank zero when the support
+    // has size one. Positive-temperature top_k=1 also selects that key
+    // deterministically. Drawing from a singleton has no persistent RNG state.
+    if (cap == 1) {
         // sampler_multiblock_ok bounds a row to at most 32 groups of 32 partials.
         // The preceding launch published every partial, so no inter-group ticket is needed.
         static_assert(kSamplerPartialsPerGroup * kSamplerPartialsPerGroup <= kSamplerGroupBlock);
