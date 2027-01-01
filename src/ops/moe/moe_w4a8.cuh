@@ -37,6 +37,15 @@ template <int Columns>
 using MoeW4a8Tile = generic::W4a8Schedule<Columns, moe_w4a8_tile_rows(Columns),
                                           Columns == 64 ? 2 : 1, Columns == 32 ? 4 : 2>;
 
+// Four complete K tiles, with no row tail. Keep the same decoder and output policy.
+template <class C>
+struct MoeW4a8FourDown : C {
+    static constexpr bool kFourDown = true;
+};
+
+template <class C>
+inline constexpr bool kMoeFourDown = requires { C::kFourDown; };
+
 // The CTA's weight tile of one K tile: W4a8Weights with the MoE row map. Tile row n of a gated
 // stage is the gate (even 8-row group) or up (odd group) row of local row w4a4_local_row(n).
 template <class C, class S, int Threads, bool Gated>
@@ -66,7 +75,7 @@ struct MoeW4a8Weights {
             const int kb    = k_tile * 4 + first_block(task % kLoads);
             // A K of whole 32-value blocks only: the last tile's blocks past K stay zero (a span
             // codec is a superblock format, whose K is whole superblocks and tiles).
-            ok[i] = task < kTasks && local < a.rows && kb * 32 < a.w.k;
+            ok[i] = task < kTasks && (kMoeFourDown<C> || (local < a.rows && kb * 32 < a.w.k));
             if (ok[i]) {
                 const bool up = Gated && ((n >> 3) & 1);
                 const int wrow =
@@ -129,7 +138,7 @@ struct MoeW4a8Weights {
                 *reinterpret_cast<uint4*>(row + 16 * generic::w4a8_chunk(n, 2 * j))     = lo;
                 *reinterpret_cast<uint4*>(row + 16 * generic::w4a8_chunk(n, 2 * j + 1)) = hi;
                 if constexpr (requires { C::scale_row(n, j); }) {
-                    static_assert(generic::w4a8_halves<C>() && !C::kMin);
+                    static_assert(generic::w4a8_halves<C>() != C::kMin);
                     const int where = C::scale_row(n, j) * 2 + (n & 1);
                     reinterpret_cast<float2*>(buf.b_scale)[where] = make_float2(scale, min);
                 } else {
@@ -299,6 +308,9 @@ struct MoeW4a8HeldActivation {
 template <class C>
 inline constexpr bool kMoePairDown = requires { C::kPairDown; };
 
+template <class C>
+inline constexpr bool kMoeLiveSlots = requires { C::kLiveSlots; };
+
 // Grid: x = row blocks (kBlockN tile rows: kBlockN / 2 local rows of a gated stage), y = the job.
 //
 // Ahead: the weights stream two K tiles ahead in registers (two register sets, the loop unrolled
@@ -323,6 +335,11 @@ __global__ __launch_bounds__(S::kThreads) void relocated_moe_w4a8(GemmArgs a,
 #include "ops/moe/moe_w4a8_body.inc"
 }
 
+template <class C>
+struct MoeW4a8PairStore : C {
+    static constexpr bool kPairDown = true;
+};
+
 template <class C, Stage St, int Columns>
 void moe_w4a8_launch_tile(const GemmArgs& args, const MoeW4a8Activation& act, dim3 grid,
                           cudaStream_t stream) {
@@ -343,6 +360,16 @@ void moe_w4a8_launch_tile(const GemmArgs& args, const MoeW4a8Activation& act, di
         constexpr bool kAhead =
             kSuperblock && (!kMoePairDown<C> || (kFlavor & generic::kW4a8DecodeMid) != 0);
         auto kernel = moe_w4a8_kernel<C, S, St, kFlavor, kAhead>;
+        // The four complete visits can overlap the first activation with weight loads and
+        // discard all tail tests. Restrict this larger loop body to the measured code path.
+        if constexpr (NINFERNO_BUILD_ARCH == 120 && St == Stage::Down &&
+                      ((Columns != kJobColumns && std::is_same_v<C, generic::W4a8Iq4Xs>) ||
+                       std::is_same_v<C, MoeW4a8PairStore<generic::W4a8Iq4Xs>>)) {
+            if (!args.expert_codes && args.row_step == 1 && args.w.k == 512 && act.ld == 512 &&
+                args.rows % S::kBlockN == 0 && grid.x == unsigned(args.rows / S::kBlockN)) {
+                kernel = moe_w4a8_kernel<MoeW4a8FourDown<C>, S, St, kFlavor, kAhead>;
+            }
+        }
         if (args.expert_codes != nullptr) {
             if constexpr (Columns == kJobColumns && !kMoePairDown<C>) {
                 kernel = relocated_moe_w4a8<C, S, St, kFlavor, kSuperblock>;
@@ -369,16 +396,49 @@ void moe_w4a8_launch_tile(const GemmArgs& args, const MoeW4a8Activation& act, di
     }
 }
 
-template <class C>
-struct MoeW4a8PairStore : C {
-    static constexpr bool kPairDown = true;
-};
-
 inline bool moe_w4a8_can_pair_down(Stage stage, const GemmArgs& a) {
     return stage == Stage::Down && a.w4a8_columns == kJobColumns && a.expert_codes == nullptr &&
            a.row_step == 1 && a.rows % moe_w4a8_tile_rows(kJobColumns) == 0 && a.ldo % 2 == 0 &&
            reinterpret_cast<std::uintptr_t>(a.out_bf16) % alignof(__nv_bfloat162) == 0;
 }
+
+// A paired Down load of fragment Q4_K owns two consecutive K32 blocks. Gather their
+// six-bit scale and minimum fields once, after issuing the independent weight loads.
+struct MoeQ4KFragDown : W4a8Q4KFrag {
+    static constexpr bool kLiveSlots = true;
+
+    // A lane consumes the factors of two adjacent output rows. Present the
+    // pair as one float4, as in Iq2PairedScales, with a minimum per row.
+    __device__ __forceinline__ static int scale_row(int n, int j) {
+        return (n >> 3) * 16 + (j << 2) + (((n >> 1) & 3) ^ (j & 2));
+    }
+
+    struct Held {
+        uint4 qa, qb;
+        unsigned d, meta;
+    };
+
+    __device__ static __forceinline__ Held ready(const generic::GemmArgs&, const Raw& r) {
+        const auto h = r.head;
+        unsigned s = h.y, m = h.z;
+        if (r.j >= 4) {
+            s = ((s >> 2) & 0x30303030U) | (h.w & 0x0f0f0f0fU);
+            m = ((m >> 2) & 0x30303030U) | ((h.w >> 4) & 0x0f0f0f0fU);
+        }
+        const unsigned shift = (r.j & 2U) * 8;
+        const unsigned meta  = ((s >> shift) & 0x3f3fU) | (((m >> shift) & 0x3f3fU) << 16);
+        return {r.qa, r.qb, h.x, meta};
+    }
+
+    __device__ static __forceinline__ void decode(const Held& r, int sp, uint4& lo, uint4& hi,
+                                                  float& scale, float& min) {
+        lo    = nib(r.qa, sp * 4);
+        hi    = nib(r.qb, sp * 4);
+        scale = generic::half_bits(r.d) * static_cast<float>((r.meta >> (sp * 8)) & 63U);
+        min =
+            -(generic::half_bits(r.d >> 16) * static_cast<float>((r.meta >> (sp * 8 + 16)) & 63U));
+    }
+};
 
 template <class C, Stage St>
 void moe_w4a8_launch_stage(const GemmArgs& args, const MoeW4a8Activation& act, dim3 grid,
@@ -402,8 +462,9 @@ void moe_w4a8_launch_stage(const GemmArgs& args, const MoeW4a8Activation& act, d
                    std::is_same_v<C, generic::W4a8Q45K<4>> ||
                    std::is_same_v<C, generic::W4a8Iq4Xs>)) {
         if (moe_w4a8_can_pair_down(St, args)) {
-            return moe_w4a8_launch_tile<MoeW4a8PairStore<C>, St, kJobColumns>(args, act, grid,
-                                                                              stream);
+            using Down = std::conditional_t<std::is_same_v<C, W4a8Q4KFrag>, MoeQ4KFragDown, C>;
+            return moe_w4a8_launch_tile<MoeW4a8PairStore<Down>, St, kJobColumns>(args, act, grid,
+                                                                                 stream);
         }
     }
     moe_w4a8_launch_tile<C, St, kJobColumns>(args, act, grid, stream);

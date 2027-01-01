@@ -68,6 +68,11 @@ generic::rmma_kernel<.*GgmlQ45KStoreDecoder<[45]>.*Epilogue\)0, false, \(.*RmmaS
 generic::rmma_kernel<.*Epilogue\)0, (false|true), \(.*RmmaSums\)[0-2]> 0,8,12,24,32,40,48,52,64,72,76,168,172,192,200,?
 generic::rmma_kernel<.*Epilogue\)[12], (false|true), \(.*RmmaSums\)[0-2]> 0,8,12,24,32,40,48,52,64,72,76,80,84,168,172,192,200,?
 
+# The short Q8_0 Store of Inkling 2 (q8_short.cuh): each warp loads the codes (24) and scales (40,
+# at a row stride of groups_per_row, 48) of its first step before the wait, both of the weight. The
+# activations (0) are read after it.
+generic::q8_short_store$ 24,40,48
+
 # Generic R8 (W8A8 decode, generic_r8.cuh), Store epilogue: joins like the register MMA above and
 # waits as its last instruction. It quantizes x (0; token stride 8, K 12) into shared memory and
 # streams the weight planes - codes (24), high bits (32), scales (40), groups_per_row (48) - from

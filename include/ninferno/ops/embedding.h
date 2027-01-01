@@ -74,4 +74,12 @@ void full_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor&
                            std::int32_t mask_id, const Weight& table, Tensor& ids,
                            Tensor& positions, Tensor& out, cudaStream_t stream);
 
+/// Gather, normalize two BF16 inputs independently and store [norm(embedding), norm(hidden)]
+/// for each token, as embedding followed by try_rmsnorm_concat. IDs obey embedding's contract.
+/// Returns false without launching outside the short contiguous case.
+[[nodiscard]] bool try_embedding_norm_concat(const Tensor& ids, const Weight& table,
+                                             const Tensor& wa, const Tensor& hidden,
+                                             const Tensor& wb, float eps, Tensor& out,
+                                             cudaStream_t stream);
+
 } // namespace ninferno::ops

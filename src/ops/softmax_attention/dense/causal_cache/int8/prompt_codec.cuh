@@ -10,6 +10,7 @@
 //     takes its FP16 group scale once.
 
 #include "ops/common/warp_magnitude.cuh"
+#include "ops/kv_cache/append/packet.cuh"
 #include "ops/kv_cache/hadamard_d256.cuh"
 #include "ops/softmax_attention/dense/causal_cache/int8/tile_io.cuh"
 #include "ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh"
@@ -326,5 +327,49 @@ struct Int8PromptCodec {
         }
     }
 };
+
+// A sweep encodes its queries once for all key blocks. Parallel CTAs
+// repeat that cost at every block. They each encode sixteen rows per
+// warp, including zero rows at the tail.
+struct Int8ParallelQueries : Int8PromptCodec {
+    template <class Geometry>
+    __device__ __forceinline__ static void query(unsigned char* smem, const __nv_bfloat16* q,
+                                                 int q_head, int token, bool valid, int row,
+                                                 int lane, Queries& queries) {
+        float x[8] = {};
+        if (valid) load_rotated_packet(q + causal_q_index<Geometry>(q_head, 0, token), lane, x);
+        float mx = 0.0f;
+#pragma unroll
+        for (float v : x) { mx = fmaxf(mx, fabsf(v)); }
+#pragma unroll
+        for (int j = 1; j < 8; j <<= 1) { mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, j)); }
+        const float qs    = mx > 0.0f ? mx / 127.0f : 0.0f;
+        const float inv   = qs > 0.0f ? 1.0f / qs : 0.0f;
+        unsigned words[2] = {};
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const auto code = static_cast<std::uint8_t>(kv_cache_int8_quant_code(x[j], inv));
+            words[j / 4] |= unsigned(code) << (8 * (j & 3));
+        }
+        const int offset = row * kCausalHeadDim + 2 * causal_swizzle(row, lane * 4);
+        store_vec(smem + offset, make_uint2(words[0], words[1]));
+        // Initially one scale per lane, with the low three lane bits
+        // selecting a row and the high two selecting its group. After
+        // eight rows transpose once into the MMA C register ownership.
+        float* scales = queries.scale[(row & 15) >> 3];
+        if ((row & 7) == 0 || (lane & 7) == (row & 7)) scales[0] = qs;
+        if ((row & 7) == 7) {
+            const float mine = scales[0];
+#pragma unroll
+            for (int g = 0; g < 4; ++g) {
+                scales[g] = __shfl_sync(0xffffffffu, mine, 8 * g + (lane >> 2));
+            }
+        }
+    }
+};
+
+template <int Warps>
+struct CausalPromptShape<Int8PromptCodec, Warps, 1, true>
+    : CausalPromptShape<Int8ParallelQueries, Warps, 1, true> {};
 
 } // namespace ninferno::ops::detail
