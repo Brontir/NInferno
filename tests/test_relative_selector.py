@@ -10,7 +10,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
+import relative_fit_digest
 import relative_fit_trees
+import relative_replay
 
 
 BOARDS = {75: 0x1E07, 86: 0x2204, 89: 0x2782, 120: 0x2C02}
@@ -172,6 +174,25 @@ class RelativeSelector(unittest.TestCase):
                           "the dense kernels changed since the fit's races: race them and refit, "
                           "or list this build in src/ops/generic/relative_fit_aged.txt")
         self.assertTrue(answer["relative_fit_reviewed"])
+
+    def test_the_fit_was_grown_on_this_builds_inputs(self):
+        # A price the analyzer gives a kernel is an input of the trees. The probe of a start asks
+        # few calls, so a change can leave the fit active on inputs it was not grown on (#2579).
+        # Most changes move no order: those are listed with their reason, like the kernels'.
+        sample = relative_fit_digest.input_sample(
+            (ROOT / "tools/bench/data/relative/races").glob(f"{self.fitted}-*.gz"))[self.fitted]
+        digest = relative_fit_digest.input_digest(
+            sample, self.query(relative_fit_digest.input_requests(sample)))
+        fit = (ROOT / "src/ops/generic/relative_model.inc").read_text(encoding="utf-8")
+        listed = (ROOT / "src/ops/generic/relative_fit_aged.txt").read_text(encoding="utf-8")
+        if (f"// Inputs of SM{self.fitted} SHA-256 {digest}\n" in fit or
+                f"\ninputs:{self.fitted} {digest}  " in listed):
+            return
+        rows = list(relative_replay.races(self.fitted))
+        said = relative_replay.verdict(rows, relative_replay.stored(self.fitted),
+                                       relative_replay.first_candidates(self.binary, rows))
+        self.fail(f"the inputs of the ranking changed since its fit, to {digest} on "
+                  f"SM{self.fitted}: {said}")
 
     def test_the_margin_guards_a_change_of_kernel_family_only(self):
         # Every outcome by its rule, over calls of the fit's own formats: a schedule of the

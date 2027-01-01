@@ -293,7 +293,9 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
         return card ? ra::price_ns(*card, call, name, graph, true).value_or(0) : 0;
     };
     const double reference = price("rmma.m1.n1.w1x4");
-    const double cost      = price(route_name(r));
+    // The staged schedules had no price when the trees were grown, and keep that input until they
+    // are grown again: the documented fit writes the stored file byte for byte (#2579).
+    const double cost      = r.family == Family::StagedMma ? 0 : price(route_name(r));
     const double stream    = weight / bw;
     // The pieces of weight that the CTAs held by all SMs read at once, for each bank of the DRAM.
     // A bank keeps one row of the memory open, and no other input tells how many ask for one: a
