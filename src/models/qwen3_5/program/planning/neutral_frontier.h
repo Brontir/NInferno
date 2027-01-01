@@ -38,9 +38,8 @@ neutral_prefill_frontier(std::uint32_t frontier, std::uint32_t prompt_tokens,
     if (segment_end - segment_begin >= kNeutralMinTokens) {
         const std::uint32_t limit = std::min(frontier, segment_end - kNeutralMinTokens);
         const std::uint32_t aligned =
-            segment_begin +
-            (limit > segment_begin ? limit - segment_begin : 0U) / kNeutralGridTokens *
-                kNeutralGridTokens;
+            segment_begin + (limit > segment_begin ? limit - segment_begin : 0U) /
+                                kNeutralGridTokens * kNeutralGridTokens;
         if (aligned > segment_begin) { return aligned; }
     }
     if (segment_begin != 0) { return segment_begin; }

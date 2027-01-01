@@ -1587,16 +1587,16 @@ int test_leading_instruction_run_boundaries() {
 // opens; a tool list or a developer message among them does not add another.
 int test_long_instruction_boundary() {
     ninferno::chat::ChatConventions conventions;
-    conventions.turns = ninferno::chat::TurnMarkup{
-        .name        = "test",
-        .open        = "<|im_start|>",
-        .header_end  = "\n",
-        .close       = "<|im_end|>",
-        .after_close = "\n",
-        .roles       = {{"system", ninferno::ChatRole::System},
-                        {"developer", ninferno::ChatRole::Developer},
-                        {"user", ninferno::ChatRole::User},
-                        {"assistant", ninferno::ChatRole::Assistant}}};
+    conventions.turns =
+        ninferno::chat::TurnMarkup{.name        = "test",
+                                   .open        = "<|im_start|>",
+                                   .header_end  = "\n",
+                                   .close       = "<|im_end|>",
+                                   .after_close = "\n",
+                                   .roles       = {{"system", ninferno::ChatRole::System},
+                                                   {"developer", ninferno::ChatRole::Developer},
+                                                   {"user", ninferno::ChatRole::User},
+                                                   {"assistant", ninferno::ChatRole::Assistant}}};
     int failures = 0;
     for (const std::size_t length : {std::size_t{400}, std::size_t{2000}}) {
         ninferno::text::TemplateOutput output;
@@ -1608,9 +1608,9 @@ int test_long_instruction_boundary() {
         output.text += "<|im_start|>assistant\n";
         std::vector<std::size_t> expected{prompt, output.text.size()};
         if (length > 1024) { expected.insert(expected.begin(), user); }
-        failures += check(
-            fi::inspect_prompt_layout(output, {}, conventions).execution_boundaries == expected,
-            "long leading instructions do not end at a boundary, or short ones do");
+        failures += check(fi::inspect_prompt_layout(output, {}, conventions).execution_boundaries ==
+                              expected,
+                          "long leading instructions do not end at a boundary, or short ones do");
     }
     return failures;
 }
