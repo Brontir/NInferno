@@ -58,12 +58,53 @@ fp8_mma_tile_coordinates(std::int32_t linear, std::int32_t row_tiles, std::int32
     }
 }
 
+// One product of 32 values, summed in FP16: c0 holds C[g][2t..2t+1], c1 C[g + 8][2t..2t+1].
+__device__ __forceinline__ void fp8_mma_half(unsigned (&c)[2], const unsigned (&a)[4],
+                                             const unsigned (&b)[2]) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+    asm volatile("mma.sync.aligned.m16n8k32.row.col.f16.e4m3.e4m3.f16 "
+                 "{%0,%1}, {%2,%3,%4,%5}, {%6,%7}, {%0,%1};\n"
+                 : "+r"(c[0]), "+r"(c[1])
+                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
+#else
+    __trap();
+#endif
+}
+
+struct Fp8NoHalfSums {};
+
+// A stage's sums in FP16 and, every kFp8HalfSteps products, in FP32.
+template <class Schedule>
+struct Fp8HalfSums {
+    unsigned half[Schedule::kMmaTokens][Schedule::kMmaRows][2] = {};
+
+    __device__ __forceinline__ void
+    add(float (&sums)[Schedule::kMmaTokens][Schedule::kMmaRows][4]) {
+#pragma unroll
+        for (int mt = 0; mt < Schedule::kMmaTokens; ++mt) {
+#pragma unroll
+            for (int mr = 0; mr < Schedule::kMmaRows; ++mr) {
+#pragma unroll
+                for (int g = 0; g < 2; ++g) {
+                    const float2 pair = __half22float2(load_vec<__half2>(&half[mt][mr][g]));
+                    sums[mt][mr][2 * g] += pair.x;
+                    sums[mt][mr][2 * g + 1] += pair.y;
+                    half[mt][mr][g] = 0U;
+                }
+            }
+        }
+    }
+};
+
 template <class Schedule>
 __device__ __forceinline__ void
 fp8_mma_compute_stage(const std::uint8_t* activation_stage, const std::uint8_t* weight_stage,
                       float (&accumulators)[Schedule::kMmaTokens][Schedule::kMmaRows][4], int warp,
                       int lane) {
     constexpr int BK        = Schedule::kBlockK;
+    constexpr bool kHalf    = kFp8HalfSteps > 0;
+    static_assert(!kHalf || Schedule::kMmaK % kFp8HalfSteps == 0);
+    std::conditional_t<kHalf, Fp8HalfSums<Schedule>, Fp8NoHalfSums> sums;
     const int warp_token    = warp / Schedule::kWarpsRows;
     const int warp_row      = warp % Schedule::kWarpsRows;
     const int a_matrix      = lane >> 3;
@@ -106,6 +147,11 @@ fp8_mma_compute_stage(const std::uint8_t* activation_stage, const std::uint8_t* 
             for (int mma_token = 0; mma_token < Schedule::kMmaTokens; ++mma_token) {
 #pragma unroll
                 for (int mma_row = 0; mma_row < Schedule::kMmaRows; ++mma_row) {
+                    if constexpr (kHalf) {
+                        fp8_mma_half(sums.half[mma_token][mma_row], a_fragments[slot][mma_token],
+                                     b_fragments[slot][mma_row]);
+                        continue;
+                    }
                     mma_fp8_e4m3(
                         accumulators[mma_token][mma_row][0], accumulators[mma_token][mma_row][1],
                         accumulators[mma_token][mma_row][2], accumulators[mma_token][mma_row][3],
@@ -113,6 +159,9 @@ fp8_mma_compute_stage(const std::uint8_t* activation_stage, const std::uint8_t* 
                         a_fragments[slot][mma_token][2], a_fragments[slot][mma_token][3],
                         b_fragments[slot][mma_row][0], b_fragments[slot][mma_row][1]);
                 }
+            }
+            if constexpr (kHalf) {
+                if ((k_step + 1) % kFp8HalfSteps == 0) sums.add(accumulators);
             }
         }
     } else {
@@ -125,6 +174,11 @@ fp8_mma_compute_stage(const std::uint8_t* activation_stage, const std::uint8_t* 
             for (int mma_token = 0; mma_token < Schedule::kMmaTokens; ++mma_token) {
 #pragma unroll
                 for (int mma_row = 0; mma_row < Schedule::kMmaRows; ++mma_row) {
+                    if constexpr (kHalf) {
+                        fp8_mma_half(sums.half[mma_token][mma_row], a_fragments[mma_token],
+                                     b_fragments[mma_row]);
+                        continue;
+                    }
                     mma_fp8_e4m3(
                         accumulators[mma_token][mma_row][0], accumulators[mma_token][mma_row][1],
                         accumulators[mma_token][mma_row][2], accumulators[mma_token][mma_row][3],
@@ -132,6 +186,9 @@ fp8_mma_compute_stage(const std::uint8_t* activation_stage, const std::uint8_t* 
                         a_fragments[mma_token][2], a_fragments[mma_token][3],
                         b_fragments[mma_row][0], b_fragments[mma_row][1]);
                 }
+            }
+            if constexpr (kHalf) {
+                if ((k_step + 1) % kFp8HalfSteps == 0) sums.add(accumulators);
             }
         }
     }

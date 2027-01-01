@@ -184,6 +184,9 @@ int main() {
     }
 
     int failures = 0;
+    // Check both register budgets and the last partial stripe at
+    // every supported width against a separate zero-bias LayerNorm.
+    for (int width = 2048; width <= 8192; width += 128) { failures += test_unshifted(width, 16); }
     for (const int width : {2048, 2176, 2304, 2688, 4096, 4608, 5376, 8192, 8193}) {
         for (const int rows : {1, 7, 17}) { failures += test_unshifted(width, rows); }
     }

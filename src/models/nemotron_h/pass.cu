@@ -397,7 +397,8 @@ void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden
     auto scope      = work.scope();
     // [norm(e); norm(h)] as a single [2H, T] input of the fusion projection.
     Tensor fused = work.alloc(DType::BF16, {2 * H, t});
-    {
+    if (!ops::try_embedding_norm_concat(ids, target_.weights().token_embedding, mtp_.enorm, hidden,
+                                        mtp_.hnorm, eps, fused, s)) {
         auto embed_scope = work.scope();
         Tensor e         = work.alloc(DType::BF16, {H, t});
         ops::embedding(ids, target_.weights().token_embedding, e, s);
