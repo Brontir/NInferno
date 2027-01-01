@@ -11905,3 +11905,17 @@ filter on synthetic routed rows measured 1.817× over the pair in 240 cells acro
 complete output and state comparisons matched. A paired SM89 graph capture removed
 48 nodes at each of T1–8 in fast and exact. Overlap with Down and whole-model
 throughput require separate measurements.
+
+### Split the paired score tree after the first XOR in Inkling 2 attention
+
+In the width-128, three-head decode path the first butterfly makes duplicate
+partials. One half-warp per key can finish the two trees in the same order.
+Broadcast scores on SM86/89. On SM12x exchange maxima, evaluate one weight
+per half and broadcast both before zeroing an absent key.
+
+Predicted over 5% in both groups. With public block 14 and 17 biases and
+generated cache data, 360 paired timing cells gave 1.113× including the
+existing split join, 1.056× on SM86/89 and 1.172× on SM120a. The slowest
+cell was 1.001×. The previous conditional shuffle yielded only 1.026× on
+SM120a. Output and FP32 split records agreed byte for byte across eight
+boards. These numbers concern the isolated attention call.

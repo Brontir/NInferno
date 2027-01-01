@@ -1341,6 +1341,9 @@ int main() {
     // A full layer with 22 columns per request covers repeated pairs per warp
     // and odd tails while staying below the prompt path.
     failures += attention_case(0, 83, 165u, KvLayout::Paged, 22);
+    // A one-key tail and a full group mixing a second key with zero positional bias.
+    failures += attention_case(1, 1, 171u, KvLayout::Ring, 1);
+    failures += attention_case(0, 1, 172u, KvLayout::Paged, 4);
     // A prompt's tiles: the window's edge and the bias's inside one, page pools, fewer rows than a
     // tile's, one to four query heads a key head.
     failures += attention_wide();
