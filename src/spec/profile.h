@@ -346,6 +346,11 @@ struct SelectOptions {
     // every C past 1, and plain at one request kept every C plain. A choice's speed stays its
     // one-request one. Empty: one request.
     std::map<std::string, double> load_mean;
+    // The same at the load asked for alone. Of a drafter's depths whose costs over the loads are
+    // within load_tie of the best, the one faster there is taken: what the price cannot tell apart
+    // goes by the requests the server is started for (DECISIONS 355).
+    std::map<std::string, double> load_asked;
+    double load_tie = 1;
     // A default runs every section it covers, and one that loses to plain decode on any of them
     // is no candidate: here, a section may run at this fraction of plain decode's speed. 1 from
     // measurements; under the expert offload's price (an estimate of every round's misses) 0.90,

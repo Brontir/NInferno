@@ -384,6 +384,21 @@ void select(Profile& profile, const SelectOptions& options) {
                 }
             }
             if (chosen == nullptr) { return best; }
+            const auto asked_cost = [&](const Candidate& c) {
+                const auto at = options.load_asked.find(c.config.label());
+                return at != options.load_asked.end() ? c.one_cost / at->second
+                                                      : std::numeric_limits<double>::infinity();
+            };
+            if (!options.load_asked.empty()) {
+                const double reach       = best_cost * options.load_tie;
+                const SpecConfig drafter = chosen->config;
+                for (const Candidate& c : candidates) {
+                    if (c.cost <= reach && same_drafter(c.config, drafter) &&
+                        asked_cost(c) < asked_cost(*chosen)) {
+                        chosen = &c;
+                    }
+                }
+            }
             if (!whole.chains.empty() && options.load_mean.empty()) {
                 // Its drafter won; from here on a depth costs what its whole chains do. Not where
                 // load_mean has what two requests and more draft.
