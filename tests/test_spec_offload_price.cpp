@@ -299,8 +299,13 @@ int main() {
             // The law's gains of two and three drafts: 1.447 and 1.439 at one request, 1.12 and
             // 1.11 at four, 1.12 and 1.16 at eight.
             const auto depth = [&](std::int32_t streams, double held = 0.5, double three = 0.95,
-                                   double rise = 0.12) {
+                                   double rise = 0.12, double prose = 1) {
                 Profile p         = profile_of();
+                for (auto& m : p.measurements) { // three drafts: prose's loss is mathematics' gain
+                    if (m.config.k != 3) { continue; }
+                    if (m.family == "prose") { m.seconds *= prose; }
+                    if (m.family == "math") { m.seconds *= 2 - prose; }
+                }
                 p.round_price_one = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
                 for (std::int32_t c = 2; c <= 8; ++c) {
                     p.joint_scale["mtp:1"][c] = 1.0;
@@ -325,6 +330,13 @@ int main() {
                    "a depth that loses over 1 % at the requests asked for is out; got " +
                        std::to_string(four) + " for four and " + std::to_string(alone) +
                        " for one");
+            // So does a depth under the floor of one section, where another depth of its drafter
+            // holds it: Gemma 4's prose with a fifth of its experts held turned a start for four
+            // plain.
+            const int uneven = depth(4, 0.35, 1.0, 0.4, 1.4);
+            expect(uneven == 3, "the loads choose among the depths of a drafter that holds the "
+                                "floor at one of them; got " +
+                                    std::to_string(uneven));
         }
         // The choice over a server's loads (DECISIONS 352): the asked one weighs half, and who
         // loses over 1 % there is out whatever it wins below.

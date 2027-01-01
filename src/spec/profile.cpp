@@ -328,6 +328,7 @@ void select(Profile& profile, const SelectOptions& options) {
                 double cost = 0, round_cost = 0, rounds = 0, drafted = 0, accepted = 0;
                 double one_cost   = 0; // at one request (cost: at the served load's mean)
                 double whole_cost = 0; // cost with chains as deep as config (whole_chains)
+                bool holds        = true; // every section runs at section_floor of plain decode
             };
             std::vector<Candidate> candidates;
             for (const auto& label : labels) {
@@ -337,13 +338,16 @@ void select(Profile& profile, const SelectOptions& options) {
                 bool complete       = true;
                 for (const auto& f : members) {
                     const auto* m = get(label, f);
-                    // A default runs every section it covers: one that loses to plain decode on
-                    // any of them is not a candidate, however much it wins on the others.
-                    if (m == nullptr ||
-                        m->tok_s() * served < get("plain", f)->tok_s() * options.section_floor) {
+                    if (m == nullptr) {
                         complete = false;
                         break;
                     }
+                    // A default runs every section it covers: one that loses to plain decode on
+                    // any of them is not a candidate, however much it wins on the others.
+                    c.holds =
+                        c.holds &&
+                        m->tok_s() * std::max(served, options.load_mean.empty() ? served : 1.0) >=
+                            get("plain", f)->tok_s() * options.section_floor;
                     c.cost += weighted_cost(*m, thinking) / served;
                     c.one_cost += weighted_cost(*m, thinking);
                     const Measurement deep = whole_chains(*m);
@@ -358,6 +362,18 @@ void select(Profile& profile, const SelectOptions& options) {
                 }
                 if (complete) { candidates.push_back(c); }
             }
+            // Where the loads of the server choose the depth, one depth that holds admits its
+            // drafter: the load table runs any of them (DECISIONS 355).
+            const auto admitted = [&](const Candidate& c) {
+                return c.holds || (!options.load_mean.empty() &&
+                                   std::ranges::any_of(candidates, [&](const Candidate& other) {
+                                       return other.holds && same_drafter(other.config, c.config);
+                                   }));
+            };
+            std::vector<bool> taken;
+            for (const Candidate& c : candidates) { taken.push_back(admitted(c)); }
+            std::size_t next = 0;
+            std::erase_if(candidates, [&](const Candidate&) { return !taken[next++]; });
             // The cheapest over plain decode's cost less the gain (the last of equals).
             double best_cost        = plain_cost / gain;
             const Candidate* chosen = nullptr;
