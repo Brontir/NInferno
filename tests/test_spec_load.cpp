@@ -330,7 +330,7 @@ int main() {
         measure("mtp:4", 139.8);
         p.joint_scale = {{"mtp:2", {{2, 0.90}, {4, 0.95}, {8, 1.00}}},
                          {"mtp:3", {{2, 0.92}, {4, 0.99}, {8, 1.06}}},
-                         {"mtp:4", {{2, 0.93}, {4, 0.90}, {8, 0.85}}}};
+                         {"mtp:4", {{2, 0.92}, {4, 0.90}, {8, 0.85}}}};
         sp::EngineSupport support;
         support.mtp_depth  = 5;
         const auto started = [&](std::uint32_t streams, const sp::EngineSupport& can) {
@@ -346,13 +346,14 @@ int main() {
         const sp::Choice eight = started(8, support);
         expect(eight.config.k == 3 && near(eight.speedup(), 1.404, 1e-9),
                "eight: the depth that wins there, its gain at one request its own");
-        // At two, four drafts lead two by 2.8 % and three by less than the price can tell.
-        expect(started(2, support).config.k == 3, "two: the shallower of a tie");
+        p.joint_scale["mtp:4"] = {{2, 0.93}, {4, 0.90}, {8, 0.85}};
+        expect(started(2, support).config.k == 4, "two: the depth ahead by any lead");
         support.mtp_depth = 2;
         expect(started(8, support).config.k == 2, "no depth the Engine does not run");
         support.mtp_depth      = 5;
-        p.joint_scale["mtp:3"] = {{2, 0.90}, {4, 0.955}, {8, 1.009}};
-        expect(started(8, support).config.k == 2, "within what the price can tell it stays");
+        p.joint_scale["mtp:3"] = {{2, 0.90}, {4, 0.95}, {8, 1.0007}};
+        p.joint_scale["mtp:4"] = {{2, 0.90}, {4, 0.90}, {8, 0.85}};
+        expect(started(8, support).config.k == 2, "the depth that stands, where none is ahead");
     }
     // The overall default's gain at a shallower depth is over every section, as its own gain is:
     // mtp:1 doubles the speed of math, code and prose and runs the thinking section at a tenth,

@@ -1045,7 +1045,7 @@ bool depths_over_loads(Profile& p, std::uint32_t streams, const EngineSupport& s
             order.push_back(&depth);
             speeds.push_back(speed);
         }
-        const std::size_t first = first_over_loads(speeds, stands, std::log(kDepthTie));
+        const std::size_t first = first_over_loads(speeds, stands);
         if (first == stands) { return false; }
         const auto measured = measured_choice(p, order[first]->config);
         if (!measured) { return false; }

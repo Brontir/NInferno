@@ -1451,7 +1451,7 @@ constexpr double kRingClock = 1.1;
 // level, for 9.4.
 constexpr double kRingBesideMma = 11.9;
 
-// What the tile's launch takes in a round past an empty kernel's, ns: 2,043 calls of 1 to 64 tokens
+// What the tile's launch takes in a round past an empty kernel's, ns: 2,073 calls of 1 to 64 tokens
 // raced as in a round on six boards, RTX 3060 to 5090. With the code out of the caches, as they
 // are, a launch of the tile's quantizer before it takes 1.6 us more as well. A round launches the
 // same quantizer a hundred times, and the step exam's have none of that (DECISIONS 453).
