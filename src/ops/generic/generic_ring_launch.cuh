@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
@@ -75,25 +76,34 @@ struct CallArgs : GemmArgs {
                                           int skip = 0) const {
         if constexpr (Gated) {
             store_rows<1>((r >> 4) * 8 + (r & 7), 0, lane, sums, skip);
-        } else if constexpr (Sums::kRowsTogether) {
-            store_rows<2>(r, 0, lane, sums, skip);
         } else {
-            store_rows<1>(r, 0, lane, sums, skip);
-            store_rows<1>(r + 8, 1, lane, sums, skip);
+            store_pair(r, 8, lane, sums, skip);
         }
     }
 
-private:
-    // The outputs of `Rows` rows, l and l + 8, whose sums are the lane's halves from `half` on.
+protected:
+    // A lane's outputs of rows l and l + apart (not Gated).
+    template <class Sums>
+    __device__ __forceinline__ void store_pair(int l, int apart, const Lane& lane, const Sums& sums,
+                                               int skip) const {
+        if constexpr (Sums::kRowsTogether) {
+            store_rows<2>(l, 0, lane, sums, skip, apart);
+        } else {
+            store_rows<1>(l, 0, lane, sums, skip);
+            store_rows<1>(l + apart, 1, lane, sums, skip);
+        }
+    }
+
+    // The outputs of `Rows` rows, l and l + apart, whose sums are the lane's halves from `half` on.
     template <int Rows, class Sums>
     __device__ __forceinline__ void store_rows(int l, int half, const Lane& lane, const Sums& sums,
-                                               int skip) const {
+                                               int skip, int apart = 8) const {
         constexpr int kTokens = Sums::kTokens;
         Place place[Rows];
         float v[Rows][kTokens];
 #pragma unroll
         for (int h = 0; h < Rows; ++h) {
-            place[h] = place_of(l + 8 * h, Sums::first_token(lane), skip);
+            place[h] = place_of(l + apart * h, Sums::first_token(lane), skip);
 #pragma unroll
             for (int i = 0; i < kTokens; ++i) v[h][i] = sums.value(lane, i, half + h);
         }
@@ -183,6 +193,49 @@ private:
     }
 };
 
+// NVFP4's rows by the lines of its scales. A line of 128 bytes holds the scales of eight rows that
+// follow one another, for the 64 values of four blocks of 32 such rows, a group of 128
+// (nvfp4_scale_offset): a tile of 32 rows that follow one another takes a quarter of each line it
+// reads, and three more tiles read it again. With `lines` the tile's rows are eight of each of the
+// four blocks, and it takes its lines whole. The rows of a group that the call does not fill stay
+// in their order. Every row keeps its sums and its outputs, so the bytes are the same.
+template <bool Gated>
+struct LineArgs : CallArgs<Gated> {
+    int lines = 0;
+
+    // The call's row in place `l` of the tiles' order.
+    __device__ __forceinline__ int line(int l) const {
+        if (lines == 0 || (l | 127) >= this->rows) return l;
+        return (l & ~127) | (l & 7) | ((l >> 5) & 3) << 3 | ((l >> 3) & 3) << 5;
+    }
+
+    __device__ __forceinline__ int row(int r) const {
+        if constexpr (Gated) {
+            const int l = min((r >> 4) * 8 + (r & 7), this->rows - 1);
+            return this->row_begin + line(l) + ((r & 8) != 0 ? this->up_offset : 0);
+        } else {
+            return this->row_begin + line(min(r, this->rows - 1));
+        }
+    }
+
+    template <class Sums>
+    __device__ __forceinline__ void store(int r, const Lane& lane, const Sums& sums,
+                                          int skip = 0) const {
+        if constexpr (Gated) {
+            this->template store_rows<1>(line((r >> 4) * 8 + (r & 7)), 0, lane, sums, skip);
+        } else {
+            const int l = line(r);
+            this->store_pair(l, line(r + 8) - l, lane, sums, skip);
+        }
+    }
+};
+
+// The arguments of a codec's calls.
+template <class C>
+inline constexpr bool kTakesLines = false;
+template <>
+inline constexpr bool kTakesLines<Nvfp4> = kRingBuildArch < 89;
+
 // Several passes of a call in one launch (ring_passes_together), `tokens` tokens each. A type of
 // its own, so a kernel of its own: the one-pass kernels, which the rounds run, keep their code.
 template <bool Gated>
@@ -249,6 +302,13 @@ bool tables_aligned(Kernel kernel) {
         throw std::logic_error("generic ring: a tile with shared memory of its own");
     }
     return true;
+}
+
+// Whether a call's tiles take their rows by the lines of its scales (ring::LineArgs).
+inline bool ring_takes_lines(const GemmArgs& a, const RingLaunch& l) {
+    static const int lab =
+        std::getenv("LAB_LINES") != nullptr ? std::atoi(std::getenv("LAB_LINES")) : 0;
+    return a.row_begin % 128 == 0 && a.up_offset % 128 == 0 && l.passes == 1 && lab != 0;
 }
 
 template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, class Args>
@@ -348,8 +408,13 @@ void launch_passes(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena*
                    cudaStream_t stream) {
     const auto launch = [&](const ring::Activation& x) {
         if (l.passes == 1) {
-            launch_kernel<C>(a, x, l, stream,
-                             std::make_integer_sequence<int, kRingMaxExactColumns / 8>{});
+            constexpr std::make_integer_sequence<int, kRingMaxExactColumns / 8> kEights;
+            if constexpr (ring::kTakesLines<C>) {
+                launch_kernel<C>(ring::LineArgs<Gated>{a, ring_takes_lines(a, l) ? 1 : 0}, x, l,
+                                 stream, kEights);
+            } else {
+                launch_kernel<C>(a, x, l, stream, kEights);
+            }
             return;
         }
         ring::PassArgs<Gated> together{a};
