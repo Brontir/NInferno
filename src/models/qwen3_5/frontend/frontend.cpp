@@ -425,6 +425,30 @@ StopPolicy merge_stop_policy(const text::TokenCodec& tokenizer,
     return result;
 }
 
+// Where the text before the cursor ends in a raw prompt: at its last marker with text behind it.
+// That is the marker of the text after the gap in `<prefix> A <suffix> B <middle>`, and the end of
+// a prompt without markers. A marker is a special token, or one that its own bytes, read as plain
+// text, would not give (Qwen's <|fim_suffix|> is not declared special).
+std::uint32_t text_before_gap(std::span<const TokenId> prompt, const text::TokenCodec& tokenizer) {
+    const auto marker = [&](TokenId token) {
+        const fi::DecodedTokenView view = tokenizer.decoded_token(token);
+        if (view.special) { return true; }
+        const bool framed =
+            view.bytes.size() > 3 && ((view.bytes.front() == '<' && view.bytes.back() == '>') ||
+                                      (view.bytes.front() == '[' && view.bytes.back() == ']'));
+        return framed && tokenizer.encode(view.bytes, {.parse_added_tokens = false}).size() != 1;
+    };
+    bool text = false;
+    for (std::size_t i = prompt.size(); i-- > 1;) {
+        if (!marker(prompt[i])) {
+            text = true;
+        } else if (text) {
+            return static_cast<std::uint32_t>(i);
+        }
+    }
+    return static_cast<std::uint32_t>(prompt.size());
+}
+
 std::optional<std::uint32_t> leading_instruction_boundary(std::span<const ChatRole> roles) {
     std::uint32_t leading = 0;
     while (leading < roles.size() &&
@@ -1415,8 +1439,8 @@ PreparedPrompt Frontend::continued(const PreparedPrompt& prompt,
     return PreparedPrompt(std::move(data));
 }
 
-PreparedPrompt Frontend::prepare_tokens(std::vector<TokenId> token_ids,
-                                        bool allow_prefix_identity) const {
+PreparedPrompt Frontend::prepare_tokens(std::vector<TokenId> token_ids, bool allow_prefix_identity,
+                                        std::uint32_t parts_at) const {
     const auto start = Clock::now();
     if (token_ids.size() > impl_->max_context) {
         throw_context_length_exceeded(impl_->max_context);
@@ -1436,6 +1460,18 @@ PreparedPrompt Frontend::prepare_tokens(std::vector<TokenId> token_ids,
     result.identity.reusable                  = allow_prefix_identity;
     result.context_cache.retention            = runtime::RetentionClass::RecentPrivate;
     result.context_cache.update_session_index = false;
+    if (parts_at == kPartsAtGap) {
+        parts_at = text_before_gap(result.token_ids, *impl_->tokenizer);
+    }
+    // A word typed on, or a few characters taken back, changes the tokens just before the place
+    // too.
+    constexpr std::uint32_t kMargin = 16;
+    if (parts_at > kMargin && parts_at <= result.token_ids.size()) {
+        result.context_cache.opportunities.push_back(
+            PreparedCacheOpportunity{.kind     = PromptCacheMarkerKind::PrivateLongAnchor,
+                                     .evidence = SharedCandidateEvidence::None,
+                                     .frontier = parts_at - kMargin});
+    }
     result.prepare.seconds = std::chrono::duration<double>(Clock::now() - start).count();
     return PreparedPrompt(std::move(prepared));
 }
@@ -1501,6 +1537,10 @@ structured::GrammarVocabulary Frontend::grammar_vocabulary(std::uint32_t token_d
     vocabulary.reasoning_close = impl_->output->reasoning_close;
     vocabulary.reasoning_open  = impl_->output->reasoning_open;
     vocabulary.content_open    = impl_->output->content_open;
+    // A tool call's markup is the model's own tokens.
+    vocabulary.encode = [codec = impl_->tokenizer](std::string_view text) {
+        return codec->encode(text);
+    };
     return vocabulary;
 }
 

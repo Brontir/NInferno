@@ -111,6 +111,14 @@ struct StepMaskPlan {
     return plan;
 }
 
+// A round's drafts with what the row's constraint dictates in them: the chain's length, and the
+// first of its tokens that the constraint wrote (the ones before it are the drafts'). Length 0: the
+// constraint adds nothing.
+struct DictatedChain {
+    std::size_t length = 0;
+    std::size_t from   = 0;
+};
+
 // Engine side of the constrained-decoding mask protocol for one Program execution unit. Rows are
 // aligned with the unit's membership order (a prefill unit has one row).
 //
@@ -132,6 +140,16 @@ public:
     // *progress after every row it computes, so the waiting kernels know the host is working.
     virtual void fill(std::size_t row, std::span<const TokenId> drafts, std::uint32_t* masks,
                       std::size_t stride_words, std::uint32_t* progress) noexcept = 0;
+
+    // Whether dictate() may add to the drafts of the row's next round.
+    [[nodiscard]] virtual bool dictates(std::size_t) const noexcept { return false; }
+
+    // A constrained row's drafts with what its constraint dictates in them, written to `chain`
+    // (structured::RequestConstraint::dictate).
+    [[nodiscard]] virtual DictatedChain dictate(std::size_t, std::span<const TokenId>,
+                                                std::span<TokenId>) noexcept {
+        return {};
+    }
 
     // What a constrained row's constraint declares about the host time of its mask rows (read for
     // a constrained row only).

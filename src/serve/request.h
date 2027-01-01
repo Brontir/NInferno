@@ -253,8 +253,16 @@ struct OutputConstraintRequest {
 // bounding prompt rendering and the streaming parser.
 inline constexpr std::size_t kMaximumToolNameLength = 256;
 
+// A prompt as the client wrote it, for no chat template: a text, whose special tokens are read as
+// such, or token ids.
+struct RawPrompt {
+    std::string text;
+    std::vector<ninferno::TokenId> tokens; // used where `text` is empty
+};
+
 struct GenerationRequest {
     std::vector<ChatTurn> messages;
+    std::optional<RawPrompt> raw_prompt; // in place of `messages`
     // What the server accepted but did not use as sent (an Item left out of the prompt, say): the
     // request log records each note, and the start line is a warning.
     std::vector<std::string> notes;

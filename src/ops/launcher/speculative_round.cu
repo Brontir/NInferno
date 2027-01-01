@@ -75,6 +75,17 @@ void speculative_prepare_verify_ids_launch(const Tensor& anchors, const Tensor& 
     CUDA_CHECK(cudaGetLastError());
 }
 
+void speculative_take_dictated_drafts_launch(Tensor& drafts, const Tensor& dictates,
+                                             const Tensor& epoch, const std::int32_t* host_drafts,
+                                             const std::uint32_t* host_release,
+                                             const SamplingConfig* configs, cudaStream_t stream) {
+    speculative_take_dictated_drafts_kernel<<<drafts.ne[1], kWarpSize, 0, stream>>>(
+        static_cast<std::int32_t*>(drafts.data), static_cast<const std::int32_t*>(dictates.data),
+        static_cast<const std::uint32_t*>(epoch.data), host_drafts, host_release, configs,
+        drafts.ne[0]);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void speculative_accept_greedy_drafts_launch(const Tensor& target_tokens, const Tensor& logits,
                                              const Tensor& drafts, const Tensor& current_extents,
                                              Tensor& lengths, Tensor& anchors,

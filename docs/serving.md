@@ -238,6 +238,7 @@ time kernels on the machine, and run only in the maintainer tools.
 | `GET /props` | llama.cpp | the model alias, context, vocabulary and slots llama.cpp's web UI reads |
 | `GET /metrics` | Prometheus | llama.cpp's `llamacpp:*` token and request series, plus prompt tokens served from the cache and requests in prefill, and `ninferno_decision_fingerprint_info{fingerprint,manifest,schema} 1`; `ninferno_server_info{server_instance_id} 1` and `process_start_time_seconds` change on a restart |
 | `POST /v1/chat/completions` | OpenAI Chat | streaming, tools, images, `timings` extension |
+| `POST /v1/completions` | OpenAI Completions | a raw prompt, for code completion; streaming |
 | `POST /v1/responses` | OpenAI Responses | typed Items, SSE events, local state |
 | `POST /v1/responses/input_tokens` | OpenAI Responses | prompt token count, no generation |
 | `POST /v1/responses/{id}/cancel`, `POST /v1/responses/compact` | OpenAI Responses | answered with an error: no background execution, no compaction |

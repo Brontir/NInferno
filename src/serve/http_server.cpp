@@ -63,7 +63,8 @@ std::string sampling_defaults_header(const ninferno::ModelSamplingDefaults& defa
 
 bool is_generation_path(std::string_view request_path) {
     const std::string_view path = api_endpoint(request_path);
-    return path == "/chat/completions" || path == "/responses" || path == "/messages";
+    return path == "/chat/completions" || path == "/completions" || path == "/responses" ||
+           path == "/messages";
 }
 
 // The OpenAI-compatible routes, with or without their /v1 prefix (api_route_pattern serves both).
@@ -71,8 +72,8 @@ bool is_openai_path(std::string_view path) {
     if (is_anthropic_path(path)) { return false; }
     if (path.starts_with("/v1/")) { return true; }
     const std::string_view endpoint = api_endpoint(path);
-    return endpoint.starts_with("/chat/") || endpoint.starts_with("/models") ||
-           endpoint.starts_with("/responses");
+    return endpoint.starts_with("/chat/") || endpoint == "/completions" ||
+           endpoint.starts_with("/models") || endpoint.starts_with("/responses");
 }
 
 void ensure_openai_request_id(const httplib::Request& request, httplib::Response& response) {
@@ -180,6 +181,7 @@ bool report_has_activity(const ThroughputReport& report) {
 const char* endpoint_name(std::string_view request_path) noexcept {
     const std::string_view path = canonical_api_path(request_path);
     if (path == "/v1/chat/completions") { return "openai_chat_completions"; }
+    if (path == "/v1/completions") { return "openai_completions"; }
     if (path == "/v1/responses") { return "openai_responses"; }
     if (path == "/v1/responses/input_tokens") { return "openai_responses_input_tokens"; }
     if (path == "/v1/messages") { return "anthropic_messages"; }
@@ -731,7 +733,11 @@ void HttpServer::register_routes() {
         [this](const httplib::Request& req, httplib::Response& res) { handle_model(req, res); });
     server_.Post(api_route_pattern("/chat/completions"),
                  [this](const httplib::Request& req, httplib::Response& res) {
-                     handle_chat_completions(req, res);
+                     handle_chat_completions(req, res, false);
+                 });
+    server_.Post(api_route_pattern("/completions"),
+                 [this](const httplib::Request& req, httplib::Response& res) {
+                     handle_chat_completions(req, res, true);
                  });
     server_.Post(api_route_pattern("/responses"),
                  [this](const httplib::Request& req, httplib::Response& res) {

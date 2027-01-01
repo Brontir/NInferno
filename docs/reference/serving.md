@@ -587,7 +587,11 @@ Notes:
 
 A constrained request (a JSON Schema or `json_object` response, a forced or strict tool call, a
 choice, a regex, a structural tag) speculates like any other: the server computes its token masks
-while the round runs, and a DFlash row's masks follow its drafts. A client's EBNF grammar
+while the round runs, and a DFlash row's masks follow its drafts. Where the grammar leaves no choice,
+as in the names a schema gives its properties, the drafts are the grammar's own text, and where it
+would take any whitespace they repeat what the answer wrote there before; the drafter's drafts go on
+around them. The model draws every token all the same, so the answer is the one it gives without
+them. A client's EBNF grammar
 (`grammar`, `guided_grammar`, `structured_outputs.grammar`, or a `{"type": "grammar"}` format
 anywhere in `structured_outputs.structural_tag`) may be nested and ambiguous without bound, so its
 mask time is declared at the samplers' whole wait bound: a decode step that holds one computes its
@@ -614,6 +618,7 @@ prefix so that a following compatible turn can reuse it.
 | `GET /metrics` | Prometheus text exposition: llama.cpp's `llamacpp:*` series (prompt and generated tokens, decode rounds, busy slots, running and deferred requests) and `ninferno_reused_prompt_tokens_total`, `ninferno_requests_prefilling`, `ninferno_requests_materializing`, `ninferno_http_active_requests`, `ninferno_engine_resets_total` and `ninferno_engine_seconds_without_progress` (as `/health` reports them), `ninferno_weight_walk_gave_up_total` (decoding rounds that took 70 ms or waited for their companion kernel, see `--weight-walk` in [the environment](../maintainer/environment.md)); under `--expert-offload` the cache's `ninferno_expert_cache_slots` and the counters `ninferno_expert_cache_staged_calls_total`, `ninferno_expert_cache_call_experts_total` (distinct experts the staged MoE calls routed), `ninferno_expert_cache_pcie_experts_total` and `ninferno_expert_cache_cpu_experts_total`, each with `phase="decode"` (calls whose misses the cache admits: every round of a decode, and a prompt's call of at most 256 routed rows) and `phase="prefill"` (a prompt's wider calls, whose misses it does not admit) (held share = 1 - (PCIe + CPU) / call experts, per phase; a snapshot every 64 decode rounds), and `ninferno_expert_cache_drafter_calls_total`, `ninferno_expert_cache_drafter_call_experts_total` and `ninferno_expert_cache_drafter_pcie_experts_total`: of the decode counts, the part of a drafter's own MoE layer (an MTP block's); plus the info gauges `ninferno_decision_fingerprint_info{fingerprint,manifest,schema}` and `ninferno_server_info{server_instance_id}` (value 1; the instance id is the request log's `server_instance_id`, `serve-<pid>-<start µs>`) and `process_start_time_seconds`: both change on a restart, which empties the context cache |
 | `GET /v1/models/{id}` | lookup of the configured alias, `max_model_len`, and `meta` object |
 | `POST /v1/chat/completions` | OpenAI-style chat generation |
+| `POST /v1/completions` | a raw prompt, without a chat template: [code completion](#raw-prompts-post-v1completions) |
 | `POST /v1/responses` | OpenAI Responses Core generation, state, typed Items, and SSE |
 | `POST /v1/responses/input_tokens` | Responses prompt-token count without generation |
 | `GET /v1/responses/{id}` | retrieve a locally stored terminal Response |
@@ -1430,6 +1435,37 @@ OpenAI image and video sources may be HTTP(S) URLs or base64 data URLs.
   before JSON parsing. It is not used for model-context or media resource errors.
 - Request bodies are read uncompressed: a `Content-Encoding` such as `gzip` returns HTTP 415
   `unsupported_content_encoding`.
+
+### Raw prompts: `POST /v1/completions`
+
+The older OpenAI endpoint, for editors that complete code while you type and for base models. The
+prompt goes to the model as written: no chat template, no tools, and nothing is read into the
+answer, which is `choices[0].text`.
+
+```bash
+curl http://127.0.0.1:8080/v1/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "qwen3.5-9b",
+    "prompt": "<|fim_prefix|>def area(r):\n    return <|fim_suffix|>\n\nprint(area(2))<|fim_middle|>",
+    "max_tokens": 64, "temperature": 0
+  }'
+```
+
+- `prompt` is a text, whose special tokens are read as such, or an array of token ids, or a list
+  that holds one of either. A text gets the token a document starts with where the model has one
+  (Gemma 4's `<bos>`) unless it begins with it; token ids are taken as they are.
+- `max_tokens` is 16 where the request names no limit, as OpenAI documents it. `-1` is the server's
+  `--default-max-tokens`.
+- `logprobs` is a number, 0 to 20 alternatives a token, and answers in this endpoint's own form:
+  `tokens`, `token_logprobs`, `top_logprobs` and `text_offset`, in characters of the answer.
+- The sampling fields, `stop`, `stream`, `stream_options`, `seed`, `logit_bias`, `ignore_eos`, the
+  output constraints, `timings_per_token`, `return_progress` and `ninferno.draft_tokens` are those of
+  Chat Completions. A field the request leaves out takes the model card's value, but for the presence
+  penalty: it is 0, since a completion repeats the names of its prompt.
+- The drafter and the context cache work as for a chat.
+- Refused with 400: several prompts in one request, `suffix` (write the model's own markers into the
+  prompt), `echo`, `n` or `best_of` above 1.
 
 ## 7. OpenAI prompt caching
 

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -981,6 +982,9 @@ struct OutputConstraintStats {
     // could not apply a mask, or the matcher failed. violation names the cause.
     bool violated = false;
     std::string violation;
+    // Violated because its masks took too long: the constraint's own doing, so another try ends
+    // the same way.
+    bool too_slow                  = false;
     std::uint64_t masked_positions = 0;
     double mask_host_seconds       = 0.0;
 };
@@ -1276,6 +1280,10 @@ struct ContextCacheHints {
     // anonymous content-matched source to be retained.
     bool update_session_index = true;
 };
+
+// Engine::prepare_tokens' `parts_at`, beside a place in the prompt.
+inline constexpr std::uint32_t kPartsNowhere = 0;
+inline constexpr std::uint32_t kPartsAtGap   = std::numeric_limits<std::uint32_t>::max();
 
 struct PromptInput {
     std::vector<ChatMessage> messages;

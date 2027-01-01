@@ -123,3 +123,23 @@ another (a reference counts where it is first followed, so a recursive type is o
 once a byte; `cpp/fsm_builder.cc`, `ParseRegexToIR`, 200 groups and quantifiers (a deeper pattern
 takes upstream's fallback, whose parser stops at its own limit). When updating, re-apply them and run
 `ninferno_structured_output_test` (`deep_definitions_contract`).
+
+Local change: `cpp/grammar_functor.cc`, `SingleElementExprEliminator::MergeCharacters`, marked "NInferno
+local change": a choice whose every alternative is one character or one character class becomes one
+class. Upstream keeps `(.|\n){20,80}` as a counted rule, which every token of two characters leaves, so
+each mask tries the vocabulary at run time: 40 to 300 ms. When updating, re-apply it and run
+`ninferno_structured_output_test` (`character_choices_contract`).
+
+Local change: `GrammarMatcher::SetMaskDeadline` and `MaskDeadlineError` (`include/xgrammar/matcher.h`,
+`cpp/grammar_matcher.cc`), marked "NInferno local change": a mask still being computed at the deadline
+throws. Upstream computes it to the end, 12 s and more for `([a-z]+|,| ){10,200}`. When updating,
+re-apply it and run `ninferno_structured_output_test` (`mask_time_contract`).
+
+Local change: `cpp/grammar_matcher.cc`, `FillNextTokenBitmask`, `MaskTriesManyTokens` and `SignState`,
+and `cpp/compiled_grammar_impl.h`, `TokenMaskMemo`, marked "NInferno local change": a mask that tries a
+64th of the vocabulary or more token by token is kept with the compiled grammar, by a signature of
+what the parser still reads of its past (the latest states, and the states that wait for their rules
+to end). Upstream computes it again each time: the start of a free key in a Gemma 4 call, 20 to 30 ms
+on 262 thousand tokens, comes back at every argument. Grammars with token or character budgets keep
+nothing. When updating, compare the fields of `ParserState` with those `SignState` reads, and run
+`ninferno_structured_output_test` (`kept_masks_contract`).

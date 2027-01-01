@@ -53,7 +53,8 @@ public:
     [[nodiscard]] virtual PreparedBox prepare(PromptInput input,
                                               const PreparationControl& control) const = 0;
     [[nodiscard]] virtual PreparedBox prepare_tokens(std::vector<TokenId> token_ids,
-                                                     bool allow_prefix_identity) const = 0;
+                                                     bool allow_prefix_identity,
+                                                     std::uint32_t parts_at) const            = 0;
     [[nodiscard]] virtual std::vector<TokenId> tokenize_text(std::string_view text) const = 0;
     [[nodiscard]] virtual std::optional<TokenId> document_start_token() const = 0;
     [[nodiscard]] virtual std::uint32_t count_tokens(PromptInput input,

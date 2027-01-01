@@ -726,6 +726,18 @@ int main() {
                                  activation(wide, kWideTokens, kWideK, kWideK), kWideTokens, turn,
                                  wide);
             }
+            // Whole groups of 128 rows, whose tiles take NVFP4's rows in another order on an RTX 30
+            // (ring::LineArgs): of both halves of a gate and an up matrix, and with rows behind the
+            // last group.
+            if (q == QType::NVFP4) {
+                std::mt19937 groups(20270102U);
+                for (const int n : {512, 576}) {
+                    constexpr int kGroupK = 4 * kStage;
+                    check_weight(name + " in groups", weight_of(q, n, kGroupK, groups()),
+                                 activation(groups, kTokens, kGroupK, kGroupK), kTokens, turn++,
+                                 all, groups);
+                }
+            }
             // Rows enough for tiles that CTAs share on every board.
             check_arena_kept(name, weight_of(q, 1024, kLongK, rng()),
                              activation(rng, 160, kLongK, kLongK), 160, rng);

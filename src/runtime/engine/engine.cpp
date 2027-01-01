@@ -501,8 +501,8 @@ PreparedPrompt Engine::prepare(PromptInput input, const PreparationControl& cont
         info, prepared.preparation, sampling_mode, std::move(prepared.prompt)));
 }
 
-PreparedPrompt Engine::prepare_tokens(std::vector<TokenId> token_ids,
-                                      bool allow_prefix_identity) const {
+PreparedPrompt Engine::prepare_tokens(std::vector<TokenId> token_ids, bool allow_prefix_identity,
+                                      std::uint32_t parts_at) const {
     nvtx::ScopedRange prepare_range(nvtx::Name::FrontendPrepare, nvtx::Category::Runtime,
                                     static_cast<std::uint64_t>(token_ids.size()));
     if (impl_ == nullptr) { throw std::logic_error("Engine is moved from"); }
@@ -512,7 +512,7 @@ PreparedPrompt Engine::prepare_tokens(std::vector<TokenId> token_ids,
                            context_capacity_error(token_ids.size(), capacity));
     }
     runtime::PreparedBox prepared =
-        impl_->backend->prepare_tokens(std::move(token_ids), allow_prefix_identity);
+        impl_->backend->prepare_tokens(std::move(token_ids), allow_prefix_identity, parts_at);
     if (prepared.summary.prompt_tokens > capacity) {
         throw std::logic_error("target Frontend admitted prompt tokens beyond capacity");
     }
