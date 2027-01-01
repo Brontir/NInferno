@@ -1,0 +1,244 @@
+verified q6dn.bin 4591616 6f55da44fce78e5c267e12257506f55f9a0a9a20da8531cfff835e31f809ac66
+verified q6up.bin 3440640 1431bace85bee013ff9526fbf462893a05e50d01f6636cda022f5143af564e7a
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi8ELi3ELi2ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi8ELi5ELi2ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi8ELi5ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi8ELi3ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi8ELi4ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi8ELi2ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi8ELi1ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3215down_mma_kernelILNS0_2hc3FmtE0ELi8ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi4ELi3ELi2ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi4ELi5ELi2ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi4ELi5ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi4ELi3ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi4ELi4ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi4ELi2ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi4ELi1ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3215down_mma_kernelILNS0_2hc3FmtE0ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi2ELi3ELi2ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi2ELi5ELi2ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi2ELi5ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi2ELi3ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi2ELi4ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi2ELi2ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi2ELi1ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3215down_mma_kernelILNS0_2hc3FmtE0ELi2ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi1ELi3ELi2ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi1ELi5ELi2ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi1ELi5ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi1ELi3ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi1ELi4ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi1ELi2ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3210ticket_mmaILNS0_2hc3FmtE0ELi1ELi1ELi4ELb0ELb0EEEvNS1_10DownParamsE
+STT_FUNC         STB_LOCAL  STO_ENTRY      __nv_static_28__511d2901_7_main_cu_d6c5df32__ZN8ninferno3ops39_GLOBAL__N__511d2901_7_main_cu_d6c5df3215down_mma_kernelILNS0_2hc3FmtE0ELi1ELb0ELb0EEEvNS1_10DownParamsE
+device=NVIDIA GeForce RTX 4090 sms=128 pairs=8 seed=65461 pdl=0
+PASS codes=67108864
+stock attrs
+stock occ
+stock T=1 regs=64 local=0 sh=22100 active=4
+red attrs
+red occ
+red T=1 regs=63 local=0 sh=21076 active=4
+pre attrs
+pre occ
+pre T=1 regs=64 local=0 sh=22100 active=4
+warp attrs
+warp occ
+warp T=1 regs=64 local=0 sh=22084 active=4
+rp attrs
+rp occ
+rp T=1 regs=64 local=0 sh=21076 active=4
+rw attrs
+rw occ
+rw T=1 regs=64 local=0 sh=21060 active=4
+rw2 attrs
+rw2 occ
+rw2 T=1 regs=93 local=0 sh=21060 active=2
+rp2 attrs
+rp2 occ
+rp2 T=1 regs=91 local=0 sh=21076 active=2
+PASS mix T=1 arms=8 depth=32
+PASS down T=1 arms=8 depth=32
+stock attrs
+stock occ
+stock T=4 regs=64 local=0 sh=22244 active=4
+red attrs
+red occ
+red T=4 regs=64 local=0 sh=21220 active=4
+pre attrs
+pre occ
+pre T=4 regs=64 local=0 sh=22244 active=4
+warp attrs
+warp occ
+warp T=4 regs=64 local=0 sh=22180 active=4
+rp attrs
+rp occ
+rp T=4 regs=64 local=0 sh=21220 active=4
+rw attrs
+rw occ
+rw T=4 regs=64 local=0 sh=21156 active=4
+rw2 attrs
+rw2 occ
+rw2 T=4 regs=91 local=0 sh=21156 active=2
+rp2 attrs
+rp2 occ
+rp2 T=4 regs=91 local=0 sh=21220 active=2
+PASS mix T=4 arms=8 depth=32
+PASS down T=4 arms=8 depth=32
+stock attrs
+stock occ
+stock T=8 regs=64 local=0 sh=22436 active=4
+red attrs
+red occ
+red T=8 regs=64 local=0 sh=21412 active=4
+pre attrs
+pre occ
+pre T=8 regs=64 local=0 sh=22436 active=4
+warp attrs
+warp occ
+warp T=8 regs=64 local=0 sh=22308 active=4
+rp attrs
+rp occ
+rp T=8 regs=64 local=0 sh=21412 active=4
+rw attrs
+rw occ
+rw T=8 regs=64 local=8 sh=21284 active=4
+rw2 attrs
+rw2 occ
+rw2 T=8 regs=96 local=0 sh=21284 active=2
+rp2 attrs
+rp2 occ
+rp2 T=8 regs=95 local=0 sh=21412 active=2
+PASS mix T=8 arms=8 depth=32
+PASS down T=8 arms=8 depth=32
+stock attrs
+stock occ
+stock T=7 regs=64 local=0 sh=22436 active=4
+red attrs
+red occ
+red T=7 regs=64 local=0 sh=21412 active=4
+pre attrs
+pre occ
+pre T=7 regs=64 local=0 sh=22436 active=4
+warp attrs
+warp occ
+warp T=7 regs=64 local=0 sh=22308 active=4
+rp attrs
+rp occ
+rp T=7 regs=64 local=0 sh=21412 active=4
+rw attrs
+rw occ
+rw T=7 regs=64 local=8 sh=21284 active=4
+rw2 attrs
+rw2 occ
+rw2 T=7 regs=96 local=0 sh=21284 active=2
+rp2 attrs
+rp2 occ
+rp2 T=7 regs=95 local=0 sh=21412 active=2
+PASS mix T=7 arms=8 depth=32
+PASS down T=7 arms=8 depth=32
+stock attrs
+stock occ
+stock T=5 regs=64 local=0 sh=22436 active=4
+red attrs
+red occ
+red T=5 regs=64 local=0 sh=21412 active=4
+pre attrs
+pre occ
+pre T=5 regs=64 local=0 sh=22436 active=4
+warp attrs
+warp occ
+warp T=5 regs=64 local=0 sh=22308 active=4
+rp attrs
+rp occ
+rp T=5 regs=64 local=0 sh=21412 active=4
+rw attrs
+rw occ
+rw T=5 regs=64 local=8 sh=21284 active=4
+rw2 attrs
+rw2 occ
+rw2 T=5 regs=96 local=0 sh=21284 active=2
+rp2 attrs
+rp2 occ
+rp2 T=5 regs=95 local=0 sh=21412 active=2
+PASS mix T=5 arms=8 depth=32
+PASS down T=5 arms=8 depth=32
+stock attrs
+stock occ
+stock T=2 regs=64 local=0 sh=22148 active=4
+red attrs
+red occ
+red T=2 regs=63 local=0 sh=21124 active=4
+pre attrs
+pre occ
+pre T=2 regs=64 local=0 sh=22148 active=4
+warp attrs
+warp occ
+warp T=2 regs=64 local=0 sh=22116 active=4
+rp attrs
+rp occ
+rp T=2 regs=64 local=0 sh=21124 active=4
+rw attrs
+rw occ
+rw T=2 regs=64 local=0 sh=21092 active=4
+rw2 attrs
+rw2 occ
+rw2 T=2 regs=91 local=0 sh=21092 active=2
+rp2 attrs
+rp2 occ
+rp2 T=2 regs=91 local=0 sh=21124 active=2
+PASS mix T=2 arms=8 depth=32
+PASS down T=2 arms=8 depth=32
+stock attrs
+stock occ
+stock T=3 regs=64 local=0 sh=22244 active=4
+red attrs
+red occ
+red T=3 regs=64 local=0 sh=21220 active=4
+pre attrs
+pre occ
+pre T=3 regs=64 local=0 sh=22244 active=4
+warp attrs
+warp occ
+warp T=3 regs=64 local=0 sh=22180 active=4
+rp attrs
+rp occ
+rp T=3 regs=64 local=0 sh=21220 active=4
+rw attrs
+rw occ
+rw T=3 regs=64 local=0 sh=21156 active=4
+rw2 attrs
+rw2 occ
+rw2 T=3 regs=91 local=0 sh=21156 active=2
+rp2 attrs
+rp2 occ
+rp2 T=3 regs=91 local=0 sh=21220 active=2
+PASS mix T=3 arms=8 depth=32
+PASS down T=3 arms=8 depth=32
+stock attrs
+stock occ
+stock T=6 regs=64 local=0 sh=22436 active=4
+red attrs
+red occ
+red T=6 regs=64 local=0 sh=21412 active=4
+pre attrs
+pre occ
+pre T=6 regs=64 local=0 sh=22436 active=4
+warp attrs
+warp occ
+warp T=6 regs=64 local=0 sh=22308 active=4
+rp attrs
+rp occ
+rp T=6 regs=64 local=0 sh=21412 active=4
+rw attrs
+rw occ
+rw T=6 regs=64 local=8 sh=21284 active=4
+rw2 attrs
+rw2 occ
+rw2 T=6 regs=96 local=0 sh=21284 active=2
+rp2 attrs
+rp2 occ
+rp2 T=6 regs=95 local=0 sh=21412 active=2
+PASS mix T=6 arms=8 depth=32
+PASS down T=6 arms=8 depth=32
