@@ -1,0 +1,115 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 620.73.04, P1, 2670 MHz, 47.79, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi6ELb0EEEvNS1_9MixParamsEPKf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi6ELb0EEEvNS1_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 336 bytes smem
+ptxas info    : Compile time = 27.049 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi4ELb0EEEvNS1_9MixParamsEPKf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi4ELb0EEEvNS1_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 304 bytes smem
+ptxas info    : Compile time = 18.921 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi2ELb0EEEvNS1_9MixParamsEPKf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi2ELb0EEEvNS1_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 272 bytes smem
+ptxas info    : Compile time = 16.175 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi5ELb1EEEvNS1_9MixParamsEPKf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi5ELb1EEEvNS1_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 320 bytes smem
+ptxas info    : Compile time = 19.235 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi4ELb1EEEvNS1_9MixParamsEPKf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi4ELb1EEEvNS1_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 304 bytes smem
+ptxas info    : Compile time = 17.833 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi3ELb1EEEvNS1_9MixParamsEPKf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi3ELb1EEEvNS1_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 288 bytes smem
+ptxas info    : Compile time = 17.218 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi2ELb1EEEvNS1_9MixParamsEPKf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main25depth_mix_out_kernel_liveILi2ELb1EEEvNS1_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 272 bytes smem
+ptxas info    : Compile time = 16.024 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main17early_kernel_liveILi6ELb0EEEvNS1_9MixParamsEPKf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main17early_kernel_liveILi6ELb0EEEvNS1_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 43 registers, used 1 barriers, 336 bytes smem
+ptxas info    : Compile time = 21.403 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi12ELi4EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi12ELi4EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 1920 bytes smem
+ptxas info    : Compile time = 20.797 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi12ELi1EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi12ELi1EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 768 bytes smem
+ptxas info    : Compile time = 8.674 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi6ELi4EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi6ELi4EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 960 bytes smem
+ptxas info    : Compile time = 10.356 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi6ELi1EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi6ELi1EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 384 bytes smem
+ptxas info    : Compile time = 5.230 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi5ELi4EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi5ELi4EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 800 bytes smem
+ptxas info    : Compile time = 8.929 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi5ELi1EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi5ELi1EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 1 barriers, 320 bytes smem
+ptxas info    : Compile time = 4.796 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi4ELi4EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi4ELi4EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 640 bytes smem
+ptxas info    : Compile time = 7.665 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi4ELi1EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi4ELi1EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 256 bytes smem
+ptxas info    : Compile time = 4.195 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi3ELi4EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi3ELi4EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 480 bytes smem
+ptxas info    : Compile time = 6.271 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi3ELi1EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi3ELi1EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, used 1 barriers, 192 bytes smem
+ptxas info    : Compile time = 3.785 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi2ELi4EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi2ELi4EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 320 bytes smem
+ptxas info    : Compile time = 5.100 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi2ELi1EEEvNS1_9MixParamsEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main21depth_mix_sums_kernelILi2ELi1EEEvNS1_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 1 barriers, 128 bytes smem
+ptxas info    : Compile time = 3.282 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main20depth_mix_out_kernelENS1_9MixParamsEPKf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__e2ee5fa3_7_main_cu_main20depth_mix_out_kernelENS1_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 432 bytes smem
+ptxas info    : Compile time = 15.220 ms
+PASS groups=261 checks=1827 cpu_values=994560 worst=0.0039061081
