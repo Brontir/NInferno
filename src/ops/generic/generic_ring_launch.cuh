@@ -48,7 +48,8 @@ NINFERNO_RING_CODECS(NINFERNO_RING_CODEC_OF)
 // is SwiGLU, whose grid rows are eight of the gate, then the same eight of the up factor.
 template <bool Gated>
 struct CallArgs : GemmArgs {
-    int add_residual = 0; // AddResidual, else Store (Gated: neither)
+    static constexpr bool kPasses = false; // PassArgs
+    int add_residual              = 0;     // AddResidual, else Store (Gated: neither)
 
     // The parent row behind grid row r. The rows past the last repeat it: summed, never stored.
     __device__ __forceinline__ int row(int r) const {
@@ -67,29 +68,31 @@ struct CallArgs : GemmArgs {
     // instruction here, and a tile of 64 columns has 32 outputs a lane. So a row's segment is
     // found once and not once an output, the epilogues share one path, and the residuals are asked
     // for together: one trip to the L2 a tile, not one a token (DECISIONS 149).
+    // `skip`: the tokens of the passes before the CTA's own (PassArgs).
     template <class Sums>
-    __device__ __forceinline__ void store(int r, const Lane& lane, const Sums& sums) const {
+    __device__ __forceinline__ void store(int r, const Lane& lane, const Sums& sums,
+                                          int skip = 0) const {
         if constexpr (Gated) {
-            store_rows<1>((r >> 4) * 8 + (r & 7), 0, lane, sums);
+            store_rows<1>((r >> 4) * 8 + (r & 7), 0, lane, sums, skip);
         } else if constexpr (Sums::kRowsTogether) {
-            store_rows<2>(r, 0, lane, sums);
+            store_rows<2>(r, 0, lane, sums, skip);
         } else {
-            store_rows<1>(r, 0, lane, sums);
-            store_rows<1>(r + 8, 1, lane, sums);
+            store_rows<1>(r, 0, lane, sums, skip);
+            store_rows<1>(r + 8, 1, lane, sums, skip);
         }
     }
 
 private:
     // The outputs of `Rows` rows, l and l + 8, whose sums are the lane's halves from `half` on.
     template <int Rows, class Sums>
-    __device__ __forceinline__ void store_rows(int l, int half, const Lane& lane,
-                                               const Sums& sums) const {
+    __device__ __forceinline__ void store_rows(int l, int half, const Lane& lane, const Sums& sums,
+                                               int skip) const {
         constexpr int kTokens = Sums::kTokens;
         Place place[Rows];
         float v[Rows][kTokens];
 #pragma unroll
         for (int h = 0; h < Rows; ++h) {
-            place[h] = place_of(l + 8 * h, Sums::first_token(lane));
+            place[h] = place_of(l + 8 * h, Sums::first_token(lane), skip);
 #pragma unroll
             for (int i = 0; i < kTokens; ++i) v[h][i] = sums.value(lane, i, half + h);
         }
@@ -150,7 +153,7 @@ private:
         }
     };
 
-    __device__ __forceinline__ Place place_of(int l, int token) const {
+    __device__ __forceinline__ Place place_of(int l, int token, int skip) const {
         void* to = out[0];
         int from = 0, stride = ld[0];
         if (segments > 1) {
@@ -165,7 +168,7 @@ private:
         }
         const unsigned apart = 2U * static_cast<unsigned>(stride);
         auto* first = static_cast<std::uint8_t*>(to) + 2 * static_cast<std::int64_t>(l - from) +
-                      static_cast<std::uint64_t>(static_cast<unsigned>(token)) * apart;
+                      static_cast<std::uint64_t>(static_cast<unsigned>(token + skip)) * apart;
         // One sum for the tokens' addresses: left to itself the compiler adds its parts at each.
         asm volatile("" : "+l"(first));
         return {first, apart, l < rows ? tokens - token : 0};
@@ -177,6 +180,14 @@ private:
         const float u = gelu_gate != 0 ? kTwoSqrt2Pi * (v + 0.044715F * v * v * v) : v;
         return v / (1.0F + expf(-u));
     }
+};
+
+// Several passes of a call in one launch (ring_passes_together), `tokens` tokens each. A type of
+// its own, so a kernel of its own: the one-pass kernels, which the rounds run, keep their code.
+template <bool Gated>
+struct PassArgs : CallArgs<Gated> {
+    static constexpr bool kPasses = true;
+    int passes                    = 1;
 };
 
 } // namespace ring
@@ -239,11 +250,10 @@ bool tables_aligned(Kernel kernel) {
     return true;
 }
 
-template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, bool Gated>
-void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
+template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, class Args>
+void launch_tile(const Args& a, const ring::Activation& x, const RingLaunch& l,
                  cudaStream_t stream) {
-    const auto kernel =
-        ring::ring_kernel<C, Columns, Rows, Superblocks, Planes, Direct, ring::CallArgs<Gated>>;
+    const auto kernel = ring::ring_kernel<C, Columns, Rows, Superblocks, Planes, Direct, Args>;
     // What the launch's geometry asks for (ring_block_bytes): the tile's bytes at least.
     const auto shared = static_cast<std::size_t>(l.block_bytes);
     if (l.block_bytes < ring_shared_bytes(ring::shared_of<C>(), l.tile)) {
@@ -262,17 +272,19 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
     (void)aligned.get([&](int) { return tables_aligned(kernel); });
     ::ninferno::allow_dynamic_smem(raised, kernel, kRingBlockBytes);
     bool room = true;
-    if (WeightWalk::follows(stream)) {
+    if (!Args::kPasses && WeightWalk::follows(stream)) {
         cudaFuncAttributes attributes{};
         CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
         // A tile that writes no marks leaves no room, whatever its registers (ring_marks).
         room = ring_marks(ring::shared_of<C>(), ring::WorkOf<C>::value, l.tile) &&
                ring_leaves_companion(attributes, l, shared);
     }
-    const WalkMarks marks = WeightWalk::marks(stream, walk_call(a, l), room, a.tokens);
-    RingGrid work         = l.grid;
-    work.marks            = marks.words;
-    work.call             = marks.call;
+    RingGrid work = l.grid;
+    if constexpr (!Args::kPasses) {
+        const WalkMarks marks = WeightWalk::marks(stream, walk_call(a, l), room, a.tokens);
+        work.marks            = marks.words;
+        work.call             = marks.call;
+    }
     CUDA_CHECK(
         pdl::launch_dependent({grid, dim3(l.tile.threads()), shared, stream}, kernel, a, x, work));
 }
@@ -280,8 +292,8 @@ void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, cons
 // The kernel of the launch's tile, where that is the schedule's of `Columns` columns for a K of K:
 // the form that quantizes the activation where the launch takes it (RingLaunch::direct). A 16-bit
 // tile has one form (ring_direct).
-template <class C, int Schedule, int Columns, int K, bool Gated>
-void launch_width(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
+template <class C, int Schedule, int Columns, int K, class Args>
+void launch_width(const Args& a, const ring::Activation& x, const RingLaunch& l,
                   cudaStream_t stream) {
     constexpr RingCodec codec = ring::shared_of<C>();
     constexpr RingTile tile   = ring_schedule_tile(codec, Schedule, Columns, K);
@@ -301,8 +313,8 @@ void launch_width(const ring::CallArgs<Gated>& a, const ring::Activation& x, con
 }
 
 // The schedule's tiles of `Columns` columns: one, or one more for a long K.
-template <class C, int Schedule, int Columns, bool Gated>
-void launch_columns(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
+template <class C, int Schedule, int Columns, class Args>
+void launch_columns(const Args& a, const ring::Activation& x, const RingLaunch& l,
                     cudaStream_t stream) {
     constexpr RingCodec codec = ring::shared_of<C>();
     if constexpr (Columns <= ring_max_columns(Schedule) &&
@@ -317,44 +329,44 @@ void launch_columns(const ring::CallArgs<Gated>& a, const ring::Activation& x, c
     }
 }
 
-template <class C, bool Gated, int... Eights>
-void launch_kernel(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
+template <class C, class Args, int... Eights>
+void launch_kernel(const Args& a, const ring::Activation& x, const RingLaunch& l,
                    cudaStream_t stream, std::integer_sequence<int, Eights...>) {
     (launch_columns<C, kRingA8, 8 * (Eights + 1)>(a, x, l, stream), ...);
     (launch_columns<C, kRingSplit, 8 * (Eights + 1)>(a, x, l, stream), ...);
     (launch_columns<C, kRingExact, 8 * (Eights + 1)>(a, x, l, stream), ...);
 }
 
-// The passes of the call that go together (ring_batch_passes), most often one: the tile alone where
-// it quantizes its activation itself, else the quantizer of them all into the workspace, then a
-// tile a pass. The parts are the arena's signals where the tile sets them back. In an arena without
-// as many an int8 tile runs after the quantizer, and one of 16 bits, which has no such form, on
-// parts of the workspace set here once: a pass finds them as the one before it left them.
+// The passes of the launch (RingLaunch::passes), most often one: the tile alone where it quantizes
+// its activation itself, else the quantizer into the workspace, then the tile. The parts are the
+// arena's signals where the tile sets them back. In an arena without as many an int8 tile runs
+// after the quantizer, and one of 16 bits, which has no such form, on parts of the workspace set
+// here.
 template <class C, bool Gated>
-void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* workspace,
-                 cudaStream_t stream) {
-    const std::make_integer_sequence<int, kRingMaxExactColumns / 8> eights{};
-    const int each   = l.tile.columns / l.tile.planes;
-    const int passes = (a.tokens + each - 1) / each;
-    // The tile of pass i, on its planes.
-    const RingPlanes p = ring_planes(l, a.k);
-    const auto launch  = [&](const ring::Activation& x, int i) {
-        ring::CallArgs<Gated> pass = a;
-        static_cast<GemmArgs&>(pass) =
-            token_slice(a, i * each, std::min(each, a.tokens - i * each));
-        launch_kernel<C>(pass, x, l, stream, eights);
+void launch_passes(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* workspace,
+                   cudaStream_t stream) {
+    const auto launch = [&](const ring::Activation& x) {
+        if (l.passes == 1) {
+            launch_kernel<C>(a, x, l, stream,
+                             std::make_integer_sequence<int, kRingMaxExactColumns / 8>{});
+            return;
+        }
+        ring::PassArgs<Gated> together{a};
+        together.tokens = a.tokens / l.passes;
+        together.passes = l.passes;
+        launch_columns<C, kRingExact, kRingMaxColumns>(together, x, l, stream);
     };
     if (kernel_describe_target() != nullptr) {
-        launch(ring::Activation{}, 0);
+        launch(ring::Activation{});
         return;
     }
     if (workspace == nullptr) throw std::invalid_argument("generic ring: no workspace");
+    const RingPlanes p = ring_planes(l, a.k);
     const bool signals =
         ring_sets_back(l.tile, l.direct) && p.parts <= workspace->page().signal_bytes;
     auto* const held = static_cast<uint4*>(workspace->page().signals);
     if (l.direct && signals) {
-        const ring::Activation own{.parts = held};
-        for (int i = 0; i < passes; ++i) launch(own, i);
+        launch(ring::Activation{.parts = held});
         return;
     }
     auto scope          = workspace->scope();
@@ -362,26 +374,18 @@ void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* w
         return bytes > 0 ? workspace->alloc_bytes(bytes, 256).data : nullptr;
     };
     ring::Activation x;
-    const RingPlanes all = ring_planes(l, a.k, passes);
-    x.codes              = static_cast<std::uint8_t*>(allocate(all.codes));
-    x.scales             = static_cast<float*>(allocate(all.scales));
-    x.sums               = static_cast<std::uint16_t*>(allocate(all.sums));
-    x.parts              = signals ? held : static_cast<uint4*>(allocate(all.parts));
-    l.direct             = l.direct && l.tile.planes == 2;
+    x.codes  = static_cast<std::uint8_t*>(allocate(p.codes));
+    x.scales = static_cast<float*>(allocate(p.scales));
+    x.sums   = static_cast<std::uint16_t*>(allocate(p.sums));
+    x.parts  = signals ? held : static_cast<uint4*>(allocate(p.parts));
+    l.direct = l.direct && l.tile.planes == 2;
     if (l.direct) {
-        CUDA_CHECK(cudaMemsetAsync(x.parts, 0xff, all.parts, stream));
+        CUDA_CHECK(cudaMemsetAsync(x.parts, 0xff, p.parts, stream));
     } else {
         launch_ring_quantizer(a, l, {C::kPair, C::kOrder, C::kMins}, x,
-                              signals ? 0 : static_cast<int>(all.parts / sizeof(uint4)), stream);
+                              signals ? 0 : static_cast<int>(p.parts / sizeof(uint4)), stream);
     }
-    for (int i = 0; i < passes; ++i) {
-        const auto at = static_cast<std::size_t>(i);
-        ring::Activation mine{.parts = x.parts};
-        if (p.codes > 0) mine.codes = x.codes + at * p.codes;
-        if (p.scales > 0) mine.scales = x.scales + at * (p.scales / sizeof(float));
-        if (p.sums > 0) mine.sums = x.sums + at * (p.sums / sizeof(std::uint16_t));
-        launch(mine, i);
-    }
+    launch(x);
 }
 
 } // namespace
@@ -395,10 +399,10 @@ void launch_ring_codec(Epilogue epilogue, const GemmArgs& args, const RingLaunch
 #else
     using C = typename ring::CodecOf<Codec>::type;
     if (epilogue == Epilogue::SwiGlu) {
-        launch_pass<C>(ring::CallArgs<true>{args}, l, workspace, stream);
+        launch_passes<C>(ring::CallArgs<true>{args}, l, workspace, stream);
     } else {
-        launch_pass<C>(ring::CallArgs<false>{args, epilogue == Epilogue::AddResidual ? 1 : 0}, l,
-                       workspace, stream);
+        launch_passes<C>(ring::CallArgs<false>{args, epilogue == Epilogue::AddResidual ? 1 : 0}, l,
+                         workspace, stream);
     }
 #endif
 }
