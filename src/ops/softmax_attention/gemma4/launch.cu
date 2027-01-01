@@ -858,11 +858,15 @@ int tall_resident(bool fp8) {
         using Tile = Gemma4Tile<Geo, kTallChainWR<Geo>, kGemma4TallKeys, Fp8>;
         const Gemma4AttentionKernel kernel =
             gemma4_fp16_prompt_kernel<Geo, kTallChainWR<Geo>, kGemma4TallKeys, Fp8, true>();
+        constexpr int Smem =
+            Tile::SmemBytes * kGemma4PromptTiles<Geo, kGemma4TallKeys, kGemma4BuildArch>;
+        // First: the driver holds no CTA of more than 48 KB before the kernel may have them.
+        static ::ninferno::PerDevice<bool> raised;
+        ::ninferno::allow_dynamic_smem(raised, kernel, Smem);
         static ::ninferno::PerDevice<int> held;
         return held.get([&](int) {
-            return kernel_resident_ctas_per_sm(
-                reinterpret_cast<const void*>(kernel), Tile::Threads,
-                Tile::SmemBytes * kGemma4PromptTiles<Geo, kGemma4TallKeys, kGemma4BuildArch>);
+            return kernel_resident_ctas_per_sm(reinterpret_cast<const void*>(kernel),
+                                               Tile::Threads, Smem);
         });
     };
     return (fp8 ? of.template operator()<true>() : of.template operator()<false>()) *
