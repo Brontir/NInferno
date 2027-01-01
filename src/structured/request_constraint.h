@@ -181,6 +181,7 @@ private:
     [[nodiscard]] bool is_stop(TokenId token) const noexcept;
     // What the answer wrote after an earlier place that ends as `text` does, where the grammar
     // admits it here: the whitespace and punctuation up to the next word. "" inside a string.
+    // `dictated`: the end of `text` is not the answer's but of this chain.
     [[nodiscard]] std::string joint(std::string_view text, bool dictated);
     // The dictated bytes from here on, joints among them, and `forced` first.
     [[nodiscard]] std::string dictated_text(std::string text, std::string forced,
