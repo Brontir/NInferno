@@ -1,0 +1,17 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.99.02, P1, 2085 MHz, 29, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+w=256 t=257 slices=35 planes=1 arms=11 equal
+w=256 t=65 slices=35 planes=8 arms=11 equal
+w=256 t=128 slices=35 planes=8 arms=11 equal
+w=256 t=256 slices=35 planes=8 arms=11 equal
+w=256 t=512 slices=35 planes=8 arms=11 equal
+w=256 t=1024 slices=35 planes=8 arms=11 equal
+w=256 t=2048 slices=35 planes=8 arms=11 equal
+w=256 t=4096 slices=35 planes=8 arms=11 equal
+FAIL x2 differs at 62080 (0.000000 vs -0.000000)

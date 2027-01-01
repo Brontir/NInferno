@@ -1,0 +1,15 @@
+w=256 t=257 slices=35 planes=1 arms=7 equal
+w=256 t=65 slices=35 planes=14 arms=6 equal
+w=256 t=257 slices=35 planes=14 arms=6 equal
+w=256 t=1024 slices=35 planes=14 arms=6 equal
+w=256 t=2048 slices=35 planes=14 arms=6 equal
+w=256 t=4096 slices=35 planes=14 arms=6 equal
+w=256 t=4097 slices=35 planes=14 arms=6 equal
+w=256 t=257 slices=42 planes=1 arms=7 equal
+w=256 t=65 slices=42 planes=23 arms=6 equal
+w=256 t=257 slices=42 planes=23 arms=6 equal
+w=256 t=1024 slices=42 planes=23 arms=6 equal
+w=256 t=2048 slices=42 planes=23 arms=6 equal
+w=256 t=4096 slices=42 planes=23 arms=6 equal
+w=256 t=4097 slices=42 planes=23 arms=6 equal
+all fields equal

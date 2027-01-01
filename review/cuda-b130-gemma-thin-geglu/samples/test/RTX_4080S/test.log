@@ -1,0 +1,9 @@
+w=256 t=257 slices=35 planes=1 arms=11 equal
+w=256 t=65 slices=35 planes=8 arms=11 equal
+w=256 t=128 slices=35 planes=8 arms=11 equal
+w=256 t=256 slices=35 planes=8 arms=11 equal
+w=256 t=512 slices=35 planes=8 arms=11 equal
+w=256 t=1024 slices=35 planes=8 arms=11 equal
+w=256 t=2048 slices=35 planes=8 arms=11 equal
+w=256 t=4096 slices=35 planes=8 arms=11 equal
+FAIL x2 differs at 55424 (0.000000 vs -0.000000)
