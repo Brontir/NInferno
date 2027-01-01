@@ -9114,6 +9114,19 @@ untouched. Decision 388 has the served results.
   1,024, +21 at 256. RTX 5070 Ti: -5, -6, -9; level at 1,024, +18 at 256.
 - **Decision.** Kept from 192 slots an expert: [433](decisions/433.md).
 
+## NVFP4 experts of a prompt on the FP4 cores, the activation in two rows
+
+- Gap-map regime and counted law. Experts that the publisher marked W4A16 (Inkling 2 Mini, Nemotron 3.5
+  Lightning NVFP4) run a prompt on the register MMA: one CTA of 64 slots by 8 rows, every weight read from
+  L2 for 64 products. RTX 5070 Ti, 128 experts of 2,304 by 1,152, 2,048 tokens: 3.8 ms.
+- Composition. f^-1 (q1 s1 + q2 s2): E2M1 codes with an E4M3 scale per 16 values, a power of two for the
+  row; the FP4 block-scaled MMA twice a weight. 128 slots by 256 rows a CTA, K steps of 128, two staged.
+- Predicted: -40 % at 2,048 tokens, by the bytes from L2 (2.95 GB to 1.9 for Gate and Up).
+- **Measured.** -42 % at 2,048 tokens, -38 % at 1,024, -29 % at 64; against int8 on the same bank -51,
+  -47 and +2 %, so few slots keep int8. Half a tile's rows and slots: 27 % slower. Weights asked into L2
+  ahead of the loop, short K steps and split sectors all lose.
+- **Decision.** Kept, by the measured accuracy of a family: [421](decisions/421.md).
+
 ## Inkling 2 prompt attention, bytes before products
 
 - Gap-map regime and counted law. `inkling2_prompt_kernel`, 24 query heads over 8 of 128, 2,048 tokens
