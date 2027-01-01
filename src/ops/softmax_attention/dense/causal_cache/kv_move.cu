@@ -96,6 +96,46 @@ __global__ __launch_bounds__(kMoveBlock) void causal_kv_move_kernel(const MoveAr
     }
 }
 
+template <int K, int V, int KS, int VS>
+__global__ __launch_bounds__(kMoveBlock) void causal_kv_move_batch_kernel(const MoveArgs args) {
+    // All four planes keep the same copier for a word across successive moves. Hoist only the
+    // table lookups: an accepted row may overwrite a later row's source in the same page.
+    static_assert(K >= V && K / 16 >= KS / 2 && K / 16 >= VS / 2);
+    const MovePlanes& layer = args.layers[blockIdx.x];
+    constexpr unsigned full = 0xffffffffU;
+    for (unsigned base = 0; base < static_cast<unsigned>(args.batch); base += 32) {
+        const unsigned b = base + (threadIdx.x & 31);
+        const int source = b < static_cast<unsigned>(args.batch) ? args.from[b] : -1;
+        unsigned active  = __ballot_sync(full, source >= 0);
+        std::int64_t src = 0, dst = 0;
+        if (source >= 0) {
+            const std::int32_t* const table =
+                args.tables + static_cast<std::int64_t>(args.table_rows[b]) * args.table_stride;
+            const auto row_of = [&](std::int32_t position) {
+                return static_cast<std::int64_t>(paged_kv_physical_page(table, position)) *
+                           args.heads * kPagedKVPageSize +
+                       (position & kPagedKVPageMask);
+            };
+            src = row_of(source);
+            dst = row_of(args.to[b]);
+        }
+        for (; active; active &= active - 1) {
+            const int lane  = __ffs(active) - 1;
+            const auto from = __shfl_sync(full, src, lane);
+            const auto to   = __shfl_sync(full, dst, lane);
+            const int heads = args.heads;
+            copy_heads<uint4>(layer.plane[0], K, heads, from, to);
+            copy_heads<uint4>(layer.plane[1], V, heads, from, to);
+            if constexpr (KS != 0) {
+                copy_heads<std::conditional_t<KS == 16, uint4, std::uint16_t>>(layer.plane[2], KS,
+                                                                               heads, from, to);
+                copy_heads<std::conditional_t<VS == 16, uint4, std::uint16_t>>(layer.plane[3], VS,
+                                                                               heads, from, to);
+            }
+        }
+    }
+}
+
 } // namespace
 
 void causal_kv_move_launch(std::span<const PagedKVBatchLayerView> layers,
@@ -132,20 +172,34 @@ void causal_kv_move_launch(std::span<const PagedKVBatchLayerView> layers,
             return args.row_bytes[0] == k && args.row_bytes[1] == v && args.row_bytes[2] == ks &&
                    args.row_bytes[3] == vs;
         };
+        // Resolve table entries one warp at a time. Fewer than four moves do
+        // not repay the ballot and shuffles when every row is suppressed.
+        const auto fixed = [&]<int K, int V, int KS, int VS>() {
+            if (args.batch >= 4) {
+                // A fixed-width key plane is at least as wide in words as every
+                // other plane. Keep complete warps and the original copier stride.
+                const int words   = static_cast<int>(std::min<std::int64_t>(
+                    kMoveBlock, static_cast<std::int64_t>(args.heads) * (K / 16)));
+                const int threads = (words + 31) & ~31;
+                causal_kv_move_batch_kernel<K, V, KS, VS><<<blocks, threads, 0, stream>>>(args);
+            } else {
+                causal_kv_move_kernel<K, V, KS, VS><<<blocks, kMoveBlock, 0, stream>>>(args);
+            }
+        };
         if (matches(512, 512, 0, 0)) {
-            causal_kv_move_kernel<512, 512, 0, 0><<<blocks, kMoveBlock, 0, stream>>>(args);
+            fixed.template operator()<512, 512, 0, 0>();
         } else if (matches(256, 256, 0, 0)) {
-            causal_kv_move_kernel<256, 256, 0, 0><<<blocks, kMoveBlock, 0, stream>>>(args);
+            fixed.template operator()<256, 256, 0, 0>();
         } else if (matches(256, 256, 8, 8)) {
-            causal_kv_move_kernel<256, 256, 8, 8><<<blocks, kMoveBlock, 0, stream>>>(args);
+            fixed.template operator()<256, 256, 8, 8>();
         } else if (matches(128, 128, 4, 4)) {
-            causal_kv_move_kernel<128, 128, 4, 4><<<blocks, kMoveBlock, 0, stream>>>(args);
+            fixed.template operator()<128, 128, 4, 4>();
         } else if (matches(256, 256, 2, 2)) {
-            causal_kv_move_kernel<256, 256, 2, 2><<<blocks, kMoveBlock, 0, stream>>>(args);
+            fixed.template operator()<256, 256, 2, 2>();
         } else if (matches(128, 128, 16, 16)) {
-            causal_kv_move_kernel<128, 128, 16, 16><<<blocks, kMoveBlock, 0, stream>>>(args);
+            fixed.template operator()<128, 128, 16, 16>();
         } else if (matches(256, 128, 2, 16)) {
-            causal_kv_move_kernel<256, 128, 2, 16><<<blocks, kMoveBlock, 0, stream>>>(args);
+            fixed.template operator()<256, 128, 2, 16>();
         } else {
             causal_kv_move_kernel<0, 0, 0, 0><<<blocks, kMoveBlock, 0, stream>>>(args);
         }

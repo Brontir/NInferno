@@ -16,6 +16,7 @@
 #include "ops/generic/route_authorities.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include "ops/common/bf16_vector.cuh"
 #include "ops/common/dflash_rope.cuh"
 #include "ops/common/qkv_blocks.h"
@@ -276,6 +277,47 @@ __global__ void __launch_bounds__(Short ? D / 2 : kQkvThreads)
     }
 }
 
+// With shared KV the layer receives only Q. There is no dependent
+// projection to wait for, no cache destination to compute and no K or V
+// role. Fetch the query and its gain while the CTA builds its angles.
+template <int D, int Warps>
+__global__ void __launch_bounds__(Warps * 32) gemma4_query_kernel(QkvParams p) {
+    constexpr int E   = D / 32;
+    const int t       = blockIdx.x;
+    const double pos  = static_cast<double>(p.places[t]);
+    const int row     = blockIdx.y * Warps + threadIdx.x / 32;
+    const int lane    = threadIdx.x & 31;
+    const auto offset = std::int64_t(row) * D + lane * E;
+    float x[E], gain[E];
+    load_features<E>(p.q_weight + lane * E, gain);
+    load_features<E>(p.q_src + std::int64_t(t) * p.q_stride + offset, x);
+
+    // In a given iteration the 16 different pairs used by a warp
+    // span all 32 banks. Lanes 16 apart read the same angle.
+    __shared__ float2 angles[D / 2];
+    for (int i = threadIdx.x; i < D / 2; i += 32 * Warps) {
+        float2 a = make_float2(1.f, 0.f);
+        if (i < p.rotary_pairs) rope_angle_sincos(pos * p.inverse_frequency[i], &a.y, &a.x);
+        angles[i ^ (i / E)] = a;
+    }
+    __syncthreads();
+    float squares = 0;
+#pragma unroll
+    for (int j = 0; j < E; ++j) squares += x[j] * x[j];
+    const float inv = rsqrtf(warp_sum(squares) / D + p.eps);
+#pragma unroll
+    for (int j = 0; j < E; ++j) x[j] = x[j] * inv * gain[j];
+#pragma unroll
+    for (int j = 0; j < E; ++j) {
+        const float partner = __shfl_xor_sync(kFullWarpMask, x[j], 16);
+        const int pair      = (lane & 15) * E + j;
+        const float2 a      = angles[pair ^ (lane & 15)];
+        x[j] = lane >= 16 ? fmaf(x[j], a.x, partner * a.y) : fmaf(x[j], a.x, -partner * a.y);
+    }
+    if (p.turned) detail::gemma4_turn_row<E>(x, lane);
+    store_features<E>(p.q_out + std::int64_t(t) * p.q_heads * D + offset, x);
+}
+
 __device__ __forceinline__ float gelu_tanh(float z) {
     constexpr float kAlpha = 0.7978845608028654f; // sqrt(2/pi)
     const float inner      = kAlpha * fmaf(0.044715f * z, z * z, z);
@@ -301,6 +343,28 @@ __global__ void gelu_tanh_mul2_kernel(const __nv_bfloat16* __restrict__ gate,
             *reinterpret_cast<const __nv_bfloat162*>(up + column * up_stride + row));
         *reinterpret_cast<__nv_bfloat162*>(out + element) =
             __floats2bfloat162_rn(gelu_tanh(g.x) * u.x, gelu_tanh(g.y) * u.y);
+    }
+}
+
+// Stream a thin GeGLU plane across token boundaries. The gate and
+// destination are dense. Only the per-layer multiplier has a stride.
+__global__ void gelu_tanh_mul_slices_kernel(const Bf16x4Pack* __restrict__ gate,
+                                            const Bf16x4Pack* __restrict__ up,
+                                            std::int64_t up_stride, Bf16x4Pack* __restrict__ out,
+                                            int shift, std::int64_t count) {
+    const unsigned mask = (1u << shift) - 1;
+    const auto stride   = std::int64_t(blockDim.x) * gridDim.x;
+    for (auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count; i += stride) {
+        const auto g = gate[i];
+        const auto u = up[(i >> shift) * up_stride + (static_cast<unsigned>(i) & mask)];
+        Bf16x4Pack result;
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const float2 a = __bfloat1622float2(g.pair[j]);
+            const float2 b = __bfloat1622float2(u.pair[j]);
+            result.pair[j] = __floats2bfloat162_rn(gelu_tanh(a.x) * b.x, gelu_tanh(a.y) * b.y);
+        }
+        out[i] = result;
     }
 }
 
@@ -1284,6 +1348,23 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
     const int groups =
         detail::qkv_blocks_a_token(tokens, q_heads + 2 * kv_heads, threads / 32, device.sms);
     const dim3 grid(static_cast<unsigned>(tokens), static_cast<unsigned>(groups));
+    // Only whole groups with one query per warp. Sharing a token
+    // between twice as many CTAs is useful when each gets its own SM.
+    if (!kv_heads && !c.join_previous && (d == 256 || d == 512) && !(address & 15U) &&
+        q_heads == groups * 8) {
+        const auto prepare = [&]<int D>() {
+            if (q_heads / 4 <= device.sms / tokens)
+                gemma4_query_kernel<D, 4><<<dim3(tokens, q_heads / 4), 128, 0, stream>>>(p);
+            else
+                gemma4_query_kernel<D, 8><<<grid, 256, 0, stream>>>(p);
+        };
+        if (d == 256)
+            prepare.template operator()<256>();
+        else
+            prepare.template operator()<512>();
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const auto launch = [&](void (*kernel)(QkvParams)) {
         if (dependent) {
             CUDA_CHECK(pdl::launch_dependent({grid, dim3(threads), 0, stream}, kernel, p));
@@ -1456,6 +1537,18 @@ void gelu_tanh_mul(const Tensor& gate, const Tensor& up, Tensor& out, cudaStream
     // across token boundaries. Short full tiles avoid per-lane division.
     if (width >= 512 || (width % 256 == 0 && tokens <= 64)) {
         launch_gelu_tanh_mul(gate.data, gate.nb[1] / 4, up.data, up.nb[1] / 4, out, stream);
+        return;
+    }
+    if (tokens > 64 && width >= 64 && std::has_single_bit(unsigned(width)) &&
+        gate.nb[1] == 2 * width && up.nb[1] % 8 == 0 && aligned_to(gate.data, 8) &&
+        aligned_to(up.data, 8) && aligned_to(out.data, 8)) {
+        const auto count = std::int64_t(width / 4) * tokens;
+        const int blocks = static_cast<int>(std::min<std::int64_t>(4096, (count + 127) / 128));
+        gelu_tanh_mul_slices_kernel<<<blocks, 128, 0, stream>>>(
+            static_cast<const Bf16x4Pack*>(gate.data), static_cast<const Bf16x4Pack*>(up.data),
+            up.nb[1] / 8, static_cast<Bf16x4Pack*>(out.data), std::countr_zero(unsigned(width / 4)),
+            count);
+        CUDA_CHECK(cudaGetLastError());
         return;
     }
     const std::int64_t pairs = static_cast<std::int64_t>(width) * tokens / 2;

@@ -163,6 +163,26 @@ length, so the sliding gain alone would overstate the benefit.
   build can beat this on some workloads. Keep the existing shared layout
   and build. No change in checked split or output bytes.
 
+### Prepare Gemma 4 shared-KV queries without the cache writer
+
+- **Regime.** After the last KV owner, E2B and E4B have 20 and 18
+  query-only layers (decision 277). Decode and verification issue short
+  rows. Only scoring or calls retaining many outputs keep long rows.
+- **Prediction.** On whole groups with one warp per head, fetch Q and
+  gain while forming the angle table. Remove unused cache addressing
+  and role selection. Preserve the FP32 warp reduction and the optional
+  Hadamard basis. Expect 5-20% over prior launches on short calls.
+- **Guard.** No KV or PDL dependency, aligned gain, D256 or D512 and
+  eight whole warps per original block. Split to two four-warp CTAs
+  only if every resulting CTA can start on its own SM. No new workspace.
+- **Results.** On eight heads through T64 with repeated addresses,
+  3.432 to 2.808 us (+21.82% vs dispatch, +15.38% vs the best forced prior
+  entry). Rotating addresses, 3.200 to 2.568 us (+22.33% and +16.50%).
+  All 228 confirmation cases including H16/24/32 gave +20.45% and
+  +14.22%. Rotation across 140 cases gave +19.95% and +13.25%, worst
+  -0.38% vs forced. Complete BF16 output comparison on generated
+  query, gain and position arrays. No generation timing.
+
 ### Reuse D256 text rotary coefficients across adjacent heads
 
 - **Regime.** Qwen-family single-axis text Q/K normalization and rotation.
@@ -255,6 +275,33 @@ length, so the sliding gain alone would overstate the benefit.
   pure sweep controls, +6.12% median, +1.24% by total time. Generated Q
   and a prefilled cache. This excludes the cache writer and every
   projection. Widths through 256 require the prefill route.
+
+### Stream the separate GeGLU on thin BF16 planes
+
+- **Regime.** Gemma 4 PLE rejects the short fused gate above 64 tokens.
+  Width 256 with a 35- or 42-layer multiplier then uses a separate
+  activation. Its flattened pair stream divides by the width per lane.
+- **Prediction.** Four values per thread, dense gate and output indexing
+  and a shift for the multiplier should save 5-30% against dispatch while
+  data are reused. Expect little margin when limited by external bandwidth.
+  Require the same output bytes as the pair stream.
+- **Scope.** Separate aligned width 64, 128 or 256 above 64 tokens.
+  The wide early return still precedes this test. No new temporary,
+  reduction or launch. One additional entry costs 2,560 bytes of device
+  text on SM86 and SM89 and 2,816 on SM120a in the pre-link build.
+- **Result.** With eight rotating addresses, 255 cases on RTX 3080,
+  4080S, 5060 Ti, 5070 Ti and 5080 gave +21.40% vs dispatch and +9.04% vs
+  the fastest existing grid. At width 256 with the two model strides,
+  1.914 to 1.552 us (+22.28% and +8.45%). Cycling all multiplier
+  slices and reusing gate and output, 96 cases gave +20.30% and +6.45%.
+  The additional 48 cases alone gave +19.72% and +4.62%.
+  Ordinary prompts retain only requested columns after the final KV
+  owner. Testing the 14/35 and 23/42 full-width prefixes in layer order
+  gave +24.97% and +9.13% across 48 cases.
+  Full rotation of all three buffers gave +4.22% and +0.50% in the
+  first group and +5.90% and +0.45% in a second group. Worst full-rotation
+  change -1.05% vs dispatch and -3.18% vs forced. Generated inputs,
+  isolated activation, no inference timing.
 
 ### Ordered PLE gate bounds on short calls
 
@@ -5127,6 +5174,26 @@ The gdn_gating_proj correctness test passed on 4070 Ti, 4070 Ti Super, 4090, Qua
   50, 360 and 409 become 7 and 157 on an RTX 3060.
 - **Decision.** Kept, under the prefill profile, for BF16 and Q8_0 rows.
 - **Open.** NVFP4 and FP8 rows keep the four launches, 19 us at 27 tokens on an RTX 4090 for this kernel's 5.
+
+### Resolve paged KV moves in parallel and copy in batch order
+
+- **Regime.** Qwen side-draft verification moves accepted KV rows once
+  across every attention layer. Static plane strides already remove the
+  divisions. The next cost is a serialized chain of source, destination,
+  table row and page lookups per batch row.
+- **Prediction before timing on 0d77e5400.** Distribute up to 32 lookups
+  across lanes. Broadcast each pair in order to the same word owners,
+  even where a later source overlaps an earlier destination. Expect
+  1.15x or better from four batch rows. Test negative rows and fallback.
+- **Evidence.** A constant grid argument did little. Empty B1 and B2 lost
+  in the first experiment. Limit the change to four rows and up and use
+  only the whole warps needed by the widest plane. On five GPUs, the
+  serving range B4 to B8 across all seven static layouts takes 2.649 to
+  2.462 us, +12.65% versus dispatch and +12.32% versus the better of
+  dispatch and the constant-argument control. B4 gave +8.56% and B8
+  +17.60% versus the stronger control. All 410 cells were positive, 357
+  reached +5%. The forecast was optimistic for B4. This is one conditional
+  kernel per verification, measured on generated byte planes.
 
 ### Let phase producers overlap D128 draft head normalization in place
 
@@ -11639,6 +11706,49 @@ increase the spills.
   weights fast enough.
 - **Measured.** 602 to 687 us at first: 1.5 TB/s of weights from L2. With four lanes to one line of the
   cache 384 us, and half the time on RTX 3090 and 4060 Ti. Decision 448.
+
+## Keep the leading logprob bucket when it fits in shared memory
+
+The first coarse digit identifies a short suffix of the ordered histogram
+that covers every requested key. Its population is known before the second
+vocabulary read. When at most 128 keys qualify, collect those keys and rank
+them directly, bypassing one whole gather, one bounded scan and two block
+scans. Keep radix narrowing when the leading buckets are dense. Expect 10 to
+30% on dispersed logits at 128K to 262K. Require exact rows and 5% on
+several boards. Inspect constant rows and the capacity boundary separately.
+
+## Return the single requested logprob winner during normalization
+
+On token_logprobs with one alternative, each row currently builds a 4096-bin
+histogram during online log-sum-exp, narrows a 36-bit key twice and reads the
+whole vocabulary again for the unique key. The normalization already visits
+every element in id order within each thread. Keep the first maximum id and
+reduce it once, retaining the original FP32 operations. Two full row reads and
+three block scans should disappear. Predict 15 to 45% on 128K to 262K rows.
+Require a 5% gain on multiple boards and bitwise agreement on all supplied
+rows, including mixed requests, ties, NaN and signed zero. Check wider requests
+for collateral cost.
+
+## Finalize an ordinary one-candidate sample with a direct maximum
+
+Both partial paths already publish one winner per tile when top_k is
+one. The ordinary finalizer still merges up to 32 lists twice and draws
+from a one-item distribution. Take the same maximum as the greedy row.
+A positive temperature does not change the result, the draw is stateless
+and the winning count still increments once. Compare to the original
+finalizer before changing the partial layout. Require matching tied,
+masked and mixed rows and measure both kernels together as a control.
+
+## Pack sampler singleton keys at unit stride
+
+Ordinary greedy sampling currently leaves one eight-byte key at the front
+of each 512-byte partial slot. The finishing CTA issues up to 1024 separate
+sector reads. Keep one contiguous row per column for the singleton keys and
+keep the current workspace reservation. Positive-temperature top_k=1 also
+has only one possible token. Its random draw has no state. Reduce that case
+with the greedy path and check against that shortcut by itself. Predict
+10 to 30% on 128K to 262K finalizers and at least 5% on multiple boards.
+Require matching ids and count increments on mixed, tied and adjusted rows.
 
 ## FP8 on the wide prompt tile (449)
 

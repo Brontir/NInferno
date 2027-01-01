@@ -808,6 +808,39 @@ int rng_key_contract() {
     return failures;
 }
 
+// A positive temperature still leaves exactly one candidate. Test a
+// winner in the final partial, then an earlier tie from a different group.
+int last_single_partial_contract() {
+    constexpr int vocab = 524288;
+    std::vector<float> column(vocab + 1, -1.0f);
+    column[vocab - 1] = 1.0f;
+    column[vocab]     = 100.0f;
+    ops::SamplingConfig config{};
+    config.temperature = 0.75f;
+    config.top_k       = 1;
+    config.top_p       = 0.82f;
+    config.min_p       = 0.1f;
+    int failures       = 0;
+    for (int winner : {vocab - 1, 513}) {
+        column[winner]    = 1.0f;
+        const auto result = run_homogeneous_batch(column, vocab + 1, vocab, 1, config, 37,
+                                                  ops::kSamplePurposeDecode);
+        failures += result.integrity_failures;
+        failures += verify_exact("sample top-one last partial", result.tokens, {winner});
+    }
+    // A second column must use its own scratch row base. Restore the
+    // last partial as the only winner and keep the high padding sentry.
+    column[513] = -1.0f;
+    auto both   = column;
+    both.insert(both.end(), column.begin(), column.end());
+    both[vocab + 1 + 513] = 4.0f;
+    const auto pair =
+        run_homogeneous_batch(both, vocab + 1, vocab, 2, config, 37, ops::kSamplePurposeDecode);
+    failures += pair.integrity_failures;
+    failures += verify_exact("sample top-one compact rows", pair.tokens, {vocab - 1, 513});
+    return failures;
+}
+
 // All partials live at the multiblock upper bound. Only the last one owns the winning id.
 int last_greedy_partial_contract() {
     constexpr int vocab = 524288;
@@ -857,9 +890,10 @@ int increment_counts_contract() {
 // token_logprobs: an FP64 log_softmax over the BF16 logits and the top list by (logit descending,
 // id ascending), NaN as -inf. Row 1 asks for nothing and must stay untouched; row 2 has many
 // equal logits, so the id order decides the list. Row 3 requests only the sampled token.
-int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_winners = false) {
+int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_winners = false,
+                            int leaders = 0, int first_top = 5) {
     constexpr int batch = 4;
-    const std::vector<int> wanted{5, -1, ops::kMaximumTopLogprobs, 0};
+    const std::vector<int> wanted{first_top, -1, ops::kMaximumTopLogprobs, 0};
     std::vector<float> logits(static_cast<std::size_t>(physical_rows) * batch, 0.0f);
     std::uint64_t state = 0x9e3779b97f4a7c15ull ^ static_cast<std::uint64_t>(token_domain);
     const auto next = [&state] {
@@ -873,6 +907,9 @@ int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_w
                                         : static_cast<float>(next() * 16.0 - 8.0);
         }
     }
+    // A flat winning bucket exercises both sides of the short-list limit.
+    // The true top contains just the lowest ids, regardless of gather order.
+    for (int i = 0; i < leaders; ++i) { logits[i] = 16.0f; }
     if (boundary_winners) {
         // Equal winners straddle 4096-id boundaries. The fifth rank must include the last
         // valid id, even if it is the only token in the final interval.
@@ -1468,11 +1505,18 @@ int main() {
     failures += real_shape_distribution_contract();
     failures += rng_key_contract();
     failures += last_greedy_partial_contract();
+    failures += last_single_partial_contract();
     failures += workspace_route_boundary_contract();
     failures += increment_counts_contract();
     failures += token_logprobs_contract(248320, 248077);
     failures += token_logprobs_contract(262144, 262144);
     failures += token_logprobs_contract(8195, 8193, true);
+    // Maxima from several warps, including the last valid id and a high pad.
+    failures += token_logprobs_contract(8195, 8193, true, 0, 1);
+    failures += token_logprobs_contract(248320, 248077, false, 0, 1);
+    for (int leaders : {127, 128, 129}) {
+        failures += token_logprobs_contract(8216, 8213, false, leaders);
+    }
     failures += token_logprobs_contract(260, 200);
     failures += token_logprobs_contract(8, 3); // fewer tokens than asked
     failures += masked_greedy_contract(248320, 248077);
