@@ -8717,3 +8717,16 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+## Inkling 2 prompt attention, bytes before products
+
+- Gap-map regime and counted law. `inkling2_prompt_kernel`, 24 query heads over 8 of 128, 2,048 tokens
+  over 24,576 keys. A CTA of 64 rows brings 512 bytes of K and V a key, 9.7 GB a call; an RTX 5070 Ti
+  takes 8.7 ms, 1.1 TB/s from L2. The products (FP32 sums) need about 5 ms of it.
+- Composition. 128 rows a CTA on eight warps halve the bytes; FP16 sums by halves of the head (375) halve
+  the products' time; exponentials of base two, no mask on a tile that every row sees whole; the bias by
+  distance in one product. Four warps and 64 rows where the launch would leave SMs empty.
+- Predicted: -40 % at 2,048 tokens over a long cache, where both limits halve; nothing at 64 tokens.
+- **Measured.** -24 to -29 % there on five boards, -1 to -13 % at 64 tokens. FP16 sums without the wider
+  CTA gained nothing.
+- **Decision.** Kept: [425](decisions/425.md).
