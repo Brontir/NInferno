@@ -39,6 +39,19 @@ bool cut_header(std::string_view held) noexcept {
     return held.find("<|") != std::string_view::npos || held.find('=') != std::string_view::npos;
 }
 
+// `bytes` as far as it is whole characters: a grammar dictates bytes, and two names may begin with
+// the same half of one. Empty where it starts inside a character.
+std::string_view whole_characters(std::string_view bytes) noexcept {
+    const auto inside = [](char c) { return (static_cast<unsigned char>(c) & 0xC0U) == 0x80U; };
+    if (!bytes.empty() && inside(bytes.front())) { return {}; }
+    std::size_t last = bytes.size();
+    while (last != 0 && inside(bytes[last - 1])) { --last; }
+    if (last == 0) { return {}; }
+    const auto lead          = static_cast<unsigned char>(bytes[last - 1]);
+    const std::size_t length = lead < 0x80U ? 1 : lead < 0xE0U ? 2 : lead < 0xF0U ? 3 : 4;
+    return last - 1 + length == bytes.size() ? bytes : bytes.substr(0, last - 1);
+}
+
 // How `bytes` continues `marker` after `matched` bytes: 0 when it does not, else the bytes of
 // the token that lie on the marker (all of them, or fewer when the token completes it and goes
 // on).
@@ -631,8 +644,9 @@ std::size_t RequestConstraint::dictate(std::span<const TokenId> drafts,
         }
         if (count < chain.size() && !matcher_.terminated() &&
             (at == drafts.size() || !forced.empty())) {
-            const std::string ahead =
+            const std::string dictation =
                 dictated_text(text, std::move(forced), (chain.size() - count) * kDraftBytes);
+            const std::string_view ahead = whole_characters(dictation);
             if (!ahead.empty()) {
                 for (const TokenId token : view_.vocabulary->encode(ahead)) {
                     if (!take(token)) { break; }

@@ -25,6 +25,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1827,6 +1828,25 @@ void dictated_drafts_contract() {
           "dictated drafts: joints and names in turn");
     check(after("{\"company\":\"Otto\",\"paid\":t", "", 30, true) == "rue,\"town\":\"",
           "dictated drafts: compact text is dictated whole");
+    // Names in another script, two of which begin with the same byte: whole characters alone.
+    const Json choice = {{"type", "string"}, {"enum", {"\u0434\u0430", "\u043d\u0435\u0442"}}};
+    const Json named  = {{"type", "object"},
+                         {"properties", {{"\u0433\u043e\u0440\u043e\u0434", choice}}},
+                         {"required", {"\u0433\u043e\u0440\u043e\u0434"}},
+                         {"additionalProperties", false}};
+    std::vector<TokenId> chain32(32);
+    for (const auto& [written, expected] :
+         {std::pair<std::string, std::string>{"{\"", "\u0433\u043e\u0440\u043e\u0434\":\""},
+          {"{\"\u0433\u043e\u0440\u043e\u0434\":\"", ""},
+          {"{\"\u0433\u043e\u0440\u043e\u0434\":\"\u043d", "\u0435\u0442\"}"},
+          {"{\"\xD0", ""}}) {
+        RequestConstraint request(compiler.compile(schema_spec(named)), false);
+        request.commit(bytes_of(written));
+        const std::size_t count = request.dictate({}, chain32);
+        check(spelled(std::span<const TokenId>(chain32.data(), count)) == expected,
+              "dictated drafts: whole characters after " + written);
+        check(!request.violated(), "dictated drafts: the request goes on");
+    }
     RequestConstraint silent(ConstraintCompiler(vocabulary()).compile(schema_spec(schema)), false);
     silent.commit(bytes_of("{\""));
     std::array<TokenId, 4> chain{};
