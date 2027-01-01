@@ -615,6 +615,18 @@ struct ExactSums {
         }
     }
 
+    // Sets share `mine` of the memory back, once its sums are in the outputs: a wide tile has no
+    // register left for it before.
+    template <class Parts>
+    __device__ __forceinline__ void set_back(const Parts& parts_of, int lane, int mine) const {
+        uint4* const part = parts_of(mine);
+#pragma unroll
+        for (int n = 0; n < kTiles; ++n) {
+#pragma unroll
+            for (int i = 0; i < 2; ++i) *sum_at(part + 32 * n, lane, i) = -1;
+        }
+    }
+
     // Sum i of the lane whose four words of a part are at `part`: a warp's first sums lie side by
     // side, then its second.
     __device__ __forceinline__ static long long* sum_at(uint4* part, int lane, int i) {
@@ -1062,6 +1074,7 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
         const int warp = row_at / 16 + l.warp;
         return x.parts + static_cast<std::size_t>((i * (Rows / 16) + warp) * kTiles) * 32 + l.lane;
     };
+    constexpr bool kLate = Planes == 2 && Columns > kRingMaxColumns;
     // Ends a tile whose units of this share are done: into the outputs with the sums of the shares
     // it goes on in, or for the CTA it began in. The first half of a pair speaks for both.
     const auto close = [&](int tile) {
@@ -1074,11 +1087,15 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
             if (begin < first) {
                 sums.leave(parts_of, l.lane, mine, [&] { return share_of(begin); });
             } else {
-                sums.template gather<Direct || M::kSetsBack>(parts_of, l.lane, mine,
-                                                             share_of(begin + grid.steps - 1));
+                const int last = share_of(begin + grid.steps - 1);
+                sums.template gather<(Direct || M::kSetsBack) && !kLate>(parts_of, l.lane, mine,
+                                                                         last);
                 int skip = 0;
                 if constexpr (Args::kPasses) skip = pass_of(a) * a.tokens;
                 a.store(tile * Rows + row_at + l.warp * 16 + l.q, l, sums, skip);
+                if constexpr (kLate) {
+                    if (last > mine) sums.set_back(parts_of, l.lane, mine);
+                }
             }
         }
         sums.clear();
