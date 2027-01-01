@@ -94,9 +94,12 @@ namespace {
 template <class C, int Columns, bool Gated>
 void launch_pass(const wide::CallArgs<Gated>& a, const WideGrid& work, WorkspaceArena* workspace,
                  cudaStream_t stream) {
-    const auto kernel = wide::wide_kernel<C, Columns, wide::CallArgs<Gated>>;
+    // 96 columns leave no registers for the second code run.
+    constexpr bool kPaired = (Columns < 96 && std::is_same_v<C, wide::Nvfp4<C::kShort>>);
+    using Codec            = std::conditional_t<kPaired, wide::Nvfp4<C::kShort, true>, C>;
+    const auto kernel      = wide::wide_kernel<Codec, Columns, wide::CallArgs<Gated>>;
     const dim3 grid(static_cast<unsigned>(work.ctas()));
-    constexpr std::size_t kShared = kWideOutputBytes + C::kTable;
+    constexpr std::size_t kShared = kWideOutputBytes + Codec::kTable;
     if (KernelResources* described = kernel_describe_target()) {
         cudaFuncAttributes attributes{};
         CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
