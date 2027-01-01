@@ -772,12 +772,16 @@ const std::map<std::string_view, std::string_view> kUnreachedKinds = {};
 // What this build leaves unreached on top of kUnreached, read from the build and never from an arch
 // number: the W4A4 rule answers only where a W4A4 MMA kernel is compiled in (w4a4_schedule_count
 // is 0 on a build without them, so route_admits refuses every W4A4 route and the rule has nothing
-// to answer with). A build that has the kernels keeps the rule held: it must be reached and must
+// to answer with), and the FP8 rule of two terms where its kernels are, which are built beside those
+// (fp8_row_terms). A build that has the kernels keeps the rule held: it must be reached and must
 // answer on its own.
 std::map<std::string_view, std::string_view> build_unreached() {
     std::map<std::string_view, std::string_view> excused;
     if (generic::w4a4_schedule_count() == 0) {
         excused.emplace("w4a4-rule", "no W4A4 MMA kernel in this build");
+    }
+    if (!ops::detail::kNativeNvfp4) {
+        excused.emplace("fp8-pair-rule", "no FP8 kernel of two terms in this build");
     }
     return excused;
 }
