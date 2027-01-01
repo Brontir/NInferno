@@ -5072,6 +5072,13 @@ int main(int argc, char** argv) {
                 iq4xs.inter       = 512;
                 iq4xs.expert_bias = true;
                 failures += check_single_subtile_down(iq4xs, 797U);
+                // Exercise direct A8 Down at every admitted job width with and without
+                // the four complete K tiles. The A16 and relocated checks run separately.
+                failures += check_w4a8(iq4xs, 821U, {17, 40, 65});
+                Case six_tiles  = iq4xs;
+                six_tiles.label = "IQ4_XS down K=768";
+                six_tiles.inter = 768;
+                failures += check_w4a8(six_tiles, 823U, {17, 65});
                 failures += check_relocation(iq4xs, 809U, {1, 3, 4, 16},
                                              "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
                 Case iq    = q;
