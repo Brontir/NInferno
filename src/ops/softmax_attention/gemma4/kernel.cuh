@@ -362,6 +362,38 @@ __device__ __forceinline__ void gemma4_store_release(std::int32_t* p, int v) {
     asm volatile("st.release.gpu.global.s32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
 }
 
+// A one-byte cache row, already widened to BF16 with its scale. Convert once, rounding
+// subnormals to nearest as bf16x2_to_f16x2 does. Even the largest finite E4M3 code, 448,
+// times 128 still fits. Only larger scales can require the finite-overflow correction.
+__device__ __forceinline__ void gemma4_prompt_halves(uint2& a, uint2& b, uint2& c, uint2& e,
+                                                     float scale) {
+    const auto pair = [](unsigned w) {
+        return pack_f16x2(__uint_as_float(w << 16), __uint_as_float(w & 0xffff0000u));
+    };
+    const auto halves = [&](uint2 w) { return make_uint2(pair(w.x), pair(w.y)); };
+    uint2 aa = halves(a), bb = halves(b), cc = halves(c), ee = halves(e);
+    if (!(fabsf(scale) <= 128.0f)) {
+        // The BF16 magnitudes [0x4780,0x7f80) alone round to FP16 infinity from a
+        // finite value. Subtract one from that half's bits to reach signed 65504.
+        // Neither test add carries into the other half. Infinities and NaNs stay.
+        const auto overflow = [](unsigned w) {
+            const unsigned v = w & 0x7fff7fff;
+            return (((v + 0x38803880u) & ~(v + 0x00800080u)) & 0x80008000u) >> 15;
+        };
+        const auto clip = [&](uint2 w, uint2 h) {
+            return make_uint2(h.x - overflow(w.x), h.y - overflow(w.y));
+        };
+        aa = clip(a, aa);
+        bb = clip(b, bb);
+        cc = clip(c, cc);
+        ee = clip(e, ee);
+    }
+    a = aa;
+    b = bb;
+    c = cc;
+    e = ee;
+}
+
 // Chain (prefill of a full causal layer): a persistent grid takes units from a ticket counter. A
 // unit is one span of chain_tiles key tiles of one row block. Units are handed out span by span, so
 // a unit's predecessor (its row block's previous span) holds a smaller ticket and has started
@@ -449,6 +481,13 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #else
     constexpr bool Sum16 = false;
 #endif
+
+    // Only the tall tile amortizes the guard. Keep narrow-window and Turing staging.
+    constexpr bool BytePrompt = Fp8 && Sum16 && Bc == 64 && kGemma4BuildArch >= 80;
+    // NINFERNO-SPECIAL(arch:sm100,sm110,sm120): ptxas folds the rescale into the tile add
+    // on Blackwell. Keep its one rounding across the scale branch, two on older boards.
+    constexpr bool FusedPV = BytePrompt && kGemma4BuildArch >= 100;
+    [[maybe_unused]] float factor[2];
 
     extern __shared__ __align__(128) unsigned char gemma4_smem[];
     float4* red = reinterpret_cast<float4*>(gemma4_smem + 2 * Tile::PlaneBytes);
@@ -873,7 +912,9 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 uint2 c           = detail::gemma4_fp8x4_to_bf16(codes[i].z, scale);
                 uint2 e           = detail::gemma4_fp8x4_to_bf16(codes[i].w, scale);
                 // The BF16 widening, then f16 as a BF16 row is staged.
-                if constexpr (Volta || kStagedF16 || Sum16) {
+                if constexpr (BytePrompt) {
+                    gemma4_prompt_halves(a, b, c, e, scale);
+                } else if constexpr (Volta || kStagedF16 || Sum16) {
                     const auto f16 = [](uint2 w) {
                         return make_uint2(bf16x2_to_f16x2(w.x), bf16x2_to_f16x2(w.y));
                     };
@@ -1134,16 +1175,29 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 s[nt][3]       = v.w;
             }
         }
-        float bm0 = NegInf;
-        float bm1 = NegInf;
-#pragma unroll
-        for (int nt = 0; nt < QKN; ++nt) {
+        // A whole interior tile is visible to both rows of every lane. At either
+        // edge use the individual mask, including inactive and repeated positions.
+        const auto mask_pair = [&](int nt) {
 #pragma unroll
             for (int j = 0; j < 2; ++j) {
                 const int key = k0 + nt * 8 + 2 * tig + j;
                 s[nt][j]      = sees[0](key) ? s[nt][j] : NegInf;
                 s[nt][2 + j]  = sees[1](key) ? s[nt][2 + j] : NegInf;
             }
+        };
+        if constexpr (BytePrompt) {
+            const int low  = max(sees[0].lo, sees[1].lo);
+            const int high = min(sees[0].hi, sees[1].hi) - (Bc - 1);
+            if (__any_sync(0xffffffffu, k0 < low || k0 > high)) {
+#pragma unroll
+                for (int nt = 0; nt < QKN; ++nt) mask_pair(nt);
+            }
+        }
+        float bm0 = NegInf;
+        float bm1 = NegInf;
+#pragma unroll
+        for (int nt = 0; nt < QKN; ++nt) {
+            if constexpr (!BytePrompt) { mask_pair(nt); }
             bm0 = fmaxf(bm0, fmaxf(s[nt][0], s[nt][1]));
             bm1 = fmaxf(bm1, fmaxf(s[nt][2], s[nt][3]));
         }
@@ -1193,12 +1247,18 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             __syncwarp();
             return;
         }
+        if constexpr (FusedPV) {
+            factor[0] = alpha0;
+            factor[1] = alpha1;
+            return;
+        }
+        const auto rescale = [](float x, float a) { return BytePrompt ? __fmul_rn(x, a) : x * a; };
 #pragma unroll
         for (int n = 0; n < PVN; ++n) {
-            acc[n][0] *= alpha0;
-            acc[n][1] *= alpha0;
-            acc[n][2] *= alpha1;
-            acc[n][3] *= alpha1;
+            acc[n][0] = rescale(acc[n][0], alpha0);
+            acc[n][1] = rescale(acc[n][1], alpha0);
+            acc[n][2] = rescale(acc[n][2], alpha1);
+            acc[n][3] = rescale(acc[n][3], alpha1);
         }
     };
 
@@ -1322,10 +1382,17 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             for (int n = 0; n < PVN; ++n) {
                 const float2 top    = f16x2_floats(half[n][0]);
                 const float2 bottom = f16x2_floats(half[n][1]);
-                acc[n][0] += top.x;
-                acc[n][1] += top.y;
-                acc[n][2] += bottom.x;
-                acc[n][3] += bottom.y;
+                if constexpr (FusedPV) {
+                    acc[n][0] = __fmaf_rn(acc[n][0], factor[0], top.x);
+                    acc[n][1] = __fmaf_rn(acc[n][1], factor[0], top.y);
+                    acc[n][2] = __fmaf_rn(acc[n][2], factor[1], bottom.x);
+                    acc[n][3] = __fmaf_rn(acc[n][3], factor[1], bottom.y);
+                } else {
+                    acc[n][0] += top.x;
+                    acc[n][1] += top.y;
+                    acc[n][2] += bottom.x;
+                    acc[n][3] += bottom.y;
+                }
             }
         } else {
             // BF16 V (the other branch of VDirect: an `else`, so FP8's instances hold no

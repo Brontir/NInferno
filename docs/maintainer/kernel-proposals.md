@@ -9016,6 +9016,35 @@ restriction follows those misses and is separate from the frozen threshold.
   the fastest existing control with gains in the mix across boards.
   Report adverse widths and any unsupported paths.
 
+### Widen a tall attention tile once and mask just its edges
+
+**Prediction before timing on 77c8ee1c0.** In the 128-row prompt
+of decision 376, a group of 16 one-byte keys or values is widened
+to BF16 and then rounded to FP16. Try overlapping its loads (5 to
+15%), skipping per-value overflow checks where the row scale
+proves them redundant (5 to 12%), and skipping visibility tests
+only when the whole warp sees the tile. Keep the existing FP16
+sums, online softmax, FP32 accumulation order, masks and grid.
+Require exact output bytes against this same fast launch.
+
+After screening, test the packed correction (4 to 7%) and that
+correction with the mask (5 to 9%) against stock and the mask
+alone on fresh data. Check full and sliding calls, pages, pads,
+sinks, both codecs, every BF16 input and nonfinite scale cases.
+
+**Results.** Moving loads or changing the clip can also change
+whether the compiler folds a rescale into the tile add. Reject
+the versions that changed a byte. Keep those two operations
+separate before Blackwell, fused there, as in the stock builds.
+The combined change beat stock by 7.98% on RTX 3090, 9.80% on
+RTX 4080 SUPER, 5.40% on RTX 5070 Ti and 5.56% on RTX 5080,
+medians over 28, 35, 35 and 35 paired tall-tile cells. 113 of
+133 reached 5%. The weakest was +0.05% on a short prompt.
+Keep the 32-key narrow-window tile unchanged (0 to 3.36%
+on RTX 50, with no D128 narrow measurement). These are kernel
+times on generated tensors. The invariant routes, BF16 cache
+and decode keep their arithmetic.
+
 ### One warp prepares one complete activation slice for Q8 HC Down
 
 - **Regime.** The same fast short-call Combine with one 512-channel
