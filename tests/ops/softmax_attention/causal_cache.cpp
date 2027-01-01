@@ -2909,6 +2909,16 @@ int run_nvfp4_slab_cases(DeviceExecutionView execution) {
 
 int run_k8v4_cases(DeviceExecutionView execution) {
     int failures = 0;
+    // The grouped append writes the same rotated rows as standalone append.
+    // Exercise one and two score tiles, a split page and an inactive lane.
+    failures += run_a1_case(execution, kGeometries[1], KvCacheStorage::Fp8KeyNvfp4Value,
+                            {2, 63, 193, 857u}, MappingPattern::Fragmented);
+    failures += run_batch_case(
+        execution, kGeometries[1], KvCacheStorage::Fp8KeyNvfp4Value,
+        {4, {62, 127, 0, 2047}, {4, 3, 0, 4}, {2, 0, 3, 1}, MappingPattern::Fragmented, 858u});
+    // Four warp pairs serve eight tokens in two turns.
+    failures += run_a1_case(execution, kGeometries[3], KvCacheStorage::Fp8KeyNvfp4Value,
+                            {8, 61, 129, 859u}, MappingPattern::Fragmented);
     // The first tiled width and the last compact grid plus one token.
     for (const Geometry& g : kGeometries) {
         for (int width : {81, 4096 / g.q_heads, 4096 / g.q_heads + 1}) {
