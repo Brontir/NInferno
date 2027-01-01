@@ -723,14 +723,15 @@ OffloadWeighed take_offload(ServeOptions& options, const product::PlanSourceFact
     try {
         // The offload is weighed by its default axes: what its choice moves is small beside what
         // the rule asks for, and a start that stays whole need not make it.
-        const auto there = product::start_plan(facts, other, product::plan_model(facts, other));
+        const auto there =
+            product::start_plan(facts, other, product::plan_model(facts, other), label);
         if (there.pinned_expert_bytes == 0 || there.every_expert_held) { return out; }
         out.why =
             product::offload_for_room(product::start_at_least_memory(facts, inputs, pins), there);
         if (out.why.empty()) {
             out.why = product::offload_for_price(
                 product::start_plan(facts, inputs,
-                                    planned(inputs, product::plan_model(facts, inputs))),
+                                    planned(inputs, product::plan_model(facts, inputs)), label),
                 there);
             out.made = out.why.empty();
         }

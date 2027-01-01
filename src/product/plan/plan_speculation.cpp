@@ -555,6 +555,28 @@ bool plain_axes_differ(const EngineOptions& options, const std::optional<PlainAx
     return plain_axes_of(plain) != plain_axes_of(options);
 }
 
+void attach_drafter(runtime::PlanModelFacts& m, const SpeculationSubject* subject,
+                    const SpeculativeOptions& speculative, std::uint64_t drafter_bytes,
+                    const std::optional<models::DrafterStateShape>& drafter_state) {
+    const bool attached =
+        subject != nullptr &&
+        std::any_of(subject->attached_drafters.begin(), subject->attached_drafters.end(),
+                    [&](const spec::DrafterDecl& d) {
+                        return backend_of_drafter_kind(d.kind) == speculative.backend;
+                    });
+    if (speculative.backend == SpeculativeBackend::None ||
+        (speculative.drafter.empty() && !attached)) {
+        return;
+    }
+    m.drafter_bytes = drafter_bytes;
+    // Its state from its config: the family planner sizes its KV and ring.
+    if (!m.state.drafter && drafter_state &&
+        (speculative.backend == SpeculativeBackend::DFlash ||
+         speculative.backend == SpeculativeBackend::DFlash2)) {
+        m.state.drafter = drafter_state;
+    }
+}
+
 PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                                          const runtime::PlanDeviceFacts& device,
                                          const EngineOptions& options,
@@ -584,26 +606,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
         planned.speculative       = speculative;
         runtime::PlanModelFacts m = facts.model;
         planned.speculative.proposal_head = planned_proposal_head(m, speculative);
-        // A separate drafter (an artifact of its own: Gemma 4's assistant, gpt-oss's DFlash) is
-        // uploaded beside the target: one named by the options, or, before a conversion names its
-        // path (an explicit --spec with --with-drafters), one the drafter plan takes from its own
-        // repository for this backend (attached, or embedded as a component).
-        const bool attached =
-            subject != nullptr &&
-            std::any_of(subject->attached_drafters.begin(), subject->attached_drafters.end(),
-                        [&](const spec::DrafterDecl& d) {
-                            return backend_of_drafter_kind(d.kind) == speculative.backend;
-                        });
-        if (speculative.backend != SpeculativeBackend::None &&
-            (!speculative.drafter.empty() || attached)) {
-            m.drafter_bytes = drafter_bytes;
-            // Its state from its config: the family planner sizes its KV and ring.
-            if (!m.state.drafter && drafter_state &&
-                (speculative.backend == SpeculativeBackend::DFlash ||
-                 speculative.backend == SpeculativeBackend::DFlash2)) {
-                m.state.drafter = drafter_state;
-            }
-        }
+        attach_drafter(m, subject, speculative, drafter_bytes, drafter_state);
         return runtime::dry_run_plan(m, device, planned);
     };
     // Plain decode in a drafter's place: on its own axes, as a --spec none start, and only where
