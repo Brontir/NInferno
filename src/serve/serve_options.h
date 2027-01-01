@@ -118,8 +118,7 @@ struct ServeOptions {
     // expert_cache_mib, expert_cpu). Under offload an automatic prefill chunk starts at 4096
     // tokens at least, since every prefill call copies its layer's missed experts once.
     ninferno::ExpertOffload expert_offload = ninferno::ExpertOffload::Off;
-    // Whether the flag was given: else the better start of the two (serve/plan_offline.h,
-    // offload_reason).
+    // Whether the flag was given: else the better start of the two (product::offload_reason).
     bool expert_offload_given              = false;
     std::uint32_t expert_cache_mib         = 0;
     bool expert_cpu                        = false;
