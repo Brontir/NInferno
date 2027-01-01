@@ -45,7 +45,7 @@ int main() {
                 message.find("can pin at most 8.00 GiB") != std::string::npos &&
                 message.find("minus 4.00 GiB kept for the rest of the host") != std::string::npos &&
                 message.find("--host-table disk") != std::string::npos &&
-                message.find("without --expert-offload") != std::string::npos &&
+                message.find("--expert-offload off") != std::string::npos &&
                 message.find("UD-IQ3_XXS") != std::string::npos,
             "a 16 GiB host refuses the table with the numbers and the remedy: " + message);
 
