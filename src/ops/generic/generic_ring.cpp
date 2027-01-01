@@ -255,8 +255,12 @@ std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int
     std::size_t most        = 0;
     for (int schedule = 0; schedule < ring_schedule_count(); ++schedule) {
         if (!takes(schedule)) continue;
-        // Each width: the CTAs, and with them the parts, need not grow with the call.
-        for (std::int32_t t = from; t <= std::min(max_tokens, ring_pass_tokens(schedule)); ++t) {
+        // Each width a rule or the ranking can give the tile: the CTAs, and with them the parts,
+        // need not grow with the call.
+        const int widest = invariant_routes_active() || ring_planes_of(schedule) == 1
+                               ? ring_pass_tokens(schedule)
+                               : kRingMaxColumns;
+        for (std::int32_t t = from; t <= std::min(max_tokens, widest); ++t) {
             if (!ring_dispatched(schedule, p, t)) continue;
             most = std::max(most, ring_workspace_bytes(schedule, *format_facts(p.qtype).codec, p.k,
                                                        p.n, p.epilogue, t));
