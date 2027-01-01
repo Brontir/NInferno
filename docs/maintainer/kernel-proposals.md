@@ -10407,4 +10407,5 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Scope.** Propose native BF16 before SM90. Two extra bodies add 51,968
   bytes per measured SM86/89 build, with the original 9,472 shared bytes.
   No new plan, price input, workspace or launch. R8 and wide jobs keep
-  their routes. No served timing.
+  their routes. Served in `exact`: +0.7 to +1.8 % on an
+  RTX 3090 and a 4070 Ti SUPER. Decision 457.
