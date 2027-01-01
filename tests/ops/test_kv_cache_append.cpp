@@ -420,15 +420,19 @@ int full_append_case(int kv_heads, KvCacheStorage storage, int tokens = 3,
         }
         host_v[full_input_index(0, 1, 0, kv_heads)] = 448.0f;
         host_v[full_input_index(1, 1, 0, kv_heads)] = 1.0625f;
-        host_v[full_input_index(0, 0, 1, kv_heads)] = std::ldexp(1.0f, -20);
-        host_v[full_input_index(0, 1, 1, kv_heads)] = bf16_to_f32(0x7f7fU);
-        // With absmax=49, d1/s is exactly an E4M3 midpoint while d1*FP32(1/s) is one
-        // FP32 ulp above it. This row locks the codec's ordered reciprocal-multiply semantics.
-        for (int d = 0; d < kFullHeadDim; ++d) {
-            host_v[full_input_index(d, 0, 2, kv_heads)] = 0.0f;
+        if (tokens > 1) {
+            host_v[full_input_index(0, 0, 1, kv_heads)] = std::ldexp(1.0f, -20);
+            host_v[full_input_index(0, 1, 1, kv_heads)] = bf16_to_f32(0x7f7fU);
         }
-        host_v[full_input_index(0, 0, 2, kv_heads)] = 49.0f;
-        host_v[full_input_index(1, 0, 2, kv_heads)] = 0.0013885498046875f;
+        if (tokens > 2) {
+            // With absmax=49, d1/s is exactly an E4M3 midpoint while d1*FP32(1/s) is one
+            // FP32 ulp above it. This row locks the codec's ordered reciprocal-multiply semantics.
+            for (int d = 0; d < kFullHeadDim; ++d) {
+                host_v[full_input_index(d, 0, 2, kv_heads)] = 0.0f;
+            }
+            host_v[full_input_index(0, 0, 2, kv_heads)] = 49.0f;
+            host_v[full_input_index(1, 0, 2, kv_heads)] = 0.0013885498046875f;
+        }
     } else if (storage == KvCacheStorage::Nvfp4Group16) {
         for (int d = 0; d < kFullHeadDim; ++d) {
             host_k[full_input_index(d, 0, 0, kv_heads)] = 0.0f;
@@ -2040,6 +2044,10 @@ int main(int argc, char** argv) {
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 127);
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 128);
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 129);
+    // Two-warp FP8 blocks start at eight rows and end at one CTA per SM.
+    for (const int tokens : {1, 2, last_short, last_short + 1}) {
+        failures += full_append_case(4, KvCacheStorage::Fp8E4M3Row256, tokens);
+    }
     failures += full_append_case(2, KvCacheStorage::Nvfp4Group16, 129);
     failures += full_append_case(2, KvCacheStorage::Nvfp4Group16, 129, true);
     failures += full_append_case(4, KvCacheStorage::Nvfp4Group16, 3, true);
