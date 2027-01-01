@@ -11761,3 +11761,17 @@ increase the spills.
 - **Measured.** Across seven boards, all 336 direct cases cleared 5% against the quickest
   control with a 1.309x geometric mean. Including RMS the mean was 1.177x. Including input
   normalization and Down as well it was 1.054x, with 106/168 clearing 5%.
+
+### Distribute the gated split-attention join across one warp
+
+One lane per split computes the exponent. Broadcast maxima, weights and
+denominators in the original order while reading and writing adjacent
+channels together. A 130-float record preserves pair alignment. Keep the
+original join when the gate is absent or any pair would be unaligned.
+
+Predicted over 10% on the join. Eight boards from Turing through SM120a
+gave 1.302× on all 275 naturally split calls and 1.019× including the
+producer. All 120 fixed fan-ins also cleared 5%. Compact runtime-loop
+alternatives measured 0.827–0.840×. The static specializations cost
+88–127 kB in a separate device object audit. The consumer matched every
+output byte with public blocks 18 and 23 and generated KV data.

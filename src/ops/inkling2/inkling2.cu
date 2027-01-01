@@ -1153,6 +1153,52 @@ __global__ void attention_join_wide_kernel(AttnParams p, const __nv_bfloat16* ga
     }
 }
 
+// One lane computes a split weight. Broadcast the two scalars, still
+// visiting every split in order. A split has 130 floats including its
+// two statistics, so every pair starts at the same alignment.
+template <int S>
+__global__ void attention_join_pairs_kernel(AttnParams p, const __nv_bfloat16* gate) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    constexpr unsigned mask = 0xffffffffU;
+    const int lane = threadIdx.x, col = p.first + blockIdx.y;
+    const std::int64_t qh = static_cast<std::int64_t>(col) * p.q_heads + blockIdx.x;
+    const float* part     = p.part + qh * p.splits * kAttnPart;
+    const float sink      = __bfloat162float(p.sink[qh]);
+    static_assert(kAttnPart % 2 == 0 && S <= 32);
+    float ms = -INFINITY, zs = 0.0F;
+    if (lane < S) {
+        ms = part[lane * kAttnPart];
+        zs = part[lane * kAttnPart + 1];
+    }
+    float mt = sink;
+#pragma unroll
+    for (int s = 0; s < S; ++s) mt = fmaxf(mt, __shfl_sync(mask, ms, s));
+    const float w = ms == -INFINITY ? 0.0F : expf(ms - mt);
+    float zt      = expf(sink - mt);
+    float2 acc[2]{};
+#pragma unroll
+    for (int s = 0; s < S; ++s) {
+        const float c   = __shfl_sync(mask, w, s);
+        zt              = __fmaf_rn(__shfl_sync(mask, zs, s), c, zt);
+        const auto* row = reinterpret_cast<const float2*>(part + s * kAttnPart + 2);
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const float2 v = row[lane + 32 * j];
+            acc[j].x       = __fmaf_rn(v.x, c, acc[j].x);
+            acc[j].y       = __fmaf_rn(v.y, c, acc[j].y);
+        }
+    }
+    auto* out         = reinterpret_cast<__nv_bfloat162*>(p.out + qh * p.d);
+    const auto* gates = reinterpret_cast<const __nv_bfloat162*>(gate + qh * p.d);
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        const int i    = lane + 32 * j;
+        const float2 g = __bfloat1622float2(gates[i]);
+        const float2 y = __bfloat1622float2(__floats2bfloat162_rn(acc[j].x / zt, acc[j].y / zt));
+        out[i]         = __floats2bfloat162_rn(y.x * sigmoid(g.x), y.y * sigmoid(g.y));
+    }
+}
+
 // The key splits a call takes: enough blocks to cover the SMs twice, at most kAttnMaxSplit.
 // The current device's SMs, asked once a device (a host attribute query: graph-capture safe).
 int device_sms() {
@@ -1215,8 +1261,19 @@ void launch_attention(const AttnParams& p, int columns, const __nv_bfloat16* gat
     CUDA_CHECK(cudaGetLastError());
     if (p.splits > 1) {
         if (p.d == 128) {
+            // The caller may supply an FP32-aligned scratch view. Every later
+            // split and head stays pair aligned if the first one is.
+            const bool paired =
+                gate && reinterpret_cast<std::uintptr_t>(p.part) % alignof(float2) == 0 &&
+                reinterpret_cast<std::uintptr_t>(gate) % alignof(__nv_bfloat162) == 0 &&
+                reinterpret_cast<std::uintptr_t>(p.out) % alignof(__nv_bfloat162) == 0;
             const auto launch = [&]<int S>() {
-                attention_join_wide_kernel<S><<<dim3(p.q_heads, columns), 32, 0, stream>>>(p, gate);
+                if (paired)
+                    attention_join_pairs_kernel<S>
+                        <<<dim3(p.q_heads, columns), 32, 0, stream>>>(p, gate);
+                else
+                    attention_join_wide_kernel<S>
+                        <<<dim3(p.q_heads, columns), 32, 0, stream>>>(p, gate);
             };
             static_assert(kAttnMaxSplit == 16);
             switch (p.splits) {

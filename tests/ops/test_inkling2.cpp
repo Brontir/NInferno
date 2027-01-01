@@ -1126,6 +1126,14 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
     Tensor raw(draw.p, DType::BF16, {d, hq, tokens, batch});
     ops::inkling2_attention(tq, tr, ts, tb, cache, tp, extent, part, raw, nullptr);
     check_gate(part, raw);
+    if (scratch_bytes && d == 128 && hq == 24 && tokens == 3 && !window) {
+        // A valid FP32 view with no float2 alignment takes the scalar join.
+        DeviceBuffer buffer(scratch_bytes + sizeof(float));
+        Tensor shifted(static_cast<float*>(buffer.p) + 1, DType::FP32,
+                       {static_cast<std::int32_t>(scratch_bytes / sizeof(float))});
+        ops::inkling2_attention(tq, tr, ts, tb, cache, tp, extent, shifted, raw, nullptr);
+        check_gate(shifted, raw);
+    }
     // The invariant profile gives a token the same bytes in the whole call and in one of its own.
     const ops::ScopedInvariantRoutes routes;
     const std::size_t most = ops::inkling2_attention_scratch_bytes(hq, hkv, tokens * batch);
