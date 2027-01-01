@@ -28,6 +28,7 @@
 #include "ops/moe/moe_wide_formats.h"
 #include "ops/common/arch_limits.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <atomic>
 #include <array>
@@ -1492,7 +1493,12 @@ std::optional<MoeAnswer> prefill_fp16_authority(const MoeCall& c) {
     if (!c.prefill_band() || !fp16_layer(c.weights)) { return std::nullopt; }
     const auto other = c.w4a8_prefill() ? prefill_w4a8_authority(c) : prefill_schedule_authority(c);
     MoePlan p        = with_fp16(other->plan, c.weights);
-    if (p.fp16_gate_up && p.fp16_down) { p.job_columns = kJobColumns; }
+    if (p.fp16_gate_up && p.fp16_down) {
+        static const double lab = std::getenv("NINFERNO_LAB_NARROW")
+                                      ? std::atof(std::getenv("NINFERNO_LAB_NARROW"))
+                                      : 1e9;
+        p.job_columns           = c.slots() <= lab ? 16 : kJobColumns;
+    }
     return MoeAnswer{p, MoeAuthority::PrefillFp16, by_rule("prefill-fp16")};
 }
 
@@ -2173,6 +2179,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                             stream);
             }
         } else if (p.fp16_gate_up) {
+            args.w4a8_columns = p.job_columns;
             launch_moe_wide(generic::codec_of(bank), is_frag(bank), first, args, t, jobs,
                             ws.x_fp16.data, static_cast<float*>(ws.x_fp16_scales.data), stream);
         } else if (p.gate_up_r8 >= 0) {
@@ -2242,6 +2249,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                             mq.view(), grid, stream);
             }
         } else if (p.fp16_down) {
+            args.w4a8_columns = p.job_columns;
             launch_moe_wide(generic::codec_of(w.down), is_frag(w.down), Stage::Down, args, a, jobs,
                             ws.mid.data, static_cast<float*>(ws.mid_fp16_scales.data), stream);
         } else if (p.down_r8 >= 0) {
