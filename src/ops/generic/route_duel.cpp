@@ -843,6 +843,12 @@ namespace {
 std::optional<Route> winner_of(const Ask& ask, const Problem& problem, const Weight& weight,
                                const std::optional<DuelResult>& duel) {
     if (!duel || !duel->route) return std::nullopt;
+    // The dispatch asks this at every launch, and a menu ranks every route of the call. To eight
+    // tokens the tile stands in each, so that one is found without.
+    if (ask.tokens <= kRingContestedTokens && duel->route->family == Family::RingMma &&
+        !followed(duel->route) && ring_of(problem, weight, ask.tokens) == duel->route &&
+        !round_keeps_matrix(ask, evidence_route(ask, problem, weight), *duel->route))
+        return duel->route;
     const auto menu = duel_menu(ask, problem, weight).routes;
     return std::ranges::find(menu, *duel->route) == menu.end() ? std::nullopt : duel->route;
 }
