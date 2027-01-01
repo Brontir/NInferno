@@ -336,6 +336,95 @@ int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
     return failures;
 }
 
+// The values of an FP16 residual (ops::kQwen4HcHalfUnit), exact in FP32.
+std::vector<float> half_values(const DeviceBuffer& d, std::size_t n) {
+    const auto bits = from_device<std::uint16_t>(d, n);
+    std::vector<float> out(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const int e = (bits[i] >> 10) & 31, m = bits[i] & 1023;
+        const double v = e == 0 ? std::ldexp(m, -24) : std::ldexp(1024 + m, e - 25);
+        out[i] = static_cast<float>((bits[i] & 0x8000 ? -v : v) * ops::kQwen4HcHalfUnit);
+    }
+    return out;
+}
+
+// A prompt's calls with the residual in FP16. What a call mixes is what it mixes of the same values
+// in FP32, byte for byte; what it writes is the FP32 call's residual, rounded once. First from an
+// FP32 residual to an FP16 one, then from that one on, in calls of several widths.
+int half_residual_case(const Pair& w, int T, std::uint32_t seed) {
+    const std::string label = std::string("qwen4_hc_mix half down=") + qname(w.down.weight.qtype) +
+                              " up=" + qname(w.up.weight.qtype) + " T=" + std::to_string(T);
+    const Inputs in      = make_inputs(Qwen4HcEntry::Combine, T, rms(w.down.dense), seed);
+    const std::size_t n  = std::size_t(K) * T;
+    const bool inject    = w.down.n > w.up.k;
+    DeviceBuffer d_gamma = to_device_f32(in.gamma), d_block = to_device_bf16(in.block);
+    DeviceBuffer d_inj = to_device_f32(in.inject);
+    const ops::Qwen4HcMixWeights weights{Tensor(d_gamma.p, DType::FP32, {K}), w.down.weight,
+                                         w.up.weight};
+    constexpr auto policy = ops::LinearPolicy::AllowA8;
+    if (ops::qwen4_hc_half_residual(weights, policy)) {
+        std::cerr << "FAIL: " << label << ": a round's call takes FP16\n";
+        return 1;
+    }
+    const ops::ScopedPrefillRoutes routes(true);
+    if (!ops::qwen4_hc_half_residual(weights, policy)) { return 0; }
+    DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(H, weights, policy, T));
+    struct Got {
+        DeviceBuffer residual;
+        std::vector<double> mixed, inject;
+    };
+    const auto run = [&](const DeviceBuffer& from, DType type, DType to,
+                         const std::vector<int>& calls) {
+        Got got{DeviceBuffer(n * dtype_size(to)), {}, {}};
+        DeviceBuffer mixed(std::size_t(H) * T * 2), injects(std::size_t(S) * T * 4);
+        const auto part = [](const DeviceBuffer& d, DType t, int rows, int first, int columns) {
+            return Tensor(static_cast<char*>(d.p) + dtype_size(t) * rows * first, t,
+                          {rows, columns});
+        };
+        int first = 0;
+        for (const int t : calls) {
+            const ops::Qwen4HcEntryInputs entry{Qwen4HcEntry::Combine, part(from, type, K, first, t),
+                                                part(d_block, DType::BF16, H, first, t),
+                                                part(d_inj, DType::FP32, S, first, t)};
+            ops::Qwen4HcMixOutputs out{part(got.residual, to, K, first, t),
+                                       part(mixed, DType::BF16, H, first, t), Tensor{}};
+            if (inject) { out.inject = part(injects, DType::FP32, S, first, t); }
+            ops::qwen4_hc_mix(entry, weights, kEps, policy, out, arena, nullptr);
+            first += t;
+        }
+        cuda_synchronize();
+        got.mixed = from_device_bf16(mixed, std::size_t(H) * T);
+        if (inject) { got.inject = from_device_f32(injects, std::size_t(S) * T); }
+        return got;
+    };
+    int failures     = 0;
+    const auto check = [&](const Got& half, const Got& full, const char* what) {
+        const auto a = half_values(half.residual, n);
+        const auto b = from_device_f32(full.residual, n);
+        bool rounded = true;
+        for (std::size_t i = 0; i < n; ++i) {
+            const double least = std::ldexp(ops::kQwen4HcHalfUnit, -25);
+            rounded = rounded && std::abs(a[i] - b[i]) <=
+                                     std::max(least, std::ldexp(std::abs(b[i]), -11));
+        }
+        if (rounded && half.mixed == full.mixed && half.inject == full.inject) { return; }
+        std::cerr << "FAIL: " << label << ": " << what << (rounded ? " mixes" : " keeps")
+                  << " other values than in FP32\n";
+        ++failures;
+    };
+    const DeviceBuffer start = to_device_f32(in.residual);
+    const Got first          = run(start, DType::FP32, DType::FP16, {T});
+    check(first, run(start, DType::FP32, DType::FP32, {T}), "the first FP16 residual");
+    const DeviceBuffer wide = to_device_f32(half_values(first.residual, n));
+    const Got full          = run(wide, DType::FP32, DType::FP32, {T});
+    check(run(first.residual, DType::FP16, DType::FP16, {T}), full, "one call");
+    if (T > 60) {
+        check(run(first.residual, DType::FP16, DType::FP16, {1, 2, 3, 5, 8, 9, 17, T - 45}), full,
+              "calls of several widths");
+    }
+    return failures;
+}
+
 // A column's bytes are the same in every call that carries it, under the invariant profile and
 // under the default one (`fast`), whose rounds take what a prompt's calls do: one call of all the
 // columns, a prompt's under `fast`, against calls of each width that has kernels, tiles, passes,
@@ -645,6 +734,7 @@ int main() {
         failures += mix_case(q8, Qwen4HcEntry::Init, 9, 1400, true, Form::Prompt);
         failures += mix_case(q8, Qwen4HcEntry::Widen, 33, 1401, true, Form::Prompt);
         failures += mix_case(q8, Qwen4HcEntry::Plain, 5, 1402, true, Form::Prompt);
+        for (int t : {1, 8, 13, 36, 150, 1100}) { failures += half_residual_case(q8, t, 5150 + t); }
         failures += one_arithmetic_case(q8, false, 150, 5100);
         for (int t : {150, 1100}) { failures += one_arithmetic_case(q8, true, t, 5200 + t); }
         for (const QType up : {QType::GGML_Q4_K, QType::GGML_Q5_K, QType::GGML_Q6_K}) {
@@ -654,6 +744,7 @@ int main() {
             failures += mix_case(profile, Qwen4HcEntry::Widen, 3, 5461, true, Form::Prompt);
             failures += mix_case(profile, Qwen4HcEntry::Plain, 4, 5462, true, Form::Prompt);
             failures += one_arithmetic_case(profile, true, 150, 5400);
+            failures += half_residual_case(profile, 150, 5410);
             if (up == QType::GGML_Q6_K) {
                 // A captured Q8_0 Down and Q6_K Up must also consume the preceding
                 // mix's outputs at partial widths of the four- and eight-column tiles.
@@ -724,6 +815,7 @@ int main() {
         }
         failures += one_arithmetic_case(p, false, 150, 6100);
         failures += one_arithmetic_case(p, true, 150, 6300);
+        failures += half_residual_case(p, 150, 6400);
     }
     // Boundaries of the grouped normalization register tiles.
     for (int hidden : {512, 1536, 2560, 4096, 4608}) {
@@ -752,6 +844,7 @@ int main() {
         const Pair head = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr);
         for (int t : {1, 4, 17}) { failures += mix_case(head, Qwen4HcEntry::Combine, t, 7000 + t); }
         failures += mix_case(head, Qwen4HcEntry::Combine, 20, 7050, true, Form::Prompt);
+        failures += half_residual_case(head, 70, 7060);
         const Pair mtp = pair(QType::GGML_Q5_K, QType::GGML_Q5_K, Lr);
         for (int t : {1, 8}) { failures += mix_case(mtp, Qwen4HcEntry::Combine, t, 7100 + t); }
     }
