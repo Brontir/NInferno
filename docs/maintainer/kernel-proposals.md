@@ -3602,6 +3602,26 @@ prepare with zero D256 calls. Together the untouched operators took 60.559 → 6
 paired over 5 matched signatures (578/581 candidate replays). The minimum was 0.9304×. This
 control is excluded from all D256 speedup counts.
 
+### Split generic R64 rotation into eight-head tiles on short grids
+
+- **Regime.** Qwen3.8-Flash-Next uses 24 Q and 2 K heads at D256.
+  The fixed 24/4 and fused choices do not take this geometry. Preserve
+  runtime frequencies, including MRoPE, YaRN and R64 vision.
+- **Prediction before timing on a441c49ca.** A generic CTA loops over
+  26 heads after the coefficient barrier. Issue both BF16 loads first,
+  distribute one head per warp, and share the 32 dynamic coefficients
+  across eight warps. Expect >1.3x on small 24/2 grids. Keep the existing
+  kernel for up to four heads and beyond four tiles per SM in total.
+- **Result.** Eight GPUs and 530 admitted cases, 2.599 to 1.637 us.
+  All gained at least 5% over the default. The median gain over the
+  fastest of eight equivalent launches was 15.67%, 489 cases at least
+  5%. The worst forced comparison (-13.51%) reached +6.67% on repeat.
+  24/2 gained 21.98% over the forced controls. The faster static
+  frequency table changed BF16 bits. Keep both cosine contractions
+  explicit to preserve overflow behavior on scaled inputs. Large 24/2
+  grids lost 16.88% to forced controls and keep the original launch.
+  These are operator timings on generated inputs.
+
 ### AI. The Qwen4 kernels at Qwen3.8-Flash-Next's geometry (#1590, PR #1592): built before its entry
 - **Regime.** Qwen3.8-Flash-Next (`qwen4exp`) on every card. It has hidden 2560, 24 query heads
   over 2 KV heads (group 12), HC low rank 320 with the inject rows apart (F32 [streams, hc]),

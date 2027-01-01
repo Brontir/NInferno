@@ -209,11 +209,25 @@ bool launch_fixed_single_dispatch(const Tensor& positions, int rotary_dim, float
 }
 
 void launch_generic(const Tensor& positions, int rotary_dim, float theta, Tensor* q, Tensor* k,
-                    cudaStream_t stream, const float* inverse_frequencies = nullptr,
+                    DeviceExecutionView execution, const float* inverse_frequencies = nullptr,
                     float coefficient_scale = 1.0F) {
     constexpr int block = 128;
     Tensor& sample      = q != nullptr ? *q : *k;
     const int tokens    = sample.ne[2];
+    const auto stream   = execution.stream;
+    const int q_heads   = q ? q->ne[1] : 0;
+    const int k_heads   = k ? k->ne[1] : 0;
+    const int tiles =
+        rope_r64_tiles(rotary_dim, q_heads, k_heads, tokens, execution.multiprocessor_count);
+    if (tiles) {
+        rope_r64_kernel<<<dim3(tokens, tiles), 32 * kRopeTileHeads, 0, stream>>>(
+            static_cast<const std::int32_t*>(positions.data), positions.ne[1],
+            q ? static_cast<__nv_bfloat16*>(q->data) : nullptr,
+            k ? static_cast<__nv_bfloat16*>(k->data) : nullptr, sample.ne[0], theta, q_heads,
+            k_heads, tokens, token_stride(q), token_stride(k), inverse_frequencies,
+            coefficient_scale);
+        return;
+    }
     // Two full scalar warp turns per packed turn. Partial turns can lose
     // throughput when the second half of a warp has no pairs to process.
     const bool packed = positions.ne[1] == 1 && rotary_dim % 128 == 0 && sample.ne[0] % 2 == 0 &&
@@ -237,7 +251,7 @@ void launch_generic(const Tensor& positions, int rotary_dim, float theta, Tensor
 void rope_launch(const Tensor& positions, int rotary_dim, float theta, Tensor& q, Tensor& k,
                  DeviceExecutionView execution) {
     if (!launch_fixed_pair(positions, rotary_dim, theta, q, k, execution)) {
-        launch_generic(positions, rotary_dim, theta, &q, &k, execution.stream);
+        launch_generic(positions, rotary_dim, theta, &q, &k, execution);
     }
     CUDA_CHECK(cudaGetLastError());
 }
@@ -245,14 +259,15 @@ void rope_launch(const Tensor& positions, int rotary_dim, float theta, Tensor& q
 void rope_single_launch(const Tensor& positions, int rotary_dim, float theta, Tensor& x,
                         DeviceExecutionView execution) {
     if (!launch_fixed_single_dispatch(positions, rotary_dim, theta, x, execution)) {
-        launch_generic(positions, rotary_dim, theta, &x, nullptr, execution.stream);
+        launch_generic(positions, rotary_dim, theta, &x, nullptr, execution);
     }
     CUDA_CHECK(cudaGetLastError());
 }
 
 void rope_scaled_launch(const Tensor& positions, int rotary_dim, const Tensor& inverse_frequencies,
-                        float attention_scale, Tensor* q, Tensor* k, cudaStream_t stream) {
-    launch_generic(positions, rotary_dim, 1.0F, q, k, stream,
+                        float attention_scale, Tensor* q, Tensor* k,
+                        DeviceExecutionView execution) {
+    launch_generic(positions, rotary_dim, 1.0F, q, k, execution,
                    static_cast<const float*>(inverse_frequencies.data), attention_scale);
     CUDA_CHECK(cudaGetLastError());
 }
