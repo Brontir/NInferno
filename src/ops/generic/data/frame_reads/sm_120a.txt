@@ -15,8 +15,6 @@ ring | Nvfp4 128x1 56 columns 8 bits launch gated | 1 | 208 registers beside the
 ring | Nvfp4 128x1 56 columns 8 bits launch plain | 9 | 208 registers beside the companion (ring_registers): an int8 loop leaves none free, for with some it is longer
 ring | Nvfp4 128x1 64 columns 8 bits launch gated | 6 | 208 registers beside the companion (ring_registers): an int8 loop leaves none free, for with some it is longer
 ring | Nvfp4 128x1 64 columns 8 bits launch plain | 10 | 208 registers beside the companion (ring_registers): an int8 loop leaves none free, for with some it is longer
-ring | Nvfp4 64x2 32 columns 16 bits own gated | 1 | a group of 16 values has two products a block, and a tile of 32 columns leaves no registers free (kRingSpareColumns)
-ring | Nvfp4 64x2 32 columns 16 bits own plain | 1 | a group of 16 values has two products a block, and a tile of 32 columns leaves no registers free (kRingSpareColumns)
 ring | Q40 128x1 80 columns 16 bits launch plain | 1 | 255 registers: a lane's sums of 10 tiles of 8 columns beside the codec's products
 ring | Q6K 128x1 64 columns 8 bits launch gated | 3 | 208 registers beside the companion (ring_registers): an int8 loop leaves none free, for with some it is longer
 ring | Q6K 128x1 64 columns 8 bits launch plain | 1 | 208 registers beside the companion (ring_registers): an int8 loop leaves none free, for with some it is longer
