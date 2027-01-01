@@ -631,6 +631,13 @@ int main() {
     // Deeper grids stay packed even at short widths.
     compare({16, 48, 2, 8, 16, f16, 0, false}, seed += 10);
     replay({16, 48, 3, 8, 0, f16, 0, false, ops::GateActivation::Sigmoid}, seed += 1000);
+    // Each batch doubles the grid, so a device with 32 to 256 SMs sees a
+    // half to full wave of complete heads. Exercise the longest admitted
+    // chain and replay a tiled sigmoid output behind its input producer.
+    for (const int batch : {1, 2, 4}) {
+        compare({16, 32, 8, batch, 16, f16, 0, false}, seed += 10);
+        replay({16, 32, 4, batch, 16, f16, 0, false, ops::GateActivation::Sigmoid}, seed += 1000);
+    }
     check_refusals();
     std::cout << (failures == 0 ? "OK" : "FAIL") << " gated delta net mix record\n";
     return failures == 0 ? 0 : 1;

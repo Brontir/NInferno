@@ -8717,3 +8717,34 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+## A complete value head in one CTA for GDN verification
+
+- **Regime.** The short batched GDN verify after the projection. Every
+  FP16 state occupies 32 KiB a head. For every token the eight readers
+  of a head each fetch 512 bytes of BF16 query and key and 8 bytes of
+  factors, then the head writes and reads 256 bytes of output to norm.
+  That is 2.28 MiB of issued traffic at 32 heads, B4 T4, beside 4 MiB of
+  state. The repeated vectors can hit L2. Each reader waits on a global
+  counter, then contributes to a head counter.
+- **Counted change.** A complete head in one CTA. Keep the 32 warps'
+  four rows each and the same recurrence. Use three warps a token to
+  stage the convolution, store the readout in shared memory and norm it
+  a warp a token. One CTA writes each key record. Repeating the query
+  and key convolution per value head trades some work for local reuse.
+- **Prediction before timing.** 5–22% at B4–8 T3–4 where there are
+  enough heads. Expect little or a loss at B1. Test the generic, packed
+  and short kernels on the same inputs. Require identical bytes and
+  1.05× over the fastest old entry at target geometries on two boards.
+- **What failed.** At B8 on RTX 3090 four waves of complete heads lost
+  about a fifth to the earlier route. A mostly empty wave also lost on
+  RTX 4090 at 32 heads. Staging norm inputs earlier added about 0–3%
+  cold on useful grids and lost some warm results. Retain the late loads.
+- **Independent check.** Freeze FP16 state, no sides, SM80+, 2–8
+  columns and at least half but at most one wave of complete heads.
+  Predict 5–20% over production at T3–4 on these grids. Against the
+  fastest old kernel 298/333 reached 1.05× on cold chains and
+  294/333 on hot repeats. In 1 cold and 1 warm cases the new
+  kernel trailed production, with a minimum of 0.980×.
+  Each cell uses four reversed
+  timing pairs over generated inputs. Kernel-only measurements.
