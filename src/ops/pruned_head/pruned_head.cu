@@ -208,32 +208,53 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     const int* turns     = a.best + static_cast<std::int64_t>(column) * a.turns;
     int best             = INT_MIN;
     int row              = -1;
-    constexpr int kAhead = 4;
-    for (int first = 4 * tid; first < a.turns; first += kAhead * 4 * kBarThreads) {
-        int4 v[kAhead];
+    if (!adjusts && a.reading.suppressed_count == 0) {
+        // No suppressed or adjusted rows. A vector covers four turns of sixteen.
+        // Their low bits hold the winning place and ties keep the earlier turn.
+        for (int first = 4 * tid; first < a.turns; first += 4 * kBarThreads) {
+            const int4 v      = *reinterpret_cast<const int4*>(turns + first);
+            const int items[] = {v.x, v.y, v.z, v.w};
 #pragma unroll
-        for (int j = 0; j < kAhead; ++j) {
-            const int at = first + j * 4 * kBarThreads;
-            v[j]         = at < a.turns ? *reinterpret_cast<const int4*>(turns + at)
-                                        : make_int4(INT_MIN, INT_MIN, INT_MIN, INT_MIN);
-        }
-#pragma unroll
-        for (int j = 0; j < kAhead; ++j) {
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                const int value = i == 0 ? v[j].x : i == 1 ? v[j].y : i == 2 ? v[j].z : v[j].w;
-                const int turn  = first + j * 4 * kBarThreads + i;
-                const int token = turn * 16 + (value & 0xffff);
-                if (value > best && token < a.reading.token_domain &&
-                    !suppressed(a.reading, token) &&
-                    (!adjusts || unadjusted(a, cfg, column, token))) {
-                    best = value;
+            for (int j = 0; j < 4; ++j) {
+                const int token = (first + j) * 16 + (items[j] & 15);
+                if (items[j] > best && token < a.reading.token_domain) {
+                    best = items[j];
                     row  = token;
                 }
             }
         }
+    } else {
+        constexpr int kAhead = 8;
+        for (int first = 4 * tid; first < a.turns; first += kAhead * 4 * kBarThreads) {
+            int4 v[kAhead];
+#pragma unroll
+            for (int j = 0; j < kAhead; ++j) {
+                const int at = first + j * 4 * kBarThreads;
+                v[j]         = at < a.turns ? *reinterpret_cast<const int4*>(turns + at)
+                                            : make_int4(INT_MIN, INT_MIN, INT_MIN, INT_MIN);
+            }
+#pragma unroll
+            for (int j = 0; j < kAhead; ++j) {
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    const int value = i == 0 ? v[j].x : i == 1 ? v[j].y : i == 2 ? v[j].z : v[j].w;
+                    const int turn  = first + j * 4 * kBarThreads + i;
+                    const int token = turn * 16 + (value & 0xffff);
+                    if (value > best && token < a.reading.token_domain &&
+                        !suppressed(a.reading, token) &&
+                        (!adjusts || unadjusted(a, cfg, column, token))) {
+                        best = value;
+                        row  = token;
+                    }
+                }
+            }
+        }
     }
-    order[tid] = best;
+    // ranked() leaves bits 4..15 zero. Insert a reverse thread
+    // index below the four place bits, preserving the signed order.
+    static_assert(kBarThreads == 256);
+    const int key = (best & ~0xffff) | ((best & 15) << 8) | (255 - tid);
+    order[tid]    = key;
 
     const auto* h =
         static_cast<const __nv_bfloat16*>(a.hidden) + static_cast<std::int64_t>(column) * a.k;
@@ -251,8 +272,8 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     norm = sqrtf(norm);
 
     int rank = 0;
-    for (int other = 0; other < kBarThreads; ++other)
-        rank += order[other] > best || (order[other] == best && other < tid);
+#pragma unroll 16
+    for (int other = 0; other < kBarThreads; ++other) rank += order[other] > key;
     __syncthreads();
     if (rank < cap) seeds[rank] = row; // -1: fewer than `cap` rows to take one from
     if (lane == 0) part[warp] = CUDART_INF_F;

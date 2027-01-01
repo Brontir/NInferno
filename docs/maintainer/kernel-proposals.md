@@ -8717,3 +8717,27 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+## Keep the tie order in one integer when finding the pruned head's seeds
+
+- **Regime.** The BF16 output head with the Q6 bound (2228), one
+  block of 256 threads per column. On a head with 262144 rows each
+  thread scans 64 turn winners and compares against 256 thread
+  winners. A plain reading neither suppresses nor adjusts a token.
+- **Hypothesis.** A plain scan can walk int4 vectors without the
+  nested mask and history tests. A filtered scan can issue more
+  independent loads while checking earlier turns. Put the reverse
+  thread index below the place in the ranking key. This preserves
+  the signed order and the lowest-thread tie break with one compare.
+  The logit bounds and order of all products must stay unchanged.
+- **Controls.** Compare rank unrolling alone, the key, direct
+  scanning and deeper reads independently. Test equal logits and
+  absent rows, softcaps, penalties, domain tails and suppression.
+  Sixteen ahead hurt, and the dot-loop unroll lost to the simpler
+  version in the second screen. Retain the original product loop.
+- **Confirmation.** A fresh seed, 13 paired trials and five boards.
+  2233 of 2250 median ratios reached 1.05x, none below 1.00x.
+  Across 300 four-kernel graph cases with generated weights, all
+  logits and bars agreed. Two on RTX 3070 lost time (worst 0.987x).
+  The geometry and sampling options change the absolute saving.
+  Measure the service separately, especially for greedy calls.

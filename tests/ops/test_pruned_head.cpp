@@ -303,6 +303,7 @@ int adversaries() {
         head.make();
         run("equal rows", head, hidden, 1, 101, 140);
         run("equal rows, best 64", head, hidden, 64, 101, kRows);
+        run("equal rows, best 20", head, hidden, 20, 101, kRows);
     }
     {
         Head head(plain);
