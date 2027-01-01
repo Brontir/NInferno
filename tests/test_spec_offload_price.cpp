@@ -42,7 +42,8 @@ int main() {
         expect(std::abs(alone - kOffloadMisses.share *
                                     std::pow(-std::log(0.416), kOffloadMisses.power)) < 1e-12 &&
                    offload_miss_share(1.0) == 0 && offload_miss_share(2.0) == 0 &&
-                   offload_miss_share(-1) == offload_miss_share(0) && offload_miss_share(0) > 0.99 &&
+                   offload_miss_share(-1) == offload_miss_share(0) &&
+                   offload_miss_share(0) > 0.99 &&
                    offload_miss_share(0, offload_misses("nemotron_h"), 1, 0, 0) == 0 &&
                    most > 0.5 && most < 1,
                "offload miss share: a power of -ln of what the cache holds, over a clamped "
