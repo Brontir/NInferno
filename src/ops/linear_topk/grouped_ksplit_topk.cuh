@@ -5,9 +5,51 @@
 
 #include <cub/warp/warp_merge_sort.cuh>
 
+#include "ops/common/top16.cuh"
+
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail {
+
+// For three token fragments keep a list in each half warp instead of
+// sharing it across the block. The space saved lets two weight tiles
+// coexist with the activations. One half warp owns the same column(s)
+// across all eight row tiles. Keys retain all score and ID bits.
+template <int Capacity, int Warps>
+struct RunningTopK {
+    static constexpr int kLists = (Capacity + 2 * Warps - 1) / (2 * Warps);
+    std::uint64_t keys[kLists]{};
+
+    template <int TileColumns>
+    __device__ __forceinline__ void consume(const float* scores, int base, int valid, int columns) {
+        const int lane = threadIdx.x & 15;
+        const int row  = base + lane;
+#pragma unroll
+        for (int i = 0; i < kLists; ++i) {
+            const int col = (threadIdx.x >> 4) + 2 * Warps * i;
+            if (col < columns) {
+                auto v = row < valid ? score_id_order_key(scores[lane * TileColumns + col], row)
+                                     : std::uint64_t(0);
+                // The carried list is descending. Only sort the fresh half.
+                auto a  = top16::sort<true>(v);
+                keys[i] = top16::finish(a > keys[i] ? a : keys[i]);
+            }
+        }
+        __syncthreads();
+    }
+
+    __device__ __forceinline__ void publish(std::uint64_t* out, int groups, int columns) const {
+#pragma unroll
+        for (int i = 0; i < kLists; ++i) {
+            const int col = (threadIdx.x >> 4) + 2 * Warps * i;
+            if (col < columns)
+                out[(col * groups + blockIdx.x) * kLinearTopK + (threadIdx.x & 15)] = keys[i];
+        }
+    }
+};
+
+struct UnusedTopKStorage {};
 
 using LinearTopKPairSort = cub::WarpMergeSort<std::uint64_t, 1, 32>;
 

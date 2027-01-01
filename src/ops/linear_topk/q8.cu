@@ -38,20 +38,27 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q8_grouped
     static_assert((kHidden % kGroupK) == 0);
     static_assert(Capacity <= kTileCols);
 
+    // The third eight-column fragment leaves room for a second
+    // weight plane but not a second activation plane.
+    constexpr bool overlap = Capacity == 24 && NINFERNO_HAS_CP_ASYNC;
+    constexpr int planes   = overlap ? 2 : 1;
     union SharedStorage {
         struct {
-            std::uint8_t codes[kRows][kGroupK];
+            std::uint8_t codes[planes][kRows][kGroupK];
             __nv_bfloat16 activations[kWarps][kTileCols * kTileK];
-            std::uint8_t scales[kRows][Schedule::kScaleAccess == Q8ScaleAccess::Shared
-                                           ? Schedule::kScaleBytesPerRow
-                                           : 1];
+            std::uint8_t scales[planes][kRows][Schedule::kScaleAccess == Q8ScaleAccess::Shared
+                                                   ? Schedule::kScaleBytesPerRow
+                                                   : 1];
         } staging;
 
         float partial[kWarps * kTokenMmas * 32 * 4];
     };
 
     __shared__ __align__(16) SharedStorage shared;
-    __shared__ GroupedKSplitTopKStorage<Capacity, kWarps> topk;
+    __shared__
+        std::conditional_t<overlap, UnusedTopKStorage, GroupedKSplitTopKStorage<Capacity, kWarps>>
+            topk;
+    RunningTopK<Capacity, kWarps> running;
     auto& code_shared  = shared.staging.codes;
     auto& x_shared     = shared.staging.activations;
     auto& scale_shared = shared.staging.scales;
@@ -66,7 +73,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q8_grouped
     const int b_koff  = ((lane >> 3) & 1) << 3;
     const int warp_k0 = k_split * kTileK;
 
-    grouped_ksplit_topk_initialize(topk);
+    if constexpr (!overlap) grouped_ksplit_topk_initialize(topk);
 
     for (int row_tile = 0; row_tile < kRowTiles; ++row_tile) {
         const int row_begin =
@@ -94,7 +101,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q8_grouped
                 for (int chunk = lane; chunk < kGroupK / 16; chunk += 32) {
                     const int swizzled_chunk = chunk ^ (local_row & 7);
                     cp_async<16, Schedule::kWeightCache>(
-                        &code_shared[local_row][swizzled_chunk * 16],
+                        &code_shared[(group_k0 / kGroupK) % planes][local_row][swizzled_chunk * 16],
                         codes + static_cast<std::int64_t>(row) * kHidden + group_k0 + chunk * 16);
                 }
             }
@@ -106,7 +113,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q8_grouped
                     const int chunk     = item - local_row * kScaleChunksPerRow;
                     const int row       = row_begin + local_row;
                     cp_async<16, Schedule::kWeightCache>(
-                        &scale_shared[local_row][chunk * 16],
+                        &scale_shared[(group_k0 / kGroupK) % planes][local_row][chunk * 16],
                         scales + (static_cast<std::int64_t>(row) * Geometry::kGroupsPerRow +
                                   group_k0 / 32 + chunk * 8) *
                                      2);
@@ -118,17 +125,24 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q8_grouped
         stage_weight(0);
         stage_activation(0);
         cp_commit();
-        cp_wait<0>();
-        __syncthreads();
 
 #pragma unroll
         for (int group_index = 0; group_index < kGroups; ++group_index) {
+            // Only the following weight copy may still be in flight.
+            if (overlap && group_index + 1 < kGroups) {
+                stage_weight((group_index + 1) * kGroupK);
+                cp_commit();
+                cp_wait<1>();
+            } else {
+                cp_wait<0>();
+            }
+            __syncthreads();
             const int group_k0       = group_index * kGroupK;
             unsigned lane_scale_pair = 0;
             if (lid < 2) {
                 if constexpr (Schedule::kScaleAccess == Q8ScaleAccess::Shared) {
                     lane_scale_pair = *reinterpret_cast<const unsigned*>(
-                        &scale_shared[gid + lid * 8][warp_k0 / 16]);
+                        &scale_shared[group_index % planes][gid + lid * 8][warp_k0 / 16]);
                 } else {
                     lane_scale_pair = *reinterpret_cast<const unsigned*>(
                         scales + (static_cast<std::int64_t>(row_begin + gid + lid * 8) *
@@ -151,7 +165,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q8_grouped
                         const int chunk  = (warp_k0 + col) >> 4;
                         const int offset = (chunk ^ (local_row & 7)) * 16 + (col & 15);
                         return static_cast<unsigned>(*reinterpret_cast<const std::uint16_t*>(
-                            &code_shared[local_row][offset]));
+                            &code_shared[group_index % planes][local_row][offset]));
                     };
                     const unsigned a0 = q8_bf16_pair_from_s8(load_pair(gid, code_col));
                     const unsigned a1 = q8_bf16_pair_from_s8(load_pair(gid + 8, code_col));
@@ -193,11 +207,9 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q8_grouped
 
             if (group_index + 1 < kGroups) {
                 __syncthreads();
-                stage_weight(group_k0 + kGroupK);
-                stage_activation(group_k0 + kGroupK);
+                if constexpr (!overlap) stage_weight((group_index + 1) * kGroupK);
+                stage_activation((group_index + 1) * kGroupK);
                 cp_commit();
-                cp_wait<0>();
-                __syncthreads();
             }
         }
 
@@ -257,11 +269,19 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q8_grouped
             }
         }
         __syncthreads();
-        grouped_ksplit_topk_consume<Capacity, kTileCols, kWarps>(partial, topk, row_begin,
-                                                                 valid_rows, columns);
+        if constexpr (overlap) {
+            running.template consume<kTileCols>(partial, row_begin, valid_rows, columns);
+        } else {
+            grouped_ksplit_topk_consume<Capacity, kTileCols, kWarps>(partial, topk, row_begin,
+                                                                     valid_rows, columns);
+        }
     }
 
-    grouped_ksplit_topk_publish(topk, partial_keys, producer_groups, columns);
+    if constexpr (overlap) {
+        running.publish(partial_keys, producer_groups, columns);
+    } else {
+        grouped_ksplit_topk_publish(topk, partial_keys, producer_groups, columns);
+    }
 }
 
 using Launch = void (*)(const Tensor&, const Weight&, std::int32_t, const LinearTopKWorkspace&,

@@ -389,7 +389,7 @@ int run_full(QType qtype, const char* profile, const DeviceBuffer& hidden,
                                       expected);
     }
     failures += graph_scratch.verify_guards("graph workspace tail");
-    for (int columns : {3, 64, 128}) {
+    for (int columns : {3, 16, 17, 23, 24, 25, 64, 128}) {
         failures += verify_zero_ties(fixture, nullptr, nullptr, columns);
     }
     return failures;
