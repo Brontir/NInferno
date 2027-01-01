@@ -1,0 +1,37 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 580.196.07, P1, 2490 MHz, 58, 280.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+T=5 H=2049 W=1 P=1 depth=32 arms=5 equal
+T=5 H=2049 W=1 P=0 depth=32 arms=5 equal
+T=5 H=2049 W=0 P=1 depth=32 arms=5 equal
+T=5 H=2049 W=0 P=0 depth=32 arms=5 equal
+T=5 H=2893 W=1 P=1 depth=32 arms=5 equal
+T=5 H=2893 W=1 P=0 depth=32 arms=5 equal
+T=5 H=2893 W=0 P=1 depth=32 arms=5 equal
+T=5 H=2893 W=0 P=0 depth=32 arms=5 equal
+T=1 H=3072 W=1 P=0 depth=32 arms=5 equal
+T=1 H=3072 W=1 P=1 depth=32 arms=5 equal
+T=1 H=3072 W=0 P=0 depth=32 arms=5 equal
+T=1 H=3072 W=0 P=1 depth=32 arms=5 equal
+T=4 H=3072 W=1 P=0 depth=32 arms=5 equal
+T=4 H=3072 W=1 P=1 depth=32 arms=5 equal
+T=16 H=3072 W=1 P=0 depth=32 arms=5 equal
+T=16 H=3072 W=1 P=1 depth=32 arms=5 equal
+T=64 H=3072 W=1 P=0 depth=16 arms=5 equal
+T=64 H=3072 W=1 P=1 depth=16 arms=5 equal
+T=64 H=3072 W=0 P=0 depth=16 arms=5 equal
+T=64 H=3072 W=0 P=1 depth=16 arms=5 equal
+T=256 H=3072 W=1 P=0 depth=8 arms=5 equal
+T=256 H=3072 W=1 P=1 depth=8 arms=5 equal
+T=1024 H=3072 W=1 P=0 depth=2 arms=5 equal
+T=1024 H=3072 W=1 P=1 depth=2 arms=5 equal
+T=4096 H=3072 W=1 P=0 depth=1 arms=5 equal
+T=4096 H=3072 W=1 P=1 depth=1 arms=5 equal
+T=4096 H=3072 W=0 P=0 depth=1 arms=5 equal
+T=4096 H=3072 W=0 P=1 depth=1 arms=5 equal
+all fields equal

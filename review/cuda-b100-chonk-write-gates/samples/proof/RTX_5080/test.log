@@ -1,0 +1,64 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.91.07, P8, 180 MHz, 34, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+T=5 H=2049 W=1 P=1 depth=32 arms=3 equal
+T=5 H=2049 W=1 P=0 depth=32 arms=3 equal
+T=5 H=2049 W=0 P=1 depth=32 arms=3 equal
+T=5 H=2049 W=0 P=0 depth=32 arms=3 equal
+T=5 H=2050 W=1 P=1 depth=32 arms=3 equal
+T=5 H=2050 W=1 P=0 depth=32 arms=3 equal
+T=5 H=2050 W=0 P=1 depth=32 arms=3 equal
+T=5 H=2050 W=0 P=0 depth=32 arms=3 equal
+T=5 H=2591 W=1 P=1 depth=32 arms=3 equal
+T=5 H=2591 W=1 P=0 depth=32 arms=3 equal
+T=5 H=2591 W=0 P=1 depth=32 arms=3 equal
+T=5 H=2591 W=0 P=0 depth=32 arms=3 equal
+T=5 H=2893 W=1 P=1 depth=32 arms=3 equal
+T=5 H=2893 W=1 P=0 depth=32 arms=3 equal
+T=5 H=2893 W=0 P=1 depth=32 arms=3 equal
+T=5 H=2893 W=0 P=0 depth=32 arms=3 equal
+T=5 H=3071 W=1 P=1 depth=32 arms=3 equal
+T=5 H=3071 W=1 P=0 depth=32 arms=3 equal
+T=5 H=3071 W=0 P=1 depth=32 arms=3 equal
+T=5 H=3071 W=0 P=0 depth=32 arms=3 equal
+T=5 H=3072 W=1 P=1 depth=32 arms=3 equal
+T=5 H=3072 W=1 P=0 depth=32 arms=3 equal
+T=5 H=3072 W=0 P=1 depth=32 arms=3 equal
+T=5 H=3072 W=0 P=0 depth=32 arms=3 equal
+T=1 H=3072 W=1 P=0 depth=32 arms=3 equal
+T=1 H=3072 W=1 P=1 depth=32 arms=3 equal
+T=1 H=3072 W=0 P=0 depth=32 arms=3 equal
+T=1 H=3072 W=0 P=1 depth=32 arms=3 equal
+T=2 H=3072 W=1 P=0 depth=32 arms=3 equal
+T=2 H=3072 W=1 P=1 depth=32 arms=3 equal
+T=4 H=3072 W=1 P=0 depth=32 arms=3 equal
+T=4 H=3072 W=1 P=1 depth=32 arms=3 equal
+T=8 H=3072 W=1 P=0 depth=32 arms=3 equal
+T=8 H=3072 W=1 P=1 depth=32 arms=3 equal
+T=8 H=3072 W=0 P=0 depth=32 arms=3 equal
+T=8 H=3072 W=0 P=1 depth=32 arms=3 equal
+T=17 H=3072 W=1 P=0 depth=16 arms=3 equal
+T=17 H=3072 W=1 P=1 depth=16 arms=3 equal
+T=64 H=3072 W=1 P=0 depth=16 arms=3 equal
+T=64 H=3072 W=1 P=1 depth=16 arms=3 equal
+T=64 H=3072 W=0 P=0 depth=16 arms=3 equal
+T=64 H=3072 W=0 P=1 depth=16 arms=3 equal
+T=256 H=3072 W=1 P=0 depth=8 arms=3 equal
+T=256 H=3072 W=1 P=1 depth=8 arms=3 equal
+T=1024 H=3072 W=1 P=0 depth=2 arms=3 equal
+T=1024 H=3072 W=1 P=1 depth=2 arms=3 equal
+T=4096 H=3072 W=1 P=0 depth=1 arms=3 equal
+T=4096 H=3072 W=1 P=1 depth=1 arms=3 equal
+T=4096 H=3072 W=0 P=0 depth=1 arms=3 equal
+T=4096 H=3072 W=0 P=1 depth=1 arms=3 equal
+all fields equal
