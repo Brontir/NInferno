@@ -36,7 +36,7 @@ OffloadMisses offload_misses(std::string_view model_type) noexcept {
 
 double offload_miss_share(double cache_fraction, const OffloadMisses& misses, std::int32_t streams,
                           double added, double times) noexcept {
-    const double lacks = 1 - std::clamp(cache_fraction, 0.0, 1.0);
+    const double lacks = -std::log(std::clamp(cache_fraction, 1e-6, 1.0));
     if (lacks <= 0) { return 0; }
     const double requests = std::max(1, streams);
     const double further  = kOffloadMissAdded * std::pow(requests, kOffloadMissAddedGrowth);

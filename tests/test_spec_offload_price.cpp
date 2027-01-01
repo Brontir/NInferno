@@ -38,14 +38,15 @@ int main() {
         // The share is 1 - exp(-x): `of` gives x back.
         const auto of      = [](double share) { return -std::log1p(-share); };
         const double alone = of(offload_miss_share(0.416));
-        const double most  = offload_miss_share(0.0, kOffloadMisses, 8, 0.5);
-        expect(std::abs(alone - kOffloadMisses.share * std::pow(0.584, kOffloadMisses.power)) <
-                       1e-12 &&
-                   offload_miss_share(1.0) == 0 &&
-                   std::abs(of(offload_miss_share(-1)) - kOffloadMisses.share) < 1e-12 &&
+        const double most  = offload_miss_share(0.1, kOffloadMisses, 8, 0.5);
+        expect(std::abs(alone - kOffloadMisses.share *
+                                    std::pow(-std::log(0.416), kOffloadMisses.power)) < 1e-12 &&
+                   offload_miss_share(1.0) == 0 && offload_miss_share(2.0) == 0 &&
+                   offload_miss_share(-1) == offload_miss_share(0) && offload_miss_share(0) > 0.99 &&
+                   offload_miss_share(0, offload_misses("nemotron_h"), 1, 0, 0) == 0 &&
                    most > 0.5 && most < 1,
-               "offload miss share: a power of what the cache lacks, over a clamped fraction, "
-               "under 1");
+               "offload miss share: a power of -ln of what the cache holds, over a clamped "
+               "fraction, under 1");
         expect(std::abs(of(offload_miss_share(0.416, kOffloadMisses, 4)) / alone -
                         std::pow(4.0, kOffloadMisses.growth)) < 1e-12 &&
                    std::abs(of(offload_miss_share(0.416, kOffloadMisses, 1, 1)) -

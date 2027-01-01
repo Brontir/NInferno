@@ -929,7 +929,7 @@ struct MissLaw {
 
     [[nodiscard]] double off(const MissCell& c) const {
         const auto& own    = models.at(c.type);
-        const double lacks = 1 - c.held;
+        const double lacks = -std::log(c.held);
         const double x =
             std::pow(double(c.streams), own.growth) * (c.drafter ? own.drafter : 1.0) * own.share *
             std::pow(lacks, own.power) *

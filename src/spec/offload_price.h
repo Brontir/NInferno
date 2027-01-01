@@ -71,7 +71,7 @@ struct OffloadPrice {
 //
 // The share of those the cache misses at a cache holding `cache_fraction` of the experts, where
 // `added` of them are routed to by the further rows of the requests alone: 1 - exp(-x) at x =
-// times C^growth share (1 - c)^power ((1 - added) + added kOffloadMissAdded
+// times C^growth share (-ln c)^power ((1 - added) + added kOffloadMissAdded
 // C^kOffloadMissAddedGrowth). `times`: how much more often a drafter's own block misses.
 [[nodiscard]] double offload_miss_share(double cache_fraction,
                                         const OffloadMisses& misses = kOffloadMisses,
