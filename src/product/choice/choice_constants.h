@@ -484,6 +484,33 @@ inline constexpr PrefillEta kPrefillEta[] = {
     {true, "gb20x", Route::Int8, 0.205, 2},  // RTX 5070 Ti, 5090: Gemma 26B-A4B, 35B-A3B
 };
 
+// The linears' share of the BF16 peak of a prompt under exact activations where the 16-bit ring
+// takes them (sm_80 and later, DECISIONS 399): fit_prefill.py --exact on rows_exact.json, prompts
+// of 2K to 24K tokens, 114 points on eight cards, attention priced by kPrefillAttentionEta.
+// kPrefillEta's BF16 rows are the register tiles', which took twice the time, and still price what
+// `fast` leaves in 16 bits. An MoE's is the saturated rate, as there. The models of a row lie 7 to
+// 17 % apart (rms; DECISIONS 406), and Q8 files and an NVFP4 MoE were not measured: they keep
+// kPrefillEta's.
+enum class ExactPrefill : std::uint8_t { Dense, Nvfp4, Moe };
+
+struct PrefillExactEta {
+    std::string_view generation;
+    ExactPrefill kind;
+    double eta;
+    int cards; // as PrefillEta::cards
+};
+
+inline constexpr PrefillExactEta kPrefillExactEta[] = {
+    {"ada", ExactPrefill::Dense, 0.713, 4},   // RTX 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090
+    {"ada", ExactPrefill::Moe, 0.460, 4},     // the same
+    {"ada", ExactPrefill::Nvfp4, 0.476, 1},   // RTX 4070 Ti SUPER: Gemma 4 12B
+    {"ga10x", ExactPrefill::Dense, 0.822, 2}, // RTX 3060, 3090
+    {"ga10x", ExactPrefill::Moe, 0.566, 2},   // the same
+    {"ga10x", ExactPrefill::Nvfp4, 0.513, 1}, // RTX 3060: Qwen3.5 9B
+    {"gb20x", ExactPrefill::Dense, 0.757, 2}, // RTX 5070 Ti, 5090
+    {"gb20x", ExactPrefill::Moe, 0.532, 1},   // RTX 5070 Ti
+};
+
 // The prefill estimate's measured error on a generation, for a caller to show beside it (#618 step
 // 11), never a decision's: the rms and the worst of predicted / measured - 1 of the dense model's
 // prefill on the fast (int8) route over tests/fixtures/choice/prefill_measured.json's rows of the

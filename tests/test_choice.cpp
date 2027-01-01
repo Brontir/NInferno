@@ -293,11 +293,48 @@ void reproduces_the_measurements(const json& fixture) {
     // The worst: Qwen3.6 35B-A3B's UD-Q4_K_M at 4 and 8 rows on the RTX 5090 (-11, -13 %; open).
     check(bigs == 22 && std::sqrt(big_sq / bigs) < 0.06 && big_worst < 0.14,
           "the big models' steps at a long context within the model's error");
-    check(decodes == 26 && prefills == 15, "the fixture's decode points and 15 prefill points");
+    check(decodes == 26 && prefills == 14, "the fixture's decode points and 14 prefill points");
     check(decode_rms < 0.10 && decode_worst < 0.17, "a dense model's one-stream decode within the model's error");
     // 33 points (2026-10-30): rms 4.4 %, worst 13 % (UD-IQ3_XXS at 4-6 rows on the RTX 5070 Ti).
     check(moes == 33 && moe_rms < 0.055 && moe_worst < 0.16, "an MoE's decode from facts within the model's error");
     check(prefill_rms < 0.10 && prefill_worst < 0.17, "prefill within the fit's error");
+}
+
+// A prompt's rate under exact activations on the 16-bit ring (kPrefillExactEta): the points its
+// rates were fitted on whose file and card speed_measured.json has the facts of. At 2K tokens the
+// request's fixed time, which the model leaves out, is a part of it.
+void exact_prefills(const json& fixture, const json& measured) {
+    double sq = 0, worst = 0;
+    int points = 0;
+    for (const json& row : measured.at("rows")) {
+        const std::string card = row.at("card").get<std::string>(),
+                          file = row.at("model").get<std::string>();
+        const auto prompt      = row.at("n").get<std::uint32_t>();
+        if (prompt < 8000 || !fixture.at("cards").contains(card)) { continue; }
+        for (const auto& [name, m] : fixture.at("models").items()) {
+            if (!file.starts_with(name + "-")) { continue; }
+            const std::string quant = file.substr(name.size() + 1);
+            if (!m.at("quants").contains(quant)) { continue; }
+            ch::Candidate c;
+            c.kv = c.ring = KvCacheStorage::BFloat16;
+            c.state       = RecurrentStateStorage::FP32;
+            c.activations = ActivationMode::Exact;
+            c.chunk       = row.at("chunk").get<std::uint32_t>();
+            const double rate =
+                ch::speed_of(model_at(m, quant), card_of(fixture.at("cards").at(card)),
+                             quant_of(quant, m.at("quants").at(quant)), c, 1, prompt, prompt)
+                    .prefill;
+            const double d = rate / row.at("prefill").get<double>() - 1;
+            std::cout << "  exact prompt " << card << ' ' << file << ' ' << prompt << ": "
+                      << std::lround(d * 100) << " %\n";
+            sq += d * d, worst = std::max(worst, std::abs(d)), ++points;
+        }
+    }
+    const double rms = std::sqrt(sq / std::max(points, 1));
+    std::cout << "exact prompts " << points << " points: rms " << rms * 100 << " %, worst "
+              << worst * 100 << " %\n";
+    check(points == 14 && rms < 0.13 && worst < 0.22,
+          "an exact prompt's rate within its fit's error");
 }
 
 // Plain decode from facts (choice_constants.h): every point of the 2026-10-28 campaign
@@ -1374,8 +1411,8 @@ void decides_by_generation(const json& fixture) {
     const ch::Speed v = ch::speed_of(t.model, volta, t.quants[0], c, 1, 2048);
     check(v.decode_per_stream > 0 && std::isfinite(v.decode_per_stream) && v.prefill > 0,
           "Volta prices finitely");
-    // An MoE's exact prefill: its int8 efficiency times the dense rows' BF16-to-int8 ratio, so the
-    // exact route costs an MoE what it costs a dense model (about -72 % on Blackwell, not -35 %).
+    // An MoE's exact prefill has a rate of its own (kPrefillExactEta, DECISIONS 406): on Blackwell
+    // about two thirds of the int8 route's.
     const json& m35       = fixture.at("models").at("Qwen3.6-35B-A3B");
     const ch::ModelFacts moe = model_of(m35);
     const ch::CardFacts bw = card_of(fixture.at("cards").at("RTX 5070 Ti"));
@@ -1383,7 +1420,7 @@ void decides_by_generation(const json& fixture) {
     ch::Candidate fast, exact;
     exact.activations = ActivationMode::Exact;
     const double ratio = ch::speed_of(moe, bw, q, exact, 1, 2048).prefill / ch::speed_of(moe, bw, q, fast, 1, 2048).prefill;
-    check(ratio > 0.25 && ratio < 0.32, "an MoE's exact prefill at the dense routes' ratio");
+    check(ratio > 0.55 && ratio < 0.75, "an MoE's exact prefill at the 16-bit ring's own rate");
     // An MoE's prefill grows with the tokens each expert takes from a chunk: Qwen3.6-35B-A3B (256
     // experts, 8 a token) takes 32 a chunk of 1024 and 64 of 2048 (shares 0.813, 0.952).
     ch::Candidate wide;
@@ -5895,6 +5932,9 @@ int main() {
     const json fixture = json::parse(in);
     reproduces_the_measurements(fixture);
     {
+        std::ifstream exact(std::string(NINFERNO_SOURCE_DIR) +
+                            "/tools/fits/data/prefill/rows_exact.json");
+        exact_prefills(fixture, json::parse(exact));
         std::ifstream campaign(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/choice/decode_measured.json");
         const json decode_rows = json::parse(campaign);
         decodes_from_facts(decode_rows);

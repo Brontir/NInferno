@@ -13,6 +13,13 @@ tail_calls x the active share of weight_bytes / DRAM bandwidth (the product pric
 rate). Linear in 1/eta_lin and 1/eta_att; relative least squares over t(n) - tail.
 
     python tools/fits/prefill/fit_prefill.py [rows.json]
+
+--exact: the exact mode's linears on the 16-bit ring (kPrefillExactEta) from rows_exact.json, by generation
+and kind (dense GGUF, NVFP4, MoE). The attention term is the product's (kPrefillAttentionEta) and is not fitted,
+so each rate has one unknown: eta's inverse, relative least squares. For every card it also prints the worst
+error with the rate of the other cards alone.
+
+    python tools/fits/prefill/fit_prefill.py --exact [rows_exact.json]
 """
 import json
 import sys
@@ -42,7 +49,47 @@ def att_flops(n, full, sliding, window):
     return 2 * (full * n * n / 2 + sliding * s)
 
 
+# kPrefillAttentionEta (choice_constants.h).
+ATTENTION_ETA = {"ada": 0.742, "gb20x": 0.740, "ga10x": 0.497}
+
+
+def main_exact(rows_json):
+    data = json.load(open(rows_json, encoding="utf-8"))
+    cards, models = data["cards"], data["models"]
+    groups = {}
+    for r in data["rows"]:
+        m, c = models[r["model"]], cards[r["card"]]
+        clock = c["sms"] * c["boost_mhz"] * 1e6
+        fixed = m["tail_calls"] * m["weight_bytes"] * m["active_params"] / m["params"] / (c["dram_gbs"] * 1e9)
+        fixed += att_flops(r["n"], m["full_width"], m["sliding_width"], m["window"]) / (
+            clock * c["bf16"] * ATTENTION_ETA[c["generation"]])
+        linears = r["n"] * 2 * m["active_params"] / (clock * c["bf16"] * chunk_share(m, min(r["chunk"], r["n"])))
+        groups.setdefault((c["generation"], m["kind"]), []).append((r, linears, fixed, r["n"] / r["prefill"]))
+
+    def fit(points):
+        a = np.array([x / t for _, x, _, t in points])
+        b = np.array([1 - f / t for _, _, f, t in points])
+        return float(a @ a / (a @ b))
+
+    def errors(points, eta):
+        return np.array([t / (x / eta + f) - 1 for _, x, f, t in points])
+
+    for (gen, kind), points in sorted(groups.items()):
+        eta, on = fit(points), sorted({p[0]["card"] for p in points})
+        e = errors(points, eta)
+        print(f"{gen} {kind}: eta {eta:.3f}  {len(points)} points, {len(on)} cards  rms {100 * np.sqrt((e * e).mean()):.1f} %"
+              f"  worst {100 * e[np.abs(e).argmax()]:+.1f} %")
+        for card in on if len(on) > 1 else []:
+            left = [p for p in points if p[0]["card"] == card]
+            e = errors(left, fit([p for p in points if p[0]["card"] != card]))
+            print(f"   {card:18s} by the others' rate: worst {100 * e[np.abs(e).argmax()]:+.1f} %")
+
+
 def main():
+    if sys.argv[1:2] == ["--exact"]:
+        main_exact(sys.argv[2] if len(sys.argv) > 2
+                   else Path(__file__).resolve().parents[1] / "data/prefill/rows_exact.json")
+        return
     rows_json = sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "data/prefill/rows.json"
     data = json.load(open(rows_json, encoding="utf-8"))
     cards, models, rows = data["cards"], data["models"], data["rows"]
