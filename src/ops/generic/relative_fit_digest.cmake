@@ -34,6 +34,28 @@ function(ninferno_duel_digest repository result)
   set(${result} "${digest}" PARENT_SCOPE)
 endfunction()
 
+# The identity of the ring tile alone. The ranking orders the tile and its digest leaves it out, so
+# relative_fit_aged.txt names it on a line of its own.
+function(ninferno_ring_digest repository result)
+  file(GLOB paths LIST_DIRECTORIES false ${ARGN}
+    RELATIVE "${repository}" "${repository}/src/ops/generic/generic_ring*")
+  ninferno_source_digest("${repository}" "${paths}" digest)
+  set(${result} "${digest}" PARENT_SCOPE)
+endfunction()
+
+# The identities relative_fit_aged.txt lists, "<build architecture or ring>:<identity>" each.
+function(ninferno_relative_fit_reviewed repository result)
+  set(reviewed "")
+  file(STRINGS "${repository}/src/ops/generic/relative_fit_aged.txt" lines REGEX "^(ring|[0-9]+) ")
+  foreach(line IN LISTS lines)
+    if(NOT line MATCHES "^(ring|[0-9]+) ([0-9a-f]+)  [^ ]")
+      message(FATAL_ERROR "Invalid line of relative_fit_aged.txt: ${line}")
+    endif()
+    string(APPEND reviewed "${CMAKE_MATCH_1}:${CMAKE_MATCH_2},")
+  endforeach()
+  set(${result} "${reviewed}" PARENT_SCOPE)
+endfunction()
+
 function(ninferno_relative_fit_digest repository result)
   set(rules_file "src/ops/generic/relative_fit_inputs.txt")
   set(paths "${rules_file}")
