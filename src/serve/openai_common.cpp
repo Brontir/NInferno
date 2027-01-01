@@ -361,6 +361,15 @@ std::string make_prometheus_metrics(const ninferno::RuntimeStats& stats,
         phased("ninferno_expert_cache_pcie_experts_total",
                "Routed experts read over PCIe (not held in the Device cache).",
                stats.expert_cache_pcie_experts, stats.expert_cache_prefill_pcie_experts);
+        metric("ninferno_expert_cache_drafter_calls_total", "counter",
+               "Staged decode calls of the drafter's own MoE layer (in the counts above too).",
+               static_cast<double>(stats.expert_cache_drafter_staged_calls));
+        metric("ninferno_expert_cache_drafter_call_experts_total", "counter",
+               "Distinct experts those calls routed.",
+               static_cast<double>(stats.expert_cache_drafter_call_experts));
+        metric("ninferno_expert_cache_drafter_pcie_experts_total", "counter",
+               "Of those, read over PCIe.",
+               static_cast<double>(stats.expert_cache_drafter_pcie_experts));
         phased("ninferno_expert_cache_cpu_experts_total",
                "Routed experts the CPU computed (--expert-cpu on).", stats.expert_cache_cpu_experts,
                stats.expert_cache_prefill_cpu_experts);
