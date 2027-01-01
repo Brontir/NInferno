@@ -423,6 +423,9 @@ std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) 
     // NVFP4's longer calls run on activations of four or sixteen bits, no tile of whose has the
     // bytes of eight: a prompt's end would read by its chunk's size.
     if (p.qtype == QType::NVFP4) return std::nullopt;
+    // Q4_G64's prompts have the same bytes at every width without the tile, those of a layer that
+    // computes in 16 bits too (prefill_a8_policy), and nothing was timed that is worth losing it.
+    if (p.qtype == QType::Q4_G64_FP16) return std::nullopt;
     const int schedule = heuristic_ring(p, prefill_route_tokens(tokens));
     return tokens <= ring_pass_tokens(schedule) ? std::optional(schedule) : std::nullopt;
 }

@@ -206,12 +206,25 @@ int main() {
                 break;
             }
         }
+        // The next request: its slow masks are those this one left with the grammar.
+        ninferno::structured::ConstraintMatcher next(compiled);
+        double next_total = 0;
+        double next_max   = 0;
+        for (const char c : call_text(format)) {
+            const auto mask_start = Clock::now();
+            next.fill_mask(row.data());
+            const double took = std::chrono::duration<double>(Clock::now() - mask_start).count();
+            next_total += took;
+            next_max = std::max(next_max, took);
+            if (!next.accept_bytes(std::string_view(&c, 1))) { break; }
+        }
         std::cout << name << ": compile " << compile_s << " s, " << (bytes >> 20U)
                   << " MiB, mask mean " << (mask_total / masks) * 1e3 << " ms, max "
                   << mask_max * 1e3 << " ms over " << masks << " steps (slowest after \""
                   << call_text(format).substr(slowest > 40 ? slowest - 40 : 0,
                                               slowest > 40 ? 40 : slowest)
-                  << "\")\n";
+                  << "\"), the next request's mean " << (next_total / masks) * 1e3 << " ms, max "
+                  << next_max * 1e3 << " ms\n";
         check(accepted && matcher.completed(), name + ": the grammar admits a tool_0 call");
         check(compile_s < options.compile_timeout.count() / 2000.0,
               name + ": compile within half the compile timeout");

@@ -30,6 +30,7 @@ ninferno_target_sources(ninferno_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq3xxs.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq3s.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_ring_q8.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_ring_q4.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_ring_iq4nl.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_ring_q40.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_ring_q3k.cu"

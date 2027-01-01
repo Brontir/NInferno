@@ -1014,7 +1014,9 @@ and the last resort was carried out (#2307). It then decides whether to extend i
 obtainable and the completion cost: a search may spend a twentieth of the predicted saving, at 1 000 predicted device
 nanoseconds a unit, shared by the affected requests. Every extension after the first also needs a better plan found since the
 one before it; until there is any, work alone will do. An incomplete prediction gets only one exploration episode of at most
-5 000 units, and realized gains cannot be used repeatedly to extend the quota. Targets, work, and session storage are still
+5 000 units, and realized gains cannot be used repeatedly to extend the quota. Neither of these two limits holds while the plan
+in hand gives up later work so dear that a twentieth of it pays for the units spent and for one more window
+([decision 482](decisions/482.md)). Targets, work, and session storage are still
 independently bounded. A cancelled request keeps no optional headroom; its queue deadline is checked before inspection and
 does not shorten the search.
 

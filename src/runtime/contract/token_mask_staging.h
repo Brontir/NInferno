@@ -89,6 +89,16 @@ public:
         return active(row) ? source_->row_class(row) : MaskRowClass::Shaped;
     }
 
+    [[nodiscard]] bool dictates(std::size_t row) const noexcept {
+        return active(row) && source_->dictates(row);
+    }
+
+    // An active row's drafts with what its constraint dictates in them (TokenMaskSource::dictate).
+    [[nodiscard]] DictatedChain dictate(std::size_t row, std::span<const TokenId> drafts,
+                                        std::span<TokenId> chain) const noexcept {
+        return active(row) ? source_->dictate(row, drafts, chain) : DictatedChain{};
+    }
+
     // Host side, after launch: compute an active row's masks. drafts.size()+1 must not exceed the
     // staging columns.
     void fill(std::size_t row, std::span<const TokenId> drafts);

@@ -139,9 +139,11 @@ double cheapest_ns(const ra::Card& board, const ra::Call& call, ops::LinearPolic
 // price puts above another, the price of that route is what is off (RTX 3060, Qwen3.8 27B
 // UD-IQ2_XXS: a plain step priced 32.9 ms by its routes and 27 by the cheapest, 25.3 measured).
 double kernel_ns(const CardRates& card, const LinearGroup& group, QType format, std::int32_t rows) {
-    const auto board = ra::card_of(card.compute_capability, card.sms, card.clock_hz * 1e-6,
-                                   card.dram_bytes_per_s * 1e-9);
+    auto board = ra::card_of(card.compute_capability, card.sms, card.clock_hz * 1e-6,
+                             card.dram_bytes_per_s * 1e-9);
     if (!board) { return 0.0; }
+    // By it the passes of a 16-bit call go in one launch (ring_batch_passes).
+    board->l2 = card.l2_bytes;
     // The mix's own kernels, where the analyzer counts them (Volta's); on the other boards a side
     // is priced as the call of its shape.
     if (group.mix != MixPart::None) {

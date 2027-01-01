@@ -603,6 +603,64 @@ struct Q40 : Iq4Nl {
     }
 };
 
+// Q4_G64: the signed nibbles of 64 values in their order (codes) and an FP16 d for each 64 (scales:
+// two superblocks a chunk, copied with either). Pair j of blocks is group j. A lane's word is eight
+// consecutive values, whose nibbles go to the top halves of its two operand words' bytes: 16 times
+// the code, of a sixteenth of d.
+struct Q4 : NoTable {
+    using Scale                 = float;
+    static constexpr int kGroup = 32, kPair = 1, kOrder = 1;
+    static constexpr int kMins = 0;
+    static constexpr int kRow  = 128 + 16;
+
+    // Rows q (0) and q + 8 (1): a sixteenth of the four groups' d, two a word.
+    struct St {
+        uint2 d[2];
+    };
+
+    template <class Copies, class Args>
+    __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
+                                                 unsigned to, int tid, int rows) {
+        stage_plane<8>(copies, a, a.codes + static_cast<std::size_t>(s) * 128,
+                       static_cast<std::size_t>(a.k / 2), row0, to, tid, rows);
+        if (tid < rows) {
+            const std::size_t chunk = block_of(a, row0 + tid, s) >> 1;
+            copies.copy16(to + rows * 128 + tid * 16, a.scales + chunk * 16);
+        }
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static void begin(const Args& a, int row0, int s, unsigned at,
+                                                 int rows, const Lane& l, St& x) {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int row = l.warp * 16 + l.q + 8 * i;
+            x.d[i]        = shared_load<uint2>(at + rows * 128 + row * 16 +
+                                               (block_of(a, row0 + row, s) & 1U) * 8);
+        }
+    }
+
+    __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
+                                                St& x, unsigned (&codes)[2][4],
+                                                Scale (&scales)[2][2][2]) {
+        const uint4 w       = load_chunks<8>(at, l, 2 * j);
+        const unsigned v[4] = {w.x, w.y, w.z, w.w};
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const unsigned even = (v[i] << 4) & 0xf0f0f0f0U, odd = v[i] & 0xf0f0f0f0U;
+            codes[i >> 1][i & 1]       = __byte_perm(even, odd, 0x5140);
+            codes[i >> 1][2 + (i & 1)] = __byte_perm(even, odd, 0x7362);
+        }
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const float d =
+                half_value(((j & 2) != 0 ? x.d[i].y : x.d[i].x) >> (16 * (j & 1)) & 0xffffU) *
+                0.0625F;
+            scales[0][0][i] = scales[1][0][i] = d;
+        }
+    }
+};
+
 // NVFP4: 128 bytes of E2M1 codes a superblock (codes), two consecutive values a byte, and an E4M3
 // scale a 16 values (scales) in tiles of 128 rows by four groups (nvfp4_scale_offset); a row's
 // divisor beside them. A 16-byte chunk is a block of 32 values, so a lane's word of it is eight

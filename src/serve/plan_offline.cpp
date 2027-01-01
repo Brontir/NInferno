@@ -765,6 +765,13 @@ std::string offload_advice(ServeOptions options) {
     } catch (const std::exception&) { return ""; } // the refusal stands without it
 }
 
+std::string offload_instead(ServeOptions& asked) {
+    if (asked.expert_offload_given || asked.expert_offload != ExpertOffload::Off) { return ""; }
+    std::string holds = offload_advice(asked);
+    if (!holds.empty()) { asked.expert_offload = ExpertOffload::Auto; }
+    return holds;
+}
+
 OfflinePlan plan_without_load(const ServeOptions& asked,
                               std::optional<std::uint64_t> weight_bytes) {
     ServeOptions options = asked;

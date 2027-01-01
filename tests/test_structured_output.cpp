@@ -14,15 +14,18 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
 #include <cstdint>
 #include <initializer_list>
+#include <span>
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -986,6 +989,31 @@ void violation_contract(const ConstraintCompiler& compiler) {
     check(faulted.violated() && !faulted.stats().violation.empty(), "device fault is reported");
 }
 
+// A round's masks that take too long end the request: every row admits stop tokens alone, at once
+// and ever after, and the answer says that the constraint is at fault.
+void mask_time_contract(const ConstraintCompiler& compiler) {
+    OutputConstraintSpec spec;
+    spec.kind       = OutputConstraintKind::Regex;
+    spec.definition = "([a-z]+|,| ){2,40}";
+    RequestConstraint request(compiler.compile(spec), false);
+    std::vector<std::uint32_t> rows(3 * request.mask_words());
+    const TokenId drafts[] = {'a', 'b'};
+    request.fill_round(drafts, rows.data(), request.mask_words());
+    check(!request.violated() && allowed(rows.data(), 'z') && !allowed(rows.data(), 'A'),
+          "masks within the limit");
+    request.limit_round_masks(std::chrono::nanoseconds(0));
+    for (int round = 0; round < 2; ++round) {
+        request.fill_round(drafts, rows.data(), request.mask_words());
+        check(request.violated() && request.stats().too_slow,
+              "masks past the limit end the request");
+        for (TokenId token = 0; token < static_cast<TokenId>(kDomain); ++token) {
+            check(allowed(rows.data(), token) == (token == kImEnd),
+                  "a request past the limit admits only stop, token " + std::to_string(token));
+        }
+        request.commit(drafts);
+    }
+}
+
 // A step's mask time is declared, never measured. A client's EBNF grammar, as a grammar or as a
 // format of its structural tag, declares free-grammar rows (runtime::MaskRowClass::FreeGrammar)
 // outside a reasoning section; every other constraint, the Engine's own tool-call markup among
@@ -1780,6 +1808,190 @@ void deep_definitions_contract() {
 #endif
 }
 
+// A choice of single characters and classes is one class (MergeCharacters of the bundled xgrammar):
+// it admits what its alternatives do, counted or not, in the mask as in the matcher.
+void character_choices_contract(const ConstraintCompiler& compiler) {
+    struct Case {
+        std::string regex;
+        std::vector<std::string> admitted, refused;
+    };
+
+    const std::vector<Case> cases = {
+        {"(.|\\n){2,4}", {"ab", "a\nb", "\n\n\n\n", "\u0436\n\u20ac"}, {"a", "abcde", ""}},
+        {"(a|b|[0-9]|-){1,3}", {"a", "b7-", "000"}, {"c", "a a", "abab"}},
+        {"([^a-y]|x){2}", {"zx", "x!", "\u0436x"}, {"ay", "zb", "z"}},
+        {"([^a]|a|b)+", {"a", "ba\n", "\u0436"}, {""}},
+        {"x(\u0436|\u044f|\u20ac){1,2}y",
+         {"x\u0436y", "x\u20ac\u044fy"},
+         {"xy", "x\u0431y", "xay"}},
+        {"(ab|c){2}", {"abc", "cc", "abab"}, {"ac", "b", "c"}}};
+    for (const Case& one : cases) {
+        OutputConstraintSpec spec;
+        spec.kind           = OutputConstraintKind::Regex;
+        spec.definition     = one.regex;
+        const auto compiled = compiler.compile(spec);
+        std::vector<std::uint32_t> row(vocabulary_view(*compiled).mask_words);
+        const auto walk = [&](const std::string& text) {
+            ConstraintMatcher matcher(compiled);
+            for (std::size_t at = 0; at <= text.size(); ++at) {
+                matcher.fill_mask(row.data());
+                for (TokenId token = 0; token <= kCloseThenText; ++token) {
+                    if (token == kImEnd || token == kToolCall) { continue; }
+                    const bool accepted = matcher.accept_token(token);
+                    if (accepted) { matcher.rollback(1); }
+                    check(allowed(row.data(), token) == accepted,
+                          "character choices: " + one.regex + ", token " + std::to_string(token) +
+                              " at byte " + std::to_string(at));
+                }
+                if (at < text.size() && !matcher.accept_bytes(text.substr(at, 1))) { return false; }
+            }
+            return matcher.completed();
+        };
+        for (const std::string& text : one.admitted) {
+            check(walk(text), "character choices: " + one.regex + " admits " + text);
+        }
+        for (const std::string& text : one.refused) {
+            check(!walk(text), "character choices: " + one.regex + " refuses " + text);
+        }
+    }
+}
+
+// A round's drafts with what the grammar dictates in them (RequestConstraint::dictate).
+void dictated_drafts_contract() {
+    GrammarVocabulary words = vocabulary();
+    words.encode            = [](std::string_view text) { return bytes_of(text); };
+    const ConstraintCompiler compiler(words);
+    const Json schema  = {{"type", "object"},
+                          {"properties",
+                           {{"company", {{"type", "string"}}},
+                            {"paid", {{"type", "boolean"}}},
+                            {"town", {{"type", "string"}}}}},
+                          {"required", {"company", "paid", "town"}},
+                          {"additionalProperties", false}};
+    const auto spelled = [](std::span<const TokenId> tokens) {
+        std::string out;
+        for (const TokenId token : tokens) { out.push_back(static_cast<char>(token)); }
+        return out;
+    };
+    const auto after = [&](std::string_view written, std::string_view drafts, std::size_t room,
+                           bool compact = false) {
+        RequestConstraint request(compiler.compile(schema_spec(schema, compact)), false);
+        request.commit(bytes_of(written));
+        check(!request.violated(), "dictated drafts: the text is admitted");
+        std::vector<TokenId> chain(room);
+        const auto given         = bytes_of(drafts);
+        const DictatedChain made = request.dictate(given, chain);
+        const std::size_t count  = made.length;
+        check(count == 0 ||
+                  (made.from < count && made.from <= given.size() &&
+                   std::equal(given.begin(), given.begin() + static_cast<std::ptrdiff_t>(made.from),
+                              chain.begin())),
+              "dictated drafts: the drafts come first");
+        // The matcher is where it was: the same call again says the same.
+        std::vector<TokenId> again(room);
+        check(request.dictate(given, again).length == count && again == chain,
+              "dictated drafts: the request stays where it was");
+        return spelled(std::span<const TokenId>(chain.data(), count));
+    };
+    check(after("{\"", "", 20) == "company\"", "dictated drafts: a name from its first letter");
+    check(after("{\"com", "", 20) == "pany\"", "dictated drafts: the rest of a name");
+    check(after("{\"company\": \"\", \"paid\": true, \"to", "", 20) == "wn\": \"",
+          "dictated drafts: the last name and its joint");
+    check(after("{\n  \"company\": \"Otto\",\n  \"paid\":", "", 30) == " ",
+          "dictated drafts: one joint before a value, not a row of spaces");
+    check(after("{\"com", "", 3) == "pan", "dictated drafts: as far as the chain has room");
+    check(after("{\"", "customer", 20) == "company\"",
+          "dictated drafts: the drafter's wrong name gives way");
+    check(after("{\"", "co", 20) == "company\"", "dictated drafts: its right letters go on");
+    check(after("{\"company\": \"Ott", "o", 20).empty(),
+          "dictated drafts: nothing to add inside a value");
+    check(after("{\"company\": \"Ott", "o\", \"", 30) == "o\", \"paid\": ",
+          "dictated drafts: past the drafts, and the joint as it was written before");
+    check(after("{\"company\": \"Otto\", \"paid\": t", "", 30) == "rue, \"town\": \"",
+          "dictated drafts: joints and names in turn");
+    check(after("{\"company\":\"Otto\",\"paid\":t", "", 30, true) == "rue,\"town\":\"",
+          "dictated drafts: compact text is dictated whole");
+    // Names in another script, two of which begin with the same byte: whole characters alone.
+    const Json choice = {{"type", "string"}, {"enum", {"\u0434\u0430", "\u043d\u0435\u0442"}}};
+    const Json named  = {{"type", "object"},
+                         {"properties", {{"\u0433\u043e\u0440\u043e\u0434", choice}}},
+                         {"required", {"\u0433\u043e\u0440\u043e\u0434"}},
+                         {"additionalProperties", false}};
+    std::vector<TokenId> chain32(32);
+    for (const auto& [written, expected] :
+         {std::pair<std::string, std::string>{"{\"", "\u0433\u043e\u0440\u043e\u0434\":\""},
+          {"{\"\u0433\u043e\u0440\u043e\u0434\":\"", ""},
+          {"{\"\u0433\u043e\u0440\u043e\u0434\":\"\u043d", "\u0435\u0442\"}"},
+          {"{\"\xD0", ""}}) {
+        RequestConstraint request(compiler.compile(schema_spec(named)), false);
+        request.commit(bytes_of(written));
+        const std::size_t count = request.dictate({}, chain32).length;
+        check(spelled(std::span<const TokenId>(chain32.data(), count)) == expected,
+              "dictated drafts: whole characters after " + written);
+        check(!request.violated(), "dictated drafts: the request goes on");
+    }
+    RequestConstraint silent(ConstraintCompiler(vocabulary()).compile(schema_spec(schema)), false);
+    silent.commit(bytes_of("{\""));
+    std::array<TokenId, 4> chain{};
+    check(silent.dictate({}, chain).length == 0, "dictated drafts: none without a tokenizer");
+}
+
+// A mask kept from an earlier place (TokenMaskMemo of the bundled xgrammar) is the one that place
+// would compute: at every step of a second walk, by another request, each token of the vocabulary
+// is in the mask exactly where the matcher accepts it.
+void kept_masks_contract() {
+    const ConstraintCompiler compiler(vocabulary());
+    const Json any  = {{"type", "object"}};
+    const Json tree = Json::parse(
+        R"({"$defs":{"n":{"type":"object","properties":{"v":{"type":"integer"},"c":{"type":"array",
+        "items":{"$ref":"#/$defs/n"}}},"required":["v","c"],"additionalProperties":false}},
+        "$ref":"#/$defs/n"})");
+    const Json rows = Json::parse(
+        R"({"type":"object","properties":{"r":{"type":"array","items":{"type":"object","properties":{
+        "a":{"type":"string","maxLength":4},"b":{"type":["number","null"]},"o":{"type":"object"}},
+        "required":["a","b"]}}},"required":["r"]})");
+    OutputConstraintSpec choice;
+    choice.kind    = OutputConstraintKind::Choice;
+    choice.choices = {"abab", "aba", "b"};
+    OutputConstraintSpec regex;
+    regex.kind       = OutputConstraintKind::Regex;
+    regex.definition = "(ab?|c[0-9]{2,3}){1,6}";
+    const std::vector<std::pair<OutputConstraintSpec, std::string>> cases = {
+        {schema_spec(any, false),
+         R"({"a": {"b": [1, {"b": "x"}, [[true]]], "a": {}}, "b": -1.5e3})"},
+        {schema_spec(any), R"({"a":{"b":[[{"c":"\n"}]]}})"},
+        {schema_spec(tree), R"({"v":1,"c":[{"v":2,"c":[]},{"v":3,"c":[{"v":4,"c":[]}]}]})"},
+        {schema_spec(rows),
+         R"({"r":[{"a":"xy","b":1},{"a":"wxyz","b":null,"o":{"k":[]}},{"a":"","b":2}]})"},
+        {choice, "abab"},
+        {regex, "abc12ac345ab"}};
+    for (const auto& [spec, text] : cases) {
+        const auto compiled     = compiler.compile(spec);
+        const std::size_t words = vocabulary_view(*compiled).mask_words;
+        std::vector<std::uint32_t> row(words);
+        for (const int walk : {0, 1, 2}) {
+            ConstraintMatcher matcher(compiled);
+            for (std::size_t at = 0; at <= text.size(); ++at) {
+                matcher.fill_mask(row.data());
+                for (TokenId token = 0; token <= kCloseThenText; ++token) {
+                    if (token == kImEnd || token == kToolCall) { continue; }
+                    const bool accepted = matcher.accept_token(token);
+                    if (accepted) { matcher.rollback(1); }
+                    check(allowed(row.data(), token) == accepted,
+                          "kept masks: walk " + std::to_string(walk) + ", token " +
+                              std::to_string(token) + " after " + text.substr(0, at));
+                }
+                check(allowed(row.data(), kImEnd) == matcher.completed(),
+                      "kept masks: the end after " + text.substr(0, at));
+                if (at < text.size()) {
+                    check(matcher.accept_bytes(text.substr(at, 1)),
+                          "kept masks: the text goes on after " + text.substr(0, at));
+                }
+            }
+        }
+    }
+}
+
 int main() {
     const ConstraintCompiler compiler(vocabulary());
     xgrammar_fixes_contract(compiler);
@@ -1802,11 +2014,15 @@ int main() {
     answer_schema_contract(compiler);
     key_order_contract(compiler);
     speculative_rows_contract(compiler);
+    character_choices_contract(compiler);
+    dictated_drafts_contract();
+    kept_masks_contract();
     reasoning_gate_contract(compiler);
     self_opened_reasoning_contract();
     answer_header_contract();
     reads_answer_header_contract();
     violation_contract(compiler);
+    mask_time_contract(compiler);
     mask_row_class_contract(compiler);
     visible_special_contract(compiler);
     std::cout << (failures == 0 ? "OK" : "FAIL") << " structured output (" << failures

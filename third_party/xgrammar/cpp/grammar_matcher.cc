@@ -516,6 +516,18 @@ class GrammarMatcher::Impl : public EarleyParser {
 
   bool FillNextTokenBitmask(DLTensor* next_token_bitmask, int index, bool debug_print = false);
 
+  std::chrono::steady_clock::time_point mask_deadline_ =
+      std::chrono::steady_clock::time_point::max();
+
+  /*! \brief NInferno local change: whether the next mask has a 64th of the vocabulary or more to try
+   * token by token. */
+  bool MaskTriesManyTokens() const;
+
+  /*! \brief NInferno local change: signs all that the next mask depends on: the latest states, and
+   * for each what the parser goes on with once its rule ends. Two positions with the same signature
+   * admit the same tokens. False where a rule waits for itself, or for very many. */
+  bool SignState(TokenMaskMemo::Key* key) const;
+
   std::optional<float> GetTemperature() const;
 
   std::string FindJumpForwardString();
@@ -1718,8 +1730,106 @@ bool GrammarMatcher::Impl::FillNextTokenBitmask(
     budget_enforce_pending_ = false;
     budget_force_close_pending_ = false;
   }
+  // NInferno local change (see README.ninferno.md): a mask that tries many tokens is kept for the
+  // next time the parser stands where it does now.
+  TokenMaskMemo::Key key{};
+  const auto words = static_cast<std::size_t>(GetBitmaskSize(tokenizer_info_.GetVocabSize()));
+  const bool keeps = MaskTriesManyTokens() && SignState(&key);
+  if (keeps && compiled_grammar_->token_mask_memo->Find(key, bitmask_data_ptr, words)) {
+    return !IsTokenBitmaskAllTrue(bitmask_data_ptr);
+  }
   FillBitmaskForStates(bitmask_data_ptr, index, /*skip_expired=*/false, debug_print);
+  if (keeps) { compiled_grammar_->token_mask_memo->Keep(key, bitmask_data_ptr, words); }
   return !IsTokenBitmaskAllTrue(bitmask_data_ptr);
+}
+
+bool GrammarMatcher::Impl::MaskTriesManyTokens() const {
+  // Budgets count tokens and characters, which SignState does not see.
+  if (has_budget_rules_ || has_char_budget_rules_) { return false; }
+  std::size_t open = 0;
+  for (const auto& state : scanable_state_history_[scanable_state_history_.size() - 1]) {
+    const auto mask = compiled_grammar_->adaptive_token_mask_cache.find(state);
+    if (mask != compiled_grammar_->adaptive_token_mask_cache.end()) {
+      open += mask->second.uncertain_indices.size();
+    }
+  }
+  return open >= static_cast<std::size_t>(tokenizer_info_.GetVocabSize()) / 64;
+}
+
+bool GrammarMatcher::Impl::SignState(TokenMaskMemo::Key* key) const {
+  using Key = TokenMaskMemo::Key;
+  const auto mix = [](uint64_t x) {  // splitmix64
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+  };
+  const auto add = [&](Key& to, uint64_t value) {
+    to[0] = mix(to[0] ^ value);
+    to[1] = mix(to[1] + (value ^ 0xd6e8feb86659fd93ULL));
+  };
+  // What waits for a rule that began at a position: the states a completion goes on in, each with
+  // what waits for its own rule in turn. That is all of the past that the parser still reads.
+  struct Waiting {
+    int32_t rule_id;
+    int32_t position;
+    Key key;
+    bool signing;
+  };
+  std::vector<Waiting> known;
+  constexpr std::size_t kMostWaiting = 256;
+  const auto sign_row = [&](const auto& self, const ParserState& state, Key* out) -> bool {
+    Key own{1, 2};
+    for (const int32_t field :
+         {state.rule_id,
+          state.sequence_id,
+          state.element_id,
+          state.sub_element_id,
+          state.repeat_count,
+          state.partial_codepoint,
+          state.active_temperature_rule_id}) {
+      add(own, static_cast<uint64_t>(static_cast<uint32_t>(field)));
+    }
+    if (state.rule_start_pos != ParserState::kNoPrevInputPos) {
+      std::size_t at = 0;
+      while (at < known.size() && (known[at].rule_id != state.rule_id ||
+                                   known[at].position != state.rule_start_pos)) {
+        ++at;
+      }
+      if (at < known.size()) {
+        if (known[at].signing) { return false; }  // a rule that waits for itself
+      } else {
+        if (at == kMostWaiting) { return false; }
+        known.push_back({state.rule_id, state.rule_start_pos, {}, true});
+        Key sum{3, 4};
+        for (const auto& [rule_id, parent] : rule_id_to_completable_states_[state.rule_start_pos]) {
+          if (rule_id != state.rule_id) { continue; }
+          Key one;
+          if (!self(self, parent, &one)) { return false; }
+          sum[0] += mix(one[0]);
+          sum[1] += mix(one[1]);
+        }
+        known[at].key     = sum;
+        known[at].signing = false;
+      }
+      // Its place in `known` tells states of one occurrence of the rule from those of another that
+      // waits for the same.
+      add(own, known[at].key[0]);
+      add(own, known[at].key[1]);
+      add(own, at);
+    }
+    *out = own;
+    return true;
+  };
+  Key sum{5, IsCompleted() ? 7ULL : 6ULL};
+  for (const auto& state : scanable_state_history_[scanable_state_history_.size() - 1]) {
+    Key one;
+    if (!sign_row(sign_row, state, &one)) { return false; }
+    sum[0] += mix(one[0]);
+    sum[1] += mix(one[1]);
+  }
+  *key = {mix(sum[0]), mix(sum[1])};
+  return true;
 }
 
 void GrammarMatcher::Impl::FillBitmaskForCharBudgetBoundary(
@@ -1929,6 +2039,7 @@ void GrammarMatcher::Impl::FillBitmaskForStates(
     tmp_accepted_bitset_ |= accepted;
   }
 
+  uint32_t tried_tokens = 0;
   for (const auto& [state, adaptive_token_mask_it] : latest_states_with_masks) {
     const auto& adaptive_token_mask = adaptive_token_mask_it->second;
 
@@ -2003,6 +2114,11 @@ void GrammarMatcher::Impl::FillBitmaskForStates(
           }
         }
         prev_matched_size = std::min(prev_matched_size, lcp_len);
+      }
+
+      // NInferno local change (see README.ninferno.md): an ambiguous grammar can take seconds here.
+      if ((tried_tokens++ & 31U) == 0U && std::chrono::steady_clock::now() > mask_deadline_) {
+        throw MaskDeadlineError("the token mask took too long");
       }
 
       // Step 2.2. Find if the current token is accepted or rejected.
@@ -2649,6 +2765,10 @@ bool GrammarMatcher::FillNextTokenBitmask(
     DLTensor* next_token_bitmask, int index, bool debug_print
 ) {
   return pimpl_->FillNextTokenBitmask(next_token_bitmask, index, debug_print);
+}
+
+void GrammarMatcher::SetMaskDeadline(std::chrono::steady_clock::time_point deadline) {
+  pimpl_->mask_deadline_ = deadline;
 }
 
 bool GrammarMatcher::TraverseDraftTree(

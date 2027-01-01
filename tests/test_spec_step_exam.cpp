@@ -95,10 +95,15 @@ struct Allowed {
 // 4.6 of "steady exact" is one choice's, 4.5: Qwen3.8 27B UD-IQ3_XXS at four requests on the RTX
 // 4070 Ti SUPER, three MTP drafts taken for five of DFlash2 (#2573, DECISIONS 452). The next
 // loses 4.1.
+// Its level, 6.8 %, is set by the cells of Qwen3.5 4B and 9B timed on 1.1.2027 with the drafters'
+// matrices on the ring tile (DECISIONS 474): 6 to 22 % too dear on the RTX 5070 Ti, 2 % too cheap
+// to 17 % too dear on the RTX 4070 Ti, and the RTX 3060's. Their rounds got up to 10 % shorter on
+// the last day before that tile and up to 20 % with it, and the price of the kernels followed in
+// part.
 constexpr Allowed kAllowed[] = {
     {"tune", 2.7, 5.6, 23.0, 0.45, 3.3},
     {"registry", 2.9, 5.2, 24.0, 0.6, 4.6},
-    {"steady exact", 3.2, 5.2, 25.0, 0.8, 4.6},
+    {"steady exact", 3.3, 6.9, 25.0, 0.8, 4.6},
     {"steady", 4.1, 6.7, 27.0, 0.3, 4.8},
 };
 constexpr double kUntimed = 20; // of a source's choices, those that ran nowhere there
