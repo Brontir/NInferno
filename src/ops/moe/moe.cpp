@@ -821,7 +821,8 @@ bool fp16_bank(const MoeWeights& w, const Weight& b, const Tensor& bias) {
     const DeviceClass& d = device_class();
     const bool nvfp4     = b.qtype == QType::NVFP4;
     return build_features().mma_bf16_native && d.major == 8 && (d.minor == 6 || d.minor == 9) &&
-           !halves(w) && (nvfp4 || b.qtype == QType::GGML_Q4_K || b.qtype == QType::GGML_Q5_K) &&
+           !halves(w) && (nvfp4 || b.qtype == QType::GGML_Q4_K || b.qtype == QType::GGML_Q5_K ||
+                          b.qtype == QType::GGML_IQ2_S) &&
            bias.data == nullptr && b.k % (nvfp4 ? 64 : 256) == 0 && b.k <= kMoeWideMostK;
 }
 

@@ -2,6 +2,7 @@
 // the jobs the plan wrote. Each token's activation is prepared once, below a power of two of its
 // own, and a job gathers its tokens from that copy.
 #include "core/pdl.cuh"
+#include "core/per_device.h"
 #include "ops/generic/generic_wide_call.cuh"
 #include "ops/moe/moe_gemm.cuh"
 
@@ -19,6 +20,9 @@ inline constexpr int kPairBytes = 64;
 inline constexpr int kPairs     = 8; // of a superblock
 
 inline constexpr int kKeptBytes = generic::wide_sum_chunks(64) * 16 * generic::kWideThreads;
+// A codec's table lies where the dense tile has it (wide::Grid), and the sums behind it.
+template <class C>
+inline constexpr int kKeptAt = C::kTable > 0 ? generic::kWideOutputBytes + C::kTable : 0;
 
 inline constexpr int kPrepareWarps = 4; // of a CTA, a token each
 
@@ -74,6 +78,55 @@ struct Q4KPublished : Q4KFrag {
         const int at = 16 + 64 * (c >> 1) + 32 * (u & 1) + 8 * (c & 1) + 4 * (u >> 1);
         return make_uint2(wide::plane_load<unsigned>(a.codes, block, kBytes, at),
                           wide::plane_load<unsigned>(a.codes, block, kBytes, at + 16));
+    }
+};
+
+// IQ2_S in fragment order: of each half's 16 indices first the eight even ones and their signs, then
+// the odd ones (core/ggml_frag.h). A lane keeps the dense codec's two blocks: four even indices
+// and their signs for two runs, then the four odd ones.
+struct Iq2SFrag : wide::Iq2S {
+    using Base = wide::Iq2S;
+
+    // The index of a step among those of its two runs.
+    __host__ __device__ static constexpr int index_of(int u, int step) {
+        return 2 * (u & 1) + (step >> 1);
+    }
+
+    __host__ __device__ static constexpr int value(int c, int step) {
+        const int u = step >> 2;
+        return 64 * c + 16 * index_of(u, step & 3) + 8 * (u >> 1) + 4 * (step & 1);
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& before) {
+        if ((u & 1) != 0) return before;
+        const int at = 32 * (c >> 1) + 16 * (u >> 1) + 4 * (c & 1);
+        return {wide::plane_load<unsigned>(a.codes, block, 72, at),
+                wide::plane_load<unsigned>(a.codes, block, 72, at + 8)};
+    }
+
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
+                                                   unsigned (&out)[2]) {
+        const int i          = index_of(u, step);
+        const unsigned index = ((r.low >> (8 * i)) & 255U) |
+                               (((s.more >> (2 * (2 * i + (u >> 1)))) & 3U) << 8);
+        signed_weights(16U * index + 8U * (step & 1), sign_pairs((r.signs >> (8 * i)) & 255U),
+                       scale_of(s, i), step & 1, out);
+    }
+};
+
+// The same values of K a step from a bank as published, so that either layout gives the same bytes.
+struct Iq2SPublished : Iq2SFrag {
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& before) {
+        if ((u & 1) != 0) return before;
+        const auto every_other = [&](int at) {
+            const uint2 v = wide::plane_load<uint2>(a.codes, block, 72, at + 8 * c);
+            return __byte_perm(v.x, v.y, u == 0 ? 0x6420U : 0x7531U);
+        };
+        return {every_other(0), every_other(32)};
     }
 };
 
@@ -233,7 +286,7 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
         for (int n = 0; n < Eights; ++n) ask(pair, n, 0);
     }
     wide::Sums<Eights> sum = {};
-    auto* const kept       = reinterpret_cast<uint4*>(wide::wide_smem) + threadIdx.x;
+    auto* const kept       = reinterpret_cast<uint4*>(wide::wide_smem + kKeptAt<C>) + threadIdx.x;
 #pragma unroll
     for (int f = 0; f < kSixteens; ++f) {
 #pragma unroll
@@ -396,6 +449,10 @@ __global__ void __launch_bounds__(generic::kWideThreads, 1)
     const int job = blockIdx.y;
     if (job >= *a.job_total) return;
     const int count = a.job_count[job], col0 = a.job_begin[job], expert = a.job_expert[job];
+    if constexpr (C::kTable > 0) {
+        C::tables(threadIdx.x);
+        __syncthreads();
+    }
     const auto run = [&](const generic::GemmArgs& w, int first_row) {
         if (count > 32) {
             wide_tile<C, S, 8>(a, w, first_row, values, scales, col0, count);
@@ -410,11 +467,30 @@ __global__ void __launch_bounds__(generic::kWideThreads, 1)
     }
 }
 
+// One kernel's launch over `grid`.
+template <class C, Stage S, bool kRelocated>
+void launch_tile(const GemmArgs& a, const std::uint8_t* values, const float* scales, dim3 grid,
+                 cudaStream_t stream) {
+    constexpr int kShared = kKeptAt<C> + kKeptBytes;
+    const auto kernel     = moe_wide_kernel<C, S, kRelocated>;
+    if constexpr (C::kTable > 0) {
+        static ::ninferno::PerDevice<bool> sized;
+        ::ninferno::allow_dynamic_smem(sized, kernel, kShared);
+    }
+    CUDA_CHECK(pdl::launch({grid, dim3(generic::kWideThreads), kShared, stream}, false, false,
+                           kernel, a, values, scales));
+}
+
 template <class C, bool kRelocated>
-auto kernel_of(Stage stage) {
-    return stage == Stage::GateUp ? moe_wide_kernel<C, Stage::GateUp, kRelocated>
-           : stage == Stage::Up   ? moe_wide_kernel<C, Stage::Up, kRelocated>
-                                  : moe_wide_kernel<C, Stage::Down, kRelocated>;
+void launch_stage(Stage stage, const GemmArgs& a, const std::uint8_t* values, const float* scales,
+                  dim3 grid, cudaStream_t stream) {
+    if (stage == Stage::GateUp) {
+        launch_tile<C, Stage::GateUp, kRelocated>(a, values, scales, grid, stream);
+    } else if (stage == Stage::Up) {
+        launch_tile<C, Stage::Up, kRelocated>(a, values, scales, grid, stream);
+    } else {
+        launch_tile<C, Stage::Down, kRelocated>(a, values, scales, grid, stream);
+    }
 }
 
 template <class C>
@@ -429,10 +505,11 @@ void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* 
                     a.ldx, a.w.k, tokens, values, scales));
     const int rows = stage == Stage::GateUp ? 2 * a.rows : a.rows;
     const dim3 grid((rows + generic::kWideRows - 1) / generic::kWideRows, jobs);
-    CUDA_CHECK(pdl::launch(
-        {grid, dim3(generic::kWideThreads), kKeptBytes, stream}, false, false,
-        a.expert_codes != nullptr ? kernel_of<C, true>(stage) : kernel_of<C, false>(stage), a,
-        static_cast<const std::uint8_t*>(values), static_cast<const float*>(scales)));
+    if (a.expert_codes != nullptr) {
+        launch_stage<C, true>(stage, a, values, scales, grid, stream);
+    } else {
+        launch_stage<C, false>(stage, a, values, scales, grid, stream);
+    }
 }
 
 } // namespace
@@ -450,6 +527,8 @@ void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const G
                                                  : with.operator()<wide::Nvfp4<true>>();
     case generic::WeightCodec::GgmlQ4K:
         return frag ? with.operator()<Q4KFrag>() : with.operator()<Q4KPublished>();
+    case generic::WeightCodec::GgmlIq2S:
+        return frag ? with.operator()<Iq2SFrag>() : with.operator()<Iq2SPublished>();
     case generic::WeightCodec::GgmlQ5K:
         return with.operator()<wide::Q45K<5>>();
     default:
