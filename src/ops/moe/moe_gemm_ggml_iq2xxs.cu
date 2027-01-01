@@ -1,6 +1,8 @@
 // Generic MoE grouped GEMM, ggml_iq2_xxs weights: every compiled schedule and stage.
 #define NINFERNO_MOE_HALVES
-#include "ops/moe/moe_step_tile.cuh"
+#include "ops/moe/moe_iq1_gate.cuh"
+#include "ops/moe/moe_iq2_down.cuh"
+#include "ops/moe/moe_mixed_step.cuh"
 
 namespace ninferno::ops::detail::moe {
 
@@ -46,6 +48,32 @@ struct XxsSigns : generic::GgmlIq2XxsDecoder {
 
 } // namespace
 #endif
+
+bool launch_mixed_iq(QType gate, int schedule, const GemmArgs& a, const generic::GemmArgs& up,
+                     const std::uint8_t* const* table, dim3 grid, cudaStream_t stream) {
+#if NINFERNO_BUILD_ARCH >= 80
+    if ((a.activation & kUpHalf) != 0) return false;
+    GemmArgs b     = a;
+    b.w            = up;
+    b.expert_codes = table;
+    b.activation |= kUpHalf;
+    using Up = Iq2Signs<generic::GgmlIq2XsDecoder, 256>;
+    switch (gate) {
+    case QType::GGML_IQ2_XXS:
+        return launch_mixed_step<XxsSigns, Up>(schedule, a, b, grid, stream);
+    case QType::GGML_IQ1_M:
+        return launch_mixed_step<Iq1Gate<generic::GgmlIq1MDecoder, Iq1GateTile>, Up>(schedule, a, b,
+                                                                                     grid, stream);
+    case QType::GGML_IQ1_S:
+        return launch_mixed_step<Iq1Gate<generic::GgmlIq1SDecoder, Iq1GateTile>, Up>(schedule, a, b,
+                                                                                     grid, stream);
+    default:
+        return false;
+    }
+#else
+    return false;
+#endif
+}
 
 void launch_gemm_ggml_iq2xxs(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                              cudaStream_t stream) {

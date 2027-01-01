@@ -63,6 +63,28 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Keep the rounded gate in registers across mixed IQ projections
+
+**Regime.** Decision 313 and the two half tiles immediately below. Native A16, eight K
+warps, 16 rows by eight slots, K2048. IQ2_XXS, IQ1_M or IQ1_S Gate with IQ2_XS Up on
+Qwen4 35B-A3B. The fast R8 and wide W4A8 tiers keep their plans.
+
+**Law.** One CTA consumes both grids and two 128-value steps per warp. Each step
+reuses 16 activation registers, saving eight 64-bit loads per participating lane.
+A second launch and job lookup disappear. At 512 rows one BF16 write and reload
+cost 2048 bytes per active slot. The two grids use 8, 21 or 13 KiB per CTA respectively,
+plus 8448 bytes of partial sums. Keep the two BF16 conversions and the K summation order.
+
+**Prediction and test.** The first IQ2_XXS screen predicted 5–10% for fusion over
+two signed tiles and saw 19%. Predict 1.10–1.25× on another layer and 1.15–1.40×
+for the initial IQ1 comparison against the generic Gate and signed Up.
+The real-weight confirmation over T1–64 gave 1.184× / 1.580× / 1.531× against #2471,
+and 1.747× / 1.815× / 1.768× against the generic halves. Against the fastest
+two-launch alternatives per cell it gave 1.169× / 1.286× / 1.249×.
+The RTX 4070 Ti scattered IQ2_XXS cases approach a tie. The integrated byte test
+compares against the two-subtile schedule and the GPU probe checks the rounded
+gate separately. Wider T stress the same narrow plan. No model throughput claim.
+
 ### Mixed IQ2 experts on the eight-slot exact tile
 
 **Regime.** Decision 313 splits mixed experts into two A16 launches. At K2048, T1–32,

@@ -2047,10 +2047,16 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         } else {
             const auto s   = schedule_info(p.gate_up_schedule);
             args.sub_tiles = sub_tiles(p.gate_up_schedule);
+            const dim3 grid(blocks(g.inter, s.rows_per_cta()),
+                            static_cast<unsigned>(jobs * args.sub_tiles));
+            if (first == Stage::Half && !second && w.up.qtype == QType::GGML_IQ2_XS &&
+                !is_frag(bank) && !is_frag(w.up) &&
+                launch_mixed_iq(bank.qtype, p.gate_up_schedule, args, weight_args(w.up), staged.up,
+                                grid, stream)) {
+                break; // both projections wrote the final slots
+            }
             launch_gemm(generic::codec_of(bank), is_frag(bank), first, p.gate_up_schedule, args,
-                        dim3(blocks(g.inter, s.rows_per_cta()),
-                             static_cast<unsigned>(jobs * args.sub_tiles)),
-                        stream);
+                        grid, stream);
         }
     }
     // 5. Down, per slot.

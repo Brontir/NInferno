@@ -572,6 +572,9 @@ void clear_tuned_plans();
 // ggml_frag_v1 bank (core/ggml_frag.h), read by the format's fragment-order decoder.
 void launch_gemm(generic::WeightCodec codec, bool frag, Stage stage, int schedule,
                  const GemmArgs& args, dim3 grid, cudaStream_t stream);
+// A16 Gate in a separate IQ bank with IQ2_XS Up. False keeps both Stage::Half launches.
+bool launch_mixed_iq(QType gate, int schedule, const GemmArgs& a, const generic::GemmArgs& up,
+                     const std::uint8_t* const* table, dim3 grid, cudaStream_t stream);
 // One grouped R8 launch (GateUp or Down) of jobs of at most `slots` <= kR8JobColumns slots; grid y
 // is the job list's capacity. `frag`: a ggml_frag_v1 bank, read in fragment order.
 void launch_r8_gemm(generic::WeightCodec codec, bool frag, Stage stage, int schedule, int slots,
