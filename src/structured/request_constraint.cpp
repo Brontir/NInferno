@@ -636,7 +636,7 @@ DictatedChain RequestConstraint::dictate(std::span<const TokenId> drafts,
         const bool ends = std::any_of(drafts.begin(), drafts.end(), [&](TokenId token) {
             return view_.presented(token).find_first_of(kTextEnds) != std::string_view::npos;
         });
-        if (!ends && matcher_.accept_bytes("x")) {
+        if (!ends && matcher_.forced_text().empty() && matcher_.accept_bytes("x")) {
             matcher_.rollback(1);
             return {};
         }
