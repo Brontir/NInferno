@@ -269,7 +269,8 @@ inline constexpr double kRingDirectShare = 0.9;
 // A 16-bit tile is compiled to one of the two, where its form may quantize (RingExactForm) by the
 // same share of its architecture's boards: each thread has a block more for every eight columns.
 // The launch before it against the tile alone, the same rows, calls of 1 to 16 tokens of twelve
-// formats on five boards (DECISIONS 452), by that share: to 0.9 -5 to +12 %, past it -33 to +7.
+// formats on five boards (DECISIONS 452), by that share: to 0.9 -5 to +12 %, past it -34 to +7,
+// and NVFP4's short calls of an RTX 3090 (9 us) +13.
 // Eight columns on Blackwell always do: past 0.9 the launch costs them 2 to 21 %.
 [[nodiscard]] constexpr bool ring_direct(const RingCodec& codec, const RingTile& tile,
                                          int arch = kRingBuildArch) noexcept {
