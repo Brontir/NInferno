@@ -345,17 +345,18 @@ int check_w4a8(const Case& c, std::uint32_t seed) {
             std::cerr << c.label << ": the fragment-order i-quant bank took the grouped W4A8\n";
             return 1;
         }
-        // The other bank's stage takes the tier where it admits it (#311): the prefill plan of the
-        // fragment-order layer puts that stage alone on it, and gives the published layer's bytes
-        // under the same plan.
+        // The other bank's stage takes the tier where it admits it (#311) and has no FP16 tile: the
+        // prefill plan of the fragment-order layer puts that stage alone on it, and gives the
+        // published layer's bytes under the same plan, the FP16 tile's stages too.
         const auto admitted = [&](const Weight& bank) {
             return dmoe::w4a8_bank_refusal(l.frag, bank) == dmoe::BankRefusal::None;
         };
         int failures = 0;
         for (const std::int32_t t : {17, 130}) {
             const auto s = dmoe::select_plan(l.frag, l.config, t, true);
-            if (s.w4a8_gate_up != admitted(l.frag.gate_up) || s.w4a8_down != admitted(l.frag.down) ||
-                iquant(c.gate_up) == s.w4a8_gate_up || iquant(c.down) == s.w4a8_down) {
+            if (s.w4a8_gate_up != (admitted(l.frag.gate_up) && !s.fp16_gate_up) ||
+                s.w4a8_down != (admitted(l.frag.down) && !s.fp16_down) ||
+                (iquant(c.gate_up) && s.w4a8_gate_up) || (iquant(c.down) && s.w4a8_down)) {
                 std::cerr << c.label << ": T=" << t << " plan " << dmoe::plan_name(s)
                           << " does not put exactly the admitted banks' stages on the tier\n";
                 ++failures;

@@ -3399,7 +3399,7 @@ int check_bank_refusals() {
 int check_prefill_columns() {
     if (filtering()) return 0;
     int failures = 0;
-    for (const QType q : {QType::GGML_IQ3_XXS, QType::BF16}) {
+    for (const QType q : {QType::GGML_IQ1_S, QType::BF16}) {
         ops::MoeWeights w;
         w.router        = stand_in_weight(QType::BF16, 256, 2048);
         w.gate_up       = stand_in_weight(q, 256 * 2 * 512, 2048);
