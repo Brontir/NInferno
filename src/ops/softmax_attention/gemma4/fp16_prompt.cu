@@ -38,8 +38,7 @@ NINFERNO_INSTANCES(64, kGemma4TallWarpRows, kGemma4TallKeys)
 NINFERNO_INSTANCES(128, 4, 32)
 NINFERNO_INSTANCES(64, 4, 32)
 #endif
-NINFERNO_INSTANCES(128, kGemma4TallerWarpRows, kGemma4TallKeys)
-#if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 89
+#if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 89 // gemma4_taller_tile
 NINFERNO_INSTANCES(64, kGemma4TallerWarpRows, kGemma4TallKeys)
 #endif
 #undef NINFERNO_INSTANCE
@@ -49,7 +48,6 @@ NINFERNO_INSTANCES(64, kGemma4TallerWarpRows, kGemma4TallKeys)
         gemma4_fp16_prompt_kernel<Gemma4Geometry<D, G>, WR, Bc, false, true>();                    \
         template Gemma4AttentionKernel                                                             \
         gemma4_fp16_prompt_kernel<Gemma4Geometry<D, G>, WR, Bc, true, true>();
-NINFERNO_INSTANCES(128, kGemma4TallerWarpRows, kGemma4TallKeys)
 NINFERNO_INSTANCES(64, kGemma4TallerWarpRows, kGemma4TallKeys)
 #    undef NINFERNO_INSTANCE
 #endif

@@ -28,8 +28,12 @@ constexpr bool gemma4_fp16_sums(int arch, int head_dim, bool tall) {
     return tall ? head_dim == 128 || arch == 75 || arch >= 89 : arch == 75 || arch >= 120;
 }
 
-// Builds with the tile of 256 rows (DECISIONS 434).
-constexpr bool gemma4_taller_tile(int arch) { return arch >= 75; }
+// Builds with the tile of 256 rows (DECISIONS 434), for heads of 64, gpt-oss's. Its 512 threads
+// leave a lane 128 registers, and a lane of heads of 128 wants more: 2.1 to 4 times as slow on an
+// RTX 3090 and a 2080 Ti.
+constexpr bool gemma4_taller_tile(int arch, int head_dim) {
+    return head_dim == 64 && (arch == 75 || arch >= 89);
+}
 
 // Builds that also have it chained (kernel.cuh, Chain): where the chained kernel runs at the plain
 // one's speed (attention_chain_measured), RTX 50.

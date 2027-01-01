@@ -696,7 +696,7 @@ enum class TallCall : std::uint8_t { Rows128, Rows256, Chained };
 
 template <class Geo, int Arch = kGemma4BuildArch>
 constexpr bool kTallerBytes =
-    Geo::Parts == 1 && Geo::Pow2 && gemma4_taller_tile(Arch) && kGemma4Fp16Full<Geo, Arch>;
+    Geo::Parts == 1 && Geo::Pow2 && gemma4_taller_tile(Arch, Geo::D) && kGemma4Fp16Full<Geo, Arch>;
 
 bool taller_same_bytes(std::int32_t group, std::int32_t window) {
     return window == 0 && group > 0 && (group & (group - 1)) == 0 &&
@@ -785,7 +785,7 @@ bool gemma4_attention_prefill_wide(std::int32_t head_dim, std::int32_t q_heads,
     with_prefill_tile(head_dim, q_heads, kv_heads, window, tokens, fp8,
                       [&]<class Geo, class TileGeo, int WR, bool Bf16Only>() {
                           wide = !std::is_same_v<Geo, TileGeo> ||
-                                 (Geo::Parts == 1 && gemma4_taller_tile(kGemma4BuildArch) &&
+                                 (Geo::Parts == 1 && gemma4_taller_tile(kGemma4BuildArch, Geo::D) &&
                                   kGemma4Fp16Full<Geo, kGemma4BuildArch> &&
                                   !invariant_routes_active() &&
                                   tall_call(q_heads / kv_heads, kv_heads, window, tokens, false) ==
