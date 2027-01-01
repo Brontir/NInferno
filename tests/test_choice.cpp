@@ -2484,6 +2484,30 @@ void prefill_prices_the_selectors_route(const json& fixture) {
                       ch::speed_of(m, gv100, q, fast, 1, 7000, 7000).prefill,
               "exact activations and Volta ask nothing");
     }
+    // NVFP4 (decision 446): the wide tile's law where the selector runs the linears on it, the
+    // price as before on any other answer, and on a board whose prompts run W4A4.
+    {
+        const ch::ModelFacts m = model_at(qwen, "Q8_0");
+        ch::QuantOption q      = quant_of("Q8_0", qwen.at("quants").at("Q8_0"));
+        q.label                = "NVFP4";
+        q.nvfp4                = true;
+        ch::ModelFacts wide    = m;
+        wide.prefill_routes    = answer(K::Wide);
+        ch::ModelFacts int8    = m;
+        int8.prefill_routes    = answer(K::A16);
+        const auto rate        = [&](const ch::ModelFacts& f, const ch::CardFacts& card) {
+            return ch::speed_of(f, card, q, fast, 1, 7000, 7000).prefill;
+        };
+        ch::CardFacts rtx5090 = board_card(0x2B85);
+        rtx5090.fp4           = true;
+        std::cout << "NVFP4 prefill, RTX 4090: " << rate(m, rtx4090) << " tok/s, on the wide tile "
+                  << rate(wide, rtx4090) << "\n";
+        check(rate(wide, rtx4090) > 0 && rate(wide, rtx4090) != rate(m, rtx4090) &&
+                  rate(int8, rtx4090) == rate(m, rtx4090),
+              "an NVFP4 prompt on the wide tile: its law");
+        check(rate(wide, rtx5090) == rate(m, rtx5090),
+              "an NVFP4 prompt on four-bit activations: as before");
+    }
     // Qwen3.5 9B Q6_K, its Gated DeltaNet out-projection Q8_0 (MixerOut), on the RTX 4090 (MMQ):
     // the selector runs that linear on the W4A8 int8 tile, the rest on MMQ.
     {
