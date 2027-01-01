@@ -1,0 +1,55 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.112.07, P1, 2865 MHz, 49, 365.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 33833 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options8newcheck15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options8newcheck15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1316 bytes smem
+ptxas info    : Compile time = 345.547 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options8oldcheck15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options8oldcheck15head_bar_kernelENS1_14PrunedHeadCallE
+    8 bytes stack frame, 4 bytes spill stores, 8 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 8 bytes cumulative stack size, 1316 bytes smem
+ptxas info    : Compile time = 169.824 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options6newbar15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options6newbar15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1316 bytes smem
+ptxas info    : Compile time = 345.200 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options6serial15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options6serial15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1316 bytes smem
+ptxas info    : Compile time = 336.304 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options7shorter15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options7shorter15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 1316 bytes smem
+ptxas info    : Compile time = 165.418 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options2k815head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options2k815head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1316 bytes smem
+ptxas info    : Compile time = 347.822 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options4base15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__55fe5b9d_8_bench_cu_options4base15head_bar_kernelENS1_14PrunedHeadCallE
+    8 bytes stack frame, 4 bytes spill stores, 8 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 8 bytes cumulative stack size, 1316 bytes smem
+ptxas info    : Compile time = 169.784 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 9.407 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 0 barriers
+ptxas info    : Compile time = 6.738 ms
+OK 628 bar and norm comparisons x 5 arms

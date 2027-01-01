@@ -1,0 +1,62 @@
+ptxas info    : 33818 bytes gmem, 144 bytes cmem[4]
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options4alex15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options4alex15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 58 registers, used 1 barriers, 1316 bytes smem, 944 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 266.004 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options3raw15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options3raw15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 1 barriers, 1316 bytes smem, 944 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 246.320 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options4both15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options4both15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 58 registers, used 1 barriers, 1316 bytes smem, 944 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 240.342 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options2u815head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options2u815head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 1316 bytes smem, 944 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 158.789 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options2u415head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options2u415head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 1316 bytes smem, 944 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 164.168 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options2u215head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options2u215head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 1316 bytes smem, 944 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 144.557 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options5key1615head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options5key1615head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 94 registers, used 1 barriers, 1316 bytes smem, 944 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 497.366 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options4key815head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options4key815head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 58 registers, used 1 barriers, 1316 bytes smem, 944 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 232.700 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options2k815head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options2k815head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 1 barriers, 1316 bytes smem, 944 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 236.427 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options4base15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__5e4385d6_8_bench_cu_options4base15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 1316 bytes smem, 944 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 143.447 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 4.513 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 2.428 ms
+OK 120 bar and norm comparisons x 10 arms
