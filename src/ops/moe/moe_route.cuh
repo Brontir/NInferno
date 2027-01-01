@@ -233,7 +233,7 @@ __device__ __forceinline__ void select_token_lanes(const Args& a, int token, int
         escale[i] = !Wide && in && a.expert_scale != nullptr ? a.expert_scale[e] : 1.0F;
     }
     float m = NegInf;
-    if (!a.sigmoid) {
+    if (!Prepared && !a.sigmoid) {
 #pragma unroll
         for (int i = 0; i < PerLane; ++i) {
             if (lane + 32 * i < a.experts) m = fmaxf(m, l[i]);
