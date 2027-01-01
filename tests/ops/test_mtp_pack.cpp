@@ -40,7 +40,9 @@ int residual_norm_case(int d, int t) {
     y[n - 1] = 1.F / 256;
     auto dx = to_device_bf16(x), dy = to_device_bf16(y), dw = to_device_bf16(w);
     GuardedDeviceBuffer residual(2 * n), output(2 * n), reference(2 * n);
-    if (cudaMemcpy(residual.data(), dx.p, 2 * n, cudaMemcpyDeviceToDevice) != cudaSuccess) return 1;
+    std::vector<std::uint16_t> initial(n);
+    for (std::size_t i = 0; i < n; ++i) initial[i] = f32_to_bf16(x[i]);
+    residual.copy_from_host(initial.data(), 2 * n);
     Tensor a(dx.p, DType::BF16, {d, t}), branch(dy.p, DType::BF16, {d, t});
     Tensor gain(dw.p, DType::BF16, {d}), live(residual.data(), DType::BF16, {d, t});
     Tensor out(output.data(), DType::BF16, {d, t}), ref(reference.data(), DType::BF16, {d, t});
