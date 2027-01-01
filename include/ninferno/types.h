@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -1276,6 +1277,10 @@ struct ContextCacheHints {
     // anonymous content-matched source to be retained.
     bool update_session_index = true;
 };
+
+// Engine::prepare_tokens' `parts_at`, beside a place in the prompt.
+inline constexpr std::uint32_t kPartsNowhere = 0;
+inline constexpr std::uint32_t kPartsAtGap   = std::numeric_limits<std::uint32_t>::max();
 
 struct PromptInput {
     std::vector<ChatMessage> messages;

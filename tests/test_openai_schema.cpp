@@ -1987,18 +1987,22 @@ int test_raw_prompt_history() {
         out.insert(out.end(), {7, 8, 9}); // the text after the gap
         return out;
     };
-    failures += check(history.anchor(typed(800, 0)) == 0, "the first prompt has no neighbour");
-    failures += check(history.anchor(typed(800, 2)) == 784, "where two in a row part");
-    failures += check(history.anchor(typed(800, 5)) == 786, "and on, as more is typed");
+    failures += check(history.parts_at(typed(800, 0)) == ninferno::kPartsAtGap,
+                      "the first prompt has no neighbour");
+    failures += check(history.parts_at(typed(800, 2)) == 800, "where two in a row part");
+    failures += check(history.parts_at(typed(800, 5)) == 802, "and on, as more is typed");
     std::vector<ninferno::TokenId> other(900, 3);
-    failures += check(history.anchor(other) == 0, "another file");
-    failures += check(history.anchor(typed(800, 6)) == 789, "the first file is still known");
-    failures += check(history.anchor(typed(100, 1)) == 0, "a short common beginning is no anchor");
+    failures += check(history.parts_at(other) == ninferno::kPartsAtGap, "another file");
+    failures += check(history.parts_at(typed(800, 6)) == 805, "the first file is still known");
+    failures += check(history.parts_at(typed(100, 1)) == ninferno::kPartsNowhere,
+                      "a short prompt is read in one pass");
     for (int i = 0; i < 8; ++i) {
-        failures += check(history.anchor(std::vector<ninferno::TokenId>(300, 100 + i)) == 0,
+        failures += check(history.parts_at(std::vector<ninferno::TokenId>(300, 100 + i)) ==
+                              ninferno::kPartsAtGap,
                           "a file never seen");
     }
-    failures += check(history.anchor(typed(800, 7)) == 0, "the oldest prompts are forgotten");
+    failures += check(history.parts_at(typed(800, 7)) == ninferno::kPartsAtGap,
+                      "the oldest prompts are forgotten");
     return failures;
 }
 

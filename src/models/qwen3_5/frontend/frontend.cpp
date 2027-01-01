@@ -425,6 +425,21 @@ StopPolicy merge_stop_policy(const text::TokenCodec& tokenizer,
     return result;
 }
 
+// Where the text before the cursor ends in a raw prompt: at its last special token with text behind
+// it. That is the marker of the text after the gap in `<prefix> A <suffix> B <middle>`, and the end
+// of a prompt without markers.
+std::uint32_t text_before_gap(std::span<const TokenId> prompt, const text::TokenCodec& tokenizer) {
+    bool text = false;
+    for (std::size_t i = prompt.size(); i-- > 1;) {
+        if (!tokenizer.decoded_token(prompt[i]).special) {
+            text = true;
+        } else if (text) {
+            return static_cast<std::uint32_t>(i);
+        }
+    }
+    return static_cast<std::uint32_t>(prompt.size());
+}
+
 std::optional<std::uint32_t> leading_instruction_boundary(std::span<const ChatRole> roles) {
     std::uint32_t leading = 0;
     while (leading < roles.size() &&
@@ -1416,7 +1431,7 @@ PreparedPrompt Frontend::continued(const PreparedPrompt& prompt,
 }
 
 PreparedPrompt Frontend::prepare_tokens(std::vector<TokenId> token_ids, bool allow_prefix_identity,
-                                        std::uint32_t anchor) const {
+                                        std::uint32_t parts_at) const {
     const auto start = Clock::now();
     if (token_ids.size() > impl_->max_context) {
         throw_context_length_exceeded(impl_->max_context);
@@ -1436,11 +1451,14 @@ PreparedPrompt Frontend::prepare_tokens(std::vector<TokenId> token_ids, bool all
     result.identity.reusable                  = allow_prefix_identity;
     result.context_cache.retention            = runtime::RetentionClass::RecentPrivate;
     result.context_cache.update_session_index = false;
-    if (anchor != 0 && anchor < result.token_ids.size()) {
+    if (parts_at == kPartsAtGap) { parts_at = text_before_gap(result.token_ids, *impl_->tokenizer); }
+    // A word typed on, or a few characters taken back, changes the tokens just before the place too.
+    constexpr std::uint32_t kMargin = 16;
+    if (parts_at > kMargin && parts_at <= result.token_ids.size()) {
         result.context_cache.opportunities.push_back(
             PreparedCacheOpportunity{.kind     = PromptCacheMarkerKind::PrivateLongAnchor,
                                      .evidence = SharedCandidateEvidence::None,
-                                     .frontier = anchor});
+                                     .frontier = parts_at - kMargin});
     }
     result.prepare.seconds = std::chrono::duration<double>(Clock::now() - start).count();
     return PreparedPrompt(std::move(prepared));

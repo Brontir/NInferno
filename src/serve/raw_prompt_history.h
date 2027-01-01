@@ -25,12 +25,11 @@ public:
     static constexpr std::size_t kPrompts = 8;
     // Under this many tokens a prompt is read in one pass anyway.
     static constexpr std::size_t kLeastShared = 256;
-    // Left out before the place where the prompts part: a word typed on, or a few characters taken
-    // back, changes the tokens just before it too.
-    static constexpr std::size_t kMargin = 16;
 
-    // Where to keep an anchor in `prompt`, 0 for nowhere, and remembers it.
-    [[nodiscard]] std::uint32_t anchor(std::span<const TokenId> prompt) {
+    // Where the next prompt is expected to part from `prompt` (Engine::prepare_tokens' parts_at),
+    // which it remembers.
+    [[nodiscard]] std::uint32_t parts_at(std::span<const TokenId> prompt) {
+        if (prompt.size() < kLeastShared) { return kPartsNowhere; }
         std::lock_guard<std::mutex> lock(mutex_);
         std::size_t shared = 0, from = prompts_.size();
         for (std::size_t i = 0; i < prompts_.size(); ++i) {
@@ -50,7 +49,7 @@ public:
             prompts_.erase(prompts_.begin());
         }
         prompts_.emplace_back(prompt.begin(), prompt.end());
-        return static_cast<std::uint32_t>(shared == 0 ? 0 : shared - kMargin);
+        return shared == 0 ? kPartsAtGap : static_cast<std::uint32_t>(shared);
     }
 
 private:
