@@ -145,7 +145,10 @@ OverLoads drafter_start_gain(const Profile& p, const ServedChoices& runs, const 
 // 352), each load at the depth the load table of a start with it runs there, over its one-request
 // gain. A deeper verify's misses grow slower with the requests than a plain step's (they overlap),
 // so a depth that is behind at one request can lead at eight. A depth that is slower at the load
-// asked for by over kAskedLoadLoss than another of its drafter's is out: kOut. One factor common to
+// asked for by over kAskedLoadLoss than another of its drafter's is out: kOut. Of depths that the
+// price cannot tell apart over the loads (kDepthTie) the one ahead at the load asked for is first:
+// Gemma 4's two and four drafts were 0.1 % apart, and four requests run 3.5 % slower with two
+// (RTX 4090). One factor common to
 // the others raises them until the first is at its one-request gain at least: a depth that wins at
 // one request and loses from two on is the table's to drop there (2:0), not a reason to run one
 // request plain (RTX 4090 and 5070 Ti, Qwen4: -11 and -12 %). Raised each by itself they all came
@@ -193,18 +196,32 @@ std::map<std::string, double> depth_factors(const Profile& p, const OffloadPrice
     const auto holds = [&](const std::string& label, const OverLoads& over) {
         return over.asked >= asked.at(SpecConfig::parse(label).mode) - kAskedLoadLoss;
     };
-    double first = -std::numeric_limits<double>::infinity(), raise = 0; // in ln
-    for (const auto& [label, gain] : gains) {
-        const auto& [one, over] = gain;
-        if (holds(label, over) && over.mean > first) {
-            first = over.mean;
-            raise = std::max(0.0, one - over.mean);
+    auto first = gains.end();
+    for (auto at = gains.begin(); at != gains.end(); ++at) {
+        const OverLoads& over = at->second.second;
+        if (holds(at->first, over) &&
+            (first == gains.end() || over.mean > first->second.second.mean)) {
+            first = at;
         }
     }
+    if (first == gains.end()) { return {}; }
+    const Mode drafter = SpecConfig::parse(first->first).mode;
+    const double level = first->second.second.mean - std::log(kDepthTie);
+    for (auto at = gains.begin(); at != gains.end(); ++at) {
+        const OverLoads& over = at->second.second;
+        if (SpecConfig::parse(at->first).mode == drafter && over.mean >= level &&
+            over.asked > first->second.second.asked) {
+            first = at;
+        }
+    }
+    const OverLoads best = first->second.second;
+    const double raise   = std::max(0.0, first->second.first - best.mean); // in ln
     std::map<std::string, double> factors;
     for (const auto& [label, gain] : gains) {
         const auto& [one, over] = gain;
-        factors[label]          = holds(label, over) ? std::exp(over.mean - one + raise) : kOut;
+        const bool behind       = label != first->first && SpecConfig::parse(label).mode == drafter;
+        const double mean       = behind ? std::min(over.mean, best.mean - 1e-6) : over.mean;
+        factors[label]          = holds(label, over) ? std::exp(mean - one + raise) : kOut;
     }
     return factors;
 }

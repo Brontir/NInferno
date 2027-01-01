@@ -333,7 +333,13 @@ int main() {
                    "a depth that loses over 1 % at the requests asked for is out; got " +
                        std::to_string(four) + " for four and " + std::to_string(alone) +
                        " for one");
-            // So does a depth under the floor of one section, where another depth of its drafter
+            // Two lead by 0.4 % over the loads, less than the price can tell, and three by 0.8 % at
+            // the four requests asked for.
+            const int level = depth(4, 0.35, 1.0, 0.3);
+            expect(level == 3, "of depths level over the loads the one ahead at the requests asked "
+                               "for is taken; got " +
+                                   std::to_string(level));
+            // A depth under the floor of one section stays where another depth of its drafter
             // holds it: Gemma 4's prose with a fifth of its experts held turned a start for four
             // plain.
             const int uneven = depth(4, 0.35, 1.0, 0.4, 2.0);
