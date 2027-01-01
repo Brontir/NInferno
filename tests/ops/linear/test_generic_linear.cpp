@@ -1904,7 +1904,7 @@ int check_ring_cuts(const Format& f, generic::Route ring, Op op, std::int32_t ou
     };
     int failures = 0;
     std::optional<DeviceArena> signalled;
-    if (generic::ring_direct(planned.tile)) signalled.emplace(scratch, parts);
+    if (generic::ring_direct(planned.codec, planned.tile)) signalled.emplace(scratch, parts);
     std::vector<std::uint16_t> whole;
 
     // The boards: SMs of one CTA each, then one and two SMs of this board as it is, a slice of it

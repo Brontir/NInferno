@@ -1455,10 +1455,10 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
         load.on_an_sm = static_cast<int>(std::ceil(together.ctas / c.sms));
         load.units    = static_cast<int>(share) * load.on_an_sm;
     }
-    const bool direct      = g::ring_direct(tile, c.cc) &&
+    const bool direct = g::ring_direct(shape, tile, c.cc) &&
                         (tile.planes == 2 || g::ring_hides_quantizer(shape, work, tile, board));
-    const double instructions =
-        g::ring_warp_instructions(work, tile) + (direct ? g::kRingQuantizeInstructions : 0);
+    const double instructions = g::ring_warp_instructions(work, tile) +
+                                (direct ? tile.columns / 8 * g::kRingQuantizeInstructions : 0);
     const double clock = c.cc >= 89 ? kRingClock * c.clk : c.clk;
     const double fed   = (tile.threads() / 32.0) / kPartitions * (instructions + mma * beside);
     const double alone = s.queue_law ? (instructions + work.decode + mma) / load.on_an_sm : 0.0;
