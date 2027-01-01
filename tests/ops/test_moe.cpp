@@ -3852,7 +3852,7 @@ int check_fp4() {
         }
         hard.label = c.label + " biased, a divisor per matrix";
         failures += check_w4a8(hard, seed++, {17, 96});
-        failures += check_relocation(hard, seed++, {8, 40, 96}, nullptr);
+        failures += check_relocation(hard, seed++, {8, 24, 40});
     }
     return failures;
 }
