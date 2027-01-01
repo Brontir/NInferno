@@ -296,7 +296,12 @@ RefHparams small_hparams() {
 }
 
 int gather_case(QType qtype, int columns, bool host_mapped, std::uint32_t seed) {
-    const RefHparams hp = small_hparams();
+    RefHparams hp = small_hparams();
+    // A unit divisor, a power of two and an ordinary divisor. The first
+    // column needs the remainder correction (nonzero exact multiples).
+    hp.vocab[0]         = 1;
+    hp.vocab[1]         = 512;
+    hp.vocab[2]         = 257;
     const Table table   = make_table(qtype, 17000, seed);
     const float scale   = 0.75f;
     std::mt19937 rng(seed + 1);
@@ -304,6 +309,9 @@ int gather_case(QType qtype, int columns, bool host_mapped, std::uint32_t seed) 
     for (auto& t : context) {
         t = rng() % 9 == 0 ? std::int32_t(hp.eos) : std::int32_t(rng() % 248320);
     }
+    context[0] = 512 * 257;
+    context[1] = 0;
+    context[2] = -1;
     std::vector<std::int32_t> rows(std::size_t(columns) * 16);
     for (int j = 0; j < columns; ++j) {
         const std::vector<std::int32_t> prev{context[std::size_t(j) * 3 + 2],
