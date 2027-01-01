@@ -10821,3 +10821,17 @@ increase the spills.
   396 active cases with at least 17 rows on eight boards in repeated graphs.
   One was slower by 1.6 %. The cold single-call median was flat. Avoid
   spreading large grids across more warps. This is packing time alone.
+
+## Apply the logit soft cap to four adjacent values
+
+- **Use.** BF16 logits with a soft cap, including the Gemma 4 vocabulary
+  and batches of speculative columns. Keep the FP32 tanh and BF16 rounding.
+- **Prediction.** One straight pass over aligned groups removes the grid
+  stride and exposes independent multiplies and tanh calls. Budget 5 to
+  20 % on a vocabulary, less on cold data. Keep the pair and scalar tails.
+- **Measured.** Four elements by 128 threads preserves the existing CTA
+  span. Eight elements and two vector loads lost on some smaller shapes.
+  Across six GPUs and 21 lengths the four-element version reached 7.41 %
+  at the median of warm graphs and 0.84 % on cold single calls. At 65,536
+  elements and up the same medians were 17.29 and 6.25 %. Six cold cases
+  were slower, all below this size. No added cutoff for small inputs.
