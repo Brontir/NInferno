@@ -300,7 +300,7 @@ int main() {
             // 1.11 at four, 1.12 and 1.16 at eight.
             const auto depth = [&](std::int32_t streams, double held = 0.5, double three = 0.95,
                                    double rise = 0.12, double prose = 1) {
-                Profile p         = profile_of();
+                Profile p = profile_of();
                 // Three drafts: what prose loses code and mathematics gain, by section_weight.
                 const double others = 1 - (prose - 1) * section_weight("prose") /
                                               (section_weight("code") + section_weight("math"));
