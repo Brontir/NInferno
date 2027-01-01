@@ -332,7 +332,7 @@ prints the plan and exits with 0.
 
 A published integer quantization (compressed-tensors, GPTQ, AWQ) is kept as published when every
 scale is exact in binary16. Scales below binary16's normal range (|s| < 2^-14) are not exact. They
-stand in rows that are next to nothing, as in Qwen3.8 27B AWQ. Where rounding them moves no row by
+stand in rows with little weight, as in Qwen3.8 27B AWQ. Where rounding them moves no row by
 more than 1/4096 of the matrix's own row, the matrix is kept with them rounded, and the log counts
 them. Otherwise `--round-tiny-scales` handles them as described above.
 
