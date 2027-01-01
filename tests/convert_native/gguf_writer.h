@@ -81,6 +81,22 @@ public:
         ++kv_count_;
     }
 
+    // A tensor of a file whose header alone is read: its place, and no data behind it. Not beside
+    // tensor().
+    void tensor_hole(const std::string& name, const std::vector<std::uint64_t>& ne,
+                     std::uint32_t type, std::uint64_t bytes) {
+        str(infos_, name);
+        put(infos_, static_cast<std::uint32_t>(ne.size()));
+        for (const auto n : ne) { put(infos_, n); }
+        put(infos_, type);
+        put(infos_, holes_);
+        holes_ += (bytes + alignment_ - 1) / alignment_ * alignment_;
+        ++tensor_count_;
+    }
+
+    // The bytes those tensors take behind finish().
+    [[nodiscard]] std::uint64_t holes() const noexcept { return holes_; }
+
     // ne in ggml order (ne[0] contiguous); bytes are the raw blocks.
     void tensor(const std::string& name, const std::vector<std::uint64_t>& ne, std::uint32_t type,
                 const std::vector<std::uint8_t>& bytes) {
@@ -127,6 +143,7 @@ private:
     std::uint64_t alignment_;
     std::uint64_t kv_count_     = 0;
     std::uint64_t tensor_count_ = 0;
+    std::uint64_t holes_        = 0;
     std::vector<std::uint8_t> meta_;
     std::vector<std::uint8_t> infos_;
     std::vector<std::uint8_t> data_;

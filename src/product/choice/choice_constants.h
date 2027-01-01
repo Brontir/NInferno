@@ -159,8 +159,12 @@ inline constexpr DecodeLaunches kDecodeLaunches[] = {
     // convolutions, norms, the loop's controls, the attention with its join, prepare and append
     // are the small ones. Eight rows add the router's short-route kernel a visit (43). The fused
     // controller norms and message pairs (#2093, #2096, #1900) and the embedding with its norm
-    // (#1986) took 313 of the small ones out of the captured step: 1634 a step now.
-    {"inkling2_text", WeightClass::Other, 48, 785, {849, 849, 892}, 1, 10, true},
+    // (#1986) took 313 of the small ones out of the captured step. Joining the static K/V filter
+    // and preparation saves one kernel on 40 sliding visits at one and four rows (#2541), and the
+    // gate in the join of the split attention one a visit at one, four and eight (#2545). So does
+    // writing the cache's rows from the preparation (#2557), and mixing messages and attention
+    // together two on each of 24 visits (#2562).
+    {"inkling2_text", WeightClass::Other, 48, 785, {665, 665, 748}, 1, 10, true},
     {"qwen3_5_text", WeightClass::IQ4, 32, 161, {167, 295, 167}, 1, 7}, // RTX 4060 Ti's census
 };
 
@@ -575,6 +579,7 @@ enum class TileKernel : std::uint8_t {
     Int8, // the int8 tiles: w4a8_kernel, moe_w4a8_kernel (Q4_K, Q8_0, MXFP4 converted on Ada)
     A16,  // the 16-bit register MMA of an MoE's IQ3 banks in fragment layout
     Mx,   // the block-scaled kind::mxf8f6f4 MMA of MXFP4 banks (sm_120a)
+    Fp16, // the FP16 tile of Q4_K, Q5_K and NVFP4 experts on sm_86 and sm_89 (moe_wide.cu)
 };
 // A SM holds `resident` of a kernel's CTAs at once (its registers and shared memory against the SM's:
 // the int8 tiles' 128 threads at 177-255 registers and 40 KB on Ampere, Ada and Blackwell, and Ada's
@@ -589,17 +594,29 @@ enum class TileKernel : std::uint8_t {
 // prompt) against its tile's time: RTX 4090 27.5 / 21.1 us, 4060 Ti 28.4 / 21.0, 4070 Ti 26.1 /
 // 20.4, RTX 3060 39.3 / 30.7, 5070 Ti 25.5 / 19.9, 5090 27.1 / 20.3: 1.28-1.35 on three generations.
 inline constexpr double kLoneTile = 1.3;
+
+// The FP16 tile of 256 rows (DECISIONS 447): calls of 1,024 tokens at four depths, Inkling 2 Mini's
+// and Qwen3.6-35B-A3B's UD-Q4_K_M, in whole prompts and a bench (RTX 3090; RTX 4090 and 4070 Ti
+// SUPER): -17 .. +12 %, Ada's less 3 % for what whole prompts took on an RTX 4090. The real jobs
+// are emptier than the bound it is priced by.
 struct TileCost {
     std::string_view generation;
     TileKernel kernel;
     double c0, c1; // SM-clocks a tile, and a K step
     int cards;     // the cards whose census reads it (one: its boards' estimate only)
     int resident;  // CTAs a SM holds at once
+    int rows = 64; // output rows of a tile
 };
+
 inline constexpr TileCost kTileCost[] = {
-    {"ada", TileKernel::Int8, 3352, 12.15, 3, 2},  {"ga10x", TileKernel::Int8, 3352, 12.5, 1, 2},
-    {"gb20x", TileKernel::Int8, 1226, 11.62, 1, 2}, {"ada", TileKernel::A16, 2344, 17.9, 1, 2},
-    {"gb20x", TileKernel::A16, 785, 14.96, 1, 1},   {"gb20x", TileKernel::Mx, 1226, 8.34, 1, 1},
+    {"ada", TileKernel::Int8, 3352, 12.15, 3, 2},
+    {"ga10x", TileKernel::Int8, 3352, 12.5, 1, 2},
+    {"gb20x", TileKernel::Int8, 1226, 11.62, 1, 2},
+    {"ada", TileKernel::A16, 2344, 17.9, 1, 2},
+    {"gb20x", TileKernel::A16, 785, 14.96, 1, 1},
+    {"gb20x", TileKernel::Mx, 1226, 8.34, 1, 1},
+    {"ada", TileKernel::Fp16, 1900, 36.7, 2, 1, 256},
+    {"ga10x", TileKernel::Fp16, 2076, 34.1, 1, 1, 256},
 };
 
 // The wide tile of the prefill calls (ops/generic/generic_wide.cuh; DECISIONS 135): `clocks` of

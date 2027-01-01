@@ -572,7 +572,7 @@ __global__ void causal_conv1d_batched_snapshot_smallt_kernel(
 // Four successive outputs reuse their taps and weights. Only tile zero
 // consumes the incoming history for its channel pair. It can therefore
 // publish the final three inputs even when the two states alias exactly.
-template <class Output>
+template <class Output, bool Full = false>
 __global__ void causal_conv1d_stripe_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
                                             const __nv_bfloat162* initial,
                                             __nv_bfloat162* final_state, Output out, int pairs,
@@ -595,8 +595,8 @@ __global__ void causal_conv1d_stripe_kernel(const __nv_bfloat162* x, const __nv_
     const auto column    = out.column(p);
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
-        const auto next = row[(t + i < T ? i : 0) * stride];
-        if (t + i < T) {
+        const auto next = row[(Full || t + i < T ? i : 0) * stride];
+        if (Full || t + i < T) {
             float lo = 0.0F, hi = 0.0F;
             causal_conv1d_acc_pair(w0, a, lo, hi);
             causal_conv1d_acc_pair(w1, b, lo, hi);

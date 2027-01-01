@@ -92,10 +92,13 @@ struct Allowed {
     double mean_loss, worst_loss; // of the choice at one count of requests
 };
 
+// 4.6 of "steady exact" is one choice's, 4.5: Qwen3.8 27B UD-IQ3_XXS at four requests on the RTX
+// 4070 Ti SUPER, three MTP drafts taken for five of DFlash2 (#2573, DECISIONS 452). The next
+// loses 4.1.
 constexpr Allowed kAllowed[] = {
     {"tune", 2.7, 5.6, 23.0, 0.45, 3.3},
     {"registry", 2.9, 5.2, 24.0, 0.6, 4.6},
-    {"steady exact", 3.2, 5.2, 25.0, 0.8, 4.4},
+    {"steady exact", 3.2, 5.2, 25.0, 0.8, 4.6},
     {"steady", 4.1, 6.7, 27.0, 0.3, 4.8},
 };
 constexpr double kUntimed = 20; // of a source's choices, those that ran nowhere there

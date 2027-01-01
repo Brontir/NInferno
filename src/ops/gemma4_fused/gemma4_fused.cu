@@ -910,10 +910,9 @@ bool extents_overlap(const Tensor& a, const Tensor& b) {
 }
 
 // Whole stripes need only the eight warp partials. Publish once, then let
-// each lane finish the same descending addition tree.
-__device__ __forceinline__ float rounded_full_sum(float value) {
+// each lane finish the same descending addition tree. `sums` is aligned to 16 bytes.
+__device__ __forceinline__ float rounded_full_sum(float value, float* sums) {
     constexpr int warps = 8;
-    __shared__ __align__(16) float sums[warps];
     const int lane = threadIdx.x & (kWarpSize - 1);
     value          = warp_reduce_sum(value);
     if (lane == 0) sums[threadIdx.x / kWarpSize] = value;
@@ -926,10 +925,16 @@ __device__ __forceinline__ float rounded_full_sum(float value) {
 }
 
 // Preserve the pair reduction order of plain RMSNorm, including D=2048
-// where each lane accumulates four terms in sequence.
+// where each lane accumulates four terms in sequence. The scratch is the kernel's: a function's
+// static __shared__ gives the object one debug section of shared memory, and with some orders of
+// the objects nvlink charged these kernels with 48 KiB they do not use (#2283; token_column_lse in
+// kernel/token_distribution.cuh has the same cure).
+template <int Block>
+inline constexpr int kRoundedScratch = Block / kWarpSize + 1;
+
 template <int Block, int Passes, bool FourTerms, bool Whole = false>
 __device__ __forceinline__ float rounded_inverse(const __nv_bfloat162 (&values)[Passes], int d,
-                                                 float eps) {
+                                                 float eps, float* scratch) {
     float sum = 0;
 #pragma unroll
     for (int j = 0; j < Passes; ++j) {
@@ -944,12 +949,11 @@ __device__ __forceinline__ float rounded_inverse(const __nv_bfloat162 (&values)[
     }
     if constexpr (Whole) {
         static_assert(Block == 8 * kWarpSize);
-        const float total = rounded_full_sum(sum);
+        const float total = rounded_full_sum(sum, scratch);
         return rsqrtf(total / static_cast<float>(d) + eps);
     }
-    __shared__ float sums[Block / kWarpSize];
-    __shared__ float inv;
-    const float total = block_reduce_sum<Block>(sum, sums);
+    float& inv        = scratch[Block / kWarpSize];
+    const float total = block_reduce_sum<Block>(sum, scratch);
     if (threadIdx.x == 0) inv = rsqrtf(total / static_cast<float>(d) + eps);
     __syncthreads();
     return inv;
@@ -980,11 +984,11 @@ bool rounded_operand(const Tensor& a, int d, int t = 1) {
 }
 
 template <int Block, int Passes, bool FourTerms, bool Whole = false>
-__device__ __forceinline__ void rounded_output(const __nv_bfloat162 (&values)[Passes],
-                                               const __nv_bfloat162 (&w)[Passes],
-                                               __nv_bfloat162* out, int d, float eps) {
+__device__ __forceinline__ void
+rounded_output(const __nv_bfloat162 (&values)[Passes], const __nv_bfloat162 (&w)[Passes],
+               __nv_bfloat162* out, int d, float eps, float* scratch) {
     const auto base = std::int64_t(blockIdx.x) * (d / 2);
-    const float inv = rounded_inverse<Block, Passes, FourTerms, Whole>(values, d, eps);
+    const float inv = rounded_inverse<Block, Passes, FourTerms, Whole>(values, d, eps, scratch);
 #pragma unroll
     for (int j = 0; j < Passes; ++j) {
         const int i = threadIdx.x + Block * j;
@@ -1046,7 +1050,8 @@ __global__ void token_norm_kernel(const std::int32_t* __restrict__ ids,
         const int i = threadIdx.x + Block * j;
         if (j + 1 < Passes || i < d / 2) x[dst + i] = values[j];
     }
-    rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps);
+    __shared__ __align__(16) float scratch[kRoundedScratch<Block>];
+    rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps, scratch);
 }
 
 template <int Block, int Passes, bool FourTerms, bool Whole>
@@ -1066,7 +1071,8 @@ __global__ void scale_norm_kernel(__nv_bfloat162* x, float scale, const __nv_bfl
             x[base + i]  = values[j];
         }
     }
-    rounded_output<Block, Passes, FourTerms, Whole>(values, w, out, d, eps);
+    __shared__ __align__(16) float scratch[kRoundedScratch<Block>];
+    rounded_output<Block, Passes, FourTerms, Whole>(values, w, out, d, eps, scratch);
 }
 
 template <int Block, int Passes, bool FourTerms, bool Normalize>
@@ -1085,7 +1091,8 @@ __global__ void vision_norm_kernel(__nv_bfloat162* x, const __nv_bfloat162* bran
             if constexpr (Normalize) gain[j] = next[i];
         }
     }
-    const float inv = rounded_inverse<Block, Passes, FourTerms>(v, d, eps);
+    __shared__ __align__(16) float scratch[kRoundedScratch<Block>];
+    const float inv = rounded_inverse<Block, Passes, FourTerms>(v, d, eps, scratch);
 #pragma unroll
     for (int j = 0; j < Passes; ++j) {
         const int i = threadIdx.x + Block * j;
@@ -1099,7 +1106,8 @@ __global__ void vision_norm_kernel(__nv_bfloat162* x, const __nv_bfloat162* bran
             x[base + i]  = residual[j];
         }
     }
-    if constexpr (Normalize) rounded_output<Block, Passes, FourTerms>(residual, gain, out, d, eps);
+    if constexpr (Normalize)
+        rounded_output<Block, Passes, FourTerms>(residual, gain, out, d, eps, scratch);
 }
 
 } // namespace
