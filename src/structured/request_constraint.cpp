@@ -1,6 +1,7 @@
 #include "structured/request_constraint.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -18,8 +19,9 @@ constexpr std::size_t kGapBytes = 4;
 
 // What joint() may look back at, in bytes: several objects of an array.
 constexpr std::size_t kWrittenBytes = 1024;
-// The earlier places joint() tries: after a closing quote a colon, a comma or a bracket may follow.
-constexpr int kJointTries = 4;
+// The earlier places of a kind that joint() tries: after a closing quote a colon, a comma or a
+// bracket may follow.
+constexpr std::size_t kJointTries = 4;
 // Bytes of text a draft is expected to need at most, so that a chain's text is not cut short.
 constexpr std::size_t kDraftBytes      = 12;
 constexpr std::string_view kJointBytes = " \t\n\r:,{}[]\"";
@@ -538,18 +540,35 @@ std::string RequestConstraint::joint(std::string_view text) {
         matcher_.rollback(1);
         return {};
     }
+    const auto admitted = [&](std::string_view run) {
+        if (run.empty() || !matcher_.accept_bytes(run)) { return false; }
+        matcher_.rollback(1);
+        return true;
+    };
+    // The joints before this place, the nearest first: those after the same byte, a closing quote
+    // or a bracket, before those after any other (`true` is followed as a name was).
     const char last = text.back();
-    std::size_t at  = text.size() - 1;
-    for (int tries = 0; tries < kJointTries && at != 0;) {
-        at = text.rfind(last, at - 1);
-        if (at == std::string_view::npos) { break; }
-        const std::size_t end = text.find_first_not_of(kJointBytes, at + 1);
-        if (end == std::string_view::npos || end == at + 1) { continue; }
-        const std::string_view run = text.substr(at + 1, end - at - 1);
-        ++tries;
-        if (matcher_.accept_bytes(run)) {
-            matcher_.rollback(1);
-            return std::string(run);
+    std::array<std::string_view, 2 * kJointTries> runs;
+    std::size_t count = 0;
+    for (const bool same : {true, false}) {
+        const std::size_t most = count + kJointTries;
+        for (std::size_t at = text.size() - 1; at != 0 && count < most;) {
+            at = same ? text.rfind(last, at - 1) : text.find_last_not_of(kJointBytes, at - 1);
+            if (at == std::string_view::npos) { break; }
+            const std::size_t end = text.find_first_not_of(kJointBytes, at + 1);
+            if (end != std::string_view::npos && end != at + 1) {
+                runs[count++] = text.substr(at + 1, end - at - 1);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        if (admitted(runs[i])) { return std::string(runs[i]); }
+    }
+    // Before a value of another kind: the part of a joint the grammar still admits.
+    for (std::size_t i = 0; i < count; ++i) {
+        for (std::string_view run = runs[i]; run.size() > 1;) {
+            run.remove_suffix(1);
+            if (admitted(run)) { return std::string(run); }
         }
     }
     return {};
