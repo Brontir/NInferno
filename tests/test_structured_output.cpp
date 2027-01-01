@@ -23,6 +23,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1780,6 +1781,60 @@ void deep_definitions_contract() {
 #endif
 }
 
+// A mask kept from an earlier place (TokenMaskMemo of the bundled xgrammar) is the one that place
+// would compute: at every step of a second walk, by another request, each token of the vocabulary is
+// in the mask exactly where the matcher accepts it.
+void kept_masks_contract() {
+    const ConstraintCompiler compiler(vocabulary());
+    const Json any  = {{"type", "object"}};
+    const Json tree = Json::parse(
+        R"({"$defs":{"n":{"type":"object","properties":{"v":{"type":"integer"},"c":{"type":"array",
+        "items":{"$ref":"#/$defs/n"}}},"required":["v","c"],"additionalProperties":false}},
+        "$ref":"#/$defs/n"})");
+    const Json rows = Json::parse(
+        R"({"type":"object","properties":{"r":{"type":"array","items":{"type":"object","properties":{
+        "a":{"type":"string","maxLength":4},"b":{"type":["number","null"]},"o":{"type":"object"}},
+        "required":["a","b"]}}},"required":["r"]})");
+    OutputConstraintSpec choice;
+    choice.kind    = OutputConstraintKind::Choice;
+    choice.choices = {"abab", "aba", "b"};
+    OutputConstraintSpec regex;
+    regex.kind       = OutputConstraintKind::Regex;
+    regex.definition = "(ab?|c[0-9]{2,3}){1,6}";
+    const std::vector<std::pair<OutputConstraintSpec, std::string>> cases = {
+        {schema_spec(any, false), R"({"a": {"b": [1, {"b": "x"}, [[true]]], "a": {}}, "b": -1.5e3})"},
+        {schema_spec(any), R"({"a":{"b":[1,{"b":"x"},[[true]]],"a":{}},"b":"\n"})"},
+        {schema_spec(tree), R"({"v":1,"c":[{"v":2,"c":[]},{"v":3,"c":[{"v":4,"c":[]}]}]})"},
+        {schema_spec(rows), R"({"r":[{"a":"xy","b":1},{"a":"wxyz","b":null,"o":{"k":[]}},{"a":"","b":2}]})"},
+        {choice, "abab"},
+        {regex, "abc12ac345ab"}};
+    for (const auto& [spec, text] : cases) {
+        const auto compiled     = compiler.compile(spec);
+        const std::size_t words = vocabulary_view(*compiled).mask_words;
+        std::vector<std::uint32_t> row(words);
+        for (const int walk : {0, 1, 2}) {
+            ConstraintMatcher matcher(compiled);
+            for (std::size_t at = 0; at <= text.size(); ++at) {
+                matcher.fill_mask(row.data());
+                for (TokenId token = 0; token <= kCloseThenText; ++token) {
+                    if (token == kImEnd || token == kToolCall) { continue; }
+                    const bool accepted = matcher.accept_token(token);
+                    if (accepted) { matcher.rollback(1); }
+                    check(allowed(row.data(), token) == accepted,
+                          "kept masks: walk " + std::to_string(walk) + ", token " +
+                              std::to_string(token) + " after " + text.substr(0, at));
+                }
+                check(allowed(row.data(), kImEnd) == matcher.completed(),
+                      "kept masks: the end after " + text.substr(0, at));
+                if (at < text.size()) {
+                    check(matcher.accept_bytes(text.substr(at, 1)),
+                          "kept masks: the text goes on after " + text.substr(0, at));
+                }
+            }
+        }
+    }
+}
+
 int main() {
     const ConstraintCompiler compiler(vocabulary());
     xgrammar_fixes_contract(compiler);
@@ -1802,6 +1857,7 @@ int main() {
     answer_schema_contract(compiler);
     key_order_contract(compiler);
     speculative_rows_contract(compiler);
+    kept_masks_contract();
     reasoning_gate_contract(compiler);
     self_opened_reasoning_contract();
     answer_header_contract();
