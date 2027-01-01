@@ -1,0 +1,30 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.91.07, P0, 2857 MHz, 42, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+H=4 T=9 prior=3072 mode=0 unsplit=9 unchanged=0 equal
+H=4 T=23 prior=2041 mode=1 unsplit=23 unchanged=0 equal
+H=4 T=129 prior=16005 mode=1 unsplit=129 unchanged=0 equal
+H=4 T=256 prior=3840 mode=3 unsplit=256 unchanged=0 equal
+H=4 T=256 prior=3840 mode=1 unsplit=256 unchanged=0 equal
+H=4 T=256 prior=32512 mode=3 unsplit=256 unchanged=0 equal
+H=4 T=256 prior=32512 mode=1 unsplit=256 unchanged=0 equal
+H=4 T=256 prior=120744 mode=3 unsplit=256 unchanged=0 equal
+H=4 T=256 prior=120744 mode=1 unsplit=256 unchanged=0 equal
+H=4 T=4096 prior=0 mode=1 unsplit=4096 unchanged=0 equal
+H=4 T=4096 prior=28672 mode=1 unsplit=4096 unchanged=0 equal
+H=4 T=4096 prior=116904 mode=1 unsplit=4096 unchanged=0 equal
+H=8 T=9 prior=3072 mode=0 unsplit=9 unchanged=0 equal
+H=8 T=23 prior=2041 mode=1 unsplit=23 unchanged=0 equal
+H=8 T=129 prior=16005 mode=1 unsplit=129 unchanged=0 equal
+H=8 T=256 prior=3840 mode=3 unsplit=256 unchanged=0 equal
+H=8 T=256 prior=3840 mode=1 unsplit=256 unchanged=0 equal
+H=8 T=256 prior=32512 mode=3 unsplit=256 unchanged=0 equal
+H=8 T=256 prior=32512 mode=1 unsplit=256 unchanged=0 equal
+H=8 T=256 prior=120744 mode=3 unsplit=256 unchanged=0 equal
+H=8 T=256 prior=120744 mode=1 unsplit=256 unchanged=0 equal
+all scores and index sets equal
