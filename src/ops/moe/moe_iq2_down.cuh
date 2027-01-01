@@ -89,10 +89,13 @@ struct Iq2Signs : Base {
     }
 };
 
-template <class Decoder>
+// Keep the schedule dependent until the body is instantiated. The MSVC
+// CUDA front end otherwise diagnoses the zero-sized split-K scratch
+// inside the discarded WK > 1 branch of this one-warp-K launch.
+template <class Decoder, class Schedule = Iq2DownTile>
 __global__ __launch_bounds__(Iq2DownTile::kThreads,
                              Iq2DownTile::kMinBlocks) void iq2_down_moe_gemm_kernel(GemmArgs a) {
-    using Schedule                = Iq2DownTile;
+    static_assert(std::is_same_v<Schedule, Iq2DownTile>);
     constexpr Stage S             = Stage::Down;
     constexpr bool kRelocated     = false;
     constexpr bool kSingleSubtile = true;
