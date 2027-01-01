@@ -223,6 +223,34 @@ struct Bf16PromptTile {
     }
 };
 
+template <>
+struct CausalPromptPair<Bf16PromptTile<true>> : CausalPromptPairShape<Bf16PromptTile<true>> {
+    __device__ __forceinline__ static void scores(CausalPromptScores& score,
+                                                  const unsigned char* smem, unsigned char* tile,
+                                                  const Codec::Queries& queries, int tid,
+                                                  bool live) {
+        const int half   = (tid >> 5) & 1;
+        const int offset = half * Codec::kRowBytes / 2;
+        // The row swizzle affects only the low seven address bits.
+        // scores<0,1> leaves the packed FP16 sums in the first two
+        // words of each n8 fragment.
+        if (live) {
+            Codec::scores<0, 1>(score, smem + offset, tile + offset, queries, (tid >> 6) * 16,
+                                tid & 31);
+        }
+        exchange_half(score, tile, tid, live);
+    }
+
+    __device__ __forceinline__ static void values(CausalPromptSums& acc,
+                                                  const CausalPromptWeights& pa,
+                                                  const unsigned char* tile, float alpha0,
+                                                  float alpha1, int lane, int half) {
+        Codec::ValueScales unused;
+        Codec::values<0, 1>(acc, pa, tile + half * Codec::kRowBytes / 2, unused, alpha0, alpha1,
+                            lane);
+    }
+};
+
 using Bf16PromptCodec = Bf16PromptTile<>;
 
 } // namespace ninferno::ops::detail

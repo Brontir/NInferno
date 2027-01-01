@@ -89,6 +89,24 @@ constexpr int kMaxRowGroups = 16;
 
 static_assert(kDownSteps * kThreads * 8 == kDownRows * kDownSlice, "whole lane-steps");
 
+// The CTAs of the two kernels an SM is to hold (__launch_bounds__), as many as their registers
+// allow without a spill: a launch of 208 or 256 CTAs then takes one wave of a board of 64 SMs or
+// more, or two, and not one or two more for a few registers. At one column they need no asking.
+template <Fmt F, int TB>
+constexpr int kDownResident = [] {
+    if (TB == 1) { return 1; }
+    if (TB == 2) { return F == Fmt::Q5K || F == Fmt::Q6K ? 3 : 4; }
+    if (TB == 4) { return F == Fmt::Q8 ? 4 : 3; }
+    return 2;
+}();
+template <Fmt F, int TB>
+constexpr int kUpResident = [] {
+    const bool unpacks = F == Fmt::Q4K || F == Fmt::Q5K;
+    if (TB == 1) { return 1; }
+    if (TB <= 4) { return unpacks && TB == 4 ? 3 : 4; }
+    return unpacks && TB == 16 ? 1 : 2;
+}();
+
 struct DownParams {
     WRef w;
     int n = 0, hidden = 0, tokens = 0;
@@ -141,8 +159,35 @@ constexpr int kOwner = N == 1    ? 5
                        : N == 16 ? 1
                                  : 0;
 
+// One halving: C values become C / 2, over lanes 16 N / C apart. A function of constants, not a
+// pass of a loop: an inner loop whose length the outer one changes is unrolled too late for the
+// values to leave local memory.
+template <int C, int O, int N>
+__device__ __forceinline__ void reduce_halves(float (&v)[N], int lane) {
+    if constexpr (C > 1) {
+        const bool upper = (lane & O) != 0;
+#pragma unroll
+        for (int i = 0; i < C / 2; ++i) {
+            const float low = v[i], high = v[i + C / 2];
+            v[i] = (upper ? high : low) + __shfl_xor_sync(0xffffffffU, upper ? low : high, O);
+        }
+        reduce_halves<C / 2, O / 2>(v, lane);
+    }
+}
+
 template <int N>
 __device__ __forceinline__ float reduce_scatter(float (&v)[N], int lane) {
+    reduce_halves<N, 16>(v, lane);
+#pragma unroll
+    for (int o = 16 / N; o > 0; o >>= 1) { v[0] += __shfl_xor_sync(0xffffffffU, v[0], o); }
+    return v[0];
+}
+
+// reduce_scatter by the loop, for the tensor-core kernel: its values leave local memory there but
+// at sixteen columns, and the recursion's code is 1 to 3 % slower on an RTX 4070 Ti at five to
+// eight.
+template <int N>
+__device__ __forceinline__ float reduce_scatter_loop(float (&v)[N], int lane) {
 #pragma unroll
     for (int c = N, o = 16; c > 1; c >>= 1, o >>= 1) {
         const bool upper = (lane & o) != 0;
@@ -195,7 +240,7 @@ __device__ __forceinline__ void stage_entry(const DownParams& p, int k, int stre
 }
 
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kThreads) down_kernel(DownParams call) {
+__global__ void __launch_bounds__(kThreads, kDownResident<F, TB>) down_kernel(DownParams call) {
     const DownParams p = call.pass<TB>(kDownRows);
     __shared__ __align__(16) float act[TB][kDownSlice];
     __shared__ float red[kDownRows][2][TB];
@@ -361,7 +406,7 @@ struct UpParams {
 // N = 4 TB values a lane ends up with (lane >> kOwner<NC>) + NC h, h < N / NC: the lanes' two upper
 // bits are the stream's, or with 16 columns the upper one and h.
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kThreads) up_kernel(UpParams call) {
+__global__ void __launch_bounds__(kThreads, kUpResident<F, TB>) up_kernel(UpParams call) {
     const UpParams p = call.pass<TB>();
     constexpr int N  = S * TB;
     constexpr int NC = N < 32 ? N : 32; // values a reduce_scatter chunk
@@ -552,7 +597,7 @@ __device__ __forceinline__ unsigned bf16_pair(float lo, float hi) {
 }
 
 // MMA h's A words of a row (values 0, 1 and 2, 3 of the lane's four), its scale and min.
-template <Fmt F>
+template <Fmt F, bool Packed = false>
 __device__ __forceinline__ void moperands(const MHead<F>& hd, const MChunk<F>& ck, int kc, int h,
                                           unsigned& w01, unsigned& w23, float& scale, float& minv) {
     minv = 0.0F;
@@ -582,15 +627,31 @@ __device__ __forceinline__ void moperands(const MHead<F>& hd, const MChunk<F>& c
         scale = half_word(hd.head.x) * sc;
         minv  = half_word(hd.head.x >> 16) * m;
     } else {
-        const int qq    = ((kc & 255) & 127) >> 5;
-        const auto code = [&](int j) {
-            const unsigned l  = (ck.ql[h] >> (8 * j)) & 0xffU;
-            const unsigned lo = (qq >= 2 ? l >> 4 : l) & 0xfU;
-            const unsigned hi = ((ck.qh[h] >> (8 * j)) >> (2 * qq)) & 3U;
-            return static_cast<float>(static_cast<int>(lo | (hi << 4)) - 32);
-        };
-        w01   = bf16_pair(code(0), code(1));
-        w23   = bf16_pair(code(2), code(3));
+        const int qq = ((kc & 255) & 127) >> 5;
+        if constexpr (Packed) {
+            unsigned v = (ck.ql[h] >> (qq >= 2 ? 4 : 0)) & 0x0f0f0f0fU;
+            v |= ((ck.qh[h] >> (2 * qq)) & 0x03030303U) << 4;
+            // Each code next to 0x43 gives an exact BF16 128 + code.
+            // Subtract 160 for the signed value, including +0 at code 32.
+            const auto pair = [](unsigned a) {
+                unsigned z;
+                asm("fma.rn.bf16x2 %0, %1, %2, %3;"
+                    : "=r"(z)
+                    : "r"(a), "r"(0x3f803f80U), "r"(0xc320c320U));
+                return z;
+            };
+            w01 = pair(__byte_perm(v, 0x43, 0x4140));
+            w23 = pair(__byte_perm(v, 0x43, 0x4342));
+        } else {
+            const auto code = [&](int j) {
+                const unsigned l  = (ck.ql[h] >> (8 * j)) & 0xffU;
+                const unsigned lo = (qq >= 2 ? l >> 4 : l) & 0xfU;
+                const unsigned hi = ((ck.qh[h] >> (8 * j)) >> (2 * qq)) & 3U;
+                return static_cast<float>(static_cast<int>(lo | (hi << 4)) - 32);
+            };
+            w01 = bf16_pair(code(0), code(1));
+            w23 = bf16_pair(code(2), code(3));
+        }
         scale = half_word(hd.d) *
                 static_cast<float>(static_cast<signed char>((ck.sc >> (8 * h)) & 0xffU));
     }
@@ -611,14 +672,14 @@ struct MDec {
     float sa[2], sb[2], ma, mb;
 };
 
-template <Fmt F>
+template <Fmt F, bool Packed = false>
 __device__ __forceinline__ MDec mdecode(const MHead<F>& ha, const MHead<F>& hb, const MChunk<F>& ca,
                                         const MChunk<F>& cb, int kc) {
     MDec d;
 #pragma unroll
     for (int h = 0; h < 2; ++h) {
-        moperands<F>(ha, ca, kc, h, d.a[h][0], d.a[h][2], d.sa[h], d.ma);
-        moperands<F>(hb, cb, kc, h, d.a[h][1], d.a[h][3], d.sb[h], d.mb);
+        moperands<F, Packed>(ha, ca, kc, h, d.a[h][0], d.a[h][2], d.sa[h], d.ma);
+        moperands<F, Packed>(hb, cb, kc, h, d.a[h][1], d.a[h][3], d.sb[h], d.mb);
     }
     return d;
 }
@@ -782,7 +843,7 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
         stage_pair<F>(act, asum, t, tid, a);
     }
     {
-        const float v = reduce_scatter<TB>(ss, lane);
+        const float v = reduce_scatter_loop<TB>(ss, lane);
         if (stores<TB>(lane)) { warp_ss[warp][lane >> kOwner<TB>] = v; }
     }
     __syncthreads();
@@ -1199,10 +1260,14 @@ constexpr int kUpChunks    = L / 32;
 // The up projection on tensor cores. A warp: one m16 tile, rows s * H + c for 4 channels c and
 // the 4 streams s (tile row i = 4 s + j), all of K = 256. The epilogue: the lane's two streams,
 // the other two from lane ^ 16, the gate times the norm, the streams' mean.
+// Eight resident CTAs restrict each thread to 64 registers on SM8x and
+// spill the Q6_K row's two code planes and per-16 scales.
 template <Fmt F, int TB, int Warps = kUpWarps>
-__global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks)
+__global__ void __launch_bounds__(32 * Warps, (TB > 8 || F == Fmt::Q6K) ? 1 : kUpMinBlocks)
     up_mma_kernel(UpParams call) {
-    const UpParams p = call.pass<TB>();
+    // The PDL path already has the full register file and decodes before the wait.
+    constexpr bool packed = F == Fmt::Q6K && TB <= 8 && !NINFERNO_HAS_PDL;
+    const UpParams p      = call.pass<TB>();
     constexpr int NT = TB > 8 ? TB / 8 : 1, NB = 8 * NT;
     __shared__ __align__(16) __nv_bfloat16 los[2][NB][kUpPitch];
     __shared__ float lsum[NB][kUpChunks];
@@ -1223,7 +1288,9 @@ __global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks)
 #if NINFERNO_HAS_PDL
     MDec dec[kUpChunks];
 #    pragma unroll
-    for (int i = 0; i < kUpChunks; ++i) { dec[i] = mdecode<F>(ha, hb, ca[i], cb[i], i * 32); }
+    for (int i = 0; i < kUpChunks; ++i) {
+        dec[i] = mdecode<F, packed>(ha, hb, ca[i], cb[i], i * 32);
+    }
 #endif
     pdl::wait_for_dependencies();
 
@@ -1266,7 +1333,7 @@ __global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks)
 #if NINFERNO_HAS_PDL
         const MDec& di = dec[i];
 #else
-        const MDec di = mdecode<F>(ha, hb, ca[i], cb[i], i * 32);
+        const MDec di = mdecode<F, packed>(ha, hb, ca[i], cb[i], i * 32);
 #endif
         mma_chunk<F, NT>(di, &los[0][0][0], kUpPitch, NB * kUpPitch, i * 32, &lsum[0][i], kUpChunks,
                          lane, acc);

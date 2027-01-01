@@ -12,6 +12,7 @@
 namespace ninferno::ops::detail {
 
 struct K8v4PromptCodec : Fp8PromptCodec {
+    using Few                               = K8v4PromptCodec;
     static constexpr int kPlaceBytes        = kTileBytes + kScaleBytes; // the scales: the keys'
     static constexpr int kStageBytes        = 2 * kPlaceBytes;
     static constexpr int kSweepStages       = 1;

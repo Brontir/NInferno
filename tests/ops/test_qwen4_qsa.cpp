@@ -151,10 +151,6 @@ struct Fixture {
         case KvCacheStorage::BFloat16:
             d_kpages = DeviceBuffer(vectors * kD * 2);
             d_vpages = DeviceBuffer(vectors * kD * 2);
-            if (c.poison_pages) {
-                d_kpages.fill(0xff);
-                d_vpages.fill(0xff);
-            }
             break;
         case KvCacheStorage::Fp8E4M3Row256:
             d_kpages = DeviceBuffer(vectors * kD);
@@ -168,6 +164,14 @@ struct Fixture {
             d_kscale = DeviceBuffer(vectors * 4 * 2);
             d_vscale = DeviceBuffer(vectors * 4 * 2);
             break;
+        }
+        if (c.poison_pages) {
+            d_kpages.fill(0xff);
+            d_vpages.fill(0xff);
+            if (c.storage != KvCacheStorage::BFloat16) {
+                d_kscale.fill(0xff);
+                d_vscale.fill(0xff);
+            }
         }
         seqs.resize(batch);
     }
@@ -1167,13 +1171,15 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
 // Use this to place the 512th score exactly, including ties across equality chunks.
 // The three-row score buffer forces reuse with a nonzero row offset and a masked last row.
 void selection_chunks(cudaStream_t stream) {
-    constexpr int width = 8, tile = 3, live = width - 1;
+    constexpr int width = 11, tile = 3, live = width - 1;
     std::vector<float> q(width * 512);
     for (int i = 0; i < width; ++i) q[i * 512 + i] = 1.0F;
     auto query = to_device_f32(q);
     auto valid = to_device_i32({live}), table_row = to_device_i32({0});
     DeviceBuffer tail(128 * 4 * sizeof(std::uint16_t)), tail_pos(sizeof(int));
-    for (int pools : {513, 1025, 2049, 16385, 33337, 66067}) {
+    // Both sides of the register-tile and streaming capacity boundaries.
+    for (int pools :
+         {513, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16384, 16385, 33337, 66067}) {
         const int max_keys = 4 * pools + 3;
         const int pages = (pools + 16) / 16, words = (pools + 32) / 32;
         std::vector<int> positions(width), table(pages), order(pools);
@@ -1188,18 +1194,26 @@ void selection_chunks(cudaStream_t stream) {
                 if (i <= 3) return int(j >= n - (510 + i));
                 if (i == 4) return int(j >= 32768 - 178);
                 if (i == 5) return int(j >= 65536 - 129);
-                return j % 3;
+                if (i == 6) return j % 3;
+                // A one-hot query preserves this ordering across the four
+                // heads. Resolve bins at several scales and with ties.
+                if (i == 7) return (j * 3011 + 17) % 4096;
+                if (i == 8) return (j / 17) % 113;
+                return (j * 5 + 13) % 32;
             };
             for (int j = 0; j < n; ++j) {
                 const int v       = value(j);
-                keys[j * 128 + i] = v == 0 ? 0 : v == 1 ? 0x3f80 : 0x4000;
+                keys[j * 128 + i] = i >= 7   ? static_cast<std::uint16_t>(0x3800 + v)
+                                    : v == 0 ? 0
+                                    : v == 1 ? 0x3f80
+                                             : 0x4000;
             }
             std::iota(order.begin(), order.end(), 0);
             std::partial_sort(
-                order.begin(), order.begin() + 512, order.begin() + n,
+                order.begin(), order.begin() + std::min(n, 512), order.begin() + n,
                 [&](int a, int b) { return value(a) == value(b) ? a < b : value(a) > value(b); });
             const auto take = [&](int j) { expected[i * words + j / 32] |= 1U << (j & 31); };
-            for (int j = 0; j < 512; ++j) take(order[j]);
+            for (int j = 0; j < std::min(n, 512); ++j) take(order[j]);
             if (end % 4 != 0) take(n);
         }
         auto pos = to_device_i32(positions), tables = to_device_i32(table),
@@ -1422,6 +1436,40 @@ int main(int argc, char** argv) {
             probe.gate     = true;
             probe.seed     = 4447;
             cases.push_back(probe);
+        }
+        // A selected final pool with one, two or three live rows. The
+        // poisoned FP16 scales are NaN, including those paired on FP8.
+        for (const auto storage : {KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256}) {
+            Case tail;
+            tail.name =
+                storage == KvCacheStorage::Int8Group64 ? "tail_poison_int8" : "tail_poison_fp8";
+            tail.width        = 4;
+            tail.contexts     = {2053, 2054, 2055};
+            tail.valid        = {4, 3, 1};
+            tail.storage      = storage;
+            tail.poison_pages = true;
+            tail.gate         = true;
+            tail.seed         = 6537;
+            cases.push_back(tail);
+        }
+        // The same pool in a prompt's call, one sequence on every storage.
+        for (const auto storage : {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64,
+                                   KvCacheStorage::Fp8E4M3Row256}) {
+            for (const int context : {3001, 3002, 3003}) {
+                Case tail;
+                tail.name = std::string("tail_poison_") +
+                            (storage == KvCacheStorage::BFloat16      ? "bf16"
+                             : storage == KvCacheStorage::Int8Group64 ? "int8"
+                                                                      : "fp8") +
+                            "_T45_ctx" + std::to_string(context);
+                tail.width        = 45;
+                tail.contexts     = {context};
+                tail.storage      = storage;
+                tail.poison_pages = true;
+                tail.gate         = true;
+                tail.seed         = 6541;
+                cases.push_back(tail);
+            }
         }
         // Quantized prefill through the masked op (16-row chunks): a partial last chunk, an inert
         // tail of the second sequence and the gate.

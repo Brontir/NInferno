@@ -528,9 +528,9 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
     }
 }
 
-// Calls of many passes, whose activation one launch quantizes for several (ring_batch_passes): the
-// reference's bytes too, so those of the calls of one pass. Of each kind of the last pass and of
-// the passes before it: a batch cut short, whole ones, one pass between two launches.
+// Calls of many passes, several to a launch (RingLaunch::passes): the reference's bytes too, so
+// those of the calls of one pass. Of each kind of the last pass and of the passes before it: a
+// launch cut short, whole ones, one pass between two launches.
 void check_long_calls(const std::string& name, const qw::PackedWeight& packed, const Bits& x,
                       int tokens, int turn, std::mt19937& rng) {
     const int n = packed.weight.n, k = packed.weight.k;
@@ -544,7 +544,8 @@ void check_long_calls(const std::string& name, const qw::PackedWeight& packed, c
              .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
-    for (const int t : {64, 96, 128, 305, 500, tokens}) {
+    for (const int t : {63, 64, 65, 95, 96, 97, 128, 256, 305, 500, tokens}) {
+        if (t > tokens) break;
         check_call(s, static_cast<Op>(turn % 3), pick(rng, 0, tokens - t), t, cut_of(turn, rng),
                    rng);
         ++turn;
@@ -569,7 +570,15 @@ void check_arena_kept(const std::string& name, const qw::PackedWeight& packed, c
              .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
-    const Cut whole    = cut_of(0, rng);
+    const Cut whole = cut_of(0, rng);
+    // An arena for one token more also holds the whole passes of these calls, which go together.
+    for (const int t : {64, 96, 128}) {
+        const auto capacity =
+            generic::ring_workspace_bytes(generic::kRingExact, generic::codec_of(s.weight), k, n,
+                                          generic::Epilogue::Store, t + 1);
+        DeviceArena held(capacity);
+        check_call(s, Op::Store, 0, t, whole, rng, &held);
+    }
     const int widths[] = {tokens, 5, 96, 40, 80, 1, 64, tokens, 32, 17, 80, tokens};
     std::size_t bytes  = 0; // the last pass's tile may ask for more than a longer call's
     for (const int t : widths) {
@@ -704,6 +713,15 @@ int main() {
             const Bits x = activation(rng, kLong, kLongK, kLongK);
             check_long_calls(name, weight_of(q, 2 * pick(rng, 20, 60), kLongK, rng()), x, kLong,
                              turn, rng);
+            // And of a K past 12288, whose passes quantize their activation themselves on an
+            // RTX 40.
+            if (q == QType::GGML_Q4_K || q == QType::Q8_G32_FP16) {
+                constexpr int kWideTokens = 305, kWideK = 49 * kStage;
+                std::mt19937 wide(20270101U);
+                check_long_calls(name, weight_of(q, 2 * pick(wide, 70, 130), kWideK, wide()),
+                                 activation(wide, kWideTokens, kWideK, kWideK), kWideTokens, turn,
+                                 wide);
+            }
             // Rows enough for tiles that CTAs share on every board.
             check_arena_kept(name, weight_of(q, 1024, kLongK, rng()),
                              activation(rng, 160, kLongK, kLongK), 160, rng);
