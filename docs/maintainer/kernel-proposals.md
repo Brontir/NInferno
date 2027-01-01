@@ -11890,3 +11890,18 @@ Require matching ids and count increments on mixed, tied and adjusted rows.
 - **Measured.** Across seven boards, all 336 direct cases cleared 5% against the quickest
   control with a 1.309x geometric mean. Including RMS the mean was 1.177x. Including input
   normalization and Down as well it was 1.054x, with 106/168 clearing 5%.
+
+### Feed Inkling 2's FFN filter from the short expert combine
+
+The separate GPU reduction of eight expert slots writes a BF16 row before a static
+four-tap filter consumes it. A block covering 64 channels and T1–8 keeps the same
+two BF16 roundings and saves one launch plus a BF16 round trip. A second barrier
+protects the three history rows when the ring wraps. Keep the existing paths for
+offload, observers, existing combined Down and unsupported layouts.
+
+Predicted over 20% including the short ring. The held-out 2304-channel block 16
+filter on synthetic routed rows measured 1.817× over the pair in 240 cells across
+3080, 3090, 4080 Super, 4090 and 5070 Ti. The weakest cell was 1.561×. All 500
+complete output and state comparisons matched. A paired SM89 graph capture removed
+48 nodes at each of T1–8 in fast and exact. Overlap with Down and whole-model
+throughput require separate measurements.
