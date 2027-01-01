@@ -3024,6 +3024,22 @@ width. Minimum 1.0515x vs the selected width.
 All 1128 full-output comparisons matched. Generated inputs and
 job assignments. Isolated kernel times only.
 
+## Specialize full standalone MoE rows for eight picks
+
+The generic standalone prompt selector runs one warp per row. With
+128 or 256 experts, every lane reads exactly four or eight logits and
+eight winners use the same eight elections and ordered sum. Supply the
+constants so the compiler can unroll the elections and remove each
+expert bound. Use four warps per CTA so partial scans expose more CTAs,
+and remove unused bias and scaling from plain softmax. Forecast 10–30%
+over the current kernel for prompts beyond the 16-token fused route.
+
+The final replay on five GPUs and 480 cases measured 1.314x over the
+stronger current control, including 1.372x for 256 experts. Two of the
+128-expert cases on RTX 4070 Ti at T17 were slower, worst 0.929x.
+All output words matched. A prior prefix proposal had only 1.047x
+and a 0.821x minimum, so the existing ranking network stays intact.
+
 ## Store both rows of an aligned W4A8 Down lane together
 
 The first IQ4_NL permutation screen gained 2.8% on a 5080,

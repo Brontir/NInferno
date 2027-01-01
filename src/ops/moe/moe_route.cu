@@ -41,6 +41,25 @@ __global__ __launch_bounds__(kSelectWarps * 32) void select_kernel(SelectArgs a)
     select_token_lanes<PerLane, true>(a, token, lane);
 }
 
+// Four independent rows per block. A full lane removes the expert
+// bounds in the standalone selector and eight picks unroll the winner
+// loop. Keep the existing ranks, sorting network and all reductions.
+constexpr int kEightWarps = 4;
+
+template <int PerLane, bool Plain>
+__global__ __launch_bounds__(kEightWarps * 32) void select_eight_kernel(SelectArgs a) {
+    const int token = static_cast<int>(blockIdx.x) * kEightWarps + (threadIdx.x >> 5);
+    if (token >= a.tokens) return;
+    a.experts = 32 * PerLane;
+    a.top_k   = 8;
+    if constexpr (Plain) {
+        a.sigmoid        = 0;
+        a.selection_bias = nullptr;
+        a.expert_scale   = nullptr;
+    }
+    select_token_lanes<PerLane, true>(a, token, threadIdx.x & 31);
+}
+
 template <bool Distributed>
 __global__ __launch_bounds__(kPlanWarps * 32) void plan_kernel(PlanArgs a) {
     extern __shared__ int plan_smem[];
@@ -447,6 +466,19 @@ __global__ void combine_pairs_kernel(CombineArgs a) {
 } // namespace
 
 void launch_select(const SelectArgs& args, cudaStream_t stream) {
+    if (args.tokens > kPlanWarps && args.top_k == 8 &&
+        (args.experts == 128 || args.experts == 256)) {
+        const unsigned blocks =
+            static_cast<unsigned>((args.tokens + kEightWarps - 1) / kEightWarps);
+        const bool plain = !args.sigmoid && !args.selection_bias && !args.expert_scale;
+        const auto kernel =
+            args.experts == 128
+                ? (plain ? select_eight_kernel<4, true> : select_eight_kernel<4, false>)
+                : (plain ? select_eight_kernel<8, true> : select_eight_kernel<8, false>);
+        kernel<<<blocks, kEightWarps * 32, 0, stream>>>(args);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const unsigned blocks = static_cast<unsigned>((args.tokens + kSelectWarps - 1) / kSelectWarps);
     const auto kernel     = args.experts <= 64    ? select_kernel<2>
                             : args.experts <= 128 ? select_kernel<4>
