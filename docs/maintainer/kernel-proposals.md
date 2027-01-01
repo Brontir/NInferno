@@ -3856,6 +3856,33 @@ excluded. Ten deterministic answer checks matched. The independent
 round ratios range from 0.9995x to 1.0032x. The gain is local to
 the merge and there are losses on some small isolated calls.
 
+### Let the DSA index scorer reuse its query tile as a second key buffer
+
+Before measuring at 19b8d7187. In the 64-row query panels H4/H8,
+four warps share a key page of 64 rows. In a long call, each CTA
+reloads eight such pages while reading the same 16 x 128 query
+fragment eight times. The stock code waits for the page and loads
+its scalar words in pairs. Keep the 32 query words per lane across
+pages. That frees the 64 x 136 BF16 query tile for staging alternate
+key pages while the other one is being scored. Compare matrix loads,
+two-buffer copies and the composition against the shipped scorer.
+
+A page causes 16 KiB of traffic per CTA and 64 x 64 x 128 dot
+products. Expect 10 to 30% faster scoring at T256 and T4096 and
+5 to 15% for score and exact top-k together. Require identical FP32
+scores and chosen indices. Do not change the order of the dot or
+head reductions, predicates, dispatch or the selector itself.
+
+Results on RTX 3090, 4060 Ti, 4080 Super, 5070 Ti and 5080. With
+the same score words and output sets, the scorer alone gained 6.22 to
+49.68% over 40 cases. The medians were +12.91% for four index heads
+and +34.94% for eight. Including stock selection the median gain was
+11.07% over 75 calls. The two measured losses were on the first 3090
+at T4096 with 65536 and 121000 keys, -3.66% and -0.82%. Repeating on
+a different 3090 gave +16.73% and +15.92%. Both series are retained.
+This uses more registers per lane, with no change to shared storage
+or global scratch. Small single- and two-panel tiles keep their code.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.

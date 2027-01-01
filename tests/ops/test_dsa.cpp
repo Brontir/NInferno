@@ -583,6 +583,9 @@ int main(int argc, char** argv) {
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
     run_case(3000, 2, 2048, 51U, true); // --kv-dtype fp8: the build's one-byte row codes
     run_case(537, 11, 64, 119U, false, kHq, false, 8);
+    // Two full index panels and a tail across an eight-page scoring block.
+    run_case(1025, 33, 257, 227U, false, kHq, false, 4);
+    run_case(1025, 17, 257, 229U, false, kHq, false, 8);
     run_case(537, 9, 64, 111U, false, kHq, false, 2);
     run_case(537, 23, 64, 124U, false, kHq, false, 1);
     run_case(537, 7, 64, 110U, false, kHq, false, 3);
