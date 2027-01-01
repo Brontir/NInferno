@@ -2823,8 +2823,8 @@ int check_fp8_a8(QType qtype, Op op, std::int32_t out_rows, std::int32_t k, std:
 }
 
 // Prompt calls of a row-scaled FP8 weight that its tile of two terms cannot take, each on the
-// 16-bit route --prefill-route a16 names: a workspace too small, none, and gate rows that end inside
-// a tile.
+// 16-bit route --prefill-route a16 names: a workspace too small, none, and gate rows that end
+// inside a tile.
 int check_fp8_pair_stand_ins(QType qtype) {
     constexpr std::int32_t kK = 1024, kTokens = 75;
     const auto activation = make_linear_activation(kK, kTokens, 431U, ActivationCompute::A16);
@@ -2833,15 +2833,16 @@ int check_fp8_pair_stand_ins(QType qtype) {
     int failures = 0;
     for (const bool gate : {false, true}) {
         const std::int32_t rows = gate ? 2600 : 2688;
-        const Weight& weight = cached_weight(qtype, gate ? 2 * rows : rows, kK, 433U).device->weight;
-        const auto run       = [&](std::optional<std::size_t> room) {
+        const Weight& weight =
+            cached_weight(qtype, gate ? 2 * rows : rows, kK, 433U).device->weight;
+        const auto run = [&](std::optional<std::size_t> room) {
             Tensor tx(x.p, DType::BF16, {kK, kTokens});
             DeviceBuffer out(static_cast<std::size_t>(rows) * kTokens * 2);
             Tensor tout(out.p, DType::BF16, {rows, kTokens});
             generic::Call call = generic::store_call(tx, weight, tout);
             if (gate) {
                 call.rows = call.segment_rows[0] = call.up_offset = rows;
-                call.epilogue = generic::Epilogue::SwiGlu;
+                call.epilogue                                     = generic::Epilogue::SwiGlu;
             }
             DeviceArena workspace(room.value_or(256));
             const ops::ScopedPrefillRoutes prefill(true);

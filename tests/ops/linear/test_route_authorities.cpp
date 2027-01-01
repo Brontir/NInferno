@@ -591,8 +591,8 @@ void check_known() {
         // Alone it takes two rows an activation where the build has the kernels (below), else the
         // table's band of 16-bit routes
         {"rtx5090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA8, 4096, true, 0,
-            ops::detail::kNativeNvfp4 ? "fp8-pair-rule" : "route-table",
-            ops::detail::kNativeNvfp4 ? "ranker" : "measured"},
+         ops::detail::kNativeNvfp4 ? "fp8-pair-rule" : "route-table",
+         ops::detail::kNativeNvfp4 ? "ranker" : "measured"},
         {"rtx4090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA4, 4096, true, 0,
             "rmma-rule"},
     };
