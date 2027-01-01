@@ -91,15 +91,18 @@ static_assert(kDownSteps * kThreads * 8 == kDownRows * kDownSlice, "whole lane-s
 
 // The CTAs of the two kernels an SM is to hold (__launch_bounds__), as many as their registers
 // allow without a spill: a launch of 208 or 256 CTAs then takes one wave of a board of 64 SMs or
-// more, or two, and not one or two more for a few registers.
-template <int TB>
-constexpr int kDownResident = TB == 1   ? 1
-                              : TB <= 4 ? 3
-                                        : 2;
+// more, or two, and not one or two more for a few registers. At one column they need no asking.
+template <Fmt F, int TB>
+constexpr int kDownResident = [] {
+    if (TB == 1) { return 1; }
+    if (TB == 2) { return F == Fmt::Q5K || F == Fmt::Q6K ? 3 : 4; }
+    if (TB == 4) { return F == Fmt::Q8 ? 4 : 3; }
+    return 2;
+}();
 template <Fmt F, int TB>
 constexpr int kUpResident = [] {
     const bool unpacks = F == Fmt::Q4K || F == Fmt::Q5K;
-    if (TB == 1) { return 1; } // enough as they are
+    if (TB == 1) { return 1; }
     if (TB <= 4) { return unpacks && TB == 4 ? 3 : 4; }
     return unpacks && TB == 16 ? 1 : 2;
 }();
@@ -237,7 +240,7 @@ __device__ __forceinline__ void stage_entry(const DownParams& p, int k, int stre
 }
 
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kThreads, kDownResident<TB>) down_kernel(DownParams call) {
+__global__ void __launch_bounds__(kThreads, kDownResident<F, TB>) down_kernel(DownParams call) {
     const DownParams p = call.pass<TB>(kDownRows);
     __shared__ __align__(16) float act[TB][kDownSlice];
     __shared__ float red[kDownRows][2][TB];
