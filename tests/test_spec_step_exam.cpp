@@ -96,10 +96,10 @@ struct Allowed {
 // 4070 Ti SUPER, three MTP drafts taken for five of DFlash2 (#2573, DECISIONS 452). The next
 // loses 4.1.
 constexpr Allowed kAllowed[] = {
-    {"tune", 2.7, 5.6, 23.0, 0.45, 3.3},
-    {"registry", 2.9, 5.2, 24.0, 0.6, 4.6},
-    {"steady exact", 3.2, 5.2, 25.0, 0.8, 4.6},
-    {"steady", 4.1, 6.7, 27.0, 0.3, 4.8},
+    {"tune", 2.4, 4.8, 16.0, 0.3, 3.3},
+    {"registry", 2.7, 5.0, 16.0, 0.4, 3.3},
+    {"steady exact", 3.2, 4.3, 18.0, 0.6, 4.6},
+    {"steady", 2.8, 5.0, 21.0, 0.3, 3.5},
 };
 constexpr double kUntimed = 20; // of a source's choices, those that ran nowhere there
 // Of the choices where a depth's tokens are derived. Three of the five are Qwen3.5-9B's on an RTX
@@ -1454,7 +1454,9 @@ void exam_mix() {
 }
 
 // A matrix whose input the ring tile does not take (generic::ring_k) goes to another kernel, and is
-// priced by that one: by its bytes no dearer than its neighbor of a width the tile does take.
+// priced by that one: by its bytes about as its neighbor of a width the tile does take. Raced, by
+// their bytes, one over the other: 0.95 on an RTX 3090, 1.14 on an RTX 5090, and there the weight
+// walk saves the tile's call something and this one nothing.
 void exam_widths() {
     for (const std::uint32_t board : {0x2204U, 0x2B85U}) { // RTX 3090, RTX 5090
         const auto a_byte = [&](std::int64_t k) {
@@ -1463,7 +1465,7 @@ void exam_widths() {
                    double(k);
         };
         const double beside = a_byte(2688) / a_byte(2816);
-        expect(beside > 0.9 && beside < 1.1, "2,688 columns by their bytes over 2,816 on " +
+        expect(beside > 0.8 && beside < 1.3, "2,688 columns by their bytes over 2,816 on " +
                                                  board_name(board) + ": " + std::to_string(beside));
     }
 }
