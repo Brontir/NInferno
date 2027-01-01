@@ -256,7 +256,14 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     // bits 4 to 15 free, so the place moves up and the thread, counted down, goes below it.
     static_assert(kBarThreads == 256);
     const int key = (best & ~0xffff) | ((best & 15) << 8) | (255 - tid);
-    order[tid]    = key;
+    if (cap == 1) {
+        // Only the largest key survives. The norm barrier below also publishes the
+        // eight warp winners. Flip the sign bit for the unsigned reduction.
+        const unsigned winner = lanes_max<0xffffffffU>(static_cast<unsigned>(key) ^ 0x80000000U);
+        if (lane == 0) order[warp] = static_cast<int>(winner ^ 0x80000000U);
+    } else {
+        order[tid] = key;
+    }
 
     const auto* h =
         static_cast<const __nv_bfloat16*>(a.hidden) + static_cast<std::int64_t>(column) * a.k;
@@ -274,8 +281,15 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     norm = sqrtf(norm);
 
     int rank = 0;
+    if (cap == 1) {
+        int winner = order[0];
+#pragma unroll
+        for (int w = 1; w < kBarWarps; ++w) winner = max(winner, order[w]);
+        rank = key != winner;
+    } else {
 #pragma unroll 16
-    for (int other = 0; other < kBarThreads; ++other) rank += order[other] > key;
+        for (int other = 0; other < kBarThreads; ++other) rank += order[other] > key;
+    }
     __syncthreads();
     if (rank < cap) seeds[rank] = row; // -1: fewer than `cap` rows to take one from
     if (lane == 0) part[warp] = CUDART_INF_F;

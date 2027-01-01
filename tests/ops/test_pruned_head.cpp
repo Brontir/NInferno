@@ -33,9 +33,10 @@ using Bits = std::vector<std::uint16_t>;
 constexpr std::uint16_t kLeftOut = 0xff7f; // the lowest finite BF16
 constexpr int kRows              = 32840;  // no whole number of the kernels' tiles
 constexpr int kDomain            = 32771;  // rows above it are never read
-// Nineteen groups of 64: no whole turn of eight warps, and of four the last has a group less than
-// the others, so the copy's four steps ahead (DECISIONS 428) come out even in one and not in three.
-constexpr int kWidth = 1216;
+// Eighteen groups of 64 cover a group of four steps per warp on the wide
+// copy, then a tail step in two of the four warps. Keep the BF16 head eligible.
+constexpr int kWidth = 1152;
+static_assert(kRows % 8 == 0 && kWidth % 128 == 0);
 
 Bits normal_values(std::size_t count, std::uint32_t seed, float scale) {
     std::mt19937 random(seed);
@@ -298,6 +299,18 @@ int adversaries() {
             report(label, compare(full_logits(head, x), pruned_logits(head, x, reading), count),
                    least, most);
     };
+    {
+        // Only thread 255 has a positive turn. An unsigned comparison of the
+        // original keys would set a negative bar and let all the other rows in.
+        Bits weights(static_cast<std::size_t>(kRows) * kWidth);
+        for (int r = 0; r < kRows; ++r) weights[r * kWidth] = f32_to_bf16(-1.0F);
+        weights[(255 * 64 + 63) * kWidth] = f32_to_bf16(1.0F);
+        Head head(weights);
+        head.make();
+        Bits x(kWidth);
+        x[0] = f32_to_bf16(1.0F);
+        run("greedy, last warp across zero", head, x, 1, 1, 1);
+    }
     {
         // A hundred rows equal to the best one, which come before and after it: all tie.
         Head head(plain);

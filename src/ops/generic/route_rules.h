@@ -1389,6 +1389,13 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "none "
      "was timed between",
      ""},
+    {"kFp4PairRows", Basis::PlacedBetweenMeasured, "generic_wide.h",
+     "inline constexpr std::int32_t kFp4PairRows = 1024;", 1024, "gb203:70sm", "RTX 5070 Ti",
+     "A prompt's NVFP4 matrix of 16-bit activations as two FP4 rows from 1024 rows on, the FP16 "
+     "tile below (decision 455): 1024 x 2048 takes 0.76 of its time at 1,024 and 4,096 tokens and "
+     "1.4 at 17 to 64, 256 x 4096 twice the time up to 128 tokens and 1.0 to 1.05 from 1,024 on. "
+     "By the rows alone, so that a token's bytes do not depend on its call's width",
+     ""},
     // --- ggml's vector kernel's launch (ggml_mmq/ggml_vec.cu) ---
     {"kVecWarps", Basis::Structural, "ggml_mmq/ggml_vec.cu", "constexpr int kVecWarps = 4;", 4,
      kUnknown, kUnknown,

@@ -18,6 +18,15 @@ void logit_softcap_launch(Tensor& logits, float cap, float scale, cudaStream_t s
     // A logit multiplier rides on the same factor: cap * tanh(z * (scale / cap)).
     const float inverse_cap = scale / cap;
     const auto address      = reinterpret_cast<std::uintptr_t>(logits.data);
+    if ((address & (alignof(SoftcapGroup) - 1)) == 0 && n % 4 == 0 &&
+        n <= std::numeric_limits<int>::max()) {
+        constexpr int threads = 128;
+        const int groups      = static_cast<int>(n / 4);
+        logit_softcap_group_kernel<<<div_up(groups, threads), threads, 0, stream>>>(
+            static_cast<SoftcapGroup*>(logits.data), groups, cap, inverse_cap);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     if ((address & (alignof(__nv_bfloat162) - 1)) == 0 && n >= 2) {
         const std::int64_t pairs = n / 2;
         const int grid           = static_cast<int>(std::min<std::int64_t>(
