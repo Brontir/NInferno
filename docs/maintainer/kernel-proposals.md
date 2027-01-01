@@ -4553,6 +4553,41 @@ claim for overall throughput.
   Q8_0 on an RTX 4060 Ti loses up to 14 % to ggml's kernel. A ring tile of 96 columns is the kernel for
   them.
 
+### The wide tile's last wave collected in slices of a unit
+
+- Prediction before timing, d95532225 with the activation preparation update.
+  Of 144 measured nine-bank wide calls on four boards, 35 assigned part
+  collection to a separate kernel. A warp keeps 32 to 96 tokens for 32
+  rows and three parts plus their sum. That can mean 208 data registers
+  or a single warp on an SM. Instead give the same rows to several
+  warps, each keeping 16, 32 or 48 tokens while reading the same row
+  scales. Compare reusing the present warp grouping and regrouping for
+  the new count. Expect 10 to 30% on small last waves and long parts,
+  any gain at risk on 32 columns where bandwidth is the limit.
+- Keep admission, every work cut and unit, the original register
+  arithmetic in part order and the full producer layout. Check real
+  plans, partial units, segmented outputs, gated and residual stores
+  and all final output bytes. Look for corresponding improvements on
+  complete projections before proposing the extra kernel work.
+
+- Result. Keep the 16/32/32-token slices for units of 32/64/96 tokens
+  and regroup the warps to finish within one wave. Keep the original
+  full-width collector when the slices would need another wave. This
+  leaves the producer's memory and price unchanged. An alternative
+  with sixteen tokens everywhere gained 18.70% at the median but lost
+  up to 42.39% on the collector and 7.14% on the whole projection.
+- Nine Q4_K and Q5_K weights, fifteen widths from 65 to 1024 and
+  four boards gave 109 separate collection calls in 540 plans. All
+  output bytes matched the original. The median paired collector
+  gains including three original-width calls were 16.87% on RTX 3090,
+  19.31% on RTX 4060 Ti, 11.40% on RTX 4090 and 31.73% on RTX 5080.
+  Of the 109 calls 86 gained at least 5%, the worst lost 0.87%. The
+  whole projections gained 0.92% at the median and lost up to 0.22%.
+  Only seven weight and board pairs used the collector at 1024.
+  Four and eight passes on those pairs gained 0.37% and 0.35%.
+  These are projection times with generated activations, in the
+  automatic profile, with paired activation preparation on both sides.
+
 ### Narrow GDN split control, CTA publication and readout
 
 Forecast on 2206ee76a before code. The segmented Q8 control profile on 4070 Ti shows 48 calls
