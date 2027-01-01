@@ -2246,6 +2246,19 @@ private:
             }
         }
 
+        [[nodiscard]] bool dictates(std::size_t row) const noexcept override {
+            const structured::RequestConstraint* state = constraint(row);
+            return state != nullptr && state->dictates();
+        }
+
+        [[nodiscard]] DictatedChain dictate(std::size_t row, std::span<const TokenId> drafts,
+                                            std::span<TokenId> chain) noexcept override {
+            structured::RequestConstraint* state = constraint(row);
+            if (state == nullptr) { return {}; }
+            const structured::DictatedChain out = state->dictate(drafts, chain);
+            return {.length = out.length, .from = out.from};
+        }
+
         [[nodiscard]] MaskRowClass row_class(std::size_t row) const noexcept override {
             const structured::RequestConstraint* state = constraint(row);
             return mask_row_class(state != nullptr && state->free_grammar_rows());

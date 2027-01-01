@@ -16,6 +16,11 @@ void speculative_prepare_verify_ids_launch(const Tensor& anchors, const Tensor& 
                                            const Tensor& current_extents, Tensor& verify_ids,
                                            cudaStream_t stream);
 
+void speculative_take_dictated_drafts_launch(Tensor& drafts, const Tensor& dictates,
+                                             const Tensor& epoch, const std::int32_t* host_drafts,
+                                             const std::uint32_t* host_release,
+                                             const SamplingConfig* configs, cudaStream_t stream);
+
 void speculative_accept_greedy_drafts_launch(const Tensor& target_tokens, const Tensor& logits,
                                              const Tensor& drafts, const Tensor& current_extents,
                                              Tensor& lengths, Tensor& anchors,

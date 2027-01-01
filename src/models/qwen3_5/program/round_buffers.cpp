@@ -379,6 +379,8 @@ void DFlashDecodeState::bind_transfers(std::int32_t batch, std::int32_t drafts) 
         ingress_tensor(offsetof(DFlashDecodeIngress, proposal_valid_columns), DType::I32, {batch});
     draft_room   = ingress_tensor(offsetof(DFlashDecodeIngress, draft_room), DType::I32, {batch});
     whole_chains = ingress_tensor(offsetof(DFlashDecodeIngress, whole_chains), DType::I32, {batch});
+    dictates     = ingress_tensor(offsetof(DFlashDecodeIngress, dictates), DType::I32, {batch});
+    round_epoch  = ingress_tensor(offsetof(DFlashDecodeIngress, round_epoch), DType::I32, {1});
     copies = ingress_tensor(offsetof(DFlashDecodeIngress, copies), DType::I32, {drafts, batch});
     copy_misses =
         ingress_tensor(offsetof(DFlashDecodeIngress, copy_misses), DType::FP32, {drafts, batch});

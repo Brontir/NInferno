@@ -1,6 +1,7 @@
 #include "structured/request_constraint.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -16,6 +17,15 @@ namespace {
 // text, as CompilerOptions::reasoning_whitespace_run allows after a prompt's reasoning section.
 constexpr std::size_t kGapBytes = 4;
 
+// What joint() may look back at, in bytes: several objects of an array.
+constexpr std::size_t kWrittenBytes = 1024;
+// The earlier places of a kind that joint() tries: after a closing quote a colon, a comma or a
+// bracket may follow.
+constexpr std::size_t kJointTries = 4;
+// Bytes of text a draft is expected to need at most, so that a chain's text is not cut short.
+constexpr std::size_t kDraftBytes      = 12;
+constexpr std::string_view kJointBytes = " \t\n\r:,{}[]\"";
+
 bool blank(std::string_view bytes) noexcept {
     return !bytes.empty() && std::all_of(bytes.begin(), bytes.end(), [](char c) {
         return c == ' ' || c == '\t' || c == '\n' || c == '\r';
@@ -27,6 +37,19 @@ bool blank(std::string_view bytes) noexcept {
 // begin a header). Plain bytes (" ") it publishes as the answer.
 bool cut_header(std::string_view held) noexcept {
     return held.find("<|") != std::string_view::npos || held.find('=') != std::string_view::npos;
+}
+
+// `bytes` as far as it is whole characters: a grammar dictates bytes, and two names may begin with
+// the same half of one. Empty where it starts inside a character.
+std::string_view whole_characters(std::string_view bytes) noexcept {
+    const auto inside = [](char c) { return (static_cast<unsigned char>(c) & 0xC0U) == 0x80U; };
+    if (!bytes.empty() && inside(bytes.front())) { return {}; }
+    std::size_t last = bytes.size();
+    while (last != 0 && inside(bytes[last - 1])) { --last; }
+    if (last == 0) { return {}; }
+    const auto lead          = static_cast<unsigned char>(bytes[last - 1]);
+    const std::size_t length = lead < 0x80U ? 1 : lead < 0xE0U ? 2 : lead < 0xF0U ? 3 : 4;
+    return last - 1 + length == bytes.size() ? bytes : bytes.substr(0, last - 1);
 }
 
 // How `bytes` continues `marker` after `matched` bytes: 0 when it does not, else the bytes of
@@ -534,6 +557,133 @@ void RequestConstraint::fill_round(std::span<const TokenId> drafts, std::uint32_
     mask_host_ns_ += elapsed; // telemetry only (stats().mask_host_seconds)
 }
 
+std::string RequestConstraint::joint(std::string_view text, bool dictated) {
+    if (text.empty() || matcher_.terminated()) { return {}; }
+    if (matcher_.accept_bytes("x")) { // inside a string: its text is the model's
+        matcher_.rollback(1);
+        return {};
+    }
+    // Whitespace after whitespace of its own it does not write: a grammar that takes any takes it
+    // again after each, and the chain would be a row of spaces.
+    const bool spaced   = dictated && blank(text.substr(text.size() - 1));
+    const auto admitted = [&](std::string_view run) {
+        if (run.empty() || (spaced && blank(run.substr(0, 1))) || !matcher_.accept_bytes(run)) {
+            return false;
+        }
+        matcher_.rollback(1);
+        return true;
+    };
+    // The joints before this place, the nearest first: those after the same byte, a closing quote
+    // or a bracket, before those after any other (`true` is followed as a name was).
+    const char last = text.back();
+    std::array<std::string_view, 2 * kJointTries> runs;
+    std::size_t count = 0;
+    for (const bool same : {true, false}) {
+        const std::size_t most = count + kJointTries;
+        for (std::size_t at = text.size() - 1; at != 0 && count < most;) {
+            at = same ? text.rfind(last, at - 1) : text.find_last_not_of(kJointBytes, at - 1);
+            if (at == std::string_view::npos) { break; }
+            const std::size_t end = text.find_first_not_of(kJointBytes, at + 1);
+            if (end == std::string_view::npos) { continue; }
+            std::string_view run = text.substr(at + 1, end - at - 1);
+            // A string's own closing quote is not what follows it.
+            if (!same && run.starts_with('"')) { run.remove_prefix(1); }
+            if (!run.empty()) { runs[count++] = run; }
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        if (admitted(runs[i])) { return std::string(runs[i]); }
+    }
+    // Before a value of another kind: the part of a joint the grammar still admits.
+    for (std::size_t i = 0; i < count; ++i) {
+        for (std::string_view run = runs[i]; run.size() > 1;) {
+            run.remove_suffix(1);
+            if (admitted(run)) { return std::string(run); }
+        }
+    }
+    return {};
+}
+
+std::string RequestConstraint::dictated_text(std::string text, std::string forced,
+                                             std::size_t bytes) {
+    std::string out;
+    std::uint32_t steps = 0;
+    while (true) {
+        if (forced.empty()) { forced = joint(text, !out.empty()); }
+        if (forced.empty() || !matcher_.accept_bytes(forced)) { break; }
+        ++steps;
+        out += forced;
+        text += forced;
+        if (out.size() >= bytes || matcher_.terminated()) { break; }
+        forced = matcher_.forced_text();
+    }
+    matcher_.rollback(steps);
+    return out;
+}
+
+bool RequestConstraint::dictates() const noexcept {
+    return view_.vocabulary->encode && !violated_ && gate_.mode == ConstraintGate::Mode::Open &&
+           !declares_free_grammar(*compiled_);
+}
+
+DictatedChain RequestConstraint::dictate(std::span<const TokenId> drafts,
+                                         std::span<TokenId> chain) noexcept {
+    if (!dictates()) { return {}; }
+    const auto started  = std::chrono::steady_clock::now();
+    std::uint32_t steps = 0;
+    std::size_t count   = 0;
+    std::size_t from    = chain.size(); // the first dictated token's place
+    try {
+        std::string text = written_;
+        const auto take  = [&](TokenId token) {
+            if (count == chain.size() || matcher_.terminated() || !matcher_.accept_token(token)) {
+                return false;
+            }
+            ++steps;
+            chain[count++] = token;
+            text += view_.presented(token);
+            return true;
+        };
+        std::size_t at = 0;
+        std::string forced;
+        for (; count < chain.size() && !matcher_.terminated(); ++at) {
+            forced = matcher_.forced_text();
+            if (at == drafts.size()) { break; }
+            const std::string_view bytes = view_.presented(drafts[at]);
+            // The drafter's own spelling of the dictated text is the likelier one.
+            const bool agrees =
+                forced.empty() ||
+                (!bytes.empty() && (forced.starts_with(bytes) || bytes.starts_with(forced)));
+            if (!agrees || !take(drafts[at])) { break; }
+            forced.clear();
+        }
+        if (count < chain.size() && !matcher_.terminated() &&
+            (at == drafts.size() || !forced.empty())) {
+            const std::string dictation =
+                dictated_text(text, std::move(forced), (chain.size() - count) * kDraftBytes);
+            const std::string_view ahead = whole_characters(dictation);
+            from                         = count;
+            if (!ahead.empty()) {
+                for (const TokenId token : view_.vocabulary->encode(ahead)) {
+                    if (!take(token)) { break; }
+                }
+            }
+        }
+        matcher_.rollback(steps);
+    } catch (const std::exception& error) {
+        violate(std::string("grammar matcher failed while drafting: ") + error.what());
+        return {};
+    } catch (...) {
+        violate("grammar matcher failed while drafting");
+        return {};
+    }
+    mask_host_ns_ +=
+        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                       std::chrono::steady_clock::now() - started)
+                                       .count());
+    return count > from ? DictatedChain{count, from} : DictatedChain{};
+}
+
 void RequestConstraint::commit(std::span<const TokenId> tokens) noexcept {
     try {
         std::string why;
@@ -541,6 +691,12 @@ void RequestConstraint::commit(std::span<const TokenId> tokens) noexcept {
             if (violated_) { return; }
             Track track{.matcher = &matcher_, .simulate = false};
             if (!advance(gate_, token, track, why)) { violate(why); }
+            if (gate_.mode == ConstraintGate::Mode::Open) {
+                written_ += view_.presented(token);
+                if (written_.size() > 2 * kWrittenBytes) {
+                    written_.erase(0, written_.size() - kWrittenBytes);
+                }
+            }
         }
     } catch (const std::exception& error) {
         violate(std::string("grammar matcher failed on a committed token: ") + error.what());

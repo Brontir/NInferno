@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace ninferno::structured {
@@ -96,6 +97,9 @@ public:
     // A mask still being computed at `deadline` throws MaskTooSlow. The matcher takes no further
     // call then.
     void set_mask_deadline(std::chrono::steady_clock::time_point deadline);
+    // The bytes the grammar leaves no choice about, from here to where it has one: the rest of a
+    // property's name, never whitespace it would take or leave. Not after a stop token.
+    [[nodiscard]] std::string forced_text();
     // The grammar accepted a stop token.
     [[nodiscard]] bool terminated() const;
     // The text accepted so far is a complete sentence of the grammar.

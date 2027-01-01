@@ -859,6 +859,8 @@ void ConstraintMatcher::set_mask_deadline(std::chrono::steady_clock::time_point 
     state_->matcher.SetMaskDeadline(deadline);
 }
 
+std::string ConstraintMatcher::forced_text() { return state_->matcher.FindJumpForwardString(); }
+
 bool ConstraintMatcher::terminated() const { return state_->matcher.IsTerminated(); }
 
 bool ConstraintMatcher::completed() const {
