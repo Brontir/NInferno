@@ -101,6 +101,24 @@ void launch_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor* z, Tens
         constexpr int kWarpsPerBlock = kBlock / kWarpSize;
         const auto blocks = static_cast<unsigned int>((rows + kWarpsPerBlock - 1) / kWarpsPerBlock);
         if constexpr (kGateOnGrid) {
+            // One warp per group, with no partial blocks. D128 has two pairs per lane.
+            // Prefetch at all lengths, preserving the dependent launch cutoff in units of 16 rows.
+            constexpr int block = 128;
+            constexpr int warps = block / kWarpSize;
+            if (d == 128 && groups > 0 && groups % warps == 0 && rows / heads <= kMaxGridYZ &&
+                groups / warps <= kMaxGridYZ) {
+                const dim3 grid(heads / groups, groups / warps,
+                                static_cast<unsigned>(rows / heads));
+                const bool dependent = blocks <= kRmsPrefetchBlocks;
+                CUDA_CHECK(pdl::launch({grid, dim3(block), 0, stream}, dependent, false,
+                                       rmsnorm_warp_bf16x2_kernel<Epilogue, block, true, 128, true>,
+                                       reinterpret_cast<const __nv_bfloat162*>(x_bf16),
+                                       reinterpret_cast<const __nv_bfloat162*>(w_bf16),
+                                       reinterpret_cast<const __nv_bfloat162*>(z_bf16),
+                                       reinterpret_cast<__nv_bfloat162*>(out_bf16), d, rows, eps,
+                                       heads, groups));
+                return;
+            }
             if (blocks > kRmsPrefetchBlocks) {
                 rmsnorm_warp_bf16x2_kernel<Epilogue, kBlock, false><<<blocks, kBlock, 0, stream>>>(
                     reinterpret_cast<const __nv_bfloat162*>(x_bf16),
