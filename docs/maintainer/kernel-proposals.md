@@ -604,6 +604,25 @@ kernel applies on this capture under both guards.
 - Prototype: `gemma4_attention_bench` on the 3060 at 24K, then `mdecl.sh`.
 - Decision: open. It is a B1 byte class, so the choice must be a fact of the arch.
 
+### Keep two logical workers per lane in Gemma 4 vision residual normalization
+
+- **Prediction before timing on 0d77e5400.** Keep the eight original
+  FP32 warp sums but compute paired virtual warps on 128 threads. Add
+  the rounded branch to the residual with native BF16 pair addition.
+  Expect at least 5% on short vision rows with one barrier per norm.
+- **Scope after screening.** Larger working sets can lose bandwidth.
+  At D1152, P1296, RTX 4090 lost 6.52% in the rotation test. Limit the
+  change to five BF16 pairs per worker and two MiB per plane
+  on native BF16 targets. In the next sweep, forcing D1278 P225 with
+  a shifting transaction offset on RTX 4070 Ti lost 16.04%. Retain the
+  original kernel unless the row pitch is a multiple of 128 bytes.
+- **Confirmation.** On 7 GPUs with independent inputs at all thirteen
+  admitted widths, 3.162 to 2.816 us per call, +11.27% paired.
+  1117 of 1246 cells reached 5%, worst -9.42%. D1152 with a following
+  norm gained +14.66%, final residual only +9.16%. Synthetic BF16
+  planes and eight independent sets of gains. This measures a vision
+  encoder operation only.
+
 ### Specialize whole pair stripes in Gemma 4's rounded norms
 
 The scale and vision paths launch the same pair loop for full and ragged
