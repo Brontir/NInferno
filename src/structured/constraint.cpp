@@ -846,11 +846,17 @@ void ConstraintMatcher::fill_mask(std::uint32_t* words) {
     tensor.ndim   = 1;
     tensor.dtype  = xgrammar::GetBitmaskDLType();
     tensor.shape  = &shape;
-    state_->matcher.FillNextTokenBitmask(&tensor);
+    try {
+        state_->matcher.FillNextTokenBitmask(&tensor);
+    } catch (const xgrammar::MaskDeadlineError&) { throw MaskTooSlow(); }
     std::fill(words + shape, words + total, 0U);
     // The last real word may carry bits past the domain; the samplers never read them, but keep
     // the row exact.
     if ((domain & 31U) != 0U) { words[domain >> 5U] &= (1U << (domain & 31U)) - 1U; }
+}
+
+void ConstraintMatcher::set_mask_deadline(std::chrono::steady_clock::time_point deadline) {
+    state_->matcher.SetMaskDeadline(deadline);
 }
 
 bool ConstraintMatcher::terminated() const { return state_->matcher.IsTerminated(); }

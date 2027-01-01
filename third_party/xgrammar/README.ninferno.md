@@ -130,6 +130,11 @@ class. Upstream keeps `(.|\n){20,80}` as a counted rule, which every token of tw
 each mask tries the vocabulary at run time: 40 to 300 ms. When updating, re-apply it and run
 `ninferno_structured_output_test` (`character_choices_contract`).
 
+Local change: `GrammarMatcher::SetMaskDeadline` and `MaskDeadlineError` (`include/xgrammar/matcher.h`,
+`cpp/grammar_matcher.cc`), marked "NInferno local change": a mask still being computed at the deadline
+throws. Upstream computes it to the end, 12 s and more for `([a-z]+|,| ){10,200}`. When updating,
+re-apply it and run `ninferno_structured_output_test` (`mask_time_contract`).
+
 Local change: `cpp/grammar_matcher.cc`, `FillNextTokenBitmask`, `MaskTriesManyTokens` and `SignState`,
 and `cpp/compiled_grammar_impl.h`, `TokenMaskMemo`, marked "NInferno local change": a mask that tries a
 64th of the vocabulary or more token by token is kept with the compiled grammar, by a signature of
