@@ -396,6 +396,11 @@ using ReadTensorTable = std::function<std::optional<GgufTensorTable>(const std::
                                          const DryRunInputs& inputs,
                                          const ReadTensorTable& read_table);
 
+// The expert offload's price for the drafters of a start planned by `inputs`; nullopt without the
+// offload or where nothing prices it.
+[[nodiscard]] std::optional<std::pair<spec::OffloadPrice, spec::GpuKey>>
+offload_price_of(const PlanSourceFacts& facts, const DryRunInputs& inputs);
+
 // One model at its own weights.
 [[nodiscard]] PlannedSpeculation plan_model(const PlanSourceFacts& facts,
                                             const DryRunInputs& inputs);
