@@ -368,8 +368,8 @@ GdnOwedFolds::GdnOwedFolds(DeviceSpan backing, const GdnOwedRecordLayout& layout
     owed_.spec                      = layout.spec;
     words_                          = layout.slots.bind(backing);
     const GdnReplayRecordSpec& spec = layout.spec;
-    if (!is_registered_fold_geometry(spec) || spec.key_dim != kStateDim ||
-        spec.value_dim != kStateDim || spec.width > 255 || words_.ne[0] != states.spec.slot_count ||
+    // Whether a kernel takes the geometry is asked of each round (owe).
+    if (spec.width > 255 || words_.ne[0] != states.spec.slot_count ||
         states.spec.layers != static_cast<std::uint32_t>(spec.layers) ||
         states.spec.value_heads != spec.value_heads) {
         throw std::invalid_argument("gdn_owed_folds: the records do not match the states");
