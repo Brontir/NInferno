@@ -113,12 +113,10 @@ struct Iq3XxsPublished : Iq3XxsFrag {
     }
 };
 
-// IQ2_S in fragment order: of each half's 16 indices first the eight even ones and their signs, then
-// the odd ones (core/ggml_frag.h). A lane keeps the dense codec's two blocks: four even indices
-// and their signs for two runs, then the four odd ones.
+// IQ2_S in fragment order: of each half's 16 indices first the eight even ones and their signs,
+// then the odd ones (core/ggml_frag.h). A lane keeps the dense codec's two blocks: four even
+// indices and their signs for two runs, then the four odd ones.
 struct Iq2SFrag : wide::Iq2S {
-    using Base = wide::Iq2S;
-
     // The index of a step among those of its two runs.
     __host__ __device__ static constexpr int index_of(int u, int step) {
         return 2 * (u & 1) + (step >> 1);
@@ -140,9 +138,9 @@ struct Iq2SFrag : wide::Iq2S {
 
     __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
                                                    unsigned (&out)[2]) {
-        const int i          = index_of(u, step);
-        const unsigned index = ((r.low >> (8 * i)) & 255U) |
-                               (((s.more >> (2 * (2 * i + (u >> 1)))) & 3U) << 8);
+        const int i = index_of(u, step);
+        const unsigned index =
+            ((r.low >> (8 * i)) & 255U) | (((s.more >> (2 * (2 * i + (u >> 1)))) & 3U) << 8);
         signed_weights(16U * index + 8U * (step & 1), sign_pairs((r.signs >> (8 * i)) & 255U),
                        scale_of(s, i), step & 1, out);
     }
@@ -565,7 +563,7 @@ void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const G
 #if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
     auto* const copy = static_cast<std::uint8_t*>(values);
     const auto with  = [&]<class C>() { launch<C>(stage, a, tokens, jobs, copy, scales, stream); };
-    using Codec = generic::WeightCodec;
+    using Codec      = generic::WeightCodec;
     switch (codec) {
 // RTX 50 has faster tiles for these three (moe_wide_step).
 #    if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH < 90
@@ -574,15 +572,21 @@ void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const G
                                                  : with.operator()<wide::Nvfp4<true>>();
     case Codec::GgmlQ4K:
         return frag ? with.operator()<Q4KFrag>() : with.operator()<Q4KPublished>();
-    case Codec::GgmlQ5K: return with.operator()<wide::Q45K<5>>();
+    case Codec::GgmlQ5K:
+        return with.operator()<wide::Q45K<5>>();
 #    endif
-    case Codec::GgmlQ3K: return with.operator()<wide::Q3K>();
-    case Codec::GgmlQ2K: return with.operator()<wide::Q2K>();
+    case Codec::GgmlQ3K:
+        return with.operator()<wide::Q3K>();
+    case Codec::GgmlQ2K:
+        return with.operator()<wide::Q2K>();
     case Codec::GgmlIq3Xxs:
         return frag ? with.operator()<Iq3XxsFrag>() : with.operator()<Iq3XxsPublished>();
-    case Codec::GgmlIq3S: return with.operator()<wide::Iq3S>();
-    case Codec::GgmlIq2Xxs: return with.operator()<wide::Iq2Xxs>();
-    case Codec::GgmlIq2Xs: return with.operator()<wide::Iq2Xs>();
+    case Codec::GgmlIq3S:
+        return with.operator()<wide::Iq3S>();
+    case Codec::GgmlIq2Xxs:
+        return with.operator()<wide::Iq2Xxs>();
+    case Codec::GgmlIq2Xs:
+        return with.operator()<wide::Iq2Xs>();
     case Codec::GgmlIq2S:
         return frag ? with.operator()<Iq2SFrag>() : with.operator()<Iq2SPublished>();
     default:

@@ -831,9 +831,7 @@ bool fp16_gate_up(const MoeWeights& w) {
     return fp16_bank(w.gate_up, w.gate_up_bias) && (!halves(w) || fp16_bank(w.up, w.gate_up_bias));
 }
 
-bool fp16_layer(const MoeWeights& w) {
-    return fp16_gate_up(w) || fp16_bank(w.down, w.down_bias);
-}
+bool fp16_layer(const MoeWeights& w) { return fp16_gate_up(w) || fp16_bank(w.down, w.down_bias); }
 
 // `plan` of a prompt's call with each stage on the FP16 tile whose bank takes it.
 MoePlan with_fp16(MoePlan p, const MoeWeights& w) {

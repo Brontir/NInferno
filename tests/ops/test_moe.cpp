@@ -3946,9 +3946,9 @@ int check_prompt_a8(Case c, std::uint32_t seed) {
     return failures;
 }
 
-// The FP16 tile of a prompt's experts (MoePlan::fp16_gate_up, fp16_down): on RTX 30, 40 and 50 every
-// format it reads, rows that end inside a superblock of 256, both row orders, one up row alone, a
-// divisor per expert, and jobs on either side of its two widths; then the byte rule.
+// The FP16 tile of a prompt's experts (MoePlan::fp16_gate_up, fp16_down): on RTX 30, 40 and 50
+// every format it reads, rows that end inside a superblock of 256, both row orders, one up row
+// alone, a divisor per expert, and jobs on either side of its two widths; then the byte rule.
 int check_fp16() {
     using Q          = QType;
     const auto& d    = device_class();

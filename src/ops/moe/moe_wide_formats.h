@@ -12,17 +12,21 @@ namespace ninferno::ops::detail::moe {
 // too (product/choice).
 constexpr int moe_wide_step(QType format, bool fp4) noexcept {
     switch (format) {
-    case QType::NVFP4: return fp4 ? 0 : 64;
+    case QType::NVFP4:
+        return fp4 ? 0 : 64;
     case QType::GGML_Q5_K:
-    case QType::GGML_Q4_K: return fp4 ? 0 : 256;
+    case QType::GGML_Q4_K:
+        return fp4 ? 0 : 256;
     case QType::GGML_Q3_K:
     case QType::GGML_Q2_K:
     case QType::GGML_IQ3_XXS:
     case QType::GGML_IQ3_S:
     case QType::GGML_IQ2_XXS:
     case QType::GGML_IQ2_XS:
-    case QType::GGML_IQ2_S: return 256;
-    default: return 0;
+    case QType::GGML_IQ2_S:
+        return 256;
+    default:
+        return 0;
     }
 }
 

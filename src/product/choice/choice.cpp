@@ -1165,8 +1165,7 @@ const TileCost* fp16_bank_cost(const LinearShape& l, const QuantOption& quant,
     const TileCost* cost = tile_cost(generation, TileKernel::Fp16);
     if (cost == nullptr || activations == ActivationMode::Exact) { return nullptr; }
     const std::optional<QType> format = linear_format(l, quant);
-    const int step =
-        format ? ops::detail::moe::moe_wide_step(*format, generation == "gb20x") : 0;
+    const int step = format ? ops::detail::moe::moe_wide_step(*format, generation == "gb20x") : 0;
     return step > 0 && std::fmod(l.k, step) == 0 ? cost : nullptr;
 }
 
