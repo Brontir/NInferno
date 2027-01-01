@@ -3132,7 +3132,7 @@ void map_clip_gemma4(Mapper& m) {
 
 // ---------------------------------------------------------------------------------------------
 // clip: Gemma 4 12B's vision projector (projector type gemma4uv): two projections, three norms and
-// a position table under llama.cpp names, each tensor as transformers stores it but the table.
+// a position table under llama.cpp names.
 
 void map_clip_gemma4_unified(Mapper& m) {
     constexpr std::uint64_t kPool = 3; // patches of 16 pixels, merged 3 x 3 (clip.cpp)
@@ -3150,9 +3150,28 @@ void map_clip_gemma4_unified(Mapper& m) {
     const auto add      = [&](const char* to, Shape shape, const char* from) {
         m.add(t + to, std::move(shape), m.whole(m.need(from)));
     };
-    add("patch_ln1.weight", {width}, "v.patch_norm.1.weight");
-    add("patch_ln1.bias", {width}, "v.patch_norm.1.bias");
-    add("patch_dense.weight", {h, width}, "v.patch_embd.weight");
+    // llama.cpp reads a patch as (c, y, x), transformers as (y, x, c).
+    const auto side      = kPool * ps;
+    const auto add_patch = [&](const char* to, Shape shape, const char* from) {
+        const auto& tensor = m.need(from);
+        if (tensor.elements() != (shape.size() == 1 ? 1 : h) * width) {
+            throw std::runtime_error(std::string("clip: ") + from + " is not of " +
+                                     std::to_string(width) + " values a patch");
+        }
+        Spec spec;
+        spec.parts = {m.part(tensor)};
+        spec.cols  = width;
+        spec.chunk = 1;
+        for (std::uint64_t o = 0; o < tensor.elements() / width; ++o) { spec.rows.emplace_back(0, o); }
+        for (std::uint64_t at = 0; at < side * side; ++at) {
+            for (std::uint64_t c = 0; c < 3; ++c) { spec.chunk_of.push_back(c * side * side + at); }
+        }
+        spec.note = "[c, y, x] read as (y, x, c)";
+        m.add(t + to, std::move(shape), std::move(spec));
+    };
+    add_patch("patch_ln1.weight", {width}, "v.patch_norm.1.weight");
+    add_patch("patch_ln1.bias", {width}, "v.patch_norm.1.bias");
+    add_patch("patch_dense.weight", {h, width}, "v.patch_embd.weight");
     add("patch_dense.bias", {h}, "v.patch_embd.bias");
     add("patch_ln2.weight", {h}, "v.patch_norm.2.weight");
     add("patch_ln2.bias", {h}, "v.patch_norm.2.bias");
