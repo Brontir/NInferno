@@ -80,11 +80,28 @@ __device__ __forceinline__ void merge(Keys& a, const Keys& b) {
 // Lane 0's list becomes the best of the first 2 * Offset lanes' lists.
 template <int Offset>
 __device__ __forceinline__ void merge_lanes(Keys& k) {
+    // NINFERNO-SPECIAL(arch:sm80): the warp maximum is one instruction there (DECISIONS 429).
+#if NINFERNO_BUILD_ARCH >= 80
+    // The warp's largest key, eight times, and the list that had it moves up. No two keys are equal
+    // but the zeros of ended lists: a key holds its row, or its tile and rank. Each turn needs one
+    // key less of every list.
+    Keys result;
+#    pragma unroll
+    for (int i = 0; i < kBest; ++i) {
+        result[i]       = lanes_max<0xffffffffU>(k[0]);
+        const bool take = k[0] == result[i];
+#    pragma unroll
+        for (int j = 0; j + i + 1 < kBest; ++j) { k[j] = take ? k[j + 1] : k[j]; }
+    }
+#    pragma unroll
+    for (int i = 0; i < kBest; ++i) { k[i] = result[i]; }
+#else
     Keys other;
-#pragma unroll
+#    pragma unroll
     for (int i = 0; i < kBest; ++i) { other[i] = __shfl_down_sync(0xffffffffu, k[i], Offset); }
     merge(k, other);
     if constexpr (Offset > 1) { merge_lanes<Offset / 2>(k); }
+#endif
 }
 
 // Thread 0's list becomes the best of the block's lists. All threads call.

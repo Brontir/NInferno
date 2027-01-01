@@ -987,6 +987,8 @@ int main(int argc, char** argv) {
     failures += linear_case(1, 103u);
     failures += linear_case(8, 107u);
     failures += post_beside_companion();
+    // The full call shares row factors, its chunks sum them at each tap.
+    failures += post_chunked_case({63, 64, 1}, 111u);
     // Qwen3.8-Flash-Next: H 2560 (10 chunks a stream), 160-value table rows (a second pass of 8
     // lanes).
     kHidden   = 2560;
@@ -1005,6 +1007,11 @@ int main(int argc, char** argv) {
     failures += post_round_case(3, 5, false, 214u, true);
     failures += post_chunked_case({1, 128, 8, 9}, 199u);
     failures += post_round_case(48, 3, true, 200u);
+    failures += post_chunked_case({51, 51, 1}, 217u);
+    // A legal width not covered by either constant-bound loop.
+    kHidden   = 7 * 256;
+    kChannels = 4 * kHidden;
+    failures += post_chunked_case({3, 5, 9}, 223u);
     std::cout << (failures ? "FAIL" : "OK") << " qwen4_ple\n";
     return failures ? 1 : 0;
 }
