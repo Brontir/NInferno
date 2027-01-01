@@ -11761,3 +11761,17 @@ increase the spills.
 - **Measured.** Across seven boards, all 336 direct cases cleared 5% against the quickest
   control with a 1.309x geometric mean. Including RMS the mean was 1.177x. Including input
   normalization and Down as well it was 1.054x, with 106/168 clearing 5%.
+
+### Compact the last pass of short plain RMSNorm rows
+
+Between 2,048 and 3,072 channels, a ragged CTA has four full passes and
+up to two more. Assign two logical BF16 pairs to one physical lane and
+preserve the original tree through half-warp shuffles. Use the exact
+pass count, one tail and one barrier. Require aligned packed rows with
+at most 16 rows in the grid.
+
+Predicted over 10% on three held-out public norm widths. Seven GPUs gave
+1.177× on block 15 vectors at 2304, 2688 and 2816, with a 1.122× minimum.
+FinalCheck alone gave 1.037×. The full in-place sweep passed on all 254
+eligible widths. Keep longer grids on the original path, since the screen
+dipped to 0.992× there. The timings cover just the operation.
