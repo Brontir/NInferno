@@ -992,7 +992,10 @@ void test_planned_draft_head() {
                       " is priced over the rows its conversion keeps");
         }
         std::cout << '\n';
-        check(label.rfind("mtp:", 0) == 0, std::to_string(streams) + " streams plan " + label);
+        // At four the RTX 4070 Ti is faster with DFlash, whose matrices run on the ring tile
+        // (DECISIONS 474: 787 tokens a second served against 758).
+        check(label.rfind(streams == 4 ? "dflash:" : "mtp:", 0) == 0,
+              std::to_string(streams) + " streams plan " + label);
     }
 }
 
