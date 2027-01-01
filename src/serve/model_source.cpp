@@ -63,9 +63,10 @@ void check_fits(const ServeOptions& options, std::optional<std::uint64_t> weight
         options.model_source + " does not fit GPU " + std::to_string(options.device) +
         " (nothing was downloaded): " + plan.reason +
         (weight_bytes ? " (the least its conversion writes)" : "") + ". Options: " +
-        (plan.expert_offload ? "the experts in system RAM with the most used cached on the "
-                               "card (--expert-offload auto), "
-                             : "") +
+        (plan.offloaded        ? describe(*plan.offloaded) + "; "
+         : plan.expert_offload ? "the experts in system RAM with the most used cached on the "
+                                 "card (--expert-offload auto), "
+                               : "") +
         "a smaller quantization (--quant), a shorter context "
         "(--max-context), fewer requests (--max-concurrency), or a GPU with "
         "more free memory.");

@@ -1,0 +1,141 @@
+// What a plan says of a request the card's memory refuses and --expert-offload auto would hold: the
+// plan of that start itself, and nothing where the offload does not help. A GGUF's header in a
+// sparse file, on named boards: no GPU and no weights.
+
+#include "convert/ggml_quants.h"
+#include "convert_native/gguf_writer.h"
+#include "serve/plan_offline.h"
+#include "serve/serve_options.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+#include <unistd.h>
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace sv = ninferno::serve;
+
+int failures = 0;
+
+void check(bool condition, const std::string& message) {
+    if (condition) { return; }
+    std::cerr << "FAIL: " << message << '\n';
+    ++failures;
+}
+
+// A 35B of 40 layers in Q4_K; `experts`: 18 GiB of routed ones, else dense layers as large.
+void write_model(const fs::path& path, bool experts) {
+    ninferno::convert::testing::GgufWriter w;
+    const std::string arch = experts ? "qwen35moe" : "qwen35";
+    w.kv_str("general.architecture", arch);
+    w.kv_str("tokenizer.chat_template", "{{ messages }}");
+    for (const auto& [key, value] : std::initializer_list<std::pair<const char*, std::uint32_t>>{
+             {"block_count", 40},
+             {"context_length", 262144},
+             {"embedding_length", 2048},
+             {"feed_forward_length", experts ? 512 : 131072},
+             {"attention.head_count", 16},
+             {"attention.head_count_kv", 2},
+             {"attention.key_length", 256},
+             {"attention.value_length", 256},
+             {"full_attention_interval", 4},
+             {"vocab_size", 248320},
+             {"ssm.conv_kernel", 4},
+             {"ssm.state_size", 128},
+             {"ssm.group_count", 16},
+             {"ssm.time_step_rank", 32},
+             {"ssm.inner_size", 4096}}) {
+        w.kv_u32(arch + "." + key, value);
+    }
+    if (experts) {
+        w.kv_u32(arch + ".expert_count", 256);
+        w.kv_u32(arch + ".expert_used_count", 8);
+        w.kv_u32(arch + ".expert_feed_forward_length", 512);
+    }
+    const auto q4k = [&](const std::string& name, std::vector<std::uint64_t> ne) {
+        std::uint64_t elements = 1;
+        for (const auto n : ne) { elements *= n; }
+        w.tensor_hole(name, ne, ninferno::convert::ggml::Q4_K, elements / 256 * 144);
+    };
+    q4k("token_embd.weight", {2048, 248320});
+    q4k("output.weight", {2048, 248320});
+    for (int layer = 0; layer < 40; ++layer) {
+        const std::string block = "blk." + std::to_string(layer) + ".";
+        q4k(block + "attn_output.weight", {4096, 2048});
+        if (experts) {
+            q4k(block + "ffn_gate_exps.weight", {2048, 512, 256});
+            q4k(block + "ffn_up_exps.weight", {2048, 512, 256});
+            q4k(block + "ffn_down_exps.weight", {512, 2048, 256});
+        } else {
+            q4k(block + "ffn_gate.weight", {2048, 131072});
+            q4k(block + "ffn_up.weight", {2048, 131072});
+            q4k(block + "ffn_down.weight", {131072, 2048});
+        }
+    }
+    const auto head = w.finish();
+    std::ofstream(path, std::ios::binary)
+        .write(reinterpret_cast<const char*>(head.data()),
+               static_cast<std::streamsize>(head.size()));
+    fs::resize_file(path, head.size() + w.holes());
+}
+
+sv::ServeOptions asked(const fs::path& model, const std::string& board) {
+    sv::ServeOptions o;
+    o.model_source    = model.string();
+    o.plan_only       = true;
+    o.plan_no_load    = true;
+    o.plan_device     = board;
+    o.max_concurrency = 4;
+    o.max_context     = 32768;
+    return o;
+}
+
+} // namespace
+
+int main() {
+    const fs::path dir =
+        fs::temp_directory_path() / ("ninferno_offload_advice_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    const fs::path moe = dir / "moe.gguf", dense = dir / "dense.gguf";
+    write_model(moe, true);
+    write_model(dense, false);
+
+    sv::ServeOptions options = asked(moe, "RTX 4060 Ti 16GB");
+    const auto refused       = sv::plan_without_load(options);
+    const std::string advice = sv::offload_advice(options);
+    options.expert_offload   = ninferno::ExpertOffload::Auto;
+    const auto started       = sv::plan_without_load(options);
+    check(!refused.fits && started.fits, "18 GiB of experts fit 16 GB only in system RAM");
+    check(refused.offloaded && started.offloaded, "both plans name what the offload holds");
+    if (refused.offloaded && started.offloaded) {
+        const auto& named = *refused.offloaded;
+        const auto& held  = *started.offloaded;
+        check(named.rung.max_context == 32768 && named.rung.max_context == held.rung.max_context &&
+                  named.rung.kv_pages == held.rung.kv_pages &&
+                  named.rung.prefill_chunk == held.rung.prefill_chunk &&
+                  named.cache_mib == held.cache_mib && named.host_bytes == held.host_bytes,
+              "the refusal names the rung of a start with the offload");
+        check(advice == sv::describe(held) &&
+                  advice.starts_with("--expert-offload auto holds 32,768 tokens x "),
+              "the advice of a refused start: " + advice);
+        check(refused.text.find(advice) != std::string::npos, "the plan prints it");
+        check(refused.json.contains("fits_offloaded") && !started.json.contains("fits_offloaded"),
+              "a field of its own, where the plan does not fit alone");
+    }
+    check(sv::offload_advice(options).empty(), "nothing is named to a start that offloads already");
+
+    const auto roomy = sv::plan_without_load(asked(moe, "RTX 5090"));
+    check(roomy.fits && !roomy.offloaded, "a card with room for the whole model hears nothing");
+    const auto whole = sv::plan_without_load(asked(dense, "RTX 4060 Ti 16GB"));
+    check(!whole.fits && !whole.offloaded &&
+              sv::offload_advice(asked(dense, "RTX 4060 Ti 16GB")).empty(),
+          "a dense model has no experts to keep in system RAM");
+
+    fs::remove_all(dir);
+    if (failures == 0) { std::cout << "offload advice OK\n"; }
+    return failures == 0 ? 0 : 1;
+}

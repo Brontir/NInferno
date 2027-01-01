@@ -689,6 +689,25 @@ std::string context_cost_line(const AttachContexts& c) {
 
 } // namespace
 
+std::string describe(const OffloadedFit& fit) {
+    char host[64];
+    std::snprintf(host, sizeof host, ", with %.1f GiB of experts in system RAM",
+                  static_cast<double>(fit.host_bytes) / 1073741824.0);
+    return (fit.quant.empty() ? std::string() : "--quant " + fit.quant + " ") +
+           "--expert-offload auto holds " + runtime::describe_plan_rung(fit.rung, fit.concurrency) +
+           host;
+}
+
+std::string offload_advice(ServeOptions options) {
+    if (options.expert_offload != ExpertOffload::Off) { return ""; }
+    options.plan_no_load   = true;
+    options.expert_offload = ExpertOffload::Auto;
+    try {
+        const OfflinePlan plan = plan_without_load(options);
+        return plan.offloaded ? describe(*plan.offloaded) : std::string();
+    } catch (const std::exception&) { return ""; } // the refusal stands without it
+}
+
 OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::uint64_t> weight_bytes) {
     // The choice, its plan and the plan shown now lay out many rungs alike: one memo of their
     // arenas (#1505).
@@ -775,6 +794,7 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     product::PlannedSpeculation planned;
     product::PlanSourceFacts facts = model.facts;
     bool planned_at_row = false; // a table row's plan: at the row's choice already
+    std::string planned_quant;              // and that row's quantization
     // A GGUF repository without --quant: every quantization and the largest that fits.
     if (model.kind == "hub" && model.gguf && options.quant.empty()) {
         // Each quantization's own output head where a default proposal head is planned: read
@@ -812,6 +832,7 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
         }
         if (chosen != nullptr) {
             planned        = chosen->planned;
+            planned_quant  = chosen->listing.quant;
             planned_at_row = true;
             facts   = product::row_facts(model.facts, *chosen);
         } else {
@@ -865,6 +886,38 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     // config give no routed byte count before the download (Codex on #1600).
     out.expert_offload = facts.model.experts > 1 && facts.model.experts_used > 0 &&
                          runtime::expert_offload_family(facts.model.model_type);
+    if (options.expert_offload != ExpertOffload::Off) {
+        if (const runtime::DryRunRung* rung = planned.plan.chosen();
+            rung != nullptr && planned.plan.expert_file_layers == 0 &&
+            planned.plan.expert_pinned_bytes != 0) {
+            out.offloaded = OffloadedFit{.quant       = "",
+                                         .rung        = rung->rung,
+                                         .concurrency = options.max_concurrency,
+                                         .cache_mib   = planned.plan.expert_cache_mib.value_or(0),
+                                         .host_bytes  = planned.plan.expert_pinned_bytes};
+        }
+    } else if (!out.fits && out.expert_offload && planned.plan.refused_code.empty()) {
+        // What the card's memory refuses may fit with the experts in system RAM.
+        ServeOptions asked   = options;
+        asked.expert_offload = ExpertOffload::Auto;
+        if (quants) { asked.quant = planned_quant; }
+        try {
+            out.offloaded = plan_without_load(asked, weight_bytes).offloaded;
+        } catch (const std::exception&) {} // the plan stands without it
+        if (out.offloaded) {
+            out.offloaded->quant       = planned_quant;
+            const OffloadedFit& fit    = *out.offloaded;
+            out.json["fits_offloaded"] = {
+                {"quant", fit.quant},
+                {"context", fit.rung.max_context},
+                {"concurrency", fit.concurrency},
+                {"kv_tokens", std::uint64_t{fit.rung.kv_pages} * runtime::kAutomaticContextGrain},
+                {"prefill_chunk", fit.rung.prefill_chunk},
+                {"expert_cache_mib", fit.cache_mib},
+                {"host_bytes", fit.host_bytes}};
+            out.text += "offload| " + describe(fit) + "\n";
+        }
+    }
     if (served) {
         out.json["choice"] = product::choice_json(*served);
         out.text += product::choice_line(*served) + "\n";
