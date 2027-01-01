@@ -2751,15 +2751,15 @@ int check_nvfp4_a8_routes() {
             // the plan none (linear, linear_add) or its projected gate/up plane (linear_swiglu past
             // 16 columns).
             const bool on_wide = generic::wide_refusal(0, w) == generic::ScheduleRefusal::None;
+            const generic::Epilogue epilogue = gated(o.op)     ? generic::Epilogue::SwiGlu
+                                               : o.op == Op::Add ? generic::Epilogue::AddResidual
+                                                                 : generic::Epilogue::Store;
             const std::size_t planes =
-                on_wide ? generic::wide_workspace_bytes(o.k, o.n,
-                                                        gated(o.op) ? generic::Epilogue::SwiGlu
-                                                        : o.op == Op::Add
-                                                            ? generic::Epilogue::AddResidual
-                                                            : generic::Epilogue::Store,
-                                                        t)
-                        : generic::route_workspace_bytes(
-                              generic::Route{generic::Family::W4a8Mma, 0}, o.k, t);
+                !on_wide ? generic::route_workspace_bytes(
+                               generic::Route{generic::Family::W4a8Mma, 0}, o.k, t)
+                : generic::fp4_pairs_take(generic::WeightCodec::Nvfp4, epilogue, o.n)
+                    ? generic::fp4_pair_workspace_bytes(o.k, t)
+                    : generic::wide_workspace_bytes(o.k, o.n, epilogue, t);
             const bool took_generic = workspace.peak_used() == planes;
             if (took_generic != expect_generic) {
                 std::cerr << "nvfp4 A8 " << op_name(o.op) << " [" << rows << "," << o.k
