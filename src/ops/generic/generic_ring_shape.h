@@ -566,8 +566,8 @@ inline constexpr double kRingHeavyInstructions = 0.3;
 //   40          7         -18.8   -2.7                -11.9   +6.8
 //   48          4         -20.1  -11.6                -14.2   -3.9
 //   56          1         -23.6  -17.3                -12.7   -7.3
-// And of 32 columns, 64 rows of one superblock, an SM has room for three in six formats to 112
-// bytes a row. Two are faster (DECISIONS 452), 17408x5120, 5120x17408 and 4096x4096, percent:
+// And of 32 columns, 64 rows of one superblock, an SM has room for three in seven formats of one
+// to three bits. Two are faster (DECISIONS 452), 17408x5120, 5120x17408 and 4096x4096, percent:
 //   formats                     RTX 3090         RTX 3060
 //   IQ1_S, IQ2_XXS              -1 to -12         +3 to -29
 //   Q2_K, IQ3_XXS, Q3_K         -5 to -18         -1 to -33
@@ -723,7 +723,8 @@ inline constexpr int kRingSpareColumns = kRingBuildArch < 89 ? 16 : kRingBuildAr
 //     runs three (ring_fed_warps).
 //   RTX 3090: Gemma's rounds are best with two (three +1.0 to +1.7 %) and Qwen's of 1 and 6
 //     tokens with three (two +0.3 to +1.7 %); the 16-bit tile of 12 tokens, 24 columns, is best
-//     with two in both (three +3.2 and +2.7 %). The law runs three.
+//     with two in both (three +3.2 and +2.7 %). The law runs three, and past 16 columns two
+//     (ring_fed_warps).
 //
 // Split rows (kRingSplit, on Ampere's boards of 100 KiB) run one, though an SM has room for two of
 // the light formats: the eight warps of one issue on every clock of an SM's partitions, and a
