@@ -79,6 +79,7 @@ struct Weight {
     std::int64_t scale_nb[4]   = {0, 0, 0, 0};
     float weight_scale_divisor = 0.0F;
     float input_scale_divisor  = 0.0F;
+    const float* peak          = nullptr; // WeightParent::peak
 
     // An NVFP4 plane assembled from several source matrices carries one divisor per source, in the
     // payload after the scales. `weight_divisors` addresses them and `weight_divisor_rows` says how

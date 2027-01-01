@@ -27,10 +27,8 @@ struct DescribedBank {
 void describe_bank(DescribedBank& out, QType qtype, QuantLayout layout, std::uint64_t rows,
                    std::uint64_t k) {
     const bool nvfp4                = qtype == QType::NVFP4;
-    out.parent.data                 = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
-    out.parent.weight_scale_divisor = nvfp4 ? 1.0F : 0.0F;
     const std::uint64_t shape[2]    = {rows, k};
-    out.parent.geometry             = weight_geometry(qtype, layout, shape);
+    out.parent = described_weight_parent(weight_geometry(qtype, layout, shape));
     out.view.shape                  = {rows, k};
     out.view.parts                  = {WeightRegion{&out.parent, 0, rows * k}};
     out.weight                      = native_weight(out.view, nvfp4 ? 1.0F : 0.0F);

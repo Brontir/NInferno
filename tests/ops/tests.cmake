@@ -92,6 +92,9 @@ ninferno_label_tests(ninferno_moe_mx8_test LABELS gpu)
 # NVFP4 banks on the FP4 MMA, the activation in two NVFP4 rows (sm_120a; skips elsewhere).
 add_test(NAME ninferno_moe_fp4_test COMMAND ninferno_moe_test --part fp4)
 ninferno_label_tests(ninferno_moe_fp4_test LABELS gpu)
+# A prompt's experts on the FP16 tile (RTX 30 and 40; elsewhere the same layers on what runs there).
+add_test(NAME ninferno_moe_fp16_test COMMAND ninferno_moe_test --part fp16)
+ninferno_label_tests(ninferno_moe_fp16_test LABELS gpu)
 # The int8 W4A8 of MXFP4 banks, which sm_120a builds otherwise leave for the block-scaled MMA.
 add_test(NAME ninferno_moe_int8_test COMMAND ninferno_moe_test --part int8)
 ninferno_label_tests(ninferno_moe_int8_test LABELS gpu)
@@ -105,7 +108,7 @@ ninferno_label_tests(ninferno_moe_halves_test LABELS gpu)
 # The copies a prompt's call starts for the next layer, in the experts' cache (#2359).
 add_test(NAME ninferno_moe_cache_test COMMAND ninferno_moe_test --part cache)
 ninferno_label_tests(ninferno_moe_cache_test LABELS gpu)
-list(APPEND ninferno_moe_runs ninferno_moe_mx8_test ninferno_moe_fp4_test
+list(APPEND ninferno_moe_runs ninferno_moe_mx8_test ninferno_moe_fp4_test ninferno_moe_fp16_test
   ninferno_moe_int8_test ninferno_moe_streams_test
   ninferno_moe_halves_test ninferno_moe_cache_test)
 set_tests_properties(${ninferno_moe_runs} PROPERTIES SKIP_RETURN_CODE 77)
