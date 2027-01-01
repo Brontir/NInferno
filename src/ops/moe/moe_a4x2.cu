@@ -210,6 +210,25 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a,
         }
     };
 
+    // All of the CTA's weights are asked into L2 first, in the order they lie in: the steps take 32
+    // bytes of each of 256 rows at a time, and memory that is read so gives half its bandwidth.
+    {
+        constexpr int kLine = 128, kRowsHalf = kTileRows / 2;
+        const std::int64_t row_bytes = w.k / 2, block = kRowsHalf * row_bytes;
+#pragma unroll
+        for (int part = 0; part < 2; ++part) {
+            const int from = weight_of(part * kRowsHalf);
+            if (from < 0) { continue; }
+            const int rows = min(kRowsHalf, a.rows - local(part * kRowsHalf));
+            const std::int64_t bytes = min(block, rows * row_bytes * a.row_step);
+            const std::uint8_t* const codes = w.codes + from * row_bytes;
+#pragma unroll 1
+            for (std::int64_t at = static_cast<std::int64_t>(tid) * kLine; at < bytes;
+                 at += static_cast<std::int64_t>(kThreads) * kLine) {
+                asm volatile("prefetch.global.L2 [%0];" ::"l"(codes + at));
+            }
+        }
+    }
     stage_scales(0);
     stage_scales(1);
 #pragma unroll
