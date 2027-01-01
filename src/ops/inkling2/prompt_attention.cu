@@ -1,15 +1,16 @@
 // inkling2_attention over a prompt's columns, on the tensor cores (include/ninferno/ops/inkling2.h
 // has the mathematics).
 //
-//   * A CTA has 128 rows of one key head, or 64: the (token, query head) pairs in order, the heads of a
-//     token side by side, 16 rows a warp. It walks the keys its rows see in tiles of 64, each
-//     loaded once for all of them. The queries stay in registers.
+//   * A CTA has 128 rows of one key head, or 64: the (token, query head) pairs in order, the heads
+//     of a token side by side, 16 rows a warp. It walks the keys its rows see in tiles of 64, each
+//     loaded once for all of them: what bounds a wide prompt is the bytes that the SMs take from
+//     L2. The queries stay in registers.
 //   * q . k and the values' MMA in FP16, which the tensor cores sum at twice the rate of FP32: the
 //     rows of the cache turn from BF16 to FP16 where they land (exact from 2^-14 to FP16's
 //     largest), a sum runs over half a head or one tile of keys, and FP32 adds those up.
 //   * r . B by distance: a row's distances to the keys of a tile are neighbours, so a warp
-//     multiplies its rows by a strip of B and each score takes its own from the strip. These sums, which no
-//     square root divides, are of FP32.
+//     multiplies its rows by a strip of B and each score takes its own from the strip. These sums,
+//     which no square root divides, are of FP32.
 //   * The softmax runs along: the sink is the state it starts from, a value of zero at the sink's
 //     logit. The probabilities are rounded to FP16 for the values' MMA.
 #include "ops/inkling2/prompt_attention.h"
@@ -128,8 +129,8 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
 #pragma unroll
     for (int s = 0; s < kDim / 16; ++s) {
         ldmatrix_x4(q[s][0], q[s][1], q[s][2], q[s][3],
-                    fragment(warp < kKeys / 16 ? tile.k : tile.v, warp % (kKeys / 16) * 16 + (lane & 15),
-                             s * 16 + (lane >> 4) * 8));
+                    fragment(warp < kKeys / 16 ? tile.k : tile.v,
+                             warp % (kKeys / 16) * 16 + (lane & 15), s * 16 + (lane >> 4) * 8));
     }
 
     // This lane's rows, `quad` and `quad` + 8 of the warp's.
@@ -200,7 +201,8 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
             }
 #pragma unroll
             for (int i = 0; i < 4; ++i) { // tile j + i / 2, row i % 2
-                const float2 low = halves(sum[0][i >> 1][i & 1]), high = halves(sum[1][i >> 1][i & 1]);
+                const float2 low                 = halves(sum[0][i >> 1][i & 1]),
+                             high                = halves(sum[1][i >> 1][i & 1]);
                 s[j + (i >> 1)][2 * (i & 1)]     = low.x + high.x;
                 s[j + (i >> 1)][2 * (i & 1) + 1] = low.y + high.y;
             }
@@ -214,7 +216,7 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
 
         // The scale, the bias by distance and the mask, which a tile that every row sees whole
         // needs not.
-        const bool seen   = key0 + kKeys - 1 <= nearest && (p.window == 0 || key0 > last - p.window);
+        const bool seen = key0 + kKeys - 1 <= nearest && (p.window == 0 || key0 > last - p.window);
 #pragma unroll
         for (int j = 0; j < kKeys / 8; ++j) {
 #pragma unroll
