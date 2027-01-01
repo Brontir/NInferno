@@ -11529,6 +11529,20 @@ with the greedy path and check against that shortcut by itself. Predict
 10 to 30% on 128K to 262K finalizers and at least 5% on multiple boards.
 Require matching ids and count increments on mixed, tied and adjusted rows.
 
+## Finish the ordinary sample distribution in one warp
+
+One warp already owns the last two sorted half lists. Instead of making
+the entire CTA participate in normalization, keep its two logits per lane,
+compute ranks 0 through 31 first and start the second half at that same
+ordered mass. Count the retained lanes by ballot. Require identical picks
+with top-k on both sides of 32, penalties, masks and near ties. Expect
+5 to 15% for short supports, without losing the wider ones.
+
+Also test 16 warps, one for each pair of input lists, against the 32-warp
+launch with and without the ordered prefixes. At most two loads per lane
+cover even the widest allowed row in the singleton path. Keep the two
+changes together if the combined finalizer wins across support sizes.
+
 ## FP8 on the wide prompt tile (449)
 
 - **Seen.** With BF16 on the tile, FP8 is the last format of a prompt whose products add to FP32 on RTX
