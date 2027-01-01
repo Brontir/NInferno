@@ -645,7 +645,7 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
     }
 }
 
-// kFew: of a call where many jobs are short (launch_stage).
+// kFew: of a call where many jobs are short (launch).
 template <class C, Stage S, bool kRelocated, bool kFew>
 __global__ void __launch_bounds__(generic::kWideThreads, 1)
     moe_wide_kernel(GemmArgs a, const std::uint8_t* values, const float* scales) {
