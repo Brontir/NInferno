@@ -1,0 +1,1006 @@
+[
+  {
+    "run": "ple031",
+    "gpu": "RTX_3090",
+    "kit": "ple990",
+    "arch": "86",
+    "seed": 81179,
+    "rounds": 7,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 720,
+    "arms": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+      "F",
+      "G",
+      "X"
+    ],
+    "pass": "PASS checks=3510 seed=81179 reps=7"
+  },
+  {
+    "run": "ple031",
+    "gpu": "RTX_4080S",
+    "kit": "ple990",
+    "arch": "89",
+    "seed": 81179,
+    "rounds": 7,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 720,
+    "arms": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+      "F",
+      "G",
+      "X"
+    ],
+    "pass": "PASS checks=3510 seed=81179 reps=7"
+  },
+  {
+    "run": "ple031",
+    "gpu": "RTX_4090",
+    "kit": "ple990",
+    "arch": "89",
+    "seed": 81179,
+    "rounds": 7,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 720,
+    "arms": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+      "F",
+      "G",
+      "X"
+    ],
+    "pass": "PASS checks=3510 seed=81179 reps=7"
+  },
+  {
+    "run": "ple031",
+    "gpu": "RTX_5060_Ti",
+    "kit": "ple990",
+    "arch": "120a",
+    "seed": 81179,
+    "rounds": 7,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 720,
+    "arms": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+      "F",
+      "G",
+      "X"
+    ],
+    "pass": "PASS checks=3510 seed=81179 reps=7"
+  },
+  {
+    "run": "ple031",
+    "gpu": "RTX_5070_Ti",
+    "kit": "ple990",
+    "arch": "120a",
+    "seed": 81179,
+    "rounds": 7,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 720,
+    "arms": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+      "F",
+      "G",
+      "X"
+    ],
+    "pass": "PASS checks=3510 seed=81179 reps=7"
+  },
+  {
+    "run": "planes034",
+    "gpu": "RTX_3080",
+    "kit": "ple993",
+    "arch": "86",
+    "seed": 81283,
+    "rounds": 7,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 768,
+    "arms": [
+      "D",
+      "E",
+      "J",
+      "P",
+      "U",
+      "V",
+      "W",
+      "Z"
+    ],
+    "pass": "PASS checks=3564 seed=81283 reps=7"
+  },
+  {
+    "run": "planes034",
+    "gpu": "RTX_3090",
+    "kit": "ple993",
+    "arch": "86",
+    "seed": 81283,
+    "rounds": 7,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 768,
+    "arms": [
+      "D",
+      "E",
+      "J",
+      "P",
+      "U",
+      "V",
+      "W",
+      "Z"
+    ],
+    "pass": "PASS checks=3564 seed=81283 reps=7"
+  },
+  {
+    "run": "planes034",
+    "gpu": "RTX_4070_Ti",
+    "kit": "ple993",
+    "arch": "89",
+    "seed": 81283,
+    "rounds": 7,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 768,
+    "arms": [
+      "D",
+      "E",
+      "J",
+      "P",
+      "U",
+      "V",
+      "W",
+      "Z"
+    ],
+    "pass": "PASS checks=3564 seed=81283 reps=7"
+  },
+  {
+    "run": "planes034",
+    "gpu": "RTX_4090",
+    "kit": "ple993",
+    "arch": "89",
+    "seed": 81283,
+    "rounds": 7,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 768,
+    "arms": [
+      "D",
+      "E",
+      "J",
+      "P",
+      "U",
+      "V",
+      "W",
+      "Z"
+    ],
+    "pass": "PASS checks=3564 seed=81283 reps=7"
+  },
+  {
+    "run": "planes034",
+    "gpu": "RTX_5060_Ti",
+    "kit": "ple993",
+    "arch": "120a",
+    "seed": 81283,
+    "rounds": 7,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 768,
+    "arms": [
+      "D",
+      "E",
+      "J",
+      "P",
+      "U",
+      "V",
+      "W",
+      "Z"
+    ],
+    "pass": "PASS checks=3564 seed=81283 reps=7"
+  },
+  {
+    "run": "planes034",
+    "gpu": "RTX_5070_Ti",
+    "kit": "ple993",
+    "arch": "120a",
+    "seed": 81283,
+    "rounds": 7,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 768,
+    "arms": [
+      "D",
+      "E",
+      "J",
+      "P",
+      "U",
+      "V",
+      "W",
+      "Z"
+    ],
+    "pass": "PASS checks=3564 seed=81283 reps=7"
+  },
+  {
+    "run": "chain043",
+    "gpu": "RTX_3070",
+    "kit": "ple1001",
+    "arch": "86",
+    "seed": 81491,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 384,
+    "arms": [
+      "C",
+      "D",
+      "H",
+      "W"
+    ],
+    "pass": "PASS checks=1980 seed=81491 reps=11"
+  },
+  {
+    "run": "chain043",
+    "gpu": "RTX_3080",
+    "kit": "ple1001",
+    "arch": "86",
+    "seed": 81491,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 384,
+    "arms": [
+      "C",
+      "D",
+      "H",
+      "W"
+    ],
+    "pass": "PASS checks=1980 seed=81491 reps=11"
+  },
+  {
+    "run": "chain043",
+    "gpu": "RTX_4070_Ti",
+    "kit": "ple1001",
+    "arch": "89",
+    "seed": 81491,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 384,
+    "arms": [
+      "C",
+      "D",
+      "H",
+      "W"
+    ],
+    "pass": "PASS checks=1980 seed=81491 reps=11"
+  },
+  {
+    "run": "chain043",
+    "gpu": "RTX_4090",
+    "kit": "ple1001",
+    "arch": "89",
+    "seed": 81491,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 384,
+    "arms": [
+      "C",
+      "D",
+      "H",
+      "W"
+    ],
+    "pass": "PASS checks=1980 seed=81491 reps=11"
+  },
+  {
+    "run": "chain043",
+    "gpu": "RTX_5070_Ti",
+    "kit": "ple1001",
+    "arch": "120a",
+    "seed": 81491,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 384,
+    "arms": [
+      "C",
+      "D",
+      "H",
+      "W"
+    ],
+    "pass": "PASS checks=1980 seed=81491 reps=11"
+  },
+  {
+    "run": "chain043",
+    "gpu": "RTX_5080",
+    "kit": "ple1001",
+    "arch": "120a",
+    "seed": 81491,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 384,
+    "arms": [
+      "C",
+      "D",
+      "H",
+      "W"
+    ],
+    "pass": "PASS checks=1980 seed=81491 reps=11"
+  },
+  {
+    "run": "chain045",
+    "gpu": "RTX_3070",
+    "kit": "ple1001",
+    "arch": "86",
+    "seed": 81491,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 384,
+    "arms": [
+      "C",
+      "D",
+      "H",
+      "W"
+    ],
+    "pass": "PASS checks=1980 seed=81491 reps=11"
+  },
+  {
+    "run": "chain045",
+    "gpu": "RTX_3090",
+    "kit": "ple1001",
+    "arch": "86",
+    "seed": 81491,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 384,
+    "arms": [
+      "C",
+      "D",
+      "H",
+      "W"
+    ],
+    "pass": "PASS checks=1980 seed=81491 reps=11"
+  },
+  {
+    "run": "chain045",
+    "gpu": "RTX_4060_Ti",
+    "kit": "ple1001",
+    "arch": "89",
+    "seed": 81491,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 384,
+    "arms": [
+      "C",
+      "D",
+      "H",
+      "W"
+    ],
+    "pass": "PASS checks=1980 seed=81491 reps=11"
+  },
+  {
+    "run": "chain045",
+    "gpu": "RTX_4080S",
+    "kit": "ple1001",
+    "arch": "89",
+    "seed": 81491,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 384,
+    "arms": [
+      "C",
+      "D",
+      "H",
+      "W"
+    ],
+    "pass": "PASS checks=1980 seed=81491 reps=11"
+  },
+  {
+    "run": "eight048",
+    "gpu": "RTX_3070",
+    "kit": "ple1008",
+    "arch": "86",
+    "seed": 81917,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "A",
+      "B",
+      "C",
+      "E",
+      "F",
+      "W"
+    ],
+    "pass": "PASS checks=2772 seed=81917 reps=9"
+  },
+  {
+    "run": "eight048",
+    "gpu": "RTX_3090",
+    "kit": "ple1008",
+    "arch": "86",
+    "seed": 81917,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "A",
+      "B",
+      "C",
+      "E",
+      "F",
+      "W"
+    ],
+    "pass": "PASS checks=2772 seed=81917 reps=9"
+  },
+  {
+    "run": "eight048",
+    "gpu": "RTX_4090",
+    "kit": "ple1008",
+    "arch": "89",
+    "seed": 81917,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "A",
+      "B",
+      "C",
+      "E",
+      "F",
+      "W"
+    ],
+    "pass": "PASS checks=2772 seed=81917 reps=9"
+  },
+  {
+    "run": "eight048",
+    "gpu": "RTX_5060_Ti",
+    "kit": "ple1008",
+    "arch": "120a",
+    "seed": 81917,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "A",
+      "B",
+      "C",
+      "E",
+      "F",
+      "W"
+    ],
+    "pass": "PASS checks=2772 seed=81917 reps=9"
+  },
+  {
+    "run": "eight048",
+    "gpu": "RTX_5080",
+    "kit": "ple1008",
+    "arch": "120a",
+    "seed": 81917,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "A",
+      "B",
+      "C",
+      "E",
+      "F",
+      "W"
+    ],
+    "pass": "PASS checks=2772 seed=81917 reps=9"
+  },
+  {
+    "run": "window053",
+    "gpu": "RTX_3070",
+    "kit": "ple1012",
+    "arch": "86",
+    "seed": 83087,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 648,
+    "arms": [
+      "L",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2064 seed=83087 reps=11"
+  },
+  {
+    "run": "window053",
+    "gpu": "RTX_3090",
+    "kit": "ple1012",
+    "arch": "86",
+    "seed": 83087,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 648,
+    "arms": [
+      "L",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2064 seed=83087 reps=11"
+  },
+  {
+    "run": "window053",
+    "gpu": "RTX_4060_Ti",
+    "kit": "ple1012",
+    "arch": "89",
+    "seed": 83087,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 648,
+    "arms": [
+      "L",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2064 seed=83087 reps=11"
+  },
+  {
+    "run": "window053",
+    "gpu": "RTX_4080S",
+    "kit": "ple1012",
+    "arch": "89",
+    "seed": 83087,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 648,
+    "arms": [
+      "L",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2064 seed=83087 reps=11"
+  },
+  {
+    "run": "window053",
+    "gpu": "RTX_4090",
+    "kit": "ple1012",
+    "arch": "89",
+    "seed": 83087,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 648,
+    "arms": [
+      "L",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2064 seed=83087 reps=11"
+  },
+  {
+    "run": "window053",
+    "gpu": "RTX_5060_Ti",
+    "kit": "ple1012",
+    "arch": "120a",
+    "seed": 83087,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 648,
+    "arms": [
+      "L",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2064 seed=83087 reps=11"
+  },
+  {
+    "run": "window053",
+    "gpu": "RTX_5070_Ti",
+    "kit": "ple1012",
+    "arch": "120a",
+    "seed": 83087,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 648,
+    "arms": [
+      "L",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2064 seed=83087 reps=11"
+  },
+  {
+    "run": "window053",
+    "gpu": "RTX_5080",
+    "kit": "ple1012",
+    "arch": "120a",
+    "seed": 83087,
+    "rounds": 11,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 648,
+    "arms": [
+      "L",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2064 seed=83087 reps=11"
+  },
+  {
+    "run": "final058",
+    "gpu": "RTX_3070",
+    "kit": "ple1016",
+    "arch": "86",
+    "seed": 83857,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 960,
+    "arms": [
+      "Q",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2480 seed=83857 reps=9"
+  },
+  {
+    "run": "final058",
+    "gpu": "RTX_3090",
+    "kit": "ple1016",
+    "arch": "86",
+    "seed": 83857,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 960,
+    "arms": [
+      "Q",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2480 seed=83857 reps=9"
+  },
+  {
+    "run": "final058",
+    "gpu": "RTX_4060_Ti",
+    "kit": "ple1016",
+    "arch": "89",
+    "seed": 83857,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 960,
+    "arms": [
+      "Q",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2480 seed=83857 reps=9"
+  },
+  {
+    "run": "final058",
+    "gpu": "RTX_4070_Ti",
+    "kit": "ple1016",
+    "arch": "89",
+    "seed": 83857,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 960,
+    "arms": [
+      "Q",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2480 seed=83857 reps=9"
+  },
+  {
+    "run": "final058",
+    "gpu": "RTX_4090",
+    "kit": "ple1016",
+    "arch": "89",
+    "seed": 83857,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 960,
+    "arms": [
+      "Q",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2480 seed=83857 reps=9"
+  },
+  {
+    "run": "final058",
+    "gpu": "RTX_5060_Ti",
+    "kit": "ple1016",
+    "arch": "120a",
+    "seed": 83857,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 960,
+    "arms": [
+      "Q",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2480 seed=83857 reps=9"
+  },
+  {
+    "run": "final058",
+    "gpu": "RTX_5070_Ti",
+    "kit": "ple1016",
+    "arch": "120a",
+    "seed": 83857,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 960,
+    "arms": [
+      "Q",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2480 seed=83857 reps=9"
+  },
+  {
+    "run": "final058",
+    "gpu": "RTX_5080",
+    "kit": "ple1016",
+    "arch": "120a",
+    "seed": 83857,
+    "rounds": 9,
+    "keys": [
+      "channels",
+      "T",
+      "B",
+      "tip",
+      "arm"
+    ],
+    "cells": 960,
+    "arms": [
+      "Q",
+      "W",
+      "C"
+    ],
+    "pass": "PASS checks=2480 seed=83857 reps=9"
+  }
+]

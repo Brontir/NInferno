@@ -1,0 +1,8 @@
+RTX_5080 sm_120a
+Cuda compilation tools, release 13.4, V13.4.59
+R regs=40 local=16 shared=0
+C regs=40 local=0 shared=0
+D regs=34 local=0 shared=0
+W regs=28 local=0 shared=0
+H regs=28 local=0 shared=0
+PASS checks=1980 seed=81491 reps=11

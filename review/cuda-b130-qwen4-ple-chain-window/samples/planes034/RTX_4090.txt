@@ -1,0 +1,12 @@
+RTX_4090 sm_89
+Cuda compilation tools, release 12.8, V12.8.93
+R regs=40 local=16 shared=0
+D regs=36 local=0 shared=0
+E regs=36 local=0 shared=0
+V regs=40 local=0 shared=0
+P regs=40 local=0 shared=0
+W regs=26 local=0 shared=0
+U regs=36 local=0 shared=0
+Z regs=36 local=0 shared=0
+J regs=48 local=0 shared=0
+PASS checks=3564 seed=81283 reps=7

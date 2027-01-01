@@ -1,0 +1,10 @@
+RTX_3070 sm_86
+Cuda compilation tools, release 12.8, V12.8.93
+R regs=40 local=16 shared=0
+C regs=40 local=0 shared=0
+W regs=26 local=0 shared=0
+A regs=36 local=0 shared=0
+B regs=38 local=0 shared=0
+E regs=36 local=0 shared=0
+F regs=38 local=0 shared=0
+PASS checks=2772 seed=81917 reps=9

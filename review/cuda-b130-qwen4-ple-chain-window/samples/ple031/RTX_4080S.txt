@@ -1,0 +1,12 @@
+RTX_4080S sm_89
+Cuda compilation tools, release 12.8, V12.8.93
+R regs=40 local=16 shared=0
+X regs=36 local=16 shared=0
+A regs=40 local=0 shared=0
+B regs=40 local=0 shared=0
+C regs=36 local=0 shared=0
+D regs=36 local=0 shared=0
+E regs=36 local=0 shared=0
+F regs=24 local=0 shared=0
+G regs=24 local=0 shared=0
+PASS checks=3510 seed=81179 reps=7
