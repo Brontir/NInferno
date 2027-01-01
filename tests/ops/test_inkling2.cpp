@@ -766,6 +766,14 @@ int main() {
     failures += depth_mix_case(2304, 2, 12, 4, 31u);
     failures += depth_mix_case(1032, 9, 2, 2, 32u);
     failures += depth_mix_case(2304, 8, 3, 4, 33u);
+    failures += depth_mix_case(2304, 3, 2, 1, 37u);
+    failures += depth_mix_case(2304, 4, 4, 1, 38u);
+    // Two live bank states and four message queries in a repeated core visit.
+    failures += depth_mix_case(2304, 4, 2, 4, 34u);
+    // Only eight output channels live in the last CTA. The other warps must
+    // still contribute all query weights before the output guard.
+    failures += depth_mix_case(264, 3, 12, 4, 35u);
+    failures += depth_mix_case(8, 1, 5, 3, 36u);
     failures += conv_case(1024, 8, false, 41u);
     failures += conv_case(1024, 8, true, 51u);
     failures += conv_case(2304, 1, false, 61u);
@@ -818,6 +826,15 @@ int main() {
     failures += attention_case(9, 9, 155u, KvLayout::Images, 2, 24, 64);
     // More columns than a launch of the invariant profile takes.
     failures += attention_case(0, 40, 156u, KvLayout::Paged, 50);
+    // Decode, G3 D128. At T9, row zero starts at position 142. A window of 128
+    // starts at key 15, with the last virtual key of page zero paired with the first
+    // of page one. These pages are scattered. The bias also starts at key 64.
+    failures += attention_case(128, 79, 163u, KvLayout::Paged, 9);
+    // Capacity 23. Key 45 wraps into 46 inside an odd-width window.
+    failures += attention_case(19, 13, 164u, KvLayout::Images, 5);
+    // A full layer with 22 columns per request covers repeated pairs per warp
+    // and odd tails while staying below the prompt path.
+    failures += attention_case(0, 83, 165u, KvLayout::Paged, 22);
     // A prompt's tiles: the window's edge and the bias's inside one, page pools, fewer rows than a
     // tile's, one to four query heads a key head.
     failures += attention_case(37, 37, 157u, KvLayout::Images, 45);

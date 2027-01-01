@@ -63,6 +63,54 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Stage an adjacent KV pair before reducing the current pair in Inkling 2 attention
+
+- **Regime.** D128 grouped decode, three Q heads per KV head. Inkling 2
+  Mini visits 40 sliding and eight global layers per pass. The prompt tiles
+  do not change.
+- **Count.** A warp reads 1,024 K/V bytes and up to 128 relative-bias
+  bytes per pair. Six dot reductions take 30 XOR shuffles. At T4 on
+  82 SMs a 1,024-key window gives six splits and about 21 pairs per warp.
+  Issue the next ten raw words per lane before consuming the current pair.
+  Reuse the adjacent slot except at a page edge or a ring wrap.
+- **Forecast.** 1.10–1.30× on long walks. Require byte identity and at
+  least 5% faster on multiple GPUs. Watch the register cost on short walks.
+- **Measured.** CUDA graph events for the attention kernel and join. Real
+  Inkling 2 Mini UD-IQ3_XXS relative filters and synthetic activations.
+  First screen 1.152× over current, minimum 0.957×. New seed and
+  layer 14 sliding or 17 global on 3090, 4060 Ti, 4080S and 5080 gave
+  1.177× over current, 1.146× over faster stock with or without RDC,
+  99/116 cells at least 1.05×. The shared transpose and a non-RDC
+  build can beat this on some workloads. Keep the existing shared layout
+  and build. No change in checked split or output bytes.
+
+### Bound Inkling 2 depth mixes by live state count
+
+- **Regime.** The two-launch BF16 depth mix on RTX 3090, RTX 4060 Ti, RTX 4080 SUPER, RTX 5080. For
+  Inkling 2 Mini, 108 of 120 visits use two to four states. The per-token
+  single-query route for wide grids stays unchanged.
+- **Law.** At H2304 each token uses nine 256-thread CTAs. A two-state message
+  with four queries spends 30 warp reductions on ten live terms. Its output
+  serially adds twelve broadcasts and folds twelve state values per channel.
+  Bound both kernels at 2, 4, 6 or 12 states while retaining the scratch pitch,
+  chunk order and a final positive-zero addition for the sign of a rounded zero.
+- **Prediction and refutation.** The earlier one-barrier experiment missed.
+  Its best whole-mix mean was 1.024×. For the compact path predict 5–12% on
+  output and 6–15% on both kernels. Require byte identity and a 1.05×
+  whole-mix mean over stock on at least two GPUs.
+- **A/B.** Block 11 then block 17 from Inkling 2 Mini UD-IQ3_XXS with
+  generated BF16 states. Seven then nine shuffled forward/reverse pairs.
+  Block 17 at T1/2/3/4/8/16/32, nine state-query shapes, gave
+  RTX 3090 1.214×, RTX 4060 Ti 1.280×,
+  RTX 4080 SUPER 1.206×, RTX 5080 1.183×.
+  Output alone 1.151×, both kernels 1.220×, T3–4 1.177×.
+  219/252 shape-device cells reached 1.05×. The five-state mean was
+  1.044×. Synthetic H256/1024/2312/4096 minimum 0.982×.
+- **Cost.** The exact-count control averaged 1.257× but requires separate
+  three- and five-state instantiations. The rounded bounds add seven kernels
+  and 49,536 / 60,544 bytes of text in CUDA 13.4.59 SM86+89 / SM120a builds.
+  No added launches, scratch or device facts. Token latency is unmeasured.
+
 ### Ordered PLE gate bounds on short calls
 
 - **Regime.** Qwen4 and Flash-Next use eight or ten 256-channel chunks per stream.
@@ -9149,6 +9197,52 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+## FP16 state pairs at a DeltaNet prompt chunk boundary
+
+- **Regime.** The chunked recurrence rounds a head of 128 by 128
+  entries after each 16 tokens. At 4,096 tokens, 32 heads, that is
+  134,217,728 element conversions per recurrent layer, each with a
+  NaN check and two clamp instructions before rounding to FP16.
+- **Change.** Use the SM80+ packed finite-saturating round-to-nearest
+  conversion and widen immediately. Preserve the final store, tile
+  selector and every chunk boundary.
+- **Prediction before timing.** 5–20% over released dispatch on long
+  FP16 prompts. Expect less where memory or MMA limits throughput.
+  Compare against all six old tile schedules. A second design with
+  packed state and transposed loads gave mixed incremental gains.
+- **Independent prediction.** Keep the conversion alone. Expect 6–10%
+  over the fastest old layout on Ampere for 1,024 to 4,096 tokens.
+- **Result.** Generated inputs, production preparation, timing the
+  recurrence only. Both 16/32 and 16/48 heads, cold and warm, four
+  reversed pairs each, at 1,024, 2,048 and 4,096 tokens. Ratios to
+  the fastest prior layout were RTX 3060 1.071×, RTX 3070 1.070×, RTX 3080 1.078×, RTX 3090
+  1.078×, RTX 4080S 1.078×, RTX 5080 1.019×.
+  60/72 reached 1.05×. On Ampere alone,
+  48/48 reached 1.05×. Including short prompts and transfer cases,
+  the lowest ratio to dispatch was 0.9400× on RTX 5080 8/56 heads T65 cold.
+  Compared every FP32 encoding in both halves, complete output and
+  state bytes, in-place calls and a two-chunk clipping oracle.
+
+### Put the token last on the grid of tiled GDN gated RMSNorm
+
+- **Regime.** Gated BF16 D128 output in tiled value-head order. Qwen3.6
+  35B-A3B UD-IQ3_XXS has 30 Q6_K ssm_out tensors spanning value heads.
+  BR13 tried cheaper division and slowed down ordinary output.
+- **Law.** The warp divides the 64-bit row by heads, then finds a quotient
+  and remainder within a group. Put the place in the group on grid x,
+  bundles of four groups on y and the token on z. Multiplications and
+  additions now form both offsets. At two BF16 pairs per lane,
+  prefetch the weights and gate at every length. Keep the PDL cutoff.
+- **Prediction.** 10–30 % on short calls and 5–15 % on warm mid sizes.
+  Require byte agreement and at least 5 % on multiple boards. Only full
+  bundles are eligible. The first grid crossed all tokens before coming
+  back for the next place in a group and fell to 0.802×.
+- **Measured.** RTX 3090, RTX 4060 Ti, RTX 4080S, RTX 5080. On the held-out
+  42 shapes per board, geometric means over pair medians were 1.079×
+  cold, 1.132× after writing the recurrent plane and 1.437× warm.
+  Fresh T1–17 gave 1.074×. Of 504 cases 21 lost, with a low of 0.956×.
+  Whole BF16 outputs and guards agree. These are isolated kernel timings.
 
 ## A complete value head in one CTA for GDN verification
 
