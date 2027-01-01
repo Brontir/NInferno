@@ -1,0 +1,7 @@
+G=3 B=1 T=4096 P=0 W=0 pages=1 wide=768 sms=82 route=128 bytes=25165824 equal
+G=3 B=1 T=4096 P=0 W=1024 pages=0 wide=768 sms=82 route=128 bytes=25165824 equal
+G=3 B=1 T=4096 P=12288 W=0 pages=1 wide=768 sms=82 route=128 bytes=25165824 equal
+G=3 B=1 T=4096 P=12288 W=1024 pages=0 wide=768 sms=82 route=128 bytes=25165824 equal
+G=3 B=1 T=4096 P=28672 W=0 pages=1 wide=768 sms=82 route=128 bytes=25165824 equal
+G=3 B=1 T=4096 P=28672 W=1024 pages=0 wide=768 sms=82 route=128 bytes=25165824 equal
+all eligible calls complete

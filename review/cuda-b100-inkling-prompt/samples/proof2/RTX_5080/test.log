@@ -1,0 +1,59 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.91.07, P0, 13680 MHz, 36, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+G=3 B=1 T=32 P=0 W=0 pages=1 wide=8 sms=84 route=64 bytes=196608 equal
+G=3 B=1 T=32 P=0 W=1024 pages=0 wide=8 sms=84 route=64 bytes=196608 equal
+G=3 B=2 T=43 P=63 W=0 pages=1 wide=32 sms=84 route=64 bytes=528384 equal
+G=3 B=2 T=43 P=63 W=1024 pages=0 wide=32 sms=84 route=64 bytes=528384 equal
+G=3 B=2 T=257 P=1027 W=0 pages=1 wide=112 sms=84 route=128 bytes=3158016 equal
+G=3 B=2 T=257 P=1027 W=1024 pages=0 wide=112 sms=84 route=128 bytes=3158016 equal
+G=3 B=1 T=1025 P=1087 W=0 pages=1 wide=200 sms=84 route=128 bytes=6297600 equal
+G=3 B=1 T=1025 P=1087 W=1024 pages=0 wide=200 sms=84 route=128 bytes=6297600 equal
+G=3 B=1 T=1024 P=5001 W=0 pages=1 wide=192 sms=84 route=128 bytes=6291456 equal
+G=3 B=1 T=1024 P=5001 W=1024 pages=0 wide=192 sms=84 route=128 bytes=6291456 equal
+G=3 B=1 T=2048 P=8191 W=0 pages=1 wide=384 sms=84 route=128 bytes=12582912 equal
+G=3 B=1 T=2048 P=8191 W=1024 pages=0 wide=384 sms=84 route=128 bytes=12582912 equal
+G=3 B=1 T=4096 P=0 W=0 pages=1 wide=768 sms=84 route=128 bytes=25165824 equal
+G=3 B=1 T=4096 P=0 W=1024 pages=0 wide=768 sms=84 route=128 bytes=25165824 equal
+G=3 B=1 T=4096 P=12288 W=0 pages=1 wide=768 sms=84 route=128 bytes=25165824 equal
+G=3 B=1 T=4096 P=12288 W=1024 pages=0 wide=768 sms=84 route=128 bytes=25165824 equal
+G=3 B=1 T=4096 P=28672 W=0 pages=1 wide=768 sms=84 route=128 bytes=25165824 equal
+G=3 B=1 T=4096 P=28672 W=1024 pages=0 wide=768 sms=84 route=128 bytes=25165824 equal
+G=3 B=1 T=4095 P=19873 W=0 pages=1 wide=768 sms=84 route=128 bytes=25159680 equal
+G=3 B=1 T=4095 P=19873 W=1024 pages=0 wide=768 sms=84 route=128 bytes=25159680 equal
+G=1 B=1 T=32 P=0 W=0 pages=1 wide=8 sms=84 route=64 bytes=65536 equal
+G=1 B=1 T=32 P=0 W=1024 pages=0 wide=8 sms=84 route=64 bytes=65536 equal
+G=1 B=2 T=43 P=63 W=0 pages=1 wide=16 sms=84 route=64 bytes=176128 equal
+G=1 B=2 T=43 P=63 W=1024 pages=0 wide=16 sms=84 route=64 bytes=176128 equal
+G=1 B=2 T=257 P=1027 W=0 pages=1 wide=48 sms=84 route=64 bytes=1052672 equal
+G=1 B=2 T=257 P=1027 W=1024 pages=0 wide=48 sms=84 route=64 bytes=1052672 equal
+G=1 B=1 T=1025 P=1087 W=0 pages=1 wide=72 sms=84 route=64 bytes=2099200 equal
+G=1 B=1 T=1025 P=1087 W=1024 pages=0 wide=72 sms=84 route=64 bytes=2099200 equal
+G=1 B=1 T=4096 P=12288 W=0 pages=1 wide=256 sms=84 route=128 bytes=8388608 equal
+G=1 B=1 T=4096 P=12288 W=1024 pages=0 wide=256 sms=84 route=128 bytes=8388608 equal
+G=2 B=1 T=32 P=0 W=0 pages=1 wide=8 sms=84 route=64 bytes=131072 equal
+G=2 B=1 T=32 P=0 W=1024 pages=0 wide=8 sms=84 route=64 bytes=131072 equal
+G=2 B=2 T=43 P=63 W=0 pages=1 wide=16 sms=84 route=64 bytes=352256 equal
+G=2 B=2 T=43 P=63 W=1024 pages=0 wide=16 sms=84 route=64 bytes=352256 equal
+G=2 B=2 T=257 P=1027 W=0 pages=1 wide=80 sms=84 route=64 bytes=2105344 equal
+G=2 B=2 T=257 P=1027 W=1024 pages=0 wide=80 sms=84 route=64 bytes=2105344 equal
+G=2 B=1 T=1025 P=1087 W=0 pages=1 wide=136 sms=84 route=128 bytes=4198400 equal
+G=2 B=1 T=1025 P=1087 W=1024 pages=0 wide=136 sms=84 route=128 bytes=4198400 equal
+G=2 B=1 T=4096 P=12288 W=0 pages=1 wide=512 sms=84 route=128 bytes=16777216 equal
+G=2 B=1 T=4096 P=12288 W=1024 pages=0 wide=512 sms=84 route=128 bytes=16777216 equal
+G=4 B=1 T=32 P=0 W=0 pages=1 wide=8 sms=84 route=64 bytes=262144 equal
+G=4 B=1 T=32 P=0 W=1024 pages=0 wide=8 sms=84 route=64 bytes=262144 equal
+G=4 B=2 T=43 P=63 W=0 pages=1 wide=32 sms=84 route=64 bytes=704512 equal
+G=4 B=2 T=43 P=63 W=1024 pages=0 wide=32 sms=84 route=64 bytes=704512 equal
+G=4 B=2 T=257 P=1027 W=0 pages=1 wide=144 sms=84 route=128 bytes=4210688 equal
+G=4 B=2 T=257 P=1027 W=1024 pages=0 wide=144 sms=84 route=128 bytes=4210688 equal
+G=4 B=1 T=1025 P=1087 W=0 pages=1 wide=264 sms=84 route=128 bytes=8396800 equal
+G=4 B=1 T=1025 P=1087 W=1024 pages=0 wide=264 sms=84 route=128 bytes=8396800 equal
+G=4 B=1 T=4096 P=12288 W=0 pages=1 wide=1024 sms=84 route=128 bytes=33554432 equal
+G=4 B=1 T=4096 P=12288 W=1024 pages=0 wide=1024 sms=84 route=128 bytes=33554432 equal
+all eligible calls complete

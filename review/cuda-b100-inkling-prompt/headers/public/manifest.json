@@ -1,0 +1,34 @@
+{
+  "url": "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/8078d149286eec7193795413b9e0643da6d11fa1/Inkling-2-Mini-UD-IQ3_XXS.gguf",
+  "model": "unsloth/Inkling-2-Mini-GGUF",
+  "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+  "shard_bytes": 11663310784,
+  "header_bytes": 11979968,
+  "header_sha256": "c4a9706c9dc1a96b7626c5527b78d386feb2b6043e8a95c30e97c896db9d008e",
+  "ranges": [
+    {
+      "file": "bias0.bin",
+      "name": "blk.0.attn_rel_bias.weight",
+      "offset": 615324864,
+      "type": 0,
+      "dims": [
+        16,
+        1024
+      ],
+      "bytes": 65536,
+      "sha256": "ef21ab82b78e517c73471268f9541a5fef5577cfbed8ce0d55545753963b0f6a"
+    },
+    {
+      "file": "bias17.bin",
+      "name": "blk.17.attn_rel_bias.weight",
+      "offset": 8403079104,
+      "type": 0,
+      "dims": [
+        16,
+        1024
+      ],
+      "bytes": 65536,
+      "sha256": "a2550745a4152355977cb8dfc0a12e94f5804bb6404beea19aa8ab1e65bc6bff"
+    }
+  ]
+}

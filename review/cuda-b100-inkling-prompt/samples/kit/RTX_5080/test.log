@@ -1,0 +1,25 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 615.71.09, P1, 2190 MHz, 39, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+T=32 P=0 W=0 pages=0 wide=8 bytes=196608 matches=6/6
+T=32 P=0 W=1024 pages=0 wide=8 bytes=196608 matches=6/6
+T=53 P=2171 W=0 pages=1 wide=16 bytes=325632 matches=6/6
+T=53 P=2171 W=1024 pages=1 wide=16 bytes=325632 matches=6/6
+T=129 P=8273 W=0 pages=0 wide=32 bytes=792576 matches=6/6
+T=129 P=8273 W=1024 pages=0 wide=32 bytes=792576 matches=6/6
+T=1024 P=4096 W=0 pages=1 wide=192 bytes=6291456 matches=6/6
+T=1024 P=4096 W=1024 pages=1 wide=192 bytes=6291456 matches=6/6
+T=2048 P=8192 W=0 pages=0 wide=384 bytes=12582912 matches=6/6
+T=2048 P=8192 W=1024 pages=0 wide=384 bytes=12582912 matches=6/6
+T=4096 P=0 W=0 pages=0 wide=768 bytes=25165824 matches=6/6
+T=4096 P=0 W=1024 pages=0 wide=768 bytes=25165824 matches=6/6
+T=4096 P=16384 W=0 pages=1 wide=768 bytes=25165824 matches=6/6
+T=4096 P=16384 W=1024 pages=1 wide=768 bytes=25165824 matches=6/6
+T=4096 P=28672 W=0 pages=0 wide=768 bytes=25165824 matches=6/6
+T=4096 P=28672 W=1024 pages=0 wide=768 bytes=25165824 matches=6/6
+all eligible calls complete
