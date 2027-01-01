@@ -183,6 +183,10 @@ struct MoeWeights {
     /// quantized activation: above 10922 at T = 3 or 4, a route-table band marked A16), and every
     /// call under A16Only, computes A16.
     LinearPolicy expert_policy = LinearPolicy::A16Only;
+    /// A prompt's calls (the prefill route profile) take the experts at AllowA8 whatever
+    /// expert_policy says: NVFP4 banks whose publisher marked them for 16-bit activations, where
+    /// what shorter ones cost was measured (models/common/prompt_activations.h).
+    bool prompt_a8 = false;
     /// Expert relocation (optional; expert offload). Device arrays of 3E pointers, plane-major:
     /// expert e's rows of a bank (gate/up: its 2F rows, or F for a non-gated expert; down: its H
     /// rows) start at table[e] in the code plane, table[E + e] in the high plane and table[2E + e]
@@ -309,6 +313,12 @@ struct MoeConfig {
     /// router matrix. The activation used by the experts remains x.
     bool router_input_logits = false;
 };
+
+/**
+ * Whether a prompt reads these expert banks faster on activations shorter than 16 bits
+ * (MoeWeights::prompt_a8): two NVFP4 banks on a build with the FP4 block-scaled MMA (sm_120a).
+ */
+[[nodiscard]] bool moe_short_prompt_tier(const MoeWeights& weights);
 
 /**
  * Transient capacity moe needs for every T in [min_tokens, max_tokens], under either route profile

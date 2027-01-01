@@ -207,6 +207,9 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
                                          l.up, l.down},
                                         "mlp/experts");
                 layer.moe->offloaded = offload.mapped;
+                if (profile == ActivationProfile::Artifact) {
+                    model->prompt_experts_ = loading::prompt_experts(*layer.moe, "nemotron_h");
+                }
                 break;
             }
             }

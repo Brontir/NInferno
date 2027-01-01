@@ -337,6 +337,31 @@ void exact_prefills(const json& fixture, const json& measured) {
           "an exact prompt's rate within its fit's error");
 }
 
+// Gemma 4 E2B and E4B: a prompt's tokens but the last run the layers up to the last one with keys
+// of its own. The 12B with half of its layers reading another's keys: a prompt takes half the time,
+// the calls after it and a decode step what they took.
+void a_prompt_stops_behind_the_last_own_keys(const json& fixture) {
+    const json& m             = fixture.at("models").at("gemma-4-12b");
+    const ch::CardFacts cf    = card_of(fixture.at("cards").at("RTX 4090"));
+    ch::ModelFacts all        = model_of(m);
+    all.prompt_tail_calls     = 0;
+    all.full_attending_layers = all.full_layers, all.sliding_attending_layers = all.sliding_layers;
+    ch::ModelFacts half = all;
+    half.full_layers /= 2, half.sliding_layers /= 2;
+    half.prompt_params = half.active_params / 2;
+    for (const ActivationMode mode : {ActivationMode::Fast, ActivationMode::Exact}) {
+        ch::Candidate c;
+        c.activations       = mode;
+        const auto& quant   = m.at("quants").items().begin();
+        const auto q        = quant_of(quant.key(), quant.value());
+        const ch::Speed one = ch::speed_of(all, cf, q, c, 1, 8192, 8192),
+                        two = ch::speed_of(half, cf, q, c, 1, 8192, 8192);
+        check(std::abs(two.prefill / one.prefill - 2) < 0.02,
+              "a prompt runs the layers up to the last own keys alone");
+        check(two.decode_per_stream == one.decode_per_stream, "a decode step runs them all");
+    }
+}
+
 // Plain decode from facts (choice_constants.h): every point of the 2026-10-28 campaign
 // (tests/fixtures/choice/decode_measured.json: 1/2/4/8 streams, Qwen3.5-9B Q4_K_M and Q8_0, Gemma 4
 // 12B Q4_K_M, seven cards of four generations) within the model's spread; the generations that decide
@@ -1427,6 +1452,16 @@ void decides_by_generation(const json& fixture) {
     wide.chunk = 2048;
     const double grows = ch::speed_of(moe, bw, q, wide, 1, 2048).prefill / ch::speed_of(moe, bw, q, fast, 1, 2048).prefill;
     check(std::abs(grows - 0.952 / 0.813) < 1e-6, "an MoE's prefill at chunk 2048");
+    // And past 128 tokens an expert (DECISIONS 439): 4096 is 128 of these experts' tokens, 8192
+    // 256.
+    ch::ModelFacts twice = moe;
+    twice.experts        = moe.experts / 2;
+    ch::Candidate widest;
+    widest.chunk       = 4096;
+    const double wider = ch::speed_of(twice, bw, q, widest, 1, 4096).prefill /
+                         ch::speed_of(moe, bw, q, widest, 1, 4096).prefill;
+    check(wider > 1.03 && wider < 1.055 + 1e-6,
+          "an MoE's prefill still grows from 128 to 256 tokens an expert");
     const ch::Speed dense_wide = ch::speed_of(t.model, volta, t.quants[0], wide, 1, 2048);
     check(dense_wide.prefill == v.prefill, "a dense model's prefill does not take the chunk");
     // A 256-token prompt fills 256 of the chunk: 8 tokens per expert (the linears: attention apart).
@@ -2940,6 +2975,20 @@ void weighs_the_drafters(const json& fixture) {
             }
         }
         check(said, "DFlash explained: lower over the loads");
+        // MTP gains more over the loads and is slower at the streams asked for: DFlash (390).
+        Bench slower                     = loads;
+        slower.model.drafter_asked_price = {1.4, 1.5};
+        const ch::Choice as_asked = ch::choose(slower.model, slower.card, slower.quants[0], allowed,
+                                               {}, task, oracle_with(40e9), open);
+        check(as_asked.chosen && chosen(as_asked).candidate.drafter == 2 &&
+                  as_asked.drafter_by_asked_out == std::vector<std::size_t>{1} &&
+                  as_asked.drafter_by_load_out.empty(),
+              "slower at the streams asked for: out");
+        said = false;
+        for (const ch::Alternative& a : ch::explain(as_asked)) {
+            said = said || (a.axis == ch::Axis::Drafter && a.why_code == "slower_as_asked");
+        }
+        check(said, "MTP explained: slower as asked");
         ch::Task pair_task       = task;
         pair_task.concurrency    = 2;
         const ch::Choice drafts  = ch::choose(loads.model, loads.card, loads.quants[0], allowed, {},
@@ -3236,6 +3285,19 @@ void a_drafters_context_has_a_price(const json& fixture) {
         last = drafts;
     }
     check(turns == 1 && last, "one turn from 8K to 40K: " + std::to_string(turns));
+    // Faster at the streams asked for too, it is never out as slower there, whatever its context
+    // costs (DECISIONS 390); slower there, it is out at every context.
+    for (std::uint32_t each = 8192; each <= 40960; each += 1024) {
+        const auto takes = [&](std::vector<double> asked) {
+            b.model.drafter_asked_price = std::move(asked);
+            const ch::Choice c          = beside(four, each);
+            return c.chosen ? chosen(c).candidate.drafter : 0;
+        };
+        const auto before = takes({}), faster = takes({1.8, 1.85}), slower = takes({1.8, 1.7});
+        check(faster == before && slower == 1,
+              "DFlash2 with " + std::to_string(each) + " tokens, by its speed as asked");
+    }
+    b.model.drafter_asked_price.clear();
     // An asked context is held, whatever a drafter gains without it.
     ch::Task asked             = four;
     asked.contexts             = {32768};
@@ -5921,6 +5983,7 @@ int main() {
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/choice/speed_measured.json");
     const json fixture = json::parse(in);
     reproduces_the_measurements(fixture);
+    a_prompt_stops_behind_the_last_own_keys(fixture);
     {
         std::ifstream exact(std::string(NINFERNO_SOURCE_DIR) +
                             "/tools/fits/data/prefill/rows_exact.json");
