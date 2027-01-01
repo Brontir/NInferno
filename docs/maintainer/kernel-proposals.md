@@ -213,6 +213,28 @@ length, so the sliding gain alone would overstate the benefit.
   and 49,536 / 60,544 bytes of text in CUDA 13.4.59 SM86+89 / SM120a builds.
   No added launches, scratch or device facts. Token latency is unmeasured.
 
+### Share the INT8 G64 cache write across eight adjacent lanes
+
+- **Regime.** Standalone D256 full append with two or four KV heads. One
+  warp owns a token-head. The scalar mapping gives every lane two values
+  from each of four groups and repeats the represented scale work.
+- **Mechanism.** Load eight contiguous BF16 values per lane. Keep the
+  ordered H256 butterfly on K. Each group now needs three XOR maxima and
+  one represented scale per lane per plane. Write eight bytes per lane.
+  Use the prior coalesced body if either source lacks 16-byte alignment
+  or either code plane lacks 8-byte alignment. No new scratch or grid.
+- **Controls.** Keep the two- and eight-warp schedules and the H2 page
+  path. Compare against all applicable stock schedules on each call.
+  A displaced per-lane scalar fallback regressed and was discarded.
+- **Result.** RTX 3090, 4070 Ti, 4080S, 5060 Ti, 5070 Ti, 5080. Across 740 admitted
+  cells, medians were 2.240 to 1.728 us (+25.33% vs dispatch, +22.73%
+  vs forced best). 722/740 gained at least 5% vs forced best.
+  Worst vs forced best was -2.40%.
+  At T4096 the median vs forced best was +0.63% across 12 cells.
+  The 120 shifted calls kept the previous body (+0.00% vs dispatch).
+  This measures generated data and standalone writes. Grouped attention
+  can fuse the write at short widths. No end-to-end speedup is implied.
+
 ### Ordered PLE gate bounds on short calls
 
 - **Regime.** Qwen4 and Flash-Next use eight or ten 256-channel chunks per stream.
