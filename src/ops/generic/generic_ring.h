@@ -36,10 +36,11 @@ inline constexpr std::int32_t kRingMinTokens = 2;
 [[nodiscard]] bool ring_schedule_runs(int schedule, QType qtype, std::int32_t tokens,
                                       int arch = kRingBuildArch);
 
-// The width from which the tile takes a verify of the format whole, ahead of what ranks a call's
-// routes (ring_verify_schedule); below it the tile is one candidate of the ranking. The
+// The width from which the tile takes a verify of the format whole on `board`, ahead of what ranks
+// a call's routes (ring_verify_schedule); below it the tile is one candidate of the ranking. The
 // one place that says so. nullopt: every call is ranked.
-[[nodiscard]] std::optional<std::int32_t> ring_verify_min_tokens(QType qtype);
+[[nodiscard]] std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass& board,
+                                                                 QType qtype);
 
 // The widest call another route may still lead the tile at: one tile of eight columns, where a row
 // a warp (R8, the vector kernel) does. To it a duel (route_duel.h) stands over the rule and over

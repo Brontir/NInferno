@@ -343,8 +343,15 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
     return mmq_verify_rule(w, policy, rows, tokens, ops::round_lanes());
 }
 
-std::optional<std::int32_t> ring_verify_min_tokens(QType qtype) {
-    const auto from = format_rules::value_of(format_rules::Rule::RingVerify, qtype);
+std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass& board, QType qtype) {
+    auto from = format_rules::value_of(format_rules::Rule::RingVerify, qtype);
+    // On Ampere NVFP4's tile reads its scales by their lines and leads from fewer tokens on. At 4
+    // and 8, ten matrices against the register MMA's best: RTX 3060 0 to -18 %, RTX 3090 +7 to -21
+    // (DECISIONS 472). There a start's duel has the last word, and the ranking, whose races are of
+    // the tile before, leaves it out of most.
+    if (qtype == QType::NVFP4 && board.compute_capability() < 89) {
+        from = std::min<std::int64_t>(from, 4);
+    }
     return from != 0 ? std::optional(static_cast<std::int32_t>(from)) : std::nullopt;
 }
 
@@ -354,7 +361,7 @@ int ring_call_schedule(const Problem& p, std::int32_t tokens) {
 
 std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
     const int schedule = ring_call_schedule(p, tokens);
-    const auto from    = ring_verify_min_tokens(p.qtype);
+    const auto from    = ring_verify_min_tokens(device_class(), p.qtype);
     const bool rich    = ring_rich_boards(device_class().compute_capability());
     if (!from || tokens < *from || !ring_round_whole(schedule, tokens, rich)) return std::nullopt;
     // Past a pass no race holds NVFP4, and Q6_K's tile on Blackwell is busy with its values: 64

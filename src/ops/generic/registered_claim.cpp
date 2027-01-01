@@ -141,7 +141,7 @@ std::size_t registered_workspace_bytes(const Problem& asked, std::int32_t min_to
     // (generic_fp8_row.cu), and a registered shape's prompts run on its own kernels.
     if (fp8_row_scaled(problem.qtype)) problem.policy = LinearPolicy::A16Only;
     const bool every = invariant_routes_active();
-    const bool ring  = ring_verify_min_tokens(problem.qtype).has_value();
+    const bool ring  = ring_verify_min_tokens(device_class(), problem.qtype).has_value();
     // The formats the rule leaves to the shape's own kernels: a duel holds the ring against them.
     const bool duel = route_policy() == RoutePolicy::Relative && ring_supports(problem.qtype);
     // The ring's 16-bit schedule apart, the A16 routes of these widths take none.
