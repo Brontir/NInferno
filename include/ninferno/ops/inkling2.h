@@ -231,6 +231,14 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
                                 const Tensor& rel_clip, const Tensor& positions,
                                 const Inkling2PrepareParams& params, cudaStream_t stream);
 
+// Prepare D128 Q and Dr16 relative rows in place and append prepared K and V
+// directly to params.append (required BF16 planes). K and V stay unchanged.
+// Same flattened positions, row_tokens and disjointness as above.
+void inkling2_prepare_to_cache(Tensor& q, const Tensor& k, const Tensor& v, Tensor& r,
+                               const Tensor& q_clip, const Tensor& rel_clip,
+                               const Tensor& positions, const Inkling2PrepareParams& params,
+                               cudaStream_t stream);
+
 // Static pair followed by attention preparation. Q/K/V/R have the shapes
 // above with T*B columns each and distinct storage. The weights and states
 // follow inkling2_conv_pair. A false result leaves all planes untouched.

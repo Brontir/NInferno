@@ -378,11 +378,12 @@ int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
 
 // Compare the combined visit with the two operators checked separately
 // against the FP64 references. Include inactive rows and partial history.
-int prepare_append_case(int tokens, bool paged) {
+int prepare_append_case(int tokens, bool paged, bool direct = false) {
     constexpr int d = 128, dr = 16, hq = 12, hkv = 4, c = d * hkv, batch = 3;
     const int n = tokens * batch, size = n * (2 * c + (d + dr) * hq), plane = 128 * c * batch;
     const auto host = bf16_values(size, 753u, -2, 2);
     auto a = to_device_bf16(host), b = to_device_bf16(host);
+    const auto input = from_device<std::uint16_t>(b, size);
     std::vector<float> gains(8 * c + (d + dr) * hq);
     fill_uniform(gains, 754u, -.6f, .6f);
     auto weights = to_device_f32(gains);
@@ -414,7 +415,9 @@ int prepare_append_case(int tokens, bool paged) {
         if (paged) layer.block_tables = Tensor(tables.p, DType::I32, {2, batch});
         ops::Inkling2PrepareParams p{
             22.627417f, 8.f, 1.e-6f, .1f, 8192.f, paged, together ? &layer : nullptr, tokens};
-        if (!paged && tokens < 8) {
+        if (direct && together) {
+            ops::inkling2_prepare_to_cache(q, k, v, r, qc, rc, positions, p, nullptr);
+        } else if (!paged && tokens < 8) {
             ConvRings state(2 * c, 16, batch, 755u);
             const auto ks = state.state(indices, &slots, &counts);
             if (!ops::try_inkling2_conv_prepare(q, k, v, r, qc, rc, positions, p, tokens, kw, vw,
@@ -429,7 +432,9 @@ int prepare_append_case(int tokens, bool paged) {
     };
     if (!run(a, left, false) || !run(b, right, true)) return 1;
     cuda_synchronize();
-    return from_device<std::uint16_t>(a, size) != from_device<std::uint16_t>(b, size) ||
+    auto expected = from_device<std::uint16_t>(a, size);
+    if (direct) std::copy_n(input.begin(), 2 * c * n, expected.begin());
+    return expected != from_device<std::uint16_t>(b, size) ||
            from_device<std::uint16_t>(left, 2 * plane) !=
                from_device<std::uint16_t>(right, 2 * plane);
 }
@@ -1295,6 +1300,10 @@ int main() {
         failures += prepare_append_case(t, false);
         failures += prepare_append_case(t, true);
         failures += conv_prepare_case(t, 15, 5, 4);
+    }
+    for (int t : {42, 43, 64}) {
+        failures += prepare_append_case(t, false, true);
+        failures += prepare_append_case(t, true, true);
     }
     failures += prepare_case(true, 81u);
     failures += prepare_case(true, 83u, 15, 6);      // two unused warps in the final CTA

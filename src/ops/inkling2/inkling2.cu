@@ -797,6 +797,72 @@ __global__ void prepare_append_kernel(const __grid_constant__ StripeParams p) {
     prepare_stripe(p, blockIdx.x * 4 + (threadIdx.x >> 5), blockIdx.y);
 }
 
+// After the filters there is no other reader of these K and V columns.
+// Skip suppressed rows before resolving a binding, exactly as the separate append.
+__device__ __forceinline__ void prepare_kv_only(const StripeParams& p, int row, int t) {
+    const int h = row - p.q_heads;
+    if (h >= 2 * p.kv_heads) return;
+    const auto& a      = p.cache.kv;
+    const int sequence = t / p.cache.tokens;
+    if (!detail::gemma4_kv_stores(a, sequence, t - sequence * p.cache.tokens)) return;
+    const int binding = detail::gemma4_kv_binding(a, sequence);
+    const int slot    = detail::gemma4_kv_slot(a, binding, p.positions[t]);
+    const bool value  = h >= p.kv_heads;
+    const int head    = h - (value ? p.kv_heads : 0);
+    const auto* x     = (value ? p.v : p.k) + (std::int64_t(t) * p.kv_heads + head) * 128;
+    auto* out = (value ? p.cache.value : p.cache.key) + detail::gemma4_kv_plane_offset(a, binding) +
+                (std::int64_t(head) * a.capacity + slot) * 128;
+    const int lane = threadIdx.x & 31;
+    float values[4], sq = 0.0F;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        values[j] = __bfloat162float(x[lane + 32 * j]);
+        sq += values[j] * values[j];
+    }
+    sq            = warp_sum(sq);
+    const float f = value ? rsqrtf(sq / 128 + p.eps) : p.qk_clip / fmaxf(sqrtf(sq), p.qk_clip);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) out[lane + 32 * j] = __float2bfloat16(values[j] * f);
+}
+
+__global__ void prepare_to_cache_kernel(const __grid_constant__ StripeParams p) {
+    const int row = blockIdx.x * 4 + (threadIdx.x >> 5);
+    const int t   = blockIdx.y;
+    if (row >= p.q_heads) {
+        prepare_kv_only(p, row, t);
+        return;
+    }
+    const int lane = threadIdx.x & 31;
+    const auto at  = static_cast<std::int64_t>(t) * p.q_heads + row;
+    auto* const q  = p.q + at * 128;
+    auto* const r  = p.r + at * 16;
+    float values[4], sq = 0.0F;
+    // A query and its relative row use the same head and full-layer scale.
+    // Keep the relative reduction's upper lanes at zero as in prepare_stripe.
+    const float z = lane < 16 ? __bfloat162float(r[lane]) *
+                                    p.rel_clip[static_cast<std::int64_t>(row) * 16 + lane]
+                              : 0.0F;
+#pragma unroll
+    for (int j = 0; j < 4; j++) {
+        const int i   = lane + 32 * j;
+        const float u = __bfloat162float(q[i]) * p.q_clip[static_cast<std::int64_t>(row) * 128 + i];
+        values[j]     = u;
+        sq += u * u;
+    }
+    const float rr = warp_sum(z * z);
+    sq             = warp_sum(sq);
+    float tau      = 1.0F;
+    if (p.full) {
+        const float pos = static_cast<float>(p.positions[t]) + 1.0F;
+        tau             = 1.0F + p.alpha * logf(fmaxf(1.0F, pos / p.floor));
+    }
+    const float qr = p.qk_clip / fmaxf(sqrtf(sq), p.qk_clip) * tau;
+    const float f  = p.rel_clip_value / fmaxf(sqrtf(rr), p.rel_clip_value) * tau;
+    if (lane < 16) r[lane] = __float2bfloat16(z * f);
+#pragma unroll
+    for (int j = 0; j < 4; j++) q[lane + 32 * j] = __float2bfloat16(values[j] * qr);
+}
+
 // One block owns the consecutive inputs of one K or V head. Q and relative
 // stripes have no dependency on that state and run alongside the filters.
 template <int Step>
@@ -1624,8 +1690,8 @@ void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tens
 }
 
 namespace {
-StripeParams prepare_args(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
-                          const Tensor& rel_clip, const Tensor& positions,
+StripeParams prepare_args(Tensor& q, const Tensor& k, const Tensor& v, Tensor& r,
+                          const Tensor& q_clip, const Tensor& rel_clip, const Tensor& positions,
                           const Inkling2PrepareParams& params) {
     const char* op = "inkling2_attention_prepare";
     need_bf16(q, op, "q");
@@ -1713,6 +1779,17 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
     } else {
         prepare_kernel<<<dim3(2 * hq + 2 * hkv, tokens), 32, 0, stream>>>(p);
     }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void inkling2_prepare_to_cache(Tensor& q, const Tensor& k, const Tensor& v, Tensor& r,
+                               const Tensor& q_clip, const Tensor& rel_clip,
+                               const Tensor& positions, const Inkling2PrepareParams& params,
+                               cudaStream_t stream) {
+    need(params.append, "inkling2_prepare_to_cache", "missing cache");
+    const auto p = prepare_args(q, k, v, r, q_clip, rel_clip, positions, params);
+    const dim3 grid((p.q_heads + 2 * p.kv_heads + 3) / 4, q.ne[2]);
+    prepare_to_cache_kernel<<<grid, 128, 0, stream>>>(p);
     CUDA_CHECK(cudaGetLastError());
 }
 
