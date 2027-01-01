@@ -419,7 +419,7 @@ int check_iq2_prompts(const Case& c, std::uint32_t seed) {
     return failures;
 }
 
-// A gate bank and an up bank in two formats run as two launches. The tile of 16 slots keeps the
+// A gate bank and an up bank in two formats run as two launches. The tile of 8 slots keeps the
 // general kernel, and every tile sums K in one order, so the wider ones must give its bytes.
 int check_prompt_halves(const Case& c, QType up, std::uint32_t seed) {
     Layer l       = make_layer(c, seed);
