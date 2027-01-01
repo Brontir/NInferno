@@ -60,10 +60,11 @@ __global__ void speculative_prepare_verify_positions_kernel(
 
 // One block a row. Host tokens are read with cache-volatile loads: the host rewrites them between
 // calls.
-__global__ void speculative_take_dictated_drafts_kernel(
-    std::int32_t* drafts, const std::int32_t* dictates, const std::uint32_t* epoch,
-    const std::int32_t* host_drafts, const std::uint32_t* host_release,
-    const SamplingConfig* configs, std::int32_t k) {
+__global__ void
+speculative_take_dictated_drafts_kernel(std::int32_t* drafts, const std::int32_t* dictates,
+                                        const std::uint32_t* epoch, const std::int32_t* host_drafts,
+                                        const std::uint32_t* host_release,
+                                        const SamplingConfig* configs, std::int32_t k) {
     const int row = static_cast<int>(blockIdx.x);
     if (dictates[row] == 0) { return; }
     SamplingConfig wait     = configs[row];

@@ -201,8 +201,9 @@ struct DFlashDecodeEgress {
     // Not part of the copy at the round's end (kDFlashDecodeRoundEgressBytes).
     std::array<TokenId, kMaximumConcurrency * kDFlashDecodeMaximumDrafts> drafts{};
     std::uint32_t drafts_epoch = 0;
-    // Written by the host, read by the round (ops::speculative_take_dictated_drafts): the chains the
-    // rows with DFlashDecodeIngress::dictates verify, laid out as `drafts`, then the round_epoch.
+    // Written by the host, read by the round (ops::speculative_take_dictated_drafts): the chains
+    // the rows with DFlashDecodeIngress::dictates verify, laid out as `drafts`, then the
+    // round_epoch.
     std::array<TokenId, kMaximumConcurrency * kDFlashDecodeMaximumDrafts> dictated{};
     std::uint32_t dictated_epoch = 0;
 };

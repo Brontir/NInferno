@@ -782,12 +782,11 @@ void ProgramImpl::fill_dflash_draft_masks(const LaunchRows& part, runtime::Maske
     bool dictates = false;
     for (std::size_t i = 0; i < part.size; ++i) {
         if (dflash_host_ingress->dictates[i] == 0) { continue; }
-        dictates              = true;
-        const TokenId* drafts = dflash_host_egress->drafts.data() + i * k;
-        TokenId* const chain  = dflash_host_egress->dictated.data() + i * k;
+        dictates                 = true;
+        const TokenId* drafts    = dflash_host_egress->drafts.data() + i * k;
+        TokenId* const chain     = dflash_host_egress->dictated.data() + i * k;
         const std::size_t extent = verified(i).size();
-        const std::size_t length =
-            masks.dictate(part.rows[i], {drafts, extent}, {chain, extent});
+        const std::size_t length = masks.dictate(part.rows[i], {drafts, extent}, {chain, extent});
         std::copy(drafts + length, drafts + k, chain + length);
     }
     if (dictates) { release_dictated_drafts(); }

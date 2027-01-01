@@ -113,8 +113,8 @@ public:
     // not know) or the drafts end, it goes on with the dictated text and, where the grammar would
     // take any whitespace and punctuation, with what this answer wrote in the same place before
     // (joint). Writes the chain to `chain`, as far as it has room, and returns its length; 0 where
-    // the grammar adds nothing to `drafts`, and where dictates() is false. A wrong guess costs a draft: the target draws every token
-    // under its mask.
+    // the grammar adds nothing to `drafts`, and where dictates() is false. A wrong guess costs a
+    // draft: the target draws every token under its mask.
     [[nodiscard]] std::size_t dictate(std::span<const TokenId> drafts,
                                       std::span<TokenId> chain) noexcept;
 

@@ -47,7 +47,7 @@ int dictated_drafts_case(int k, int batch) {
     auto* const release = reinterpret_cast<std::uint32_t*>(host + drafts.size());
     *release            = 6;
     std::vector<ops::SamplingConfig> configs(batch);
-    DeviceBuffer d_mask = to_device(std::vector<std::uint32_t>(8, ~0U));
+    DeviceBuffer d_mask  = to_device(std::vector<std::uint32_t>(8, ~0U));
     DeviceBuffer d_fault = to_device(std::vector<std::uint32_t>(1, 0U));
     for (auto& config : configs) {
         config.token_mask       = static_cast<const std::uint32_t*>(d_mask.p);
@@ -70,8 +70,8 @@ int dictated_drafts_case(int k, int batch) {
     for (std::size_t i = 0; i < expected.size(); ++i) {
         if (dictates[i / static_cast<std::size_t>(k)] != 0) { expected[i] = host[i]; }
     }
-    int failures = verify_exact("dictated drafts", from_device<std::int32_t>(d_drafts, drafts.size()),
-                                expected);
+    int failures = verify_exact("dictated drafts",
+                                from_device<std::int32_t>(d_drafts, drafts.size()), expected);
     failures += verify_exact("dictated drafts: no fault", from_device<std::uint32_t>(d_fault, 1),
                              std::vector<std::uint32_t>{0U});
     CUDA_CHECK(cudaFreeHost(pinned));
@@ -1444,7 +1444,9 @@ int main(int argc, char** argv) {
         return 2;
     }
     int failures = transforms_conformance();
-    for (const int k : {3, 15, 40}) { failures += dictated_drafts_case(k, 1) + dictated_drafts_case(k, 8); }
+    for (const int k : {3, 15, 40}) {
+        failures += dictated_drafts_case(k, 1) + dictated_drafts_case(k, 8);
+    }
     if (argc == 2) {
         std::cout << (failures == 0 ? "PASS" : "FAIL") << " speculative transforms\n";
         return failures == 0 ? 0 : 1;
