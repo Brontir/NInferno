@@ -1703,8 +1703,15 @@ private:
     // Whether a waiting prompt with this many tokens to read goes before the round that is due
     // (prompt_joins_next_round). --concurrent-prefill shares the GPU by its own credit.
     [[nodiscard]] bool prompt_joins_round(std::uint64_t tokens) const noexcept {
-        return !scheduler_.concurrent_prefill() && round_waits_since_ &&
-               prompt_joins_next_round(round_waited_ns(), tokens, last_unit_tokens_, last_unit_ns_);
+        if (scheduler_.concurrent_prefill() || !round_waits_since_) { return false; }
+        std::uint64_t held_ns = 0;
+        for (const auto& request : slots_) {
+            if (request && request->is_decode_ready()) {
+                held_ns = std::max(held_ns, request->held_by_prompts_ns);
+            }
+        }
+        return prompt_joins_next_round(round_waited_ns(), held_ns, tokens, last_unit_tokens_,
+                                       last_unit_ns_);
     }
 
     // Since the first prefill unit after the last round started.
@@ -1786,7 +1793,13 @@ private:
             last_unit_tokens_ = progress.work.tokens;
             last_unit_ns_     = unit_ns;
         }
-        if (!round_waits_since_) { round_waits_since_ = unit_started; }
+        if (!round_waits_since_) {
+            round_waits_since_ = unit_started;
+        } else if (!scheduler_.concurrent_prefill()) {
+            for (const auto& waiting : slots_) {
+                if (waiting && waiting->is_decode_ready()) { waiting->held_by_prompts_ns += unit_ns; }
+            }
+        }
         // Nothing is owed after a prompt's last chunk: its request decodes with the rest.
         answers_owed_ns_ = 0;
         if (beside) { request->beside_answers_ns += unit_ns; }
