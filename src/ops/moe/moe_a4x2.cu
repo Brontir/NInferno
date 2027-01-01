@@ -73,9 +73,9 @@ __device__ __forceinline__ Nvfp4QuantizedK16 take_term(float2 (&values)[8], floa
     return out;
 }
 
-// The scales tried for the first term and, for each of them, for the second, as parts of the largest
-// value. E2M1 has few codes between 3 and 6, so a coarser first term often leaves values that the
-// second one meets better.
+// The scales tried for the first term and, for each of them, for the second, as parts of the
+// largest value. E2M1 has few codes between 3 and 6, so a coarser first term often leaves values
+// that the second one meets better.
 constexpr int kFirstScales = 2, kSecondScales = 2;
 
 __device__ __forceinline__ float scale_part(int i) { return i == 0 ? 1.0F / 6.0F : 1.0F / 4.0F; }
