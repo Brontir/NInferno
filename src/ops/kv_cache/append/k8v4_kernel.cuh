@@ -7,61 +7,9 @@
 #include "ops/common/warp.cuh"
 #include "ops/kernel/paged_kv_address.cuh"
 #include "ops/kv_cache/append/geometry.cuh"
-#include "ops/kv_cache/fp8_e4m3_row_codec.cuh"
-#include "ops/kv_cache/hadamard_d256.cuh"
-#include "ops/kv_cache/nvfp4_group16_codec.cuh"
-
-#include <cuda_bf16.h>
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
-
-#include <cstdint>
+#include "ops/kv_cache/k8v4_row.cuh"
 
 namespace ninferno::ops {
-
-template <typename Geometry, bool Split = false>
-__device__ __forceinline__ void kv_cache_append_full_k8v4_row(
-    const __nv_bfloat16* __restrict__ k, const __nv_bfloat16* __restrict__ v,
-    std::uint8_t* __restrict__ cache_k, std::uint8_t* __restrict__ cache_v,
-    __half* __restrict__ scale_k, std::uint8_t* __restrict__ scale_v, int token, int kv_head,
-    int physical_page, int page_offset, int lane, float* scratch) {
-    constexpr unsigned FullMask = 0xffffffffU;
-    // The short launch assigns the two planes to separate CTA rows.
-    if (!Split || blockIdx.y == 0) {
-        float values[8];
-        float local_absmax = 0.0F;
-#pragma unroll
-        for (int r = 0; r < 8; ++r) {
-            const int d = lane + 32 * r;
-            values[r]   = __bfloat162float(k[kv_cache_fp8_src_index<Geometry>(kv_head, d, token)]);
-        }
-        normalized_hadamard_d256_inplace(values, lane);
-#pragma unroll
-        for (float value : values) local_absmax = fmaxf(local_absmax, fabsf(value));
-        const auto k_quant = kv_cache_fp8_quant_params(warp_max(local_absmax, FullMask));
-#pragma unroll
-        for (int r = 0; r < 8; ++r) {
-            const int d = lane + 32 * r;
-            cache_k[kv_cache_fp8_code_index<Geometry>(physical_page, kv_head, d, page_offset)] =
-                kv_cache_fp8_quant_code(values[r], k_quant.inverse_scale);
-        }
-        if (lane == 0) {
-            scale_k[kv_cache_fp8_scale_index<Geometry>(physical_page, kv_head, page_offset)] =
-                k_quant.scale;
-        }
-    }
-    if (!Split || blockIdx.y == 1) {
-        float values[8];
-#pragma unroll
-        for (int r = 0; r < 8; ++r) {
-            const int d = lane + 32 * r;
-            values[r] = __bfloat162float(v[kv_cache_nvfp4_src_index<Geometry>(kv_head, d, token)]);
-        }
-        normalized_hadamard_d256_inplace(values, lane);
-        kv_cache_store_rotated_nvfp4<Geometry>(values, scratch, cache_v, scale_v, physical_page,
-                                               kv_head, page_offset, lane);
-    }
-}
 
 template <typename Geometry, typename Metadata, bool MultiBatch = false, bool Split = false>
 __launch_bounds__(256) __global__
@@ -99,7 +47,7 @@ __launch_bounds__(256) __global__
     physical_page                   = __shfl_sync(FullMask, physical_page, 0);
     kv_cache_append_full_k8v4_row<Geometry, Split>(
         k, v, cache_k, cache_v, scale_k, scale_v, token, kv_head, physical_page,
-        position & kPagedKVPageMask, lane, scratch[warp]);
+        position & kPagedKVPageMask, lane, scratch[warp], static_cast<int>(blockIdx.y));
 }
 
 template <typename Geometry, typename Metadata>
