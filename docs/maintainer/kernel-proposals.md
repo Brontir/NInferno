@@ -182,6 +182,27 @@ length, so the sliding gain alone would overstate the benefit.
   This measures generated data and standalone writes. Grouped attention
   can fuse the write at short widths. No end-to-end speedup is implied.
 
+### Transpose Q scales once per eight rows in parallel INT8 prompt attention
+
+- **Regime.** The parallel D256 INT8 prompt kernel encodes each query
+  again for every key block. The sweep encodes once and stays unchanged.
+- **Mechanism.** Reuse the cache packet loader from #2582 for eight
+  neighboring BF16 elements. Keep the query scale in FP32. Lane 8g+r
+  retains the scale of row r, group g. After eight rows, each lane reads
+  four such scales by shuffle, in its MMA row order. Write the eight
+  codes to their former shared locations. No extra storage or barrier.
+- **Control.** Transposing in both schedules lost as much as 3.11% at
+  long histories. Keep the original sweep. Check all BF16 bit patterns,
+  four head pairs and the full result including the merge.
+- **Result.** RTX 3090, 4080S, 4090, 5060 Ti, 5080, 5090. On 398 fully parallel
+  calls, 58.368 to 52.500 us, +8.36% median and +6.70% by total time.
+  Including mixed calls, +7.22% median, 293/453 at least 5% faster.
+  With 8192 preceding keys the active calls gave +4.41% (+1.43% by total
+  time). Worst active change -0.45%. Across all 528 calls including the
+  pure sweep controls, +6.12% median, +1.24% by total time. Generated Q
+  and a prefilled cache. This excludes the cache writer and every
+  projection. Widths through 256 require the prefill route.
+
 ### Ordered PLE gate bounds on short calls
 
 - **Regime.** Qwen4 and Flash-Next use eight or ten 256-channel chunks per stream.
