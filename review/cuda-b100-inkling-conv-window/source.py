@@ -36,5 +36,6 @@ with tarfile.open(root/'kits/secure.tgz')as t:
     measured=sub(src,'namespace after {\nnamespace {\n','} // namespace after\n').split('namespace after {\nnamespace {\n',1)[1]
     control=sub(src,'namespace control {\nusing namespace after;\n','} // namespace control\n').split('namespace control {\nusing namespace after;\n',1)[1]
     assert control==measured[measured.index('void inkling2_conv('):].replace('conv_threads(dynamic, tokens)','kConvThreads')
-    assert complete(candidate)==measured
+    # clang-format aligned a single host assignment after timing.
+    assert complete(candidate).replace('const int threads  = conv_threads(dynamic, tokens);','const int threads = conv_threads(dynamic, tokens);')==measured
 print('PASS stock screen kernels, core Tensor files, ConvState, device, launch and 256-thread control')
