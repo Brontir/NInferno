@@ -12056,3 +12056,17 @@ producer. All 120 fixed fan-ins also cleared 5%. Compact runtime-loop
 alternatives measured 0.827–0.840×. The static specializations cost
 88–127 kB in a separate device object audit. The consumer matched every
 output byte with public blocks 18 and 23 and generated KV data.
+
+### Compact the last pass of short plain RMSNorm rows
+
+Between 2,048 and 3,072 channels, a ragged CTA has four full passes and
+up to two more. Assign two logical BF16 pairs to one physical lane and
+preserve the original tree through half-warp shuffles. Use the exact
+pass count, one tail and one barrier. Require aligned packed rows with
+at most 16 rows in the grid.
+
+Predicted over 10% on three held-out public norm widths. Seven GPUs gave
+1.177× on block 15 vectors at 2304, 2688 and 2816, with a 1.122× minimum.
+FinalCheck alone gave 1.037×. The full in-place sweep passed on all 254
+eligible widths. Keep longer grids on the original path, since the screen
+dipped to 0.992× there. The timings cover just the operation.
