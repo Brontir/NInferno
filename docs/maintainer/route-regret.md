@@ -246,8 +246,9 @@ The duels are held before the served graphs are captured:
 - *Which calls.* The time a duel is expected to save over what it costs. The saving is a share
   of the call's time in the rounds that falls with the score gap between the ranking's first
   two, and rises with how far behind the first the walk's route scores where that one serves.
-  A ring tile priced within 10 % of the cheapest other route counts as 5 % of the call, as a
-  shape's own kernel does, whatever the scores say.
+  Once the ring tile has won a duel from a route the scores had before it, they are wrong about
+  the tile of that format, and its other calls of up to eight tokens count as 5 % of themselves,
+  as a shape's own kernel does. The start times them behind the first ones.
   The best ratio goes first. The calls left out are, for each width, those that together would
   save less than 0.25 % of its rounds, or of an even share of all rounds where that is more: a
   width that few rounds run is not worth the time of a start. Three seconds are the bound.
