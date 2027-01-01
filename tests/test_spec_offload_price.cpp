@@ -335,7 +335,7 @@ int main() {
             // So does a depth under the floor of one section, where another depth of its drafter
             // holds it: Gemma 4's prose with a fifth of its experts held turned a start for four
             // plain.
-            const int uneven = depth(4, 0.35, 1.0, 0.4, 1.8);
+            const int uneven = depth(4, 0.35, 1.0, 0.4, 2.0);
             expect(uneven == 3, "the loads choose among the depths of a drafter that holds the "
                                 "floor at one of them; got " +
                                     std::to_string(uneven));
