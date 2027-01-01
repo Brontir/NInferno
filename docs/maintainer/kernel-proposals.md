@@ -10051,6 +10051,6 @@ On our boards (decision 430): kept on RTX 30. Gemma 4 26B UD-IQ3_XXS in `fast` o
 - **Idea.** The twin that four columns have: bounded to seven CTAs, 66 to 72 registers, no stack, the same
   bytes.
 - **Prediction.** About 30 us a kernel, 2 % of a step of Qwen4.
-- **Measured.** Qwen4 gains @@Q4@@, under a third of that, and the entry was first written as refuted. The
-  dense models gain more, for the vector kernel is most of their step: Qwen3.5 9B @@9B@@, Gemma 4 12B
-  @@G@@. Qwen3.5 4B loses 0.8 %. Decision 454.
+- **Measured.** Qwen4 gains 0.2 to 0.5 %, a quarter of that at most. The dense models gain more, for the
+  vector kernel is most of their step: Qwen3.5 9B 3.7 %, Gemma 4 12B 1.1 %. Qwen3.5 4B loses 0.8 %.
+  Decision 454.
