@@ -63,6 +63,36 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Exchange a strip of physical expert results across short rows
+
+- **Regime.** Separate BF16 MoE combine at T2-4, K9-16. Qwen3.8
+  Flash-Next calls it on H2560 K10 with a gated shared expert.
+  Mistral 5 Nano uses H768 K10 when Down does not fuse it.
+- **Law.** Two batches of up to eight slot-dependent gathers
+  serialize the short call. The T1 approach in #2140 leaves one
+  lane owning a whole column. Here each warp stages K physical rows
+  of 64 features. A barrier publishes them to all token warps.
+  Keep every FP32 FMA in rank order. Cost 128 bytes per assignment,
+  at most 8 KiB shared per CTA, no workspace or extra launch.
+- **Prediction before timing.** Expect 25 to 60 percent above the
+  shipped loop, 5 to 12 percent above the fixed pair controls.
+  Reject any error in the ordered sum, residual or shared branch.
+- **Screen.** Asynchronous copies lost ground beyond four tokens.
+  Two or four tokens per warp, scalar lanes and packed arithmetic
+  failed to beat synchronous strips. Against the fastest control,
+  an unbounded exchange gained 7.36 percent at or below 64 KiB
+  of physical expert results per token and lost 0.08 percent
+  above. Test both sides of that empirical limit at every K.
+- **Decision.** Full strips only. On 3090, 4070 Ti, 4080 SUPER,
+  5060 Ti and 5080, all 1,200 eligible cells gained at least
+  47 percent over the shipped kernel. Median over the fastest
+  of four controls 6.67 percent, with a worst loss of 11.76.
+  On Flash-Next the Store kernel took 2.219 to 1.067 us,
+  13.04 percent above the fastest control. Nano took 2.048
+  to 0.981 us, 7.69 percent above it. Generated activations
+  and slot permutations, byte equality throughout. The R8
+  fused epilogue keeps its previous code.
+
 ### Let the Inkling 2 prompt warps walk bias, scores and values without meeting
 
 Before measuring at 67c01e161 (#2493 and #2510). A CTA on a wide
