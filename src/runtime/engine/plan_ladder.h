@@ -100,9 +100,9 @@ inline constexpr std::uint32_t kPlanEqualChunk = 512;
 // call and give the width back, halving down to the configured chunk, before anything the asked
 // context, the pool, the cached states or the drafter hold. An MoE's prefill grows with the tokens
 // each routed expert takes from a chunk; past kPlanSaturatedTokensPerExpert twice the chunk, and
-// its workspace, buys 2 to 3 % more (the choice's kMoeChunkShare, DECISIONS 439); a dense model's prefill does not grow past the floor
-// quality's chunk (RTX 3060, Qwen3.5-9B and Gemma 4 12B: 512 to 4096 within 1 % at 512, 4K and
-// 32K tokens), so it keeps that chunk.
+// its workspace, buys 2 to 3 % more (the choice's kMoeChunkShare, DECISIONS 439); a dense model's
+// prefill does not grow past the floor quality's chunk (RTX 3060, Qwen3.5-9B and Gemma 4 12B: 512
+// to 4096 within 1 % at 512, 4K and 32K tokens), so it keeps that chunk.
 inline constexpr std::uint32_t kPlanSaturatedTokensPerExpert = 256;
 inline constexpr std::uint32_t kPlanWidestAutomaticChunk     = 4096;
 // Under expert offload a call copies the experts its layer lacks once whatever its width, beside

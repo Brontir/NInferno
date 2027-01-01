@@ -1068,8 +1068,8 @@ struct ChunkShare {
     double share;
 };
 
-inline constexpr ChunkShare kMoeChunkShare[] = {
-    {8, 0.409}, {16, 0.635}, {32, 0.813}, {64, 0.952}, {128, 1.0}, {256, 1.055}, {512, 1.08}};
+inline constexpr ChunkShare kMoeChunkShare[] = {{8, 0.409}, {16, 0.635},  {32, 0.813}, {64, 0.952},
+                                                {128, 1.0}, {256, 1.055}, {512, 1.08}};
 // The shares decide an MoE's chunk on the generation they were measured on
 // (kMoeChunkCurveGeneration, two cards: RTX 4070 Ti and 4090), on its reference card, by speed
 // alone (a chunk has no accuracy term, so the accuracy terms' cards do not hold it). Another

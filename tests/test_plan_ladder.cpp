@@ -823,7 +823,8 @@ int widest_chunk() {
                           "a 1024-token context: the top rung is the configured one");
     }
     failures += check(rt::plan_widest_chunk(32, 4) == 2048, "gpt-oss-20b: 2048");
-    failures += check(rt::plan_widest_chunk(128, 8) == 4096, "Gemma 4 26B-A4B, Inkling 2 Mini: 4096");
+    failures +=
+        check(rt::plan_widest_chunk(128, 8) == 4096, "Gemma 4 26B-A4B, Inkling 2 Mini: 4096");
     failures += check(rt::plan_widest_chunk(256, 8) == 4096, "Qwen3.6-35B-A3B: capped at 4096");
     failures += check(rt::plan_widest_chunk(512, 10) == 4096, "Qwen3.5-397B: capped at 4096");
     return failures;
