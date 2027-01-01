@@ -54,7 +54,7 @@ int main() {
                        1e-12,
                "more requests: more misses; the rows of drafts and a drafter's block at rates of "
                "their own");
-        expect(offload_misses("qwen4_moe_text").power > offload_misses("nemotron_h").power &&
+        expect(offload_misses("gemma4_text").power > offload_misses("nemotron_h").power &&
                    offload_misses("nobody_counted").power == kOffloadMisses.power,
                "a model's own misses, the common ones for a model nobody counted");
         RoundFacts facts;
@@ -283,7 +283,7 @@ int main() {
                    "a start without the drafter holds half as many experts again: plain decode");
             // A little more room: its drafts pay at one and two requests, and a start for eight is
             // slower at eight (DECISIONS 352).
-            expect(chosen(0.425, 1) && chosen(0.425, 2) && !chosen(0.425, 4) && !chosen(0.425, 8),
+            expect(chosen(0.421, 1) && chosen(0.421, 2) && !chosen(0.421, 4) && !chosen(0.421, 8),
                    "the requests asked for decide between the two starts");
         }
         // The depth is the one of the loads the server is started for (DECISIONS 355): these deeper
@@ -296,7 +296,7 @@ int main() {
             assistant.rows        = 1;
             assistant.per_draft   = true;
             dense.drafters["mtp"] = assistant;
-            // The law's gains of two and three drafts: 1.456 and 1.450 at one request, 1.12 and
+            // The law's gains of two and three drafts: 1.447 and 1.439 at one request, 1.12 and
             // 1.11 at four, 1.12 and 1.16 at eight.
             const auto depth = [&](std::int32_t streams) {
                 Profile p         = profile_of();

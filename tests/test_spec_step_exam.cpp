@@ -944,9 +944,11 @@ double rms(const std::vector<MissCell>& cells, const MissLaw& law) {
     return cells.empty() ? 0 : 100 * std::sqrt(sum / double(cells.size()));
 }
 
-// Gauss-Newton from `law`, every model type of the same weight.
+// Gauss-Newton from `law`, every model type of the same weight. Cells of one cache size do not tell
+// a model's power from its share (gpt-oss with one of its two left out): a faint pull to the common
+// power settles it there, and moves no fit of two sizes by what is printed.
 MissLaw fit_misses(const std::vector<MissCell>& cells, MissLaw law) {
-    constexpr double step = 1e-4;
+    constexpr double step = 1e-4, pull = 1e-4;
     std::map<std::string, std::size_t> count;
     std::set<std::string> blocks;
     for (const auto& c : cells) {
@@ -983,6 +985,14 @@ MissLaw fit_misses(const std::vector<MissCell>& cells, MissLaw law) {
                     m[a][b] += weight * slope[a][i] * slope[b][i];
                 }
                 m[a][n] += weight * slope[a][i] * y[i];
+            }
+        }
+        for (std::size_t a = 0; a < n; ++a) {
+            for (const auto& [type, own] : law.models) {
+                if (at[a] == &own.power) {
+                    m[a][a] += pull;
+                    m[a][n] += pull * (sp::kOffloadMisses.power - own.power);
+                }
             }
         }
         for (std::size_t a = 0; a < n; ++a) { // elimination: the matrix is positive definite
