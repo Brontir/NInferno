@@ -9772,6 +9772,30 @@ invariant profile bypasses it. No model throughput was measured.
 - On our boards (decision 407): +3.5 % with one chat and +3.1 % with two, `exact`, Qwen4 35B
   UD-IQ2_M on an RTX 3090. Kept on RTX 30 and 40.
 
+## NVFP4 experts of a prompt on the FP4 cores, the activation in two rows
+
+- Gap-map regime and counted law. Experts that the publisher marked W4A16 (Inkling 2 Mini, Nemotron 3.5
+  Lightning NVFP4) run a prompt on the register MMA: one CTA of 64 slots by 8 rows, every weight read from
+  L2 for 64 products. RTX 5070 Ti, 128 experts of 2,304 by 1,152, 2,048 tokens: 3.8 ms.
+- Composition. f^-1 (q1 s1 + q2 s2): E2M1 codes with an E4M3 scale per 16 values, a power of two for the
+  row; the FP4 block-scaled MMA twice a weight. 128 slots by 256 rows a CTA, K steps of 128, two staged.
+- Predicted: -40 % at 2,048 tokens, by the bytes from L2 (2.95 GB to 1.9 for Gate and Up).
+- **Measured.** -42 % at 2,048 tokens, -38 % at 1,024, -29 % at 64; against int8 on the same bank -51,
+  -47 and +2 %, so few slots keep int8. Half a tile's rows and slots: 27 % slower. Weights asked into L2
+  ahead of the loop, short K steps and split sectors all lose.
+- **Decision.** Kept, by the measured accuracy of a family: [421](decisions/421.md).
+
+## MXFP4 experts of a long prompt on the tile of 128 slots by 256 rows
+
+- Gap-map regime and counted law. gpt-oss's experts read a prompt on tiles of 64 slots by 64 rows with
+  E4M3 activations: 39 % of a 32K prompt on an RTX 5070 Ti. 4,096 tokens: 5.7 ms a layer.
+- Composition. The frame of the entry above with one term an activation: weights packed in shared memory,
+  one `ldmatrix.x1` and two byte permutations for a B operand, activations permuted in blocks of 32.
+- Predicted: -20 % at 2,048 tokens, by the bytes from L2.
+- **Measured,** the same bytes out. RTX 5090: -10 % at 1,536 tokens, -12 at 2,048, -17 at 4,096; level at
+  1,024, +21 at 256. RTX 5070 Ti: -5, -6, -9; level at 1,024, +18 at 256.
+- **Decision.** Kept from 192 slots an expert: [433](decisions/433.md).
+
 ## The wide prompt tile on rows that end inside a superblock
 
 - Gap-map regime and counted law. Q8_0 and Q4_0 matrices with a K of 2,880 (gpt-oss) or 2,688 (Nemotron)

@@ -7,6 +7,7 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "models/common/expert_offload.h"
+#include "models/common/prompt_activations.h"
 #include "models/inkling2/config.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/weight_input.h"
@@ -62,17 +63,23 @@ struct Weights {
     std::vector<Layer> layers;
 };
 
+// Which activation policy the projections and the experts run: each Use's recorded one, or BF16
+// activations everywhere (--activations exact).
+enum class ActivationProfile : std::uint8_t { Artifact, A16 };
+
 class Model {
 public:
     // `offload`: the routed experts in host memory and their Device cache.
     static std::unique_ptr<Model> load(const std::filesystem::path& path, DeviceContext& device,
+                                       ActivationProfile profile,
                                        const ExpertOffloadLoad& offload = {});
     // The model an artifact's directory describes, without its payload or a device (the plan
     // without the weights, #615): the parameters load binds and prepares, each a view of its
     // object at an address that is never read (loading::Demands::describe), so what the start's
     // workspace planner reads (target_workspace_plan) is the start's. Throws where load would
     // refuse the bindings, or where one reads the payload.
-    static std::unique_ptr<Model> describe(const artifact::Directory& directory);
+    static std::unique_ptr<Model> describe(const artifact::Directory& directory,
+                                           ActivationProfile profile);
     ~Model();
 
     [[nodiscard]] const Config& config() const noexcept { return config_; }
@@ -84,6 +91,13 @@ public:
 
     [[nodiscard]] const ExpertOffloadLoad& expert_offload() const noexcept { return offload_; }
 
+    // What a prompt's calls do with experts the publisher marked for 16-bit activations
+    // (models/common/prompt_activations.h); nullopt: the model has none, or runs
+    // ActivationProfile::A16.
+    [[nodiscard]] std::optional<PromptInt8> prompt_experts() const noexcept {
+        return prompt_experts_;
+    }
+
     // Device bytes the prepared parameters occupy, the upload's time and its host-to-device bytes.
     [[nodiscard]] std::uint64_t device_bytes() const noexcept;
     [[nodiscard]] double upload_seconds() const noexcept;
@@ -93,7 +107,9 @@ private:
     Model() = default;
     // load and describe: `device` null binds without the payload.
     static std::unique_ptr<Model> build(const artifact::Reader& reader, DeviceContext* device,
+                                        ActivationProfile profile,
                                         const ExpertOffloadLoad& offload);
+    std::optional<PromptInt8> prompt_experts_;
     Config config_;
     Weights weights_;
     std::unique_ptr<ArtifactBacking> backing_;
