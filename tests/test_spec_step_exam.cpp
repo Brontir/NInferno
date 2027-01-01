@@ -928,11 +928,11 @@ struct MissLaw {
     [[nodiscard]] double off(const MissCell& c) const {
         const auto& own    = models.at(c.type);
         const double lacks = 1 - c.held;
-        const double share =
+        const double x =
             std::pow(double(c.streams), own.growth) * (c.drafter ? own.drafter : 1.0) * own.share *
             std::pow(lacks, own.power) *
             ((1 - c.added) + c.added * added * std::pow(double(c.streams), added_growth));
-        return c.weight() * std::log(c.missed / std::min(1.0, share));
+        return c.weight() * std::log(c.missed / -std::expm1(-x));
     }
 };
 

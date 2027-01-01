@@ -21,12 +21,12 @@ OffloadMisses offload_misses(std::string_view model_type) noexcept {
     // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
     constexpr OffloadMisses other = kOffloadMisses; // what nobody counted for a model
     constexpr std::array<std::pair<std::string_view, OffloadMisses>, 6> kCounted{{
-        {"gemma4_text", {0.31, 2.86, 0.74, other.drafter, 0.219, 2.92}},
-        {"inkling2_text", {0.384, 2.71, 0.49, other.drafter, other.copy_share, other.copy_power}},
-        {"moe_decoder", {0.596, 2.25, 0.48, other.drafter, other.copy_share, other.copy_power}},
-        {"nemotron_h", {0.55, 1.65, 0.06, 0, other.copy_share, other.copy_power}},
-        {"qwen3_5_moe_text", {0.39, 2.41, 0.31, 1.08, 0.528, 2.0}},
-        {"qwen4_moe_text", {0.25, 2.32, 0.35, 2.25, 1.146, 1.625}},
+        {"gemma4_text", {0.36, 3.15, 0.85, other.drafter, 0.213, 2.95}},
+        {"inkling2_text", {0.453, 2.90, 0.53, other.drafter, other.copy_share, other.copy_power}},
+        {"moe_decoder", {0.792, 2.57, 0.56, other.drafter, other.copy_share, other.copy_power}},
+        {"nemotron_h", {0.88, 2.39, 0.26, 0, other.copy_share, other.copy_power}},
+        {"qwen3_5_moe_text", {0.48, 2.68, 0.37, 1.07, 0.528, 2.0}},
+        {"qwen4_moe_text", {0.284, 2.56, 0.42, 2.47, 1.118, 1.627}},
     }};
     for (const auto& [type, misses] : kCounted) {
         if (type == model_type) { return misses; }
@@ -35,13 +35,13 @@ OffloadMisses offload_misses(std::string_view model_type) noexcept {
 }
 
 double offload_miss_share(double cache_fraction, const OffloadMisses& misses, std::int32_t streams,
-                          double added) noexcept {
+                          double added, double times) noexcept {
     const double lacks = 1 - std::clamp(cache_fraction, 0.0, 1.0);
     if (lacks <= 0) { return 0; }
     const double requests = std::max(1, streams);
     const double further  = kOffloadMissAdded * std::pow(requests, kOffloadMissAddedGrowth);
-    return std::min(1.0, std::pow(requests, misses.growth) * misses.share *
-                             std::pow(lacks, misses.power) * ((1 - added) + added * further));
+    return -std::expm1(-times * std::pow(requests, misses.growth) * misses.share *
+                       std::pow(lacks, misses.power) * ((1 - added) + added * further));
 }
 
 namespace {
@@ -58,8 +58,7 @@ double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t strea
     const double read   = moe_call_spread(routed, rows, streams);
     const double added  = 1 - moe_call_spread(routed, 1, streams) / read;
     return pass.expert_bytes * routed * read *
-           std::min(1.0, misses * offload_miss_share(price.cache_fraction, price.misses, streams,
-                                                     added));
+           offload_miss_share(price.cache_fraction, price.misses, streams, added, misses);
 }
 
 // The cache's share for a round of `config`.

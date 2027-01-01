@@ -32,12 +32,12 @@ struct OffloadMisses {
 };
 
 // Of a model that nobody counted: the medians of those counted, and the dearest copies.
-inline constexpr OffloadMisses kOffloadMisses{0.385, 2.37, 0.42, 2.25, 1.146, 1.625};
+inline constexpr OffloadMisses kOffloadMisses{0.466, 2.63, 0.48, 2.47, 1.118, 1.627};
 // The further rows of a request: drafts, half of which are not what the target answers. Beside one
 // request they miss a little more often than its first row, beside several more: kOffloadMissAdded
 // C^kOffloadMissAddedGrowth times.
-inline constexpr double kOffloadMissAdded       = 1.273;
-inline constexpr double kOffloadMissAddedGrowth = 0.273;
+inline constexpr double kOffloadMissAdded       = 1.352;
+inline constexpr double kOffloadMissAddedGrowth = 0.242;
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
@@ -70,11 +70,13 @@ struct OffloadPrice {
 // OffloadMisses::drafter times the target's first row.
 //
 // The share of those the cache misses at a cache holding `cache_fraction` of the experts, where
-// `added` of them are routed to by the further rows of the requests alone: C^growth share (1 -
-// c)^power ((1 - added) + added kOffloadMissAdded C^kOffloadMissAddedGrowth), at most 1.
+// `added` of them are routed to by the further rows of the requests alone: 1 - exp(-x) at x =
+// times C^growth share (1 - c)^power ((1 - added) + added kOffloadMissAdded
+// C^kOffloadMissAddedGrowth). `times`: how much more often a drafter's own block misses.
 [[nodiscard]] double offload_miss_share(double cache_fraction,
                                         const OffloadMisses& misses = kOffloadMisses,
-                                        std::int32_t streams = 1, double added = 0) noexcept;
+                                        std::int32_t streams = 1, double added = 0,
+                                        double times = 1) noexcept;
 // The seconds a round of `config` over `streams` requests spends on this card's PCIe link copying
 // its misses (0 for no offload): the target's verify of 1 + `drafted` rows (config.k where
 // negative: the rows a round drafts on average, which an adaptive drafter keeps under k) and each

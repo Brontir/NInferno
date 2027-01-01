@@ -6,9 +6,9 @@ change to the law's constants and copy its output into the test (never type them
 import math
 # src/spec/moe_spread.h moe_call_spread
 def spread(used, E, rows, C): p=used/E; n=C*max(1,rows)**0.77; a=0.82; b=a*(1/p-1); L=math.lgamma; return (1-math.exp(L(b+n)-L(b)+L(a+b)-L(a+b+n)))/p
-SHARE,POWER,GROWTH,DRAFTER,ADDED,ADDEDGROWTH=0.385,2.37,0.42,2.25,1.273,0.273 # src/spec/offload_price.h kOffloadMisses, kOffloadMissAdded, kOffloadMissAddedGrowth
-def share(c, C, added): return 0 if c>=1 else min(1, C**GROWTH*SHARE*(1-c)**POWER*((1-added)+added*ADDED*C**ADDEDGROWTH))
-def callbytes(xb, E, used, rows, C, c, times=1): s=spread(used,E,rows,C); return xb/E*used*s*min(1, times*share(c,C,1-spread(used,E,1,C)/s))
+SHARE,POWER,GROWTH,DRAFTER,ADDED,ADDEDGROWTH=0.466,2.63,0.48,2.47,1.352,0.242 # src/spec/offload_price.h kOffloadMisses, kOffloadMissAdded, kOffloadMissAddedGrowth
+def share(c, C, added, times=1): return 0 if c>=1 else 1-math.exp(-times*C**GROWTH*SHARE*(1-c)**POWER*((1-added)+added*ADDED*C**ADDEDGROWTH))
+def callbytes(xb, E, used, rows, C, c, times=1): s=spread(used,E,rows,C); return xb/E*used*s*share(c,C,1-spread(used,E,1,C)/s,times)
 T=dict(b=1.6e9,p=2.8e9,xb=21.15e9,xp=32.2e9,E=256,u=8); M=dict(xb=0.53e9,E=256,u=8)
 plain=3.7e-3 # the test's plain step, in this card's seconds
 def miss_s(k, C, c, link, drafted=None):
