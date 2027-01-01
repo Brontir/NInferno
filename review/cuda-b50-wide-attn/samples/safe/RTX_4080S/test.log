@@ -1,0 +1,3 @@
+65536 paired words x 18 scales equal
+D=128 G=8 WR=8 Bc=64 sum16=1 T=17 prior=0 window=0 mode=4 bytes=278528 equal
+FAIL: bits differs at 263350 (-0.000002 vs -0.000002)

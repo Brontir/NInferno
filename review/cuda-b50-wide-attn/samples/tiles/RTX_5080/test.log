@@ -1,0 +1,34 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 620.70.06, P1, 2857 MHz, 68.34, 330.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+D=64 G=8 WR=4 Bc=64 sum16=0 T=17 prior=0 window=0 mode=4 bytes=139264 equal
+D=64 G=8 WR=4 Bc=64 sum16=0 T=71 prior=131 window=0 mode=8 bytes=581632 equal
+D=64 G=8 WR=4 Bc=64 sum16=0 T=65 prior=3054 window=0 mode=3 bytes=532480 equal
+D=64 G=8 WR=4 Bc=64 sum16=0 T=513 prior=0 window=0 mode=0 bytes=4202496 equal
+D=64 G=8 WR=4 Bc=64 sum16=0 T=513 prior=8121 window=0 mode=1 bytes=4202496 equal
+D=64 G=8 WR=4 Bc=64 sum16=0 T=1024 prior=24576 window=0 mode=0 bytes=8388608 equal
+D=64 G=8 WR=4 Bc=32 sum16=0 T=17 prior=0 window=128 mode=4 bytes=139264 equal
+D=64 G=8 WR=4 Bc=32 sum16=0 T=71 prior=131 window=128 mode=8 bytes=581632 equal
+D=64 G=8 WR=4 Bc=32 sum16=0 T=65 prior=3054 window=128 mode=3 bytes=532480 equal
+D=64 G=8 WR=4 Bc=32 sum16=0 T=513 prior=0 window=128 mode=0 bytes=4202496 equal
+D=64 G=8 WR=4 Bc=32 sum16=0 T=513 prior=8121 window=128 mode=1 bytes=4202496 equal
+D=64 G=8 WR=4 Bc=32 sum16=0 T=1024 prior=24576 window=128 mode=0 bytes=8388608 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=17 prior=0 window=0 mode=4 bytes=139264 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=71 prior=131 window=0 mode=8 bytes=581632 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=65 prior=3054 window=0 mode=3 bytes=532480 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=513 prior=0 window=0 mode=0 bytes=4202496 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=513 prior=8121 window=0 mode=1 bytes=4202496 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=1024 prior=24576 window=0 mode=0 bytes=8388608 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=17 prior=0 window=2048 mode=4 bytes=139264 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=71 prior=131 window=2048 mode=8 bytes=581632 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=65 prior=3054 window=2048 mode=3 bytes=532480 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=513 prior=0 window=2048 mode=0 bytes=4202496 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=513 prior=8121 window=2048 mode=1 bytes=4202496 equal
+D=128 G=4 WR=4 Bc=32 sum16=0 T=1024 prior=24576 window=2048 mode=0 bytes=8388608 equal
+D=128 G=4 WR=8 Bc=64 sum16=1 T=17 prior=0 window=0 mode=4 bytes=139264 equal
+FAIL: reg differs at 96611 (0.000002 vs 0.000002)
