@@ -25,14 +25,14 @@ constexpr bool gemma4_fp16_sums(int arch, int head_dim, bool tall) {
     // In the tall tile on every such board, but gpt-oss's heads on RTX 30 (5 % slower). A narrow
     // window's calls are short: Turing (13 to 17 % less) and RTX 50 (3 %); on an RTX 3090 and a
     // 4090 they are 4 to 8 % slower.
-    return tall ? head_dim == 128 || arch == 75 || arch >= 89 : arch == 75 || arch >= 120;
+    return tall ? head_dim == 128 || arch == 75 || arch >= 86 : arch == 75 || arch >= 120;
 }
 
 // Builds with the tile of 256 rows (DECISIONS 434), for heads of 64, gpt-oss's. Its 512 threads
 // leave a lane 128 registers, and a lane of heads of 128 wants more: 2.1 to 4 times as slow on an
 // RTX 3090 and a 2080 Ti.
 constexpr bool gemma4_taller_tile(int arch, int head_dim) {
-    return head_dim == 64 && (arch == 75 || arch >= 89);
+    return head_dim == 64 && (arch == 75 || arch >= 86);
 }
 
 // Builds that have the tall tile chained too (kernel.cuh, Chain), of 256 rows for heads of 64 and

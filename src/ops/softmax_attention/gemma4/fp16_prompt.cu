@@ -31,14 +31,14 @@ Gemma4AttentionKernel gemma4_fp16_prompt_kernel() {
     NINFERNO_INSTANCE(D, 8, WR, Bc)                                                                \
     NINFERNO_INSTANCE(D, 16, WR, Bc)
 NINFERNO_INSTANCES(128, kGemma4TallWarpRows, kGemma4TallKeys)
-#if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 89
+#if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 86
 NINFERNO_INSTANCES(64, kGemma4TallWarpRows, kGemma4TallKeys)
 #endif
 #if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 120
 NINFERNO_INSTANCES(128, 4, 32)
 NINFERNO_INSTANCES(64, 4, 32)
 #endif
-#if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 89 // gemma4_taller_tile
+#if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 86 // gemma4_taller_tile
 NINFERNO_INSTANCES(64, kGemma4TallerWarpRows, kGemma4TallKeys)
 #endif
 #undef NINFERNO_INSTANCE
