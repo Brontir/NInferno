@@ -801,8 +801,7 @@ bool gemma4_attention_prefill_wide(std::int32_t head_dim, std::int32_t q_heads,
                                   kGemma4Fp16Full<Geo, kGemma4BuildArch> &&
                                   !invariant_routes_active() &&
                                   tall_call<Geo>(q_heads / kv_heads, kv_heads, window, tokens,
-                                                 false) ==
-                                      TallCall::Rows256);
+                                                 false) == TallCall::Rows256);
                       });
     return wide;
 }
@@ -898,9 +897,9 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
                           (kGemma4VoltaHmma || kGemma4Fp16Full<Geo, kGemma4BuildArch>)) {
                 if (gemma4_tall_window(args.window) &&
                     (kGemma4VoltaHmma || !invariant_routes_active())) {
-                    const ChainPlan plan = tall_chain_plan<Geo>(
-                        group, args.kv_heads, args.window, args.block != 0, args.tokens);
-                    const TallCall call = tall_call<Geo>(
+                    const ChainPlan plan = tall_chain_plan<Geo>(group, args.kv_heads, args.window,
+                                                                args.block != 0, args.tokens);
+                    const TallCall call  = tall_call<Geo>(
                         group, args.kv_heads, args.window, args.tokens,
                         chain != nullptr && plan.bytes > 0 && plan.bytes <= chain_capacity);
                     if constexpr (kTallChain<Geo>) {
