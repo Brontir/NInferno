@@ -1824,6 +1824,8 @@ void dictated_drafts_contract() {
     check(after("{\"com", "", 20) == "pany\"", "dictated drafts: the rest of a name");
     check(after("{\"company\": \"\", \"paid\": true, \"to", "", 20) == "wn\": \"",
           "dictated drafts: the last name and its joint");
+    check(after("{\n  \"company\": \"Otto\",\n  \"paid\":", "", 30) == " ",
+          "dictated drafts: one joint before a value, not a row of spaces");
     check(after("{\"com", "", 3) == "pan", "dictated drafts: as far as the chain has room");
     check(after("{\"", "customer", 20) == "company\"",
           "dictated drafts: the drafter's wrong name gives way");
