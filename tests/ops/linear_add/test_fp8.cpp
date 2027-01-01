@@ -230,8 +230,8 @@ int run_shape(QType qtype, std::int32_t n, std::int32_t k, std::int32_t first_a8
         : ninferno::test::fp8_mma_available()
             ? a16_interval == 0 && pre_boundary == 0 && hot_interval == exact_48 &&
                   through_1024 == exact_1024 && exact_1024 > exact_48
-        // Without the E4M3 mma.sync AllowA8 takes the A16 route: the wide tile's planes in a prompt's
-        // calls, or no workspace anywhere.
+        // Without the E4M3 mma.sync AllowA8 takes the A16 route: the wide tile's planes in a
+        // prompt's calls, or no workspace anywhere.
         : exact_1024 != 0
             ? a16_interval >= exact_1024 && through_1024 >= exact_1024 && hot_interval >= exact_48
             : a16_interval == 0 && pre_boundary == 0 && hot_interval == 0 && exact_1024 == 0;
