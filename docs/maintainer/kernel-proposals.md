@@ -3024,6 +3024,23 @@ width. Minimum 1.0515x vs the selected width.
 All 1128 full-output comparisons matched. Generated inputs and
 job assignments. Isolated kernel times only.
 
+## Reuse a 32-slot activation span across two IQ prompt Down tiles
+
+Forecast before the holdout. For native BF16 fragment-order IQ2_S and IQ3_XXS
+with short K and 128-row alignment, sharing the activation load across two
+16-row outputs per warp should save 8–15% at K=512. Reduced parallelism and
+more registers can offset that gain. Use two groups of eight columns on a
+span with at most 16 slots and four otherwise. The existing IQ2_S byte-pair
+decoder fits this 128-thread CTA. Keep each output's K order unchanged.
+
+Against the better of paired stock and available split or unsplit register
+controls on seven devices, the geometric means were 1.233x for IQ2_S and
+1.128x for IQ3_XXS. A real 256-expert weight bank per format and generated
+routes covered 32- and 64-slot jobs. All nine losses out of 420 comparisons
+were at 32 slots, worst 0.961x. These are isolated projection timings.
+The independent K=256 and K=768 checks also passed. Keep the 64-row handler
+where doubling rows would require a tail.
+
 ## Store both rows of an aligned W4A8 Down lane together
 
 The first IQ4_NL permutation screen gained 2.8% on a 5080,

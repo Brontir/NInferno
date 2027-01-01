@@ -167,9 +167,10 @@ void launch_iq2_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
     if (stage == Stage::Down && args.sub_tiles == 1 && args.expert_codes == nullptr) {
         const auto tile = schedule_info(schedule);
         if constexpr (std::is_same_v<Base, generic::GgmlIq2SFragDecoder>) {
+            using Signs = Iq2Signs<Base, IqPromptTile::kThreads>;
+            using Pairs = typename Steps::template At<IqPromptTile::kThreads>;
             if (tile.warps_m == 4 && tile.warps_k == 1 && tile.m_tiles == 1 &&
-                launch_iq_prompt_down<Iq2Signs<Base, IqPromptTile::kThreads>>(args, grid,
-                                                                              tile.n_tiles, stream))
+                launch_iq_prompt_down<Signs, Pairs>(args, grid, tile.n_tiles, stream))
                 return;
         }
         if (tile.warps_m == Iq2DownTile::kWarpsM && tile.warps_k == Iq2DownTile::kWarpsK &&

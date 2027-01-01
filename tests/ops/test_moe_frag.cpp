@@ -409,10 +409,10 @@ int check_iq2_prompts(const Case& c, std::uint32_t seed) {
         dmoe::MoePlan p;
         p.router_schedule  = 3;
         p.gate_up_schedule = schedule;
-        p.down_schedule    = 4;
+        p.down_schedule    = c.down == QType::GGML_IQ4_NL ? 4 : schedule;
         p.job_columns      = dmoe::plan_job_columns(p);
         // Fill only one column in each successive group of eight and check the last real one.
-        for (const int t : {1, 7, 9, 17, 25, 31, 32, 33, 63, 64, 65, 129}) {
+        for (const int t : {1, 7, 9, 16, 17, 25, 31, 32, 33, 48, 49, 63, 64, 65, 129}) {
             failures += compare(c.label + " " + dmoe::plan_name(p) + " T=" + std::to_string(t),
                                 run(c, l, l.published, x, t, &p), run(c, l, l.frag, x, t, &p));
         }
@@ -602,6 +602,9 @@ int main() {
         failures += check_iq2_prompts({"iq2s SwiGLU prompt", QType::GGML_IQ2_S, QType::GGML_IQ3_XXS,
                                        4, 4, 2048, 512, A::SwiGlu},
                                       seed + 3);
+        failures += check_iq2_prompts(
+            {"iq2s paired Down", QType::GGML_IQ2_S, QType::GGML_IQ2_S, 4, 4, 2048, 512, A::SwiGlu},
+            seed + 9);
         failures += check_iq2_prompts({"iq2s GeGLU prompt", QType::GGML_IQ2_S, QType::GGML_IQ4_NL,
                                        4, 4, 2816, 704, A::GeGluTanh},
                                       seed + 4);
