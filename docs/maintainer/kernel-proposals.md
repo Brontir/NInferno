@@ -11180,3 +11180,18 @@ increase the spills.
   All 160 isolated real-weight cells cleared 1.05×. The selected
   partition's bytes match exactly. A profile capture on SM89 replaced
   48 sink projections at T1, 3, 4 and 8 with no further grid changes.
+
+## Keep BF16 LayerNorm operands across the Welford chain
+
+- **Use.** The non-shortcut Nemotron-H MTP head normalizes a
+  short BF16 batch without a bias. At width 2688, lanes 128
+  apart have different counts until the first merge.
+- **Prediction.** Unroll the bounded recurrence and issue loads
+  first for 10 to 40 % faster execution. Compare a smaller block
+  with multiple independent Welford chains per lane.
+- **Measured.** Keeping the original 256 lanes and retaining
+  both operands in BF16 was more effective. Across seven cards,
+  the median was 2.26 times as fast warm, 2.60 under cache
+  pressure, against the faster of the current unshifted and
+  zero-bias general kernels. All 4116 cases gained over 5 %.
+  Keep both the ragged merge and the multiply-add with +0.
