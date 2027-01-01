@@ -714,28 +714,28 @@ OffloadWeighed take_offload(ServeOptions& options, const product::PlanSourceFact
     other.options                     = engine_options_of(with);
     other.options.speculative.drafter = drafter; // planning_of's
     const product::ChoicePins pins    = pins_of(options);
-    const auto planned = [&](const product::DryRunInputs& at, product::PlannedSpeculation plan,
-                             std::optional<product::ServedChoice>& served) {
-        served    = product::choose_at_weights(facts, at, pins, label);
-        if (served) { plan = product::plan_at_choice(facts, at, *served, pins, std::move(plan)); }
-        return product::start_plan(facts, at, std::move(plan));
+    const auto planned = [&](const product::DryRunInputs& at, product::PlannedSpeculation plan) {
+        out.served = product::choose_at_weights(facts, at, pins, label);
+        return out.served ? product::plan_at_choice(facts, at, *out.served, pins, std::move(plan))
+                          : std::move(plan);
     };
     try {
-        product::PlannedSpeculation first = product::plan_model(facts, other);
-        const auto bare                   = product::start_plan(facts, other, first);
-        if (bare.pinned_expert_bytes == 0 || bare.every_expert_held) { return out; }
-        std::optional<product::ServedChoice> alone, offloaded;
-        const product::StartPlan there = planned(other, std::move(first), offloaded);
+        // The offload is weighed by its default axes: what its choice moves is small beside what
+        // the rule asks for, and a start that stays whole need not make it.
+        const auto there = product::start_plan(facts, other, product::plan_model(facts, other));
+        if (there.pinned_expert_bytes == 0 || there.every_expert_held) { return out; }
         if (const auto least = product::start_at_least_memory(facts, inputs, pins)) {
             out.why = product::offload_reason(*least, there);
         }
         if (out.why.empty()) {
             out.why = product::offload_reason(
-                planned(inputs, product::plan_model(facts, inputs), alone), there);
+                product::start_plan(facts, inputs,
+                                    planned(inputs, product::plan_model(facts, inputs))),
+                there);
+            out.made = out.why.empty();
         }
-        out.made   = true;
-        out.served = out.why.empty() ? std::move(alone) : std::move(offloaded);
         if (!out.why.empty()) {
+            out.served.reset();
             options = std::move(with);
             inputs  = std::move(other);
         }
