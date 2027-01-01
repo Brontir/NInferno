@@ -1360,7 +1360,8 @@ int test_written_call() {
             text += "<parameter=" + name + ">\n" + value + "\n</parameter>\n";
         }
         text += "</function>\n</tool_call>";
-        const auto [sent, done] = written_in_pieces(text, contract, random, below(6) == 0, failures);
+        const auto [sent, done] =
+            written_in_pieces(text, contract, random, below(6) == 0, failures);
         early += sent.empty() ? 0U : 1U;
         // Of a parameter written twice the last value counts, which nobody can know before. A
         // call read from a later opening tag, with the first one in the text, is another call.
