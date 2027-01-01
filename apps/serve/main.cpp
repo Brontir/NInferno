@@ -475,15 +475,10 @@ int run(int argc, char** argv) {
                                                           options.speculative);
         }
         // Without --expert-offload: the experts in system RAM where that start is the better one.
-        {
-            ninferno::serve::ServeOptions of_artifact = options;
-            of_artifact.model_source                  = options.artifact_path;
-            if (const std::string why = ninferno::serve::offload_reason(std::move(of_artifact));
-                !why.empty()) {
-                options.expert_offload = ninferno::ExpertOffload::Auto;
-                logger->info("choice | {} (--expert-offload off keeps the whole model on the card)",
-                             why);
-            }
+        if (const std::string why = ninferno::serve::offload_reason(options); !why.empty()) {
+            options.expert_offload = ninferno::ExpertOffload::Auto;
+            logger->info("choice | {} (--expert-offload off keeps the whole model on the card)",
+                         why);
         }
         // What a refusal for the card's memory adds: the same request with the experts in system
         // RAM, its axes chosen for that.

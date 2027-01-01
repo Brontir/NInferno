@@ -79,6 +79,28 @@ prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFa
                                                   const DryRunInputs& inputs,
                                                   const PlannedSpeculation& planned);
 
+// What the start of `inputs` holds, for the comparison of two (offload_reason): plan_model's plan.
+struct StartPlan {
+    bool fits = false;
+    std::string reason; // why it does not
+    runtime::PlanRung rung;
+    std::uint32_t concurrency = 1;
+    bool holds_requests       = false; // what they need (runtime::request_need)
+    // Under the expert offload: the routed experts it pins in system RAM, 0 where the host cannot
+    // pin every one of them, and whether its cache holds them all (the whole model on the card).
+    std::uint64_t pinned_expert_bytes = 0;
+    bool every_expert_held            = false;
+    std::function<std::optional<double>()> seconds; // start_seconds, priced when asked
+};
+[[nodiscard]] StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs);
+
+// Why a start without --expert-offload keeps the experts in system RAM by itself (DECISIONS 457),
+// of the plans of both starts; "" where the whole model stays on the card. It goes where the start
+// that holds the whole model does not fit, does not hold what the requests need and the other holds
+// more, or is priced slower for them; and only where the host can pin every expert
+// (pinned_host_limit, which leaves the rest of the host its share).
+[[nodiscard]] std::string offload_reason(const StartPlan& whole, const StartPlan& offloaded);
+
 // The drafter axis: beside plain decode, one option per speculation
 // mode the subject's profile chose or measured and its Engine runs. A profile with measurements
 // (a lab pair's, a local tune's) chooses each mode again over that mode's measurements alone; one

@@ -19,7 +19,6 @@
 #include "spec/fingerprint.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
-#include "spec/server_loads.h"
 #include "spec/gpu_identity.h"
 
 #include <algorithm>
@@ -688,6 +687,33 @@ std::string context_cost_line(const AttachContexts& c) {
            std::to_string(c.without) + " without)";
 }
 
+// Without --expert-offload, whether the start planned by `inputs` keeps the experts in system RAM:
+// why (product::offload_reason), and `options` and `inputs` are then that start's.
+std::string take_offload(ServeOptions& options, const product::PlanSourceFacts& facts,
+                         product::DryRunInputs& inputs) {
+    if (options.expert_offload_given || options.expert_offload != ExpertOffload::Off ||
+        facts.model.routed_expert_bytes == 0 ||
+        !runtime::expert_offload_family(facts.model.model_type)) {
+        return "";
+    }
+    ServeOptions with            = options;
+    with.expert_offload          = ExpertOffload::Auto;
+    product::DryRunInputs other  = inputs;
+    const std::string drafter    = inputs.options.speculative.drafter;
+    other.options                = engine_options_of(with);
+    other.options.speculative.drafter = drafter; // planning_of's
+    try {
+        const product::StartPlan offloaded = product::start_plan(facts, other);
+        if (offloaded.pinned_expert_bytes == 0 || offloaded.every_expert_held) { return ""; }
+        std::string why = product::offload_reason(product::start_plan(facts, inputs), offloaded);
+        if (!why.empty()) {
+            options = std::move(with);
+            inputs  = std::move(other);
+        }
+        return why;
+    } catch (const std::exception&) { return ""; } // the start says what it cannot plan
+}
+
 } // namespace
 
 std::string describe(const OffloadedFit& fit) {
@@ -709,64 +735,8 @@ std::string offload_advice(ServeOptions options) {
     } catch (const std::exception&) { return ""; } // the refusal stands without it
 }
 
-std::string offload_reason(const OfflinePlan& whole, const OfflinePlan& offloaded) {
-    if (!offloaded.fits || !offloaded.offloaded || offloaded.every_expert_held) { return ""; }
-    const auto tell = [](const OfflinePlan& plan) {
-        return runtime::describe_plan_rung(*plan.rung, plan.concurrency);
-    };
-    char text[96];
-    std::string why;
-    if (!whole.fits || !whole.rung) {
-        why = "the whole model does not fit: " + whole.reason;
-    } else if (!whole.holds_requests &&
-               (offloaded.holds_requests || offloaded.rung->kv_pages > whole.rung->kv_pages)) {
-        why = "the whole model leaves the requests too little context, " + tell(whole) +
-              "; now they have " + tell(offloaded);
-    } else if (whole.seconds && offloaded.seconds &&
-               std::log(*whole.seconds / *offloaded.seconds) > spec::kAskedLoadLoss) {
-        std::snprintf(text, sizeof text,
-                      "the requests are priced faster so, %.2f s for the mix against %.2f",
-                      *offloaded.seconds, *whole.seconds);
-        why = text;
-    } else {
-        return "";
-    }
-    std::snprintf(text, sizeof text, "%.1f GiB of experts in pinned system RAM",
-                  static_cast<double>(offloaded.offloaded->host_bytes) / 1073741824.0);
-    return std::string(text) + " and the most used on the card, as --expert-offload auto: " + why;
-}
-
-std::string offload_reason(ServeOptions options) {
-    if (options.expert_offload_given || options.expert_offload != ExpertOffload::Off) { return ""; }
-    options.plan_no_load         = true;
-    options.expert_offload_given = true;
-    try {
-        const OfflinePlan whole = plan_without_load(options);
-        if (!whole.expert_offload) { return ""; }
-        options.expert_offload = ExpertOffload::Auto;
-        return offload_reason(whole, plan_without_load(options));
-    } catch (const std::exception&) { return ""; } // the start says what it cannot read
-}
-
-OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::uint64_t> weight_bytes) {
-    // Without --expert-offload: the plan of the start that offload_reason takes. A table of
-    // quantizations is chosen from for the whole model.
-    if (!options.expert_offload_given && options.expert_offload == ExpertOffload::Off) {
-        ServeOptions asked         = options;
-        asked.expert_offload_given = true;
-        OfflinePlan whole          = plan_without_load(asked, weight_bytes);
-        if (!whole.expert_offload || !whole.json["quants"].empty()) { return whole; }
-        asked.expert_offload = ExpertOffload::Auto;
-        try {
-            OfflinePlan offloaded = plan_without_load(asked, weight_bytes);
-            if (const std::string why = offload_reason(whole, offloaded); !why.empty()) {
-                offloaded.json["expert_offload_why"] = why;
-                offloaded.text += "offload| " + why + "\n";
-                return offloaded;
-            }
-        } catch (const std::exception&) {} // the whole model's plan says what stops it
-        return whole;
-    }
+OfflinePlan plan_without_load(const ServeOptions& asked, std::optional<std::uint64_t> weight_bytes) {
+    ServeOptions options = asked;
     // The choice, its plan and the plan shown now lay out many rungs alike: one memo of their
     // arenas (#1505).
     const runtime::ScopedPlanWorkspaceMemo memo;
@@ -834,6 +804,9 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     Planning planning       = planning_of(options, model, device, gpu);
     planning.inputs.subject = planning.subject ? &*planning.subject : nullptr;
     OfflinePlan out;
+    // Without --expert-offload, the start that the engine takes by itself. A table of
+    // quantizations is chosen from for the whole model.
+    if (!table) { out.offload_why = take_offload(options, model.facts, planning.inputs); }
     // `now` of a card that refused a context otherwise than for memory: its reason is the
     // refusal, not the plan's at 0 bytes (reason_code_now card_refused, the CUDA message).
     const std::string refused_reason =
@@ -944,17 +917,6 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     // config give no routed byte count before the download (Codex on #1600).
     out.expert_offload = facts.model.experts > 1 && facts.model.experts_used > 0 &&
                          runtime::expert_offload_family(facts.model.model_type);
-    out.concurrency = std::max(1U, options.max_concurrency);
-    if (const runtime::DryRunRung* chosen = planned.plan.chosen()) {
-        out.rung           = chosen->rung;
-        out.holds_requests = runtime::request_need(planned.plan.axes).held_by(chosen->rung);
-        out.seconds        = product::start_seconds(facts, at_chosen, planned);
-        if (out.seconds) { out.json["plan"]["mix_seconds"] = *out.seconds; }
-    }
-    const std::uint64_t routed =
-        facts.model.routed_expert_bytes + facts.model.mtp_routed_expert_bytes;
-    out.every_expert_held = planned.plan.expert_cache_mib &&
-                            (std::uint64_t{*planned.plan.expert_cache_mib} << 20) >= routed;
     if (options.expert_offload != ExpertOffload::Off) {
         if (const runtime::DryRunRung* rung = planned.plan.chosen();
             rung != nullptr && planned.plan.expert_file_layers == 0 &&
@@ -967,11 +929,11 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
         }
     } else if (!out.fits && out.expert_offload && planned.plan.refused_code.empty()) {
         // What the card's memory refuses may fit with the experts in system RAM.
-        ServeOptions asked   = options;
-        asked.expert_offload = ExpertOffload::Auto;
-        if (quants) { asked.quant = planned_quant; }
+        ServeOptions with   = options;
+        with.expert_offload = ExpertOffload::Auto;
+        if (quants) { with.quant = planned_quant; }
         try {
-            out.offloaded = plan_without_load(asked, weight_bytes).offloaded;
+            out.offloaded = plan_without_load(with, weight_bytes).offloaded;
         } catch (const std::exception&) {} // the plan stands without it
         if (out.offloaded) {
             out.offloaded->quant       = planned_quant;
@@ -986,6 +948,10 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
                 {"host_bytes", fit.host_bytes}};
             out.text += "offload| " + describe(fit) + "\n";
         }
+    }
+    if (!out.offload_why.empty()) {
+        out.json["expert_offload_why"] = out.offload_why;
+        out.text += "offload| " + out.offload_why + "\n";
     }
     if (served) {
         out.json["choice"] = product::choice_json(*served);
@@ -1425,6 +1391,28 @@ bool hub_start_attaches_drafters(const ServeOptions& options,
         if (log) { log(std::string("drafters | not planned before the download: ") + e.what()); }
         return false;
     }
+}
+
+std::string offload_reason(const ServeOptions& options) {
+    if (options.expert_offload_given || options.expert_offload != ExpertOffload::Off) { return ""; }
+    const runtime::ScopedPlanWorkspaceMemo memo;
+    const artifact::ScopedDirectories directories;
+    try {
+        ServeOptions at_artifact = options;
+        at_artifact.model_source = options.artifact_path;
+        const ModelRead model    = read_model(at_artifact);
+        if (model.facts.model.routed_expert_bytes == 0) { return ""; }
+        const runtime::PlanDeviceFacts device = product::plan_device_of_cuda(
+            options.device, true, runtime::plan_automatic_fit(engine_options_of(options)));
+        spec::GpuKey gpu        = spec::gpu_identity(options.device).key;
+        gpu.streams             = options.max_concurrency;
+        gpu.activations         = options.activations;
+        gpu.stop_chains         = options.speculative.stop_chains;
+        gpu.thinks              = options.enable_thinking.value_or(true);
+        Planning planning       = planning_of(at_artifact, model, device, gpu);
+        planning.inputs.subject = planning.subject ? &*planning.subject : nullptr;
+        return take_offload(at_artifact, model.facts, planning.inputs);
+    } catch (const std::exception&) { return ""; } // the start says what it cannot read
 }
 
 std::optional<product::StartAxes>

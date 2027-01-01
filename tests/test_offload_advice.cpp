@@ -4,6 +4,7 @@
 
 #include "convert/ggml_quants.h"
 #include "convert_native/gguf_writer.h"
+#include "product/plan/plan_choice.h"
 #include "serve/plan_offline.h"
 #include "serve/serve_options.h"
 
@@ -11,13 +12,13 @@
 #include <fstream>
 #include <iostream>
 #include <string>
-#include <utility>
 
 #include <unistd.h>
 
 namespace {
 
 namespace fs = std::filesystem;
+namespace pr = ninferno::product;
 namespace sv = ninferno::serve;
 
 int failures = 0;
@@ -142,39 +143,39 @@ int main() {
     const auto by_itself = [&](const fs::path& model, const std::string& board) {
         sv::ServeOptions o     = asked(model, board);
         o.expert_offload_given = false;
-        return std::pair{sv::plan_without_load(o), sv::offload_reason(o)};
+        return sv::plan_without_load(o);
     };
-    const auto [taken, why] = by_itself(moe, "RTX 4060 Ti 16GB");
-    check(taken.fits && taken.json.value("expert_offload_why", "") == why &&
-              why.find("GiB of experts in pinned system RAM") != std::string::npos &&
-              why.find("the whole model does not fit: ") != std::string::npos,
-          "a start that does not fit takes the offload by itself: " + why);
-    check(by_itself(moe, "RTX 5090").second.empty() &&
-              by_itself(dense, "RTX 4060 Ti 16GB").second.empty(),
+    const auto taken = by_itself(moe, "RTX 4060 Ti 16GB");
+    check(taken.fits && taken.json.value("expert_offload_why", "") == taken.offload_why &&
+              taken.offload_why.find("GiB of experts in pinned system RAM") != std::string::npos &&
+              taken.offload_why.find("the whole model does not fit: ") != std::string::npos,
+          "a start that does not fit takes the offload by itself: " + taken.offload_why);
+    check(by_itself(moe, "RTX 5090").offload_why.empty() &&
+              by_itself(dense, "RTX 4060 Ti 16GB").offload_why.empty(),
           "a model that fits with room, and a dense one, stay as they are");
 
     // The rule, of two plans that fit.
-    sv::OfflinePlan whole_plan, other;
+    pr::StartPlan whole_plan, other;
     whole_plan.fits = other.fits = true;
     whole_plan.rung = other.rung = ninferno::runtime::PlanRung{
         .max_context = 32768, .kv_pages = 4 * 512, .prefill_chunk = 1024};
     whole_plan.holds_requests = other.holds_requests = true;
-    whole_plan.seconds                               = 3.0;
-    other.seconds                                    = 2.9;
-    other.offloaded                                  = sv::OffloadedFit{};
-    check(!sv::offload_reason(whole_plan, other).empty(), "the faster of two that hold as much");
-    other.seconds = 2.99;
-    check(sv::offload_reason(whole_plan, other).empty(), "a gain within the noise moves nothing");
-    other.seconds             = 3.5;
+    whole_plan.seconds        = [] { return 3.0; };
+    other.seconds             = [] { return 2.9; };
+    other.pinned_expert_bytes = std::uint64_t{18} << 30;
+    check(!pr::offload_reason(whole_plan, other).empty(), "the faster of two that hold as much");
+    other.seconds = [] { return 2.99; };
+    check(pr::offload_reason(whole_plan, other).empty(), "a gain within the noise moves nothing");
+    other.seconds             = [] { return 3.5; };
     whole_plan.holds_requests = false;
-    whole_plan.rung->kv_pages = 512;
-    check(!sv::offload_reason(whole_plan, other).empty(),
+    whole_plan.rung.kv_pages  = 512;
+    check(!pr::offload_reason(whole_plan, other).empty(),
           "a start that cannot hold its requests gives way to a slower one that can");
     other.every_expert_held = true;
-    check(sv::offload_reason(whole_plan, other).empty(), "a cache of every expert is no offload");
-    other.every_expert_held = false;
-    other.offloaded.reset();
-    check(sv::offload_reason(whole_plan, other).empty(), "a host that cannot pin the experts");
+    check(pr::offload_reason(whole_plan, other).empty(), "a cache of every expert is no offload");
+    other.every_expert_held   = false;
+    other.pinned_expert_bytes = 0;
+    check(pr::offload_reason(whole_plan, other).empty(), "a host that cannot pin the experts");
 
     fs::remove_all(dir);
     if (failures == 0) { std::cout << "offload advice OK\n"; }

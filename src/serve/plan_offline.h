@@ -40,14 +40,7 @@ struct OfflinePlan {
     // the same request would hold under --expert-offload auto. None where the host cannot pin
     // every expert.
     std::optional<OffloadedFit> offloaded;
-    // For the comparison of two starts (offload_reason): the chosen rung, whether it holds what
-    // the requests need (runtime::request_need), and the seconds of the request mix
-    // (product::start_seconds).
-    std::optional<runtime::PlanRung> rung;
-    std::uint32_t concurrency = 1;
-    bool holds_requests       = false;
-    std::optional<double> seconds;
-    bool every_expert_held = false; // under the offload: its cache is the whole model on the card
+    std::string offload_why; // offload_reason's, of a start that takes the offload by itself
 };
 
 // "--expert-offload auto holds 32,768 tokens x 4 contexts (...)", for a refusal and a plan.
@@ -56,14 +49,10 @@ struct OfflinePlan {
 // offload is not on offer, or the model or the card cannot be read.
 [[nodiscard]] std::string offload_advice(ServeOptions options);
 
-// Why a start without --expert-offload keeps the experts in system RAM by itself (DECISIONS 457),
-// of the plans of both starts; "" where the whole model stays on the card. It goes where the start
-// that holds the whole model does not fit, does not hold what the requests need and the other holds
-// more, or is priced slower for them; and only where the host can pin every expert.
-[[nodiscard]] std::string offload_reason(const OfflinePlan& whole, const OfflinePlan& offloaded);
-// The same of a start with these options at the free memory now; "" under a given --expert-offload
-// and for a model without experts to offload.
-[[nodiscard]] std::string offload_reason(ServeOptions options);
+// Why a start with these options keeps the experts in system RAM by itself at the free memory now
+// (product::offload_reason, DECISIONS 457); "" where the whole model stays on the card, under a
+// given --expert-offload and for a model without experts to offload.
+[[nodiscard]] std::string offload_reason(const ServeOptions& options);
 
 // --plan --no-load. Throws std::runtime_error when the model cannot be read (no listing offline,
 // no header) or the device cannot be (no GPU and no --plan-device). `weight_bytes`: a safetensors
