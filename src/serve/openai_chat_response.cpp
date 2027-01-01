@@ -248,12 +248,46 @@ CompletionUsage usage_from(const GenerationOutcome& outcome) {
 
 Json base_payload(const OpenAIChatResponseIdentity& identity, const char* object) {
     return Json{{"id", identity.id},
-                {"object", object},
+                {"object", identity.text_completion ? "text_completion" : object},
                 {"created", identity.created},
                 {"model", identity.model}};
 }
 
-Json stream_choice(Json delta, Json finish_reason = nullptr, Json logprobs = nullptr) {
+// The Completions endpoint's log probabilities, four lists of equal length, from the Chat form of
+// them. `offset` is the place of the first token in the answer, in characters, and moves on.
+Json completion_logprobs(const Json& content, std::size_t& offset) {
+    Json tokens = Json::array(), chosen = Json::array(), top = Json::array();
+    Json places = Json::array();
+    bool any    = false;
+    for (const Json& entry : content) {
+        const auto& token = entry.at("token").get_ref<const std::string&>();
+        tokens.push_back(token);
+        chosen.push_back(entry.at("logprob"));
+        places.push_back(offset);
+        offset += static_cast<std::size_t>(std::count_if(token.begin(), token.end(), [](char c) {
+            return (static_cast<unsigned char>(c) & 0xC0U) != 0x80U;
+        }));
+        Json alternatives = Json::object();
+        for (const Json& other : entry.at("top_logprobs")) {
+            alternatives[other.at("token").get<std::string>()] = other.at("logprob");
+        }
+        any = any || !alternatives.empty();
+        top.push_back(std::move(alternatives));
+    }
+    return Json{{"tokens", std::move(tokens)},
+                {"token_logprobs", std::move(chosen)},
+                {"top_logprobs", any ? std::move(top) : Json(nullptr)},
+                {"text_offset", std::move(places)}};
+}
+
+Json stream_choice(const OpenAIChatResponseIdentity& identity, Json delta,
+                   Json finish_reason = nullptr, Json logprobs = nullptr) {
+    if (identity.text_completion) {
+        return Json{{"index", 0},
+                    {"text", delta.value("content", std::string())},
+                    {"logprobs", std::move(logprobs)},
+                    {"finish_reason", std::move(finish_reason)}};
+    }
     return Json{{"index", 0},
                 {"delta", std::move(delta)},
                 {"logprobs", std::move(logprobs)},
@@ -267,7 +301,7 @@ std::string chunk(const OpenAIChatResponseIdentity& identity, Json delta, Json f
                   const GenerationOutcome* outcome = nullptr) {
     Json payload       = base_payload(identity, "chat.completion.chunk");
     payload["choices"] = Json::array(
-        {stream_choice(std::move(delta), std::move(finish_reason), std::move(logprobs))});
+        {stream_choice(identity, std::move(delta), std::move(finish_reason), std::move(logprobs))});
     if (outcome != nullptr) { name_memory_cut(payload["choices"][0], *outcome); }
     if (include_usage) { payload["usage"] = nullptr; }
     if (!timings.is_null()) { payload["timings"] = std::move(timings); }
@@ -277,7 +311,8 @@ std::string chunk(const OpenAIChatResponseIdentity& identity, Json delta, Json f
 std::string usage_chunk(const OpenAIChatResponseIdentity& identity, const CompletionUsage& usage,
                         Json timings, bool with_choice) {
     Json payload       = base_payload(identity, "chat.completion.chunk");
-    payload["choices"] = with_choice ? Json::array({stream_choice(Json::object())}) : Json::array();
+    payload["choices"] =
+        with_choice ? Json::array({stream_choice(identity, Json::object())}) : Json::array();
     payload["usage"]   = usage_json(usage);
     payload["timings"] = std::move(timings);
     return event(std::move(payload));
@@ -292,11 +327,13 @@ void require_prefix(std::string_view complete, std::string_view streamed, const 
 
 } // namespace
 
-OpenAIChatResponseIdentity make_openai_chat_response_identity(std::string model) {
+OpenAIChatResponseIdentity make_openai_chat_response_identity(std::string model,
+                                                              bool text_completion) {
     return OpenAIChatResponseIdentity{
-        .id      = new_openai_chat_completion_id(),
+        .id      = text_completion ? new_openai_completion_id() : new_openai_chat_completion_id(),
         .model   = std::move(model),
         .created = unix_time_now(),
+        .text_completion = text_completion,
     };
 }
 
@@ -313,14 +350,24 @@ std::string make_chat_completion_response(const OpenAIChatResponseIdentity& iden
         message["tool_calls"]             = tool_calls_json(calls, false, identity.custom_tools);
     }
 
-    Json payload       = base_payload(identity, "chat.completion");
-    payload["choices"] = Json::array({Json{
-        {"index", 0},
-        {"message", std::move(message)},
-        {"logprobs", outcome.logprobs ? Json{{"content", openai_logprob_content(*outcome.logprobs)},
-                                             {"refusal", nullptr}}
-                                      : Json(nullptr)},
-        {"finish_reason", Json(chat_finish_reason(outcome))}}});
+    Json payload = base_payload(identity, "chat.completion");
+    if (identity.text_completion) {
+        std::size_t offset = 0;
+        payload["choices"] = Json::array({stream_choice(
+            identity, Json{{"content", outcome.text}}, chat_finish_reason(outcome),
+            outcome.logprobs
+                ? completion_logprobs(openai_logprob_content(*outcome.logprobs), offset)
+                : Json(nullptr))});
+    } else {
+        payload["choices"] = Json::array(
+            {Json{{"index", 0},
+                  {"message", std::move(message)},
+                  {"logprobs", outcome.logprobs
+                                   ? Json{{"content", openai_logprob_content(*outcome.logprobs)},
+                                          {"refusal", nullptr}}
+                                   : Json(nullptr)},
+                  {"finish_reason", Json(chat_finish_reason(outcome))}}});
+    }
     name_memory_cut(payload["choices"][0], outcome);
     payload["usage"]   = usage_json(usage_from(outcome));
     payload["timings"] = timings_json(outcome_timings(outcome));
@@ -356,7 +403,9 @@ std::string OpenAIChatStream::stream_event(Json delta, Json finish_reason, Json 
                                            const GenerationOutcome* outcome) {
     Json logprobs = nullptr;
     if (!pending_logprobs_.empty()) {
-        logprobs          = Json{{"content", std::move(pending_logprobs_)}, {"refusal", nullptr}};
+        logprobs          = identity_.text_completion
+                                ? completion_logprobs(pending_logprobs_, logprob_offset_)
+                                : Json{{"content", std::move(pending_logprobs_)}, {"refusal", nullptr}};
         pending_logprobs_ = Json::array();
     }
     return chunk(identity_, opening(std::move(delta)), std::move(finish_reason), include_usage_,
@@ -386,7 +435,7 @@ std::string OpenAIChatStream::initial_prompt_progress() {
     last_progress_tokens_     = cached_tokens_;
     last_progress_elapsed_ns_ = 0;
     Json payload              = base_payload(identity_, "chat.completion.chunk");
-    payload["choices"]        = Json::array({stream_choice(opening(Json::object()))});
+    payload["choices"]        = Json::array({stream_choice(identity_, opening(Json::object()))});
     if (include_usage_) { payload["usage"] = nullptr; }
     payload["prompt_progress"] =
         prompt_progress_json(prompt_tokens_, cached_tokens_, cached_tokens_, 0);
@@ -409,7 +458,7 @@ std::string OpenAIChatStream::prompt_progress(const ninferno::PromptProgress& pr
     last_progress_tokens_     = progress.processed_prompt_tokens;
     last_progress_elapsed_ns_ = progress.elapsed_ns;
     Json payload              = base_payload(identity_, "chat.completion.chunk");
-    payload["choices"]        = Json::array({stream_choice(Json::object())});
+    payload["choices"]        = Json::array({stream_choice(identity_, Json::object())});
     if (include_usage_) { payload["usage"] = nullptr; }
     payload["prompt_progress"] =
         prompt_progress_json(progress.total_prompt_tokens, progress.reused_prompt_tokens,

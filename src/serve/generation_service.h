@@ -5,6 +5,7 @@
 
 #include "ninferno/engine.h"
 #include "product/speculation/speculation.h"
+#include "serve/raw_prompt_history.h"
 #include "serve/request.h"
 #include "serve/serve_options.h"
 
@@ -357,6 +358,10 @@ private:
 
     // Refuses (HTTP 400) a request draft depth past the window the Engine captured at startup.
     void check_draft_depth(std::uint32_t depth) const;
+    // A Completions prompt: no template. `reuses_prefixes`: read from and kept in the context
+    // cache.
+    [[nodiscard]] ninferno::PreparedPrompt prepare_raw_prompt(const RawPrompt& raw,
+                                                              bool reuses_prefixes) const;
     // Chooses the request's speculation (--spec auto) into request_options and prepared; a depth
     // the request names (ninferno.draft_tokens) wins over the server's choice.
     void choose_speculation(bool thinking, std::optional<std::uint32_t> draft_tokens,
@@ -381,6 +386,7 @@ private:
     StartupSpeculation startup_speculation_;
     std::string draft_depth_source_;
     std::unique_ptr<ninferno::Engine> engine_;
+    mutable RawPromptHistory raw_prompts_;
     std::shared_ptr<RequestCapacity> request_capacity_;
     // Token counting runs the whole preparation path on handler threads, so it has its own bound:
     // a flood of counts is rejected before it can occupy the threads generation prepares on.

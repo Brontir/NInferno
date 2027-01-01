@@ -76,6 +76,7 @@ nlohmann::json openai_logprob_content(const std::vector<ServedLogprob>& entries)
 std::int64_t unix_time_now();
 
 std::string new_openai_chat_completion_id();
+std::string new_openai_completion_id();
 std::string new_openai_chat_tool_call_id();
 std::string new_openai_request_id();
 std::string new_openai_response_id();
