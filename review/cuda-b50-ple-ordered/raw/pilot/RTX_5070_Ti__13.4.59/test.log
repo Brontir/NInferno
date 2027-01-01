@@ -1,0 +1,40 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5070 Ti, 620.73.04, P1, 2887 MHz, 31.34, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 1 bytes gmem
+ptxas info    : Compiling entry function '_ZN6paired15ple_post_kernelILb0EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN6paired15ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 70 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem
+ptxas info    : Compile time = 241.678 ms
+ptxas info    : Compiling entry function '_ZN7short1015ple_post_kernelILb0EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN7short1015ple_post_kernelILb0EEEv8PostArgs
+    200 bytes stack frame, 12 bytes spill stores, 12 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 200 bytes cumulative stack size, 180 bytes smem
+ptxas info    : Compile time = 147.579 ms
+ptxas info    : Compiling entry function '_ZN6short815ple_post_kernelILb0EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN6short815ple_post_kernelILb0EEEv8PostArgs
+    192 bytes stack frame, 4 bytes spill stores, 4 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 192 bytes cumulative stack size, 180 bytes smem
+ptxas info    : Compile time = 142.587 ms
+ptxas info    : Compiling entry function '_ZN5eight15ple_post_kernelILb0EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN5eight15ple_post_kernelILb0EEEv8PostArgs
+    32 bytes stack frame, 4 bytes spill stores, 4 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 32 bytes cumulative stack size, 180 bytes smem
+ptxas info    : Compile time = 182.777 ms
+ptxas info    : Compiling entry function '_ZN4four15ple_post_kernelILb0EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN4four15ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem
+ptxas info    : Compile time = 165.047 ms
+ptxas info    : Compiling entry function '_ZN4base15ple_post_kernelILb0EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN4base15ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 74 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem
+ptxas info    : Compile time = 190.096 ms
+PASS NVIDIA GeForce RTX 5070 Ti

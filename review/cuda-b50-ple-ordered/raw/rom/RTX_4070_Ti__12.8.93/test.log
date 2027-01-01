@@ -1,0 +1,52 @@
+ptxas info    : 3 bytes gmem, 24 bytes cmem[4]
+ptxas info    : Compiling entry function '_ZN8basegrid15ple_post_kernelILb0EEEv8PostArgs' for 'sm_89'
+ptxas info    : Function properties for _ZN8basegrid15ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 251.575 ms
+ptxas info    : Compiling entry function '_ZN8gategrid15ple_post_kernelILb0ELi10EEEv8PostArgs' for 'sm_89'
+ptxas info    : Function properties for _ZN8gategrid15ple_post_kernelILb0ELi10EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 165.005 ms
+ptxas info    : Compiling entry function '_ZN8gategrid15ple_post_kernelILb0ELi8EEEv8PostArgs' for 'sm_89'
+ptxas info    : Function properties for _ZN8gategrid15ple_post_kernelILb0ELi8EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 47 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 181.760 ms
+ptxas info    : Compiling entry function '_ZN8bothgrid15ple_post_kernelILb0ELi10EEEv8PostArgs' for 'sm_89'
+ptxas info    : Function properties for _ZN8bothgrid15ple_post_kernelILb0ELi10EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 151.334 ms
+ptxas info    : Compiling entry function '_ZN8bothgrid15ple_post_kernelILb0ELi8EEEv8PostArgs' for 'sm_89'
+ptxas info    : Function properties for _ZN8bothgrid15ple_post_kernelILb0ELi8EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 42 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 150.829 ms
+ptxas info    : Compiling entry function '_ZN4gate15ple_post_kernelILb0ELi10EEEv8PostArgs' for 'sm_89'
+ptxas info    : Function properties for _ZN4gate15ple_post_kernelILb0ELi10EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 204.710 ms
+ptxas info    : Compiling entry function '_ZN4gate15ple_post_kernelILb0ELi8EEEv8PostArgs' for 'sm_89'
+ptxas info    : Function properties for _ZN4gate15ple_post_kernelILb0ELi8EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 47 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 162.781 ms
+ptxas info    : Compiling entry function '_ZN4both15ple_post_kernelILb0ELi10EEEv8PostArgs' for 'sm_89'
+ptxas info    : Function properties for _ZN4both15ple_post_kernelILb0ELi10EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 174.389 ms
+ptxas info    : Compiling entry function '_ZN4both15ple_post_kernelILb0ELi8EEEv8PostArgs' for 'sm_89'
+ptxas info    : Function properties for _ZN4both15ple_post_kernelILb0ELi8EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 42 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 146.354 ms
+ptxas info    : Compiling entry function '_ZN4base15ple_post_kernelILb0EEEv8PostArgs' for 'sm_89'
+ptxas info    : Function properties for _ZN4base15ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 238.687 ms
+PASS NVIDIA GeForce RTX 4070 Ti

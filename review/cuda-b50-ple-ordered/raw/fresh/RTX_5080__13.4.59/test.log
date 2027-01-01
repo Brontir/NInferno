@@ -1,0 +1,65 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.91.07, P1, 2857 MHz, 41, 315.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 1 bytes gmem
+ptxas info    : Compiling entry function '_ZN6actual15ple_post_kernelILb0ELi10EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN6actual15ple_post_kernelILb0ELi10EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem
+ptxas info    : Compile time = 47.947 ms
+ptxas info    : Compiling entry function '_ZN6actual15ple_post_kernelILb0ELi8EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN6actual15ple_post_kernelILb0ELi8EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem
+ptxas info    : Compile time = 44.894 ms
+ptxas info    : Compiling entry function '_ZN6actual15ple_post_kernelILb1ELi0EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN6actual15ple_post_kernelILb1ELi0EEEv8PostArgs
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 128 bytes smem
+ptxas info    : Compile time = 50.253 ms
+ptxas info    : Compiling entry function '_ZN6actual15ple_post_kernelILb0ELi0EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN6actual15ple_post_kernelILb0ELi0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem
+ptxas info    : Compile time = 60.425 ms
+ptxas info    : Compiling entry function '_ZN8basegrid15ple_post_kernelILb0EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN8basegrid15ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 74 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem
+ptxas info    : Compile time = 58.650 ms
+ptxas info    : Compiling entry function '_ZN4base15ple_post_kernelILb0EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN4base15ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 74 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem
+ptxas info    : Compile time = 58.358 ms
+ptxas info    : Compiling entry function '_ZN4base15ple_post_kernelILb1EEEv8PostArgs' for 'sm_120a'
+ptxas info    : Function properties for _ZN4base15ple_post_kernelILb1EEEv8PostArgs
+    8 bytes stack frame, 4 bytes spill stores, 4 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 8 bytes cumulative stack size, 128 bytes smem
+ptxas info    : Compile time = 51.125 ms
+cache 67108864 copies 482 lower bound 134250496
+cache 67108864 copies 316 lower bound 134610944
+cache 67108864 copies 316 lower bound 134610944
+cache 67108864 copies 133 lower bound 135102464
+cache 67108864 copies 316 lower bound 134610944
+cache 67108864 copies 216 lower bound 134479872
+cache 67108864 copies 133 lower bound 135102464
+cache 67108864 copies 316 lower bound 134610944
+cache 67108864 copies 216 lower bound 134479872
+cache 67108864 copies 75 lower bound 135168000
+cache 67108864 copies 386 lower bound 134389760
+cache 67108864 copies 253 lower bound 134717440
+cache 67108864 copies 253 lower bound 134717440
+cache 67108864 copies 106 lower bound 134594560
+cache 67108864 copies 253 lower bound 134717440
+cache 67108864 copies 173 lower bound 134635520
+cache 67108864 copies 106 lower bound 134594560
+cache 67108864 copies 253 lower bound 134717440
+cache 67108864 copies 173 lower bound 134635520
+cache 67108864 copies 60 lower bound 135168000
+PASS NVIDIA GeForce RTX 5080

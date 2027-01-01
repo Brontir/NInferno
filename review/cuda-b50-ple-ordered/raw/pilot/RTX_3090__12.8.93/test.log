@@ -1,0 +1,32 @@
+ptxas info    : 3 bytes gmem, 24 bytes cmem[4]
+ptxas info    : Compiling entry function '_ZN6paired15ple_post_kernelILb0EEEv8PostArgs' for 'sm_86'
+ptxas info    : Function properties for _ZN6paired15ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 58 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 132.093 ms
+ptxas info    : Compiling entry function '_ZN7short1015ple_post_kernelILb0EEEv8PostArgs' for 'sm_86'
+ptxas info    : Function properties for _ZN7short1015ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 80.921 ms
+ptxas info    : Compiling entry function '_ZN6short815ple_post_kernelILb0EEEv8PostArgs' for 'sm_86'
+ptxas info    : Function properties for _ZN6short815ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 77.751 ms
+ptxas info    : Compiling entry function '_ZN5eight15ple_post_kernelILb0EEEv8PostArgs' for 'sm_86'
+ptxas info    : Function properties for _ZN5eight15ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 102.238 ms
+ptxas info    : Compiling entry function '_ZN4four15ple_post_kernelILb0EEEv8PostArgs' for 'sm_86'
+ptxas info    : Function properties for _ZN4four15ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 95.300 ms
+ptxas info    : Compiling entry function '_ZN4base15ple_post_kernelILb0EEEv8PostArgs' for 'sm_86'
+ptxas info    : Function properties for _ZN4base15ple_post_kernelILb0EEEv8PostArgs
+    16 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 16 bytes cumulative stack size, 180 bytes smem, 520 bytes cmem[0]
+ptxas info    : Compile time = 114.337 ms
+PASS NVIDIA GeForce RTX 3090
