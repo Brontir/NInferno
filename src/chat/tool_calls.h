@@ -148,6 +148,20 @@ public:
         return at == std::string_view::npos ? LastCall{}
                                             : LastCall{at, at + open().size(), close()};
     }
+
+    // The region's first call while the model writes it, where its arguments are one object that
+    // WrittenObject reads: nullopt while its header may still come, no name where the call is
+    // read whole.
+    struct WrittenHead {
+        std::string_view name;
+        std::size_t arguments = 0; // the object's '{' in the region
+        bool gemma4           = false;
+    };
+
+    [[nodiscard]] virtual std::optional<WrittenHead>
+    written_head(std::string_view /*region*/) const {
+        return WrittenHead{};
+    }
     // Text before the first open marker is content; the region from it must be calls only.
     [[nodiscard]] virtual ParsedToolCallOutput
     parse(const std::string& text, std::size_t max_tool_name_length,
@@ -187,21 +201,60 @@ build_tool_call_structural_tag(std::span<const ToolCallConstraintTool> tools,
                                ToolCallRequirement requirement, std::string_view named_tool,
                                bool parallel_tool_calls);
 
-// Reads the first call of a Qwen XML region while the model writes it, and gives out the bytes of
-// its arguments_json that hold however the region ends, provided it ends as a call: an argument up
-// to the first tag that might end it, and that tag only where the next parameter follows. What
-// comes after waits for the parser, which reads the region whole.
+// Reads an arguments object while the model writes it, as JSON or in Gemma 4's value syntax, and
+// gives out the bytes the parser's dump of it will have: a string piece by piece, any other value
+// once it is closed. The object's own '}' is left to the parser, so what was given out is never a
+// whole object. It stops at a key written twice, of which the last value counts, and at whatever
+// the parser would refuse or repair.
+class WrittenObject {
+public:
+    void begin(std::size_t at, bool gemma4);
+    // Appends to `out` what `region` has made certain since the last call; it only grows.
+    void advance(std::string_view region, std::string& out);
+
+private:
+    enum class At : std::uint8_t { Key, Value, String, Next, End };
+
+    struct Level {
+        bool object = false;
+        bool any    = false;           // it has an item
+        std::vector<std::string> keys; // of an object
+    };
+
+    // Each reads on from pos_; false when it waits for more of the region.
+    bool read_key(std::string_view region, std::string& out);
+    bool read_value(std::string_view region, std::string& out);
+    bool read_string(std::string_view region, std::string& out);
+    bool read_next(std::string_view region, std::string& out);
+    bool open(bool object, std::string& out);
+    bool close(bool object, std::string& out);
+    bool stop();
+
+    At at_ = At::End;
+    std::vector<Level> levels_;
+    std::size_t pos_ = 0;
+    bool gemma4_     = false;
+};
+
+// Reads the first call of a region while the model writes it, and gives out the bytes of its
+// arguments_json that hold however the region ends, provided it ends as a call. Of Qwen XML: an
+// argument up to the first tag that might end it, and that tag only where the next parameter
+// follows. Of a syntax that writes the arguments as an object: what WrittenObject reads. What comes
+// after waits for the parser, which reads the region whole.
 class WrittenToolCall {
 public:
     // `region` is the call region so far; it only grows from one call to the next.
     [[nodiscard]] std::optional<ToolCallDelta> advance(std::string_view region,
-                                                       const ToolCallOutputContract& contract);
+                                                       const ToolCallOutputContract& contract,
+                                                       const ToolCallSyntax& syntax);
 
 private:
-    enum class At : std::uint8_t { Header, Parameter, Value, End };
+    enum class At : std::uint8_t { Header, Parameter, Value, Object, End };
 
     // Each reads on from pos_; false when it waits for more of the region.
     bool read_header(std::string_view region, const ToolCallOutputContract& contract);
+    bool read_head(std::string_view region, const ToolCallOutputContract& contract,
+                   const ToolCallSyntax& syntax);
     bool read_parameter(std::string_view region);
     bool read_value(std::string_view region);
     void write_value(std::string_view value, bool closed);
@@ -217,6 +270,7 @@ private:
     bool open_         = false; // the value's string is
     bool any_          = false; // a parameter was written
     bool named_        = false; // the call's name was given out
+    WrittenObject object_;
     std::string ready_;
 };
 

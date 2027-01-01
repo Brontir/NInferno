@@ -363,12 +363,14 @@ void TextContext::cut_prefill_parts(std::uint32_t begin, std::int32_t columns) {
 }
 
 void TextContext::set_gdn_state_action(GdnStateAction action,
-                                       const GdnReplayRecords* replay_records) {
+                                       const GdnReplayRecords* replay_records,
+                                       const ops::GdnOwedFolds* owed_folds) {
     if ((action == GdnStateAction::RecordForReplay) != (replay_records != nullptr)) {
         throw std::invalid_argument("TextContext GDN state action has inconsistent records");
     }
     gdn_state_action_ = action;
     replay_records_   = replay_records;
+    owed_folds_       = owed_folds;
 }
 
 void TextContext::mtp_forward_stem(const Tensor& ids, const Tensor& hidden,
@@ -1403,6 +1405,11 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
         if (active_valid_columns_ != nullptr) { mix.valid_columns = *active_valid_columns_; }
         mix.initial_state_slots = *active_linear_state_source_slots_;
         mix.sides               = active_sides_;
+        ops::GdnOwedLayer owed;
+        if (owed_folds_ != nullptr) {
+            owed     = owed_folds_->layer(gidx);
+            mix.owed = &owed;
+        }
         mix.norm                = p.norm;
         mix.gate                = rows(z);
         mix.scale               = scale;

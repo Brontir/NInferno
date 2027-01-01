@@ -297,8 +297,8 @@ __global__ void __launch_bounds__(kWarpSize* kNumWarps)
     }
     store_lanes(state, access.state_write_base(coord), row, lane);
     // Not while the states are read: writes among the reads cost an RTX 2080 Ti 1 to 2 % of the
-    // step.
-    access.publish_final_conv_history(coord, count);
+    // step. An owed fold's history was committed with its round.
+    if (access.conv_record != nullptr) { access.publish_final_conv_history(coord, count); }
 }
 
 } // namespace ninferno::ops::detail::gated_delta_net

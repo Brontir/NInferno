@@ -17,6 +17,7 @@
 #include "ops/common/memory.cuh"
 #include "ops/common/warp.cuh"
 #include "ops/kernel/rmsnorm.cuh"
+#include "ops/linear_attention/gated_delta_net/fold.cuh"
 #include "ops/linear_attention/gated_delta_net/lanes.cuh"
 #include "ops/linear_attention/gated_delta_net/mixer.h"
 
@@ -65,6 +66,12 @@ struct MixCall {
     std::int32_t groups; // over 0: `out` in the tiled order of a head group's heads
     float scale;
     float eps;
+    // What the slots' states owe (GdnOwedLayer); null words: nothing, and no CTA asks.
+    const __nv_bfloat16* owed_key;   // [128, Hq, owed_width, places]
+    const __nv_bfloat16* owed_value; // [128, Hv, owed_width, places]
+    const uint2* owed_gate;          // [Hv, owed_width, places]
+    const std::int32_t* owed_words;  // [slots]
+    std::int32_t owed_width;
 
     __device__ __forceinline__ std::int32_t qk_rows() const { return heads.H_qk * kStateDim; }
 
@@ -476,9 +483,79 @@ __device__ __forceinline__ void mix_norm(const MixCall<StateT>& c, const MixTile
     }
 }
 
+// What storing a state and loading it again makes of it.
+__device__ __forceinline__ float stored(float value, const float*) { return value; }
+
+__device__ __forceinline__ float stored(float value, const __half*) {
+    return __half2float(__float2half_rn(value));
+}
+
+__device__ __forceinline__ float stored(float value, const __nv_bfloat16*) {
+    return __bfloat162float(__float2bfloat16_rn(value));
+}
+
+// The transitions the tile's state owes, as recurrent_fold_kernel runs them: the same bytes go to
+// the slot, and the lanes hold what a load of them would give. `at`: shared memory of owed_width
+// transitions.
+template <class StateT>
+__device__ __forceinline__ void mix_owed(const MixCall<StateT>& c, const MixTile& t, char* at,
+                                         LaneState& state, StateT* head) {
+    const int word  = c.owed_words[t.slot];
+    const int count = word & 255;
+    if (count == 0) { return; }
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const std::int64_t first = std::int64_t{word >> 8} * c.owed_width;
+    const FoldStage stage{at};
+    for (int i = tid; i < 2 * count; i += mixer::kThreads) { // eight values
+        const int token = i >> 1, eight = 8 * (i & 1);
+        store_vec(stage.values(token) + eight,
+                  load_vec<uint4>(c.owed_value +
+                                  ((first + token) * c.heads.H_v + t.head) * kStateDim + t.rows +
+                                  eight));
+    }
+    if (tid < count) {
+        const RawGatePair gate =
+            load_record_gate(c.owed_gate, (first + tid) * c.heads.H_v + t.head);
+        stage.gate(tid)[0] = expf(gate.g);
+        stage.gate(tid)[1] = gate.beta;
+    }
+    for (int token = warp; token < count; token += mixer::kWarps) { // a key a warp
+        const uint2 bits = load_vec<uint2>(
+            c.owed_key + ((first + token) * c.heads.H_qk + t.qk_head) * kStateDim + 4 * lane);
+        const Float4 k   = floats_of(bits);
+        float squares[1] = {0.0f};
+#pragma unroll
+        for (int i = 0; i < kQkPerLane; ++i) { squares[0] += k.at[i] * k.at[i]; }
+        warp_sum_all(squares);
+        store_vec(stage.key(token) + lane_place(lane), bits);
+        if (lane == 0) { stage.gate(token)[2] = rsqrtf(squares[0] + kQkL2NormEps); }
+    }
+    __syncthreads();
+    const int own = warp * kDvPerWarp + (lane >> 4) * 2 + ((lane >> 3) & 1);
+    for (int token = 0; token < count; ++token) {
+        LaneVector key;
+        float sums[kLaneRows];
+        load_lane_vector(key, stage.key(token), lane);
+        lane_products(state, key, sums);
+        const float sum = fold_sum(sums, lane);
+        lane_transition(state, state, key, load_vec<float4>(stage.gate(token)), sum,
+                        __bfloat162float(stage.values(token)[own]), lane, 0, 8);
+    }
+    store_lanes(state, head, t.rows + warp * kDvPerWarp, lane);
+#pragma unroll
+    for (int r = 0; r < kLaneRows; ++r) {
+#pragma unroll
+        for (int k = 0; k < kLaneColumns; ++k) {
+            state[r][k] = stored(state[r][k], static_cast<const StateT*>(nullptr));
+        }
+    }
+}
+
 // Grid: producer CTAs, then mixer::kTiles a value head and sequence; shared memory
-// width * mixer::kStageBytes. Sides: a call with side columns, which cost the others registers.
-template <RmsEpilogue Gate, bool Sides, class StateT, int Masks, bool Select, bool PerHead = false>
+// width * mixer::kStageBytes, and with Owing owed_width * kFoldStageBytes past them. Sides: a call
+// with side columns, which cost the others registers. Owing: the states may owe transitions.
+template <RmsEpilogue Gate, bool Sides, class StateT, int Masks, bool Select, bool PerHead = false,
+          bool Owing = false>
 __device__ __forceinline__ void mix_record(const MixCall<StateT>& c) {
     static_assert(!PerHead || !Sides);
     const int convolvers = PerHead ? mixer::head_convolvers(c.heads.H_qk, c.width, c.batches)
@@ -489,7 +566,7 @@ __device__ __forceinline__ void mix_record(const MixCall<StateT>& c) {
         mix_vectors<Sides, Select, PerHead>(c, blockIdx.x);
         return;
     }
-    extern __shared__ char smem[];
+    extern __shared__ __align__(16) char smem[];
     const MixStage stage{smem};
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     MixTile t;
@@ -503,16 +580,19 @@ __device__ __forceinline__ void mix_record(const MixCall<StateT>& c) {
     // The state is the last fold's: its loads go out before the wait.
     LaneState state;
     const int row0 = t.rows + warp * kDvPerWarp; // the warp's four
+    const StateT* const head =
+        c.states +
+        (static_cast<std::int64_t>(t.slot) * c.heads.H_v + t.head) * kStateDim * kStateDim;
     // A padded sequence still participates in ticket and head completion. None
     // of its recurrent values are consumed by the gated norm.
-    if (!Select || t.valid > 0) {
-        load_lanes(state,
-                   c.states + (static_cast<std::int64_t>(t.slot) * c.heads.H_v + t.head) *
-                                  kStateDim * kStateDim,
-                   row0, lane);
-    }
+    if (!Select || t.valid > 0) { load_lanes(state, head, row0, lane); }
     pdl::wait_for_dependencies();
     mix_values<Sides, (Masks != 0 || Select), Select>(stage, c, t);
+    if constexpr (Owing) {
+        if (t.valid > 0) { // a padded row's slot is nobody's
+            mix_owed(c, t, smem + c.width * mixer::kStageBytes, state, const_cast<StateT*>(head));
+        }
+    }
     mix_fetch<PerHead>(stage, c, t, convolvers);
     if (!Select || t.valid > 0) {
         MixRecurrence<Sides, StateT, Masks>{c, stage, t, lane,
@@ -561,6 +641,14 @@ template <RmsEpilogue Gate>
 __global__ void __launch_bounds__(mixer::kThreads, 8)
     gdn_mix_record_short_kernel(const __grid_constant__ MixCall<__half> c) {
     mix_record<Gate, false, __half, 0, true, true>(c);
+}
+
+// The states may owe transitions. The fold's stage is the CTA's larger part, so eight an SM pays at
+// every size of grid.
+template <RmsEpilogue Gate, bool Sides, class StateT, int Masks = 0>
+__global__ void __launch_bounds__(mixer::kThreads, 8)
+    gdn_mix_owed_kernel(const __grid_constant__ MixCall<StateT> c) {
+    mix_record<Gate, Sides, StateT, Masks, Masks == 0, false, true>(c);
 }
 
 #if NINFERNO_BUILD_ARCH >= 80

@@ -6,6 +6,7 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/gdn_replay_records.h"
+#include "ninferno/ops/gdn_replay.h"
 #include "core/linear_attention_state.h"
 #include "core/tensor.h"
 #include "core/weight.h"
@@ -140,7 +141,9 @@ public:
     void set_mtp_proposal_extent(std::uint32_t extent) noexcept { mtp_proposal_extent_ = extent; }
 
     void set_linear_state_slots(std::int32_t source_slot, std::int32_t destination_slot);
-    void set_gdn_state_action(GdnStateAction action, const GdnReplayRecords* replay_records);
+    // `owed_folds`: of the states that a recording call reads, null where every one is whole.
+    void set_gdn_state_action(GdnStateAction action, const GdnReplayRecords* replay_records,
+                              const ops::GdnOwedFolds* owed_folds = nullptr);
 
     [[nodiscard]] const LinearParameters* proposal_head() const noexcept { return proposal_head_; }
 
@@ -346,6 +349,7 @@ private:
     std::int32_t linear_state_destination_slot_                                    = 0;
     GdnStateAction gdn_state_action_          = GdnStateAction::UpdateInPlace;
     const GdnReplayRecords* replay_records_   = nullptr;
+    const ops::GdnOwedFolds* owed_folds_      = nullptr;
     std::int64_t prefill_split_frontier_      = -1;
     Tensor* rewrite_checkpoint_hidden_output_ = nullptr;
     std::span<const std::uint32_t> execution_frontiers_;
