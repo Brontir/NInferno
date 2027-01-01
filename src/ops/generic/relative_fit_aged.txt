@@ -1,39 +1,19 @@
-# Kernel builds allowed to rank from races of earlier kernels (tests/test_relative_selector.py).
+# Kernels the relative fit ranks without races of their own (tests/test_relative_selector.py).
 #
-# The relative fit keeps ranking after a dense kernel changes (docs/maintainer/route-regret.md):
-# the start says a refit is due. That state is a debt, so the host test fails on it unless the
-# build's kernel identity is listed here, one line each:
+# The relative fit keeps ranking after a dense kernel changes (docs/maintainer/route-regret.md).
+# A line here says why the change moves no order of the ranking, one line each:
 #
 #   <build architecture> <kernel identity, the host tool's fit_kernel_sha256>  <why, and the issue>
+#   ring <identity of the ring tile's sources, its fit_ring_sha256>  <why, and the issue>
 #
-# A line is a reviewed statement that the change does not reorder the kernels the fit ranks, or
-# that the races are scheduled. Race the changed kernels, refit, and empty this list before a
-# release tag.
-75 3c35e93f7ae81688cfc4283b318628b9dffa3a0654c2dbec0e0df85327fb23f1  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
-86 a9e2d3338fc84a9b9808229aa7fa212800e00e41ef5a93041b3fbded7013656a  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
-89 edec4ca82f7fef1277eea9b2e8fca3b1bbbcc846e564b9a89cfe0a461a12c52f  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
-120 ba009b655171ce2d841b1333e67c19890a7d6ff36b5564a1d1e1c799208f13ce  Volta's HMMA tile and prompt copy alone changed (DECISIONS 217): their sources compile to nothing here
-75 1774bf0455a90c87d37759796e79df1d71414032019dc51e49bbe17b4d0c6cf7  The December drafts: a scalar fallback outside the menu (#1807), segmented stores no fitted query has (#1815), E2M1 encoding (#1817)
-86 98157bfad6d296e83db201ff1e1f3e593ac48f039823f38aff20a6338a435c92  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing
-89 a60d163f4e305ead559f344878c41f4b9de145bc45dd292c36013e118590b565  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing
-120 91cb42c5021523dc43a5cdefbf237de5f6fb1e88e492e0122362651c889440fa  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing
-75 1477b9501ee3d78253dbbd9014e8c968657d975cc672c68122ab2d73956665fc  The second December train: compact Stores of Q3_K (#2188) and Q4_K / Q5_K (#2190), IQ1_S half trits (#2181), FP8 packets (#2149, #2151). The ranking keeps the schedules it was fitted on (KernelView::ScheduleEvidence); a refit races the new kernels first (#2122)
-86 37de188bcf62adcb33c641f0888c10f10617983a749139aa897f7db15aa0844b  The second December train: compact Stores of Q3_K (#2188) and Q4_K / Q5_K (#2190), IQ1_S half trits (#2181), FP8 packets (#2149, #2151). The ranking keeps the schedules it was fitted on (KernelView::ScheduleEvidence); a refit races the new kernels first (#2122)
-89 96a109fa6d507252dbe5ee06a2fc1e57a76285cff8143d3ccfb6dbcbb47ac93b  The second December train: compact Stores of Q3_K (#2188) and Q4_K / Q5_K (#2190), IQ1_S half trits (#2181), FP8 packets (#2149, #2151). The ranking keeps the schedules it was fitted on (KernelView::ScheduleEvidence); a refit races the new kernels first (#2122)
-120 7d2868b8ca934daba73f4ddb1544ec165b857fffb9914bca600399d980257900  The second December train: compact Stores of Q3_K (#2188) and Q4_K / Q5_K (#2190), IQ1_S half trits (#2181), FP8 packets (#2149, #2151). The ranking keeps the schedules it was fitted on (KernelView::ScheduleEvidence); a refit races the new kernels first (#2122)
-75 ed807af1db84f637df0ef6e5cb8506ed7da3dd2668103454078166ef798f77e4  Every async copy asks the L2 for whole lines (DECISIONS 278): the hint in each tile family alike, no schedule changes; the refit races them (#2122)
-86 2084fa1ecbbb1e17967625e235db7905cb678cdc7e8c9b90e70937b3b09961d5  Every async copy asks the L2 for whole lines (DECISIONS 278): the hint in each tile family alike, no schedule changes; the refit races them (#2122)
-89 4932cc6197fb0100b6e18c8da783f1a4fc89ecf8390b5bba5e8184671af0315b  Every async copy asks the L2 for whole lines (DECISIONS 278): the hint in each tile family alike, no schedule changes; the refit races them (#2122)
-120 0ba45546bad08d7336c25d197e31bc22142f0528d0243e5942277f1766b8080f  Every async copy asks the L2 for whole lines (DECISIONS 278): the hint in each tile family alike, no schedule changes; the refit races them (#2122)
-75 670d2c5e2de91411ff38f9d505077f6d6775ec1c3b20674f3eae1d176927f307  The W4A4 tile alone changed (DECISIONS 285), which no race holds and the ranking does not score
-86 3c4fd2462a923dbe2e68815c8af33e5e86d78ea78bcd01bc13a6b6d2dcfc3cc3  The W4A4 tile alone changed (DECISIONS 285), which no race holds and the ranking does not score
-89 0ca1d84cb0dc999e9b48179a61b29b686e586cfd520366e9a07f9a05e428b47a  The W4A4 tile alone changed (DECISIONS 285), which no race holds and the ranking does not score
-120 f6d9cb8bd4c4c61edb98afb983fc8e584fe4ca5fb801e945e572312656aa818f  The W4A4 tile alone changed (DECISIONS 285), which no race holds and the ranking does not score
-75 9d5734b3935aedc7e1a12f925df65a314aee4c7d24ada5a74d768fa6fa519a1c  The FP8 tile of prompts was added for sm_120 (DECISIONS 335): its sources compile to nothing here
-86 a56f72a68b0f480f07254811ba3b80a7acb64411faab32c50ff503b99ba7cb31  The FP8 tile of prompts was added for sm_120 (DECISIONS 335): its sources compile to nothing here
-89 d423ca783dfe5df37fbaa8226c70f4d81ad3251ba61569d15a64352987f20938  The FP8 tile of prompts was added for sm_120 (DECISIONS 335): its sources compile to nothing here
-120 b44cc49ce9d0415b820877ede0fcccc8a7798b8a50a4f35a8c55f74094581f2c  The FP8 tile of prompts was added (DECISIONS 335), which no race holds; the 27B's own FP8 kernels take the time they took on an RTX 5090
-75 40e0c4456cfc9ed19e9741d6b5a2520d8e616f46e8216a235ed25357dd753201  The shared W4A8 header changed for the experts' IQ2_XS codec alone (DECISIONS 381): the dense kernels keep their machine code but for two R8 ones of Q5_0 (r8.w4r2) in another register order
-86 289ac92a9e39b5820e72b49dd4162b1a333ade291f93b6ef039108125a14cf56  The shared W4A8 header changed for the experts' IQ2_XS codec alone (DECISIONS 381): the dense kernels keep their machine code but for three R8 ones (r8.w4r2: U4 with zero points, Q5_0) in another register order
-89 1e971867d9ac284073ee2d67907550d3675ae3b79b09fea3dd6e2ce1aa995049  The shared W4A8 header changed for the experts' IQ2_XS codec alone (DECISIONS 381): the dense kernels keep their machine code but for three R8 ones (r8.w4r2: U4 with zero points, Q5_0) in another register order, timed equal on an RTX 4070 Ti SUPER
-120 e6469fc9c30835d723ed51f20e37e909d1eb494d976f9091b24fa18b64b4beb7  The shared W4A8 header changed for the experts' IQ2_XS codec alone (DECISIONS 381): the dense kernels keep their machine code
+# A start on a listed build says nothing but in its debug log, and --plan names it. On any other
+# it says that a refit is due, and the host test fails. The ring tile has a line in any case: the
+# ranking orders it, and no race records which one it timed.
+#
+# A change that does move an order is raced and refitted, not listed. Before a release tag the list
+# is reviewed: every line says why no order moves.
+75 9a77ffd811bb346467aa6fb0177bdca462401649eb9138cc0638df2e82eaec87  Since the races: the FP8 tile of prompts (335), which the ranking does not order, a twin of the vector kernel that Volta's builds alone have (454), which left its machine code here as it was, and the shared W4A8 header (381), which left the dense kernels their machine code but for two R8 ones of Q5_0 (r8.w4r2) in another register order. Not raced again on this architecture
+86 b8ec2b42c665a4d15eeb5a39bc3188922a09becea066f6aa9fce2a88364821d1  Since the races: the FP8 tile of prompts (335), which the ranking does not order, a twin of the vector kernel that Volta's builds alone have (454), which left its machine code here as it was, and the shared W4A8 header (381), which left the dense kernels their machine code but for three R8 ones (r8.w4r2) in another register order. An RTX 3060 raced 240 random calls again: the pick loses 0.55 %, 0.53 % by the stored times (460)
+89 87edae1eb298295a60c59c6aaa9d13550cb5460c4234e4cc7dd1421555660376  Since the races: the FP8 tile of prompts (335), which the ranking does not order, a twin of the vector kernel that Volta's builds alone have (454), which left its machine code here as it was, and the shared W4A8 header (381), which left the dense kernels their machine code but for three R8 ones (r8.w4r2) in another register order, timed equal on an RTX 4070 Ti SUPER. Not raced again
+120 2c36d8228d7e288c41964c62113bac59d66f10f86c3f2b1ce2975b8d130d6a5e  Since the races: the FP8 tile of prompts (335), which the ranking does not order, a twin of the vector kernel that Volta's builds alone have (454), which left its machine code here as it was, and the shared W4A8 header (381), which left the dense kernels their machine code. An RTX 5070 Ti raced 240 random calls again: the pick loses 0.36 %, 0.33 % by the stored times (460)
+ring 13b39167834e5c2ca2c79d880f7d28976fbe1ab21d24fe5c87409e1c010303f3  Since the races a prompt's passes share a launch and the tile sets its memory back itself (316, 399), and the quantizer changed (#2502). RTX 3060 and 5070 Ti: its 16-bit calls of 40 and 48 columns take the time of the stored races within 1 % (median), and the pick of 60 of them loses nothing (460)

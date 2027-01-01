@@ -231,6 +231,17 @@ bool walks_weights(const EngineOptions& options, const DeviceClass& board) {
            weight_walk_rule(board).has_value();
 }
 
+// What a maintainer reads of a ranking whose races did not time this build's kernels; "" of any
+// other.
+std::string aged_ranking() {
+    using namespace ops::detail::generic;
+    if (relative_fit_status() != "active") return {};
+    if (!relative_fit_reviewed()) return "from races of earlier kernels (a refit is due)";
+    return relative_fit_raced()
+               ? std::string{}
+               : "from races of earlier kernels (reviewed: what changed since reorders nothing)";
+}
+
 } // namespace
 
 bool takes_route_duels(const EngineOptions& options) {
@@ -1152,6 +1163,9 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         out.free_bytes         = free_bytes;
         out.base_margin_bytes  = margins.base;
         out.reserve_bytes      = margins.reserve;
+        if (options.maintainer.route_policy == RoutePolicy::Relative) {
+            out.kernel_ranking = aged_ranking();
+        }
         if (timed_rounds) {
             out.route_verdicts = ops::detail::generic::round_verdicts(model_identity);
         }
@@ -1841,7 +1855,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             ops::detail::generic::shortlist_binding());
     } else if (options.maintainer.route_policy == RoutePolicy::Relative) {
         // The release's selection says nothing while it ranks from races of this build's
-        // kernels. It names the two states a maintainer must act on.
+        // kernels, and only the debug log that a change since was reviewed. It names the two
+        // states a maintainer must act on.
         const auto status = ops::detail::generic::relative_fit_status();
         if (status == "stale") {
             const auto shapes = ops::detail::generic::seen_problems().size();
@@ -1850,9 +1865,10 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
                 "inactive (0 of " +
                 std::to_string(shapes) +
                 " observed projection shapes ranked), using the evidence walk: refit");
-        } else if (status == "active" && !ops::detail::generic::relative_fit_raced()) {
-            summary.route_pins.emplace_back(
-                "relative kernel ranking: from races of earlier kernels (a refit is due)");
+        } else if (const std::string aged = aged_ranking(); !aged.empty()) {
+            (ops::detail::generic::relative_fit_reviewed() ? summary.route_notes
+                                                           : summary.route_pins)
+                .push_back("relative kernel ranking: " + aged);
         }
     } else if (options.maintainer.route_policy == RoutePolicy::Evidence) {
         summary.route_pins.emplace_back(

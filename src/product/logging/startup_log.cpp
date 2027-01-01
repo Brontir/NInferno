@@ -328,6 +328,9 @@ void StartupLogRenderer::engine_ready(const LoadSummary& load) {
     for (const auto& line : load.route_pins) {
         impl_->logger->warn("routes | pinned | {}", format_pretty_text(line));
     }
+    for (const auto& line : load.route_notes) {
+        impl_->logger->debug("routes | {}", format_pretty_text(line));
+    }
     for (const auto& line : load.device_facts) {
         impl_->logger->warn("device | {}", format_pretty_text(line));
     }

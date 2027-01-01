@@ -228,6 +228,9 @@ NOT_DECIDING = {
     # the FP8 tiles' kernels; admission: generic_fp8_block.cpp
     "src/ops/generic/generic_fp8_block.cu", "src/ops/generic/generic_fp8_row.cu",
     "src/ops/fp8_pairs/fp8_pairs.cu",
+    # the two-row FP4 tile: launched in the place of the wide tile's NVFP4 kernels; the admission is
+    # generic_wide.cpp's
+    "src/ops/fp4_pairs/fp4_pairs.cu",
     "src/ops/generic/generic_tile_finish.cuh",  # the epilogue the TMA tiles share
     # the ring tile's kernels; admission: generic_ring.cpp
     "src/ops/generic/generic_ring.cu", "src/ops/generic/generic_ring.cuh",
