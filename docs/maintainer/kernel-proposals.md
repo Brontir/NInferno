@@ -9143,9 +9143,10 @@ untouched. Decision 388 has the served results.
   registers and writes them, widened, a tile ahead. One barrier a tile; the order of every sum as it was.
   Variants: a third tile with every second warp a step late; no mask over BF16 tiles that are seen whole.
 - Predicted: 15 to 25 % less, for the time outside the products (48 %) falls to what does not hide behind them.
-- **Measured,** RTX 5070 Ti and 4070 Ti, a call: heads of 64 over FP8 -23 to -27 %, over BF16 -15 to -18 %; heads of
-  128 -6 to -12 % with two tiles and 3 % more with three on the 5070 Ti. The mask alone: -3 to -5 % for heads of
-  64, -1 to -2 % for those of 128. Three tiles for heads of 64: +1 % over FP8, refuted.
+- **Measured,** a call: heads of 64 over FP8 -18 to -27 % on an RTX 4070 Ti, 4090 and 5070 Ti, over BF16 -12 to -17 %;
+  heads of 128 with two tiles -3 to -12 % on an RTX 3090 and 4070 Ti. A third tile: 3 % more for heads of 128 on the
+  5070 Ti; 1.3 to 2.2 times as slow on the 3090, 4070 Ti and 4090 (shared memory), +1 % for heads of 64, refuted.
+  The mask alone: -3 to -5 % for heads of 64, -1 to -2 % for those of 128.
 - **Decision.** Kept: [440](decisions/440.md).
 
 ## Inkling 2 prompt attention, bytes before products
