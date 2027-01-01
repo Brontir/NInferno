@@ -424,12 +424,12 @@ __global__ void __launch_bounds__(kWideThreads, 1)
         // lie between products, where a lane waits for the tensor unit anyway. Where they lie
         // decides the speed: a warp has six barriers for all it loads, so a wait is for the latest
         // load on its barrier, and one asked for just before a wait costs a trip to the L2.
-        //   32 and 64 tokens leave registers for the activation of eight steps: a run asks for all
-        //   of the next one behind its first products, and none of it is younger than a third of a
-        //   run. 96 leave them for two: a step asks for the one after the next, the last step for
-        //   none.
-        constexpr bool kRunAhead = Columns <= 64;
-        constexpr int kHeld      = kRunAhead ? 8 : 2;
+        // A 32-column IQ2 codec keeps four steps. The table lookups hide a step's loads
+        // behind the preceding run's products. The first three steps are ready on entry,
+        // and each run asks for its last step and the first three of the run after it.
+        // 96 columns leave room for two steps. The other tiles keep two whole runs.
+        constexpr int kHeld      = Columns == 96 ? 2 : Columns == 32 && C::kOneRun ? 4 : 8;
+        constexpr bool kRunAhead = kHeld == 8;
         // The loop's body holds a superblock's four runs, so that a codec knows in each which half
         // of a word is its own. Where it held two, gone through twice, the compiler asked which
         // pass it was at every step (a branch a step in IQ3_S, 250 copies of registers in Q2_K on
@@ -471,7 +471,7 @@ __global__ void __launch_bounds__(kWideThreads, 1)
             values[step % kHeld][n + 1] = make_uint2(v.z, v.w);
         };
 #pragma unroll
-        for (int step = 0; step < (kRunAhead ? 4 : 1); ++step) {
+        for (int step = 0; step < (kRunAhead ? 4 : kHeld - 1); ++step) {
 #pragma unroll
             for (int n = 0; n < kEights; n += 2) ask(step, n);
         }
@@ -517,7 +517,7 @@ __global__ void __launch_bounds__(kWideThreads, 1)
                     };
                     if constexpr (!kRunAhead) {
 #pragma unroll
-                        for (int n = 0; n < kEights; n += 2) ask(4 * r + 1, n);
+                        for (int n = 0; n < kEights; n += 2) ask(4 * r + kHeld - 1, n);
 #pragma unroll
                         for (int i = 0; i < 4; ++i) ask_codes(i / 2, i % 2);
                         ask_heads();
@@ -554,7 +554,7 @@ __global__ void __launch_bounds__(kWideThreads, 1)
                                             of_values % (kEights / 2) * 2);
                                     }
                                 } else if (step < 3 && f + 1 == kSixteens && n % 2 == 1) {
-                                    ask(4 * r + step + 2, n - 1);
+                                    ask(4 * r + step + kHeld, n - 1);
                                 }
                             }
                         }

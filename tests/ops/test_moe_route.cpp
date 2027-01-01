@@ -53,11 +53,10 @@ void check_short_pack(DeviceContext& device, int k, int stride, int rows, bool m
         throw std::runtime_error("short group pack changed codes, scales, sums or a guard");
 }
 
-// Permute every slot and leave four active pairs in the final block. A
+// Permute every slot with full and partial strips. A
 // cancellation in the first column distinguishes rank from physical order.
-void check_single_combine(DeviceContext& device, int tokens, int k) {
-    constexpr int hidden = 520;
-    const int n          = tokens * k;
+void check_strip_combine(DeviceContext& device, int tokens, int k, int hidden) {
+    const int n = tokens * k;
     std::vector<std::uint16_t> y(n * hidden), shared(tokens * hidden),
         seed(shared.size() + 16, 0x4141);
     std::vector<int> slots(n);
@@ -311,8 +310,13 @@ int main() {
             check_short_pack(device, 2048, 2048, 65, mx);
         }
         for (int k = 8; k <= 17; ++k) {
-            check_single_combine(device, 1, k);
-            check_single_combine(device, 2, k);
+            for (int t : {1, 2, 3, 4, 5}) {
+                check_strip_combine(device, t, k, 520);
+                check_strip_combine(device, t, k, 576);
+                const int edge = (32768 / k / 64) * 64;
+                check_strip_combine(device, t, k, edge);
+                check_strip_combine(device, t, k, edge + 64);
+            }
         }
         for (int e : {255, 256, 257, 512, 513, 640}) {
             check_plan(device, e, 19);

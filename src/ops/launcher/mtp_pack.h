@@ -6,6 +6,9 @@
 
 namespace ninferno::ops::detail {
 
+bool mtp_residual_norm_launch(Tensor& x, const Tensor& branch, const Tensor& weight, float eps,
+                              Tensor& out, cudaStream_t stream);
+
 void mtp_norm_pack_launch(const Tensor& embedding, const Tensor& hidden, const Tensor& e_gain,
                           const Tensor& h_gain, float eps, Tensor& out, cudaStream_t stream);
 

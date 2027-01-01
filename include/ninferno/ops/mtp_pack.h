@@ -6,6 +6,13 @@
 
 namespace ninferno::ops {
 
+/// Update x with BF16(x + branch), then write its unit-offset RMSNorm
+/// to out. Contiguous BF16 matrices [D,T] and gain [D]. Both destinations
+/// must be disjoint from each other and the other inputs. On false no
+/// launch or write occurs and the caller must use the two original ops.
+[[nodiscard]] bool try_mtp_residual_norm(Tensor& x, const Tensor& branch, const Tensor& weight,
+                                         float eps, Tensor& out, cudaStream_t stream);
+
 // On success, pack the unit-offset RMSNorm of embedding and hidden
 // directly into the two halves of out. All tensors are contiguous
 // BF16. Inputs [D,T], gains [D], output [2D,T]. Requires fresh output

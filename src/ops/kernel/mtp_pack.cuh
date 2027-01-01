@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/pdl.cuh"
+
 #include "ops/common/warp.cuh"
 
 #include <cuda_bf16.h>
@@ -7,6 +9,52 @@
 #include <cstdint>
 
 namespace ninferno::ops {
+
+// Keep the rounded residual until the final store. Storing each pair
+// immediately can serialize the loads of later pairs on a wide row.
+template <int D>
+__launch_bounds__(D == 4096 ? 512 : 256) __global__
+    void mtp_residual_norm_kernel(__nv_bfloat162* x, const __nv_bfloat162* branch,
+                                  const __nv_bfloat162* weight, __nv_bfloat162* out, float eps) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    // Match the pair partition and reduction order of offset RMSNorm.
+    constexpr int block = D == 4096 ? 512 : 256;
+    static_assert(D % (2 * block) == 0);
+    constexpr int passes = D / (2 * block);
+    constexpr int warps  = block / kWarpSize;
+    const int base       = blockIdx.x * (D / 2);
+    __nv_bfloat162 rounded[passes], gains[passes];
+    float sum = 0.0F;
+#pragma unroll
+    for (int i = 0; i < passes; ++i) {
+        const int col = threadIdx.x + i * block;
+        const auto a = x[base + col], b = branch[base + col];
+        gains[i] = weight[col];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        rounded[i] = __hadd2_rn(a, b);
+#else
+        rounded[i] = __floats2bfloat162_rn(__low2float(a) + __low2float(b),
+                                           __high2float(a) + __high2float(b));
+#endif
+        const float2 v = __bfloat1622float2(rounded[i]);
+        sum += v.x * v.x + v.y * v.y;
+    }
+
+    __shared__ float partial[warps];
+    sum = warp_reduce_sum(sum);
+    if (threadIdx.x % kWarpSize == 0) partial[threadIdx.x / kWarpSize] = sum;
+    __syncthreads();
+    const float total = warp_sum<warps>(partial[threadIdx.x % warps]);
+    const float inv   = rsqrtf(total / static_cast<float>(D) + eps);
+#pragma unroll
+    for (int i = 0; i < passes; ++i) {
+        const int col   = threadIdx.x + i * block;
+        const auto v    = __bfloat1622float2(rounded[i]);
+        const auto w    = __bfloat1622float2(gains[i]);
+        x[base + col]   = rounded[i];
+        out[base + col] = __floats2bfloat162_rn(v.x * inv * (1.0F + w.x), v.y * inv * (1.0F + w.y));
+    }
+}
 
 // Even blocks produce the normalized embedding, odd blocks produce
 // the normalized hidden. Keep the offset RMSNorm pair order so the

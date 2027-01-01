@@ -46,7 +46,7 @@ void rmsnorm_rope(const Tensor& positions, const Tensor& norm_weight, Tensor& x,
  *
  * The profile is q_in BF16 [256,Q,T], k_in BF16 [256,K,T], q_out and k_out of the same shapes as
  * their inputs, q_norm_weight and k_norm_weight BF16 [256], and positions I32 [T], with
- * (Q,K) either (16,2) or (24,4) and T any positive count the launch grid can address. For
+ * (Q,K) one of (8,2), (16,2), (16,4), (24,4) or (32,2). T must fit the launch grid. For
  * each head and token,
  *
  *   inv       = 1 / sqrt(sum_d x[d]^2 / 256 + 1e-6)
@@ -80,12 +80,13 @@ void rmsnorm_rope(const Tensor& positions, const Tensor& q_norm_weight, const Te
 // board's SMs, resident warps and clock). The resident warps are the occupancy of the kernel's
 // committed facts (registers, shared memory) on the board's limits; the launch is the generation's
 // graph node (core/cost_constants.h launch_node_seconds). One constant is not a fact: the fused
-// kernel's chain excess in SM cycles, Fitted and not calibrated (route_cost::kPendingFits). Until
-// it is, wherever the generation has no launch node, and wherever the kernel-facts snapshots carry
-// no facts of the text kernel (every architecture today), the answer is 256, the width measured on
-// the RTX 5090 (the fused form won through it and lost at 1024). A call wider than a graph is
-// captured for pays the eager launch, so the bound is understated there. Both forms are the same
-// arithmetic bit for bit.
+// kernel's chain excess in SM cycles, Fitted and pending (route_cost::kPendingFits).
+// Until it is calibrated, keep the original short form through 256 tokens
+// and also fuse longer calls whose Q/K inputs and outputs together fit a
+// quarter of the reported L2. Two adjacent heads then share one warp.
+// Missing cache information leaves the short bound in effect. A calibrated
+// zero still disables the fusion. The three calls and both text kernels
+// agree bit for bit.
 [[nodiscard]] std::int32_t rmsnorm_rope_text_fused_max_tokens(const DeviceClass& device,
                                                               std::int32_t query_heads,
                                                               std::int32_t key_heads);
