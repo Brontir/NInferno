@@ -118,6 +118,8 @@ std::size_t wide_capacity_bytes(const Problem& p, const Weight* weight, std::int
 std::optional<Route> wide_prefill_route(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens) {
     const Route wide{Family::WideMma, 0};
+    // Where W4A4 runs, a policy of four bits is its.
+    if (w4a4_schedule_count() > 0 && allows_w4a4(weight, problem.policy)) return std::nullopt;
     if (tokens < kPrefillBandMinTokens || !route_admits(wide, weight, problem.policy)) {
         return std::nullopt;
     }

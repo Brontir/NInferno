@@ -22,6 +22,7 @@
 #include "ops/quantized_weight.h"
 
 #include "core/device_class.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/route_authorities.h"
@@ -109,8 +110,10 @@ Activation activation_of(Route r) {
     case Family::GgmlMmq:
     case Family::GgmlVec:
     case Family::I8Mma:
-    case Family::Fp8BlockMma:
         return Activation::A8;
+    // Two E4M3 rows are a 16-bit activation (decision 441).
+    case Family::Fp8BlockMma:
+        return generic::fp8_block_terms(r.schedule) == 2 ? Activation::A16 : Activation::A8;
     case Family::RingMma:
         return r.schedule == generic::kRingExact ? Activation::A16 : Activation::A8;
     case Family::RegisterMma:
@@ -156,7 +159,7 @@ const FamilyCount kCatalogue[] = {
     {Family::GgmlMmq, 1, one_schedule},
     {Family::GgmlVec, 2, generic::ggml_vec_schedule_count},
     {Family::I8Mma, 3, generic::i8_schedule_count},
-    {Family::Fp8BlockMma, 4, fp8_block_schedules},
+    {Family::Fp8BlockMma, 7, fp8_block_schedules},
     {Family::RingMma, 3, generic::ring_schedule_count},
     {Family::WideMma, 1, generic::wide_schedule_count},
 };

@@ -196,6 +196,7 @@ NOT_DECIDING = {
     "src/ops/common/e2m1.cuh", "src/ops/common/fp8_e4m3.cuh", "src/ops/common/memory.cuh",
     "src/ops/common/mma.cuh", "src/ops/generic/generic_gemm.cuh", "src/ops/generic/ggml_iq_tables.cuh",
     "src/ops/linear/fp8/fp8_a16_codec.cuh",
+    "src/ops/linear/fp8/fp8_geometry.h",  # shapes as constants
     "src/ops/linear/fp8/fp8_format.cpp",  # checks a weight's planes
     # per-op API headers and helpers pulled in beside the selector: they decide nothing
     "include/ninferno/ops/gated_delta_net.h",
@@ -225,6 +226,7 @@ NOT_DECIDING = {
     "src/core/weight_walk.cu", "src/core/weight_walk.h",
     # the FP8 tiles' kernels; admission: generic_fp8_block.cpp
     "src/ops/generic/generic_fp8_block.cu", "src/ops/generic/generic_fp8_row.cu",
+    "src/ops/fp8_pairs/fp8_pairs.cu",
     "src/ops/generic/generic_tile_finish.cuh",  # the epilogue the TMA tiles share
     # the ring tile's kernels; admission: generic_ring.cpp
     "src/ops/generic/generic_ring.cu", "src/ops/generic/generic_ring.cuh",
@@ -244,6 +246,7 @@ NOT_DECIDING = {
     "src/ops/generic/generic_wide_call.cuh", "src/ops/generic/generic_wide_codebook.cu",
     "src/ops/generic/generic_wide_codecs.cuh",
     "src/ops/generic/generic_wide_ggml32.cu", "src/ops/generic/generic_wide_kquant.cu",
+    "src/ops/generic/generic_wide_nvfp4.cu",
     "src/ops/generic/generic_wide_launch.cuh",
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",

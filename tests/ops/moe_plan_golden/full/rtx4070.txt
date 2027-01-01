@@ -103,9 +103,7 @@ qwen3.6-35b-a3b nvfp4/nvfp4 E256 k8 H2048 F512 p0 invariant T=1..128 rmma.m1.n1.
 qwen3.6-35b-a3b nvfp4/nvfp4 E256 k8 H2048 F512 p0 invariant T=512..2048 rmma.m1.n4.w1x8|rmma.m1.n4.w1x4 jobs=32 invariant stages=rmma.m1.n4.w1x8,rmma.m1.n4.w1x4 gate_up.r8=native_build gate_up.w4a8=policy down.r8=native_build down.w4a8=policy
 qwen3.6-35b-a3b nvfp4/nvfp4 E256 k8 H2048 F512 p1 speed T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w2x2 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w2x2 gate_up.r8=native_build down.r8=native_build
 qwen3.6-35b-a3b nvfp4/nvfp4 E256 k8 H2048 F512 p1 speed T=512..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1 jobs=64 speed-schedule stages=rmma.m1.n8.w4x1,rmma.m1.n8.w4x1 gate_up.r8=native_build down.r8=native_build
-qwen3.6-35b-a3b nvfp4/nvfp4 E256 k8 H2048 F512 p1 prefill T=1..128 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=16 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
-qwen3.6-35b-a3b nvfp4/nvfp4 E256 k8 H2048 F512 p1 prefill T=512 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=32 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
-qwen3.6-35b-a3b nvfp4/nvfp4 E256 k8 H2048 F512 p1 prefill T=2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=64 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
+qwen3.6-35b-a3b nvfp4/nvfp4 E256 k8 H2048 F512 p1 prefill T=1..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=64 prefill-w4a8 stages=w4a8.a4x2,w4a8.a4x2 gate_up.r8=native_build down.r8=native_build
 qwen3.6-35b-a3b nvfp4/nvfp4 E256 k8 H2048 F512 p1 invariant T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w1x4 jobs=8 invariant stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x4 gate_up.r8=native_build down.r8=native_build
 qwen3.6-35b-a3b nvfp4/nvfp4 E256 k8 H2048 F512 p1 invariant T=512..2048 rmma.m1.n4.w1x8|rmma.m1.n4.w1x4 jobs=32 invariant stages=rmma.m1.n4.w1x8,rmma.m1.n4.w1x4 gate_up.r8=native_build down.r8=native_build
 qwen3.6-35b-a3b nvfp4/nvfp4 E256 k8 H2048 F512 p2 speed T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w2x2 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w2x2 gate_up.r8=native_build gate_up.w4a8=nvfp4_a4 down.r8=native_build down.w4a8=nvfp4_a4
@@ -188,9 +186,7 @@ gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p0 invariant T=1..128 rmma.m1.n1.
 gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p0 invariant T=512..2048 rmma.m1.n4.w1x8|rmma.m1.n4.w1x4 jobs=32 invariant stages=rmma.m1.n4.w1x8,rmma.m1.n4.w1x4 gate_up.r8=native_build gate_up.w4a8=policy down.r8=native_build down.w4a8=policy
 gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p1 speed T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w2x2 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w2x2 gate_up.r8=native_build down.r8=native_build
 gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p1 speed T=512..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1 jobs=64 speed-schedule stages=rmma.m1.n8.w4x1,rmma.m1.n8.w4x1 gate_up.r8=native_build down.r8=native_build
-gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p1 prefill T=1..128 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=16 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
-gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p1 prefill T=512 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=32 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
-gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p1 prefill T=2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=64 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
+gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p1 prefill T=1..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=64 prefill-w4a8 stages=w4a8.a4x2,w4a8.a4x2 gate_up.r8=native_build down.r8=native_build
 gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p1 invariant T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w1x4 jobs=8 invariant stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x4 gate_up.r8=native_build down.r8=native_build
 gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p1 invariant T=512..2048 rmma.m1.n4.w1x8|rmma.m1.n4.w1x4 jobs=32 invariant stages=rmma.m1.n4.w1x8,rmma.m1.n4.w1x4 gate_up.r8=native_build down.r8=native_build
 gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p2 speed T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w2x2 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w2x2 gate_up.r8=native_build gate_up.w4a8=nvfp4_a4 down.r8=native_build down.w4a8=nvfp4_a4
@@ -238,9 +234,7 @@ nemotron-3.5-30b-a3b nvfp4/nvfp4 E128 k6 H2688 F1856 relu2 p0 invariant T=1..128
 nemotron-3.5-30b-a3b nvfp4/nvfp4 E128 k6 H2688 F1856 relu2 p0 invariant T=512..2048 rmma.m1.n4.w1x8|rmma.m1.n4.w1x8 jobs=32 invariant stages=rmma.m1.n4.w1x8,rmma.m1.n4.w1x8 gate_up.r8=native_build gate_up.w4a8=policy down.r8=native_build down.w4a8=policy
 nemotron-3.5-30b-a3b nvfp4/nvfp4 E128 k6 H2688 F1856 relu2 p1 speed T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w1x8 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x8 gate_up.r8=native_build down.r8=native_build
 nemotron-3.5-30b-a3b nvfp4/nvfp4 E128 k6 H2688 F1856 relu2 p1 speed T=512..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1 jobs=64 speed-schedule stages=rmma.m1.n8.w4x1,rmma.m1.n8.w4x1 gate_up.r8=native_build down.r8=native_build
-nemotron-3.5-30b-a3b nvfp4/nvfp4 E128 k6 H2688 F1856 relu2 p1 prefill T=1..128 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=16 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
-nemotron-3.5-30b-a3b nvfp4/nvfp4 E128 k6 H2688 F1856 relu2 p1 prefill T=512 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=32 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
-nemotron-3.5-30b-a3b nvfp4/nvfp4 E128 k6 H2688 F1856 relu2 p1 prefill T=2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=64 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
+nemotron-3.5-30b-a3b nvfp4/nvfp4 E128 k6 H2688 F1856 relu2 p1 prefill T=1..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=64 prefill-w4a8 stages=w4a8.a4x2,w4a8.a4x2 gate_up.r8=native_build down.r8=native_build
 nemotron-3.5-30b-a3b nvfp4/nvfp4 E128 k6 H2688 F1856 relu2 p1 invariant T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w1x8 jobs=8 invariant stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x8 gate_up.r8=native_build down.r8=native_build
 nemotron-3.5-30b-a3b nvfp4/nvfp4 E128 k6 H2688 F1856 relu2 p1 invariant T=512..2048 rmma.m1.n4.w1x8|rmma.m1.n4.w1x8 jobs=32 invariant stages=rmma.m1.n4.w1x8,rmma.m1.n4.w1x8 gate_up.r8=native_build down.r8=native_build
 nemotron-3.5-30b-a3b nvfp4/nvfp4 E128 k6 H2688 F1856 relu2 p2 speed T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w1x8 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x8 gate_up.r8=native_build gate_up.w4a8=nvfp4_a4 down.r8=native_build down.w4a8=nvfp4_a4
@@ -273,9 +267,7 @@ qwen3-30b-a3b nvfp4/nvfp4 E128 k8 H2048 F768 p0 invariant T=1..128 rmma.m1.n1.w1
 qwen3-30b-a3b nvfp4/nvfp4 E128 k8 H2048 F768 p0 invariant T=512..2048 rmma.m1.n4.w1x8|rmma.m1.n4.w1x4 jobs=32 invariant stages=rmma.m1.n4.w1x8,rmma.m1.n4.w1x4 gate_up.r8=native_build gate_up.w4a8=policy down.r8=native_build down.w4a8=policy
 qwen3-30b-a3b nvfp4/nvfp4 E128 k8 H2048 F768 p1 speed T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w2x2 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w2x2 gate_up.r8=native_build down.r8=native_build
 qwen3-30b-a3b nvfp4/nvfp4 E128 k8 H2048 F768 p1 speed T=512..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1 jobs=64 speed-schedule stages=rmma.m1.n8.w4x1,rmma.m1.n8.w4x1 gate_up.r8=native_build down.r8=native_build
-qwen3-30b-a3b nvfp4/nvfp4 E128 k8 H2048 F768 p1 prefill T=1..128 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=16 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
-qwen3-30b-a3b nvfp4/nvfp4 E128 k8 H2048 F768 p1 prefill T=512 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=32 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
-qwen3-30b-a3b nvfp4/nvfp4 E128 k8 H2048 F768 p1 prefill T=2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=64 prefill-w4a8 stages=w4a8,w4a8 gate_up.r8=native_build down.r8=native_build
+qwen3-30b-a3b nvfp4/nvfp4 E128 k8 H2048 F768 p1 prefill T=1..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=64 prefill-w4a8 stages=w4a8.a4x2,w4a8.a4x2 gate_up.r8=native_build down.r8=native_build
 qwen3-30b-a3b nvfp4/nvfp4 E128 k8 H2048 F768 p1 invariant T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w1x4 jobs=8 invariant stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x4 gate_up.r8=native_build down.r8=native_build
 qwen3-30b-a3b nvfp4/nvfp4 E128 k8 H2048 F768 p1 invariant T=512..2048 rmma.m1.n4.w1x8|rmma.m1.n4.w1x4 jobs=32 invariant stages=rmma.m1.n4.w1x8,rmma.m1.n4.w1x4 gate_up.r8=native_build down.r8=native_build
 qwen3-30b-a3b nvfp4/nvfp4 E128 k8 H2048 F768 p2 speed T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w2x2 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w2x2 gate_up.r8=native_build gate_up.w4a8=nvfp4_a4 down.r8=native_build down.w4a8=nvfp4_a4

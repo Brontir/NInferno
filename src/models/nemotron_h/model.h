@@ -8,6 +8,7 @@
 #include "core/tensor.h"
 #include "core/weight.h"
 #include "models/common/expert_offload.h"
+#include "models/common/prompt_activations.h"
 #include "models/nemotron_h/config.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/weight_input.h"
@@ -180,6 +181,12 @@ public:
 
     [[nodiscard]] const ExpertOffloadLoad& expert_offload() const noexcept { return offload_; }
 
+    // What a prompt's calls do with experts the publisher marked for 16-bit activations
+    // (loading::prompt_experts); nullopt: the model has none, or runs ActivationProfile::A16.
+    [[nodiscard]] std::optional<PromptInt8> prompt_experts() const noexcept {
+        return prompt_experts_;
+    }
+
     // NemoChonk: a stream and its fork/join events for the shortcut MoE's routed half, which runs
     // beside the layer's mixer (its routing is known before the mixer; pass_nemochonk.cu).
     // `prefetch`: the next MoE layer's predicted experts copied into its cache beside the current
@@ -203,6 +210,7 @@ private:
     std::unique_ptr<ExpertCache> expert_cache_;
     std::optional<MtpWeights> embedded_mtp_;
     ExpertOffloadLoad offload_;
+    std::optional<PromptInt8> prompt_experts_;
     std::unique_ptr<SideBranch> side_;
 };
 

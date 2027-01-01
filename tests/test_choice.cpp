@@ -337,6 +337,31 @@ void exact_prefills(const json& fixture, const json& measured) {
           "an exact prompt's rate within its fit's error");
 }
 
+// Gemma 4 E2B and E4B: a prompt's tokens but the last run the layers up to the last one with keys
+// of its own. The 12B with half of its layers reading another's keys: a prompt takes half the time,
+// the calls after it and a decode step what they took.
+void a_prompt_stops_behind_the_last_own_keys(const json& fixture) {
+    const json& m             = fixture.at("models").at("gemma-4-12b");
+    const ch::CardFacts cf    = card_of(fixture.at("cards").at("RTX 4090"));
+    ch::ModelFacts all        = model_of(m);
+    all.prompt_tail_calls     = 0;
+    all.full_attending_layers = all.full_layers, all.sliding_attending_layers = all.sliding_layers;
+    ch::ModelFacts half = all;
+    half.full_layers /= 2, half.sliding_layers /= 2;
+    half.prompt_params = half.active_params / 2;
+    for (const ActivationMode mode : {ActivationMode::Fast, ActivationMode::Exact}) {
+        ch::Candidate c;
+        c.activations       = mode;
+        const auto& quant   = m.at("quants").items().begin();
+        const auto q        = quant_of(quant.key(), quant.value());
+        const ch::Speed one = ch::speed_of(all, cf, q, c, 1, 8192, 8192),
+                        two = ch::speed_of(half, cf, q, c, 1, 8192, 8192);
+        check(std::abs(two.prefill / one.prefill - 2) < 0.02,
+              "a prompt runs the layers up to the last own keys alone");
+        check(two.decode_per_stream == one.decode_per_stream, "a decode step runs them all");
+    }
+}
+
 // Plain decode from facts (choice_constants.h): every point of the 2026-10-28 campaign
 // (tests/fixtures/choice/decode_measured.json: 1/2/4/8 streams, Qwen3.5-9B Q4_K_M and Q8_0, Gemma 4
 // 12B Q4_K_M, seven cards of four generations) within the model's spread; the generations that decide
@@ -2458,6 +2483,30 @@ void prefill_prices_the_selectors_route(const json& fixture) {
                   ch::speed_of(a16, gv100, q, fast, 1, 7000, 7000).prefill ==
                       ch::speed_of(m, gv100, q, fast, 1, 7000, 7000).prefill,
               "exact activations and Volta ask nothing");
+    }
+    // NVFP4 (decision 446): the wide tile's law where the selector runs the linears on it, the
+    // price as before on any other answer, and on a board whose prompts run W4A4.
+    {
+        const ch::ModelFacts m = model_at(qwen, "Q8_0");
+        ch::QuantOption q      = quant_of("Q8_0", qwen.at("quants").at("Q8_0"));
+        q.label                = "NVFP4";
+        q.nvfp4                = true;
+        ch::ModelFacts wide    = m;
+        wide.prefill_routes    = answer(K::Wide);
+        ch::ModelFacts int8    = m;
+        int8.prefill_routes    = answer(K::A16);
+        const auto rate        = [&](const ch::ModelFacts& f, const ch::CardFacts& card) {
+            return ch::speed_of(f, card, q, fast, 1, 7000, 7000).prefill;
+        };
+        ch::CardFacts rtx5090 = board_card(0x2B85);
+        rtx5090.fp4           = true;
+        std::cout << "NVFP4 prefill, RTX 4090: " << rate(m, rtx4090) << " tok/s, on the wide tile "
+                  << rate(wide, rtx4090) << "\n";
+        check(rate(wide, rtx4090) > 0 && rate(wide, rtx4090) != rate(m, rtx4090) &&
+                  rate(int8, rtx4090) == rate(m, rtx4090),
+              "an NVFP4 prompt on the wide tile: its law");
+        check(rate(wide, rtx5090) == rate(m, rtx5090),
+              "an NVFP4 prompt on four-bit activations: as before");
     }
     // Qwen3.5 9B Q6_K, its Gated DeltaNet out-projection Q8_0 (MixerOut), on the RTX 4090 (MMQ):
     // the selector runs that linear on the W4A8 int8 tile, the rest on MMQ.
@@ -5958,6 +6007,7 @@ int main() {
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/choice/speed_measured.json");
     const json fixture = json::parse(in);
     reproduces_the_measurements(fixture);
+    a_prompt_stops_behind_the_last_own_keys(fixture);
     {
         std::ifstream exact(std::string(NINFERNO_SOURCE_DIR) +
                             "/tools/fits/data/prefill/rows_exact.json");

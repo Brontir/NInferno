@@ -17,6 +17,30 @@ Gemma4AttentionKernel gemma4_fp16_prompt_kernel() {
     return gemma4_attention_fp16_kernel<Geo, WR, Bc, false, Fp8, Chain>;
 }
 
+// Which architectures have which of the instances below. launch.cu asks for them by the rules of
+// fp16_prompt.h; no test machine builds sm_80, sm_90 or sm_100, where a gap would show as a failed
+// link. So a build for any architecture compares the two for all of them.
+#define NINFERNO_TALL_64(ARCH)    ((ARCH) == 75 || (ARCH) >= 86)
+#define NINFERNO_SLIDING(ARCH)    ((ARCH) == 75 || (ARCH) >= 120)
+#define NINFERNO_TALLER_64(ARCH)  ((ARCH) == 75 || (ARCH) >= 86)
+#define NINFERNO_TALL_CHAIN(ARCH) ((ARCH) >= 120)
+static_assert(
+    [] {
+        for (const int arch : {75, 80, 86, 89, 90, 100, 103, 110, 120, 121}) {
+            if (!gemma4_fp16_sums(arch, 128, true) ||
+                gemma4_fp16_sums(arch, 64, true) != NINFERNO_TALL_64(arch) ||
+                gemma4_fp16_sums(arch, 128, false) != NINFERNO_SLIDING(arch) ||
+                gemma4_fp16_sums(arch, 64, false) != NINFERNO_SLIDING(arch) ||
+                gemma4_taller_tile(arch, 64) != NINFERNO_TALLER_64(arch) ||
+                gemma4_taller_tile(arch, 128) ||
+                gemma4_tall_chain(arch) != NINFERNO_TALL_CHAIN(arch)) {
+                return false;
+            }
+        }
+        return true;
+    }(),
+    "an architecture takes a tile of fp16_prompt.h that it has no instance of, or the reverse");
+
 // Every group of with_group (launch.cu) at PrefillConfig's tile, a sliding layer's, and at the
 // tall one, a full layer's; a tile it takes and this misses fails to link.
 #define NINFERNO_INSTANCE(D, G, WR, Bc)                                                            \
@@ -31,18 +55,18 @@ Gemma4AttentionKernel gemma4_fp16_prompt_kernel() {
     NINFERNO_INSTANCE(D, 8, WR, Bc)                                                                \
     NINFERNO_INSTANCE(D, 16, WR, Bc)
 NINFERNO_INSTANCES(128, kGemma4TallWarpRows, kGemma4TallKeys)
-#if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 86
+#if NINFERNO_TALL_64(NINFERNO_BUILD_ARCH)
 NINFERNO_INSTANCES(64, kGemma4TallWarpRows, kGemma4TallKeys)
 #endif
-#if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 120
+#if NINFERNO_SLIDING(NINFERNO_BUILD_ARCH)
 NINFERNO_INSTANCES(128, 4, 32)
 NINFERNO_INSTANCES(64, 4, 32)
 #endif
-#if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 86 // gemma4_taller_tile
+#if NINFERNO_TALLER_64(NINFERNO_BUILD_ARCH)
 NINFERNO_INSTANCES(64, kGemma4TallerWarpRows, kGemma4TallKeys)
 #endif
 #undef NINFERNO_INSTANCE
-#if NINFERNO_BUILD_ARCH >= 120 // gemma4_tall_chain
+#if NINFERNO_TALL_CHAIN(NINFERNO_BUILD_ARCH)
 #    define NINFERNO_INSTANCE(D, G, WR, Bc)                                                        \
         template Gemma4AttentionKernel                                                             \
         gemma4_fp16_prompt_kernel<Gemma4Geometry<D, G>, WR, Bc, false, true>();                    \
@@ -53,5 +77,9 @@ NINFERNO_INSTANCES(64, kGemma4TallerWarpRows, kGemma4TallKeys)
 #    undef NINFERNO_INSTANCE
 #endif
 #undef NINFERNO_INSTANCES
+#undef NINFERNO_TALL_64
+#undef NINFERNO_SLIDING
+#undef NINFERNO_TALLER_64
+#undef NINFERNO_TALL_CHAIN
 
 } // namespace ninferno::ops::detail

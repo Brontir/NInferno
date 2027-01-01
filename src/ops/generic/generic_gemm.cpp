@@ -1195,8 +1195,8 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         }
 #ifndef NINFERNO_WITHOUT_NVFP4
         if (fp8_row_scaled(w.qtype)) {
-            launch_fp8_row_a8(route.schedule, call.epilogue, args,
-                              w.qtype == QType::FP8_E4M3FN_ROW_F32, workspace, stream);
+            launch_fp8_rows(route.schedule, call.epilogue, args,
+                            w.qtype == QType::FP8_E4M3FN_ROW_F32, workspace, stream);
             return;
         }
 #endif

@@ -269,7 +269,7 @@ BuildManifest build_manifest() {
     // generic_fp8_block.cu: the E4M3 MMA from sm_89 on; below it no tile runs. generic_fp8_row.cu:
     // beside the W4A4 kernels.
     add(Family::Fp8BlockMma, fp8_block_schedule_count(), [&](int i, ManifestSchedule& s) {
-        s.compiled     = m.arch == 0 || m.arch >= 89;
+        s.compiled = m.arch == 0 || m.arch >= 89;
         if (i == 0) s.only_formats.push_back(QType::FP8_E4M3FN_B128_F32);
         if (m.native_nvfp4) {
             s.only_formats.push_back(QType::FP8_E4M3FN_ROW_BF16);
