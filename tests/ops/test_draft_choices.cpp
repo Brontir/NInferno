@@ -31,6 +31,7 @@ namespace {
 constexpr int kBest = ops::kDraftChoices;
 
 enum class Fill {
+    OneLane, // all the winners in one lane of the last partial tile
     Normal,  // a drafter's logits: a few rows far above the crowd
     Ties,    // eight values in all, so the order is the rows'
     Special, // NaN, both infinities, both zeros among the rest
@@ -50,6 +51,8 @@ std::vector<std::uint16_t> make_logits(int rows, int batch, Fill fill, std::uint
             for (int i = 0; i < 5; ++i) {
                 column[any(rng)] = f32_to_bf16(14.0F + static_cast<float>(i) * (b + 1) * 0.5F);
             }
+        } else if (fill == Fill::OneLane) {
+            for (int i = 0; i < kBest; ++i) { column[rows - kBest + i] = f32_to_bf16(32.0F); }
         } else if (fill == Fill::Special) {
             for (int i = 0; i < rows / 3; ++i) {
                 constexpr std::uint16_t kSpecial[] = {0x7fc0, 0xffc1, 0xff80, 0x8000, 0x0000};
@@ -158,6 +161,7 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
     const std::string label = "rows " + std::to_string(rows) + " of " + std::to_string(stride) +
                               " batch " + std::to_string(batch) +
                               (fill == Fill::Ties      ? " ties"
+                               : fill == Fill::OneLane ? " one lane"
                                : fill == Fill::Special ? " special"
                                                        : "") +
                               (mapped ? " mapped" : "") +
@@ -397,6 +401,7 @@ int main() {
         failures += run_case(rows, 2, Fill::Special, false, seed);
         seed += 20;
     }
+    failures += run_case(131072 + kBest, 3, Fill::OneLane, true, seed);
     // Qwen's head has rows past its vocabulary (248320 of which 248077 are tokens); one more ends
     // no thread's sixteen, one starts no column on 16 bytes.
     for (const auto& [rows, beyond] : {std::pair{248077, 243}, {4096, 1}, {4099, 4}}) {
