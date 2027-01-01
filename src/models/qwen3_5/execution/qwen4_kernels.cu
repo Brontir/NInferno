@@ -169,21 +169,27 @@ __global__ void residual_bf16_kernel(const Four* in, __nv_bfloat162* out, std::i
     }
 }
 
-// One embedding CTA broadcasts the first half of every packed row.
-// Each remaining CTA owns one hidden half. The two reductions from
-// the original kernel have the same lane order and rounding.
+// Four hidden rows and one shared embedding. On a thin grid, two
+// independent CTAs each broadcast to two streams to shorten the
+// embedding store tail. Both forms use the original 256-lane tree.
 constexpr int kQwen4PackStreams = 4;
 
-template <int Rounds>
+constexpr bool mtp_pack_pairs(int tokens, int sms) {
+    return (kQwen4PackStreams + 2) * std::int64_t(tokens) <= sms;
+}
+
+template <int Rounds, bool Pairs = false>
 __global__ void mtp_rows_kernel(const __nv_bfloat16* __restrict__ embedding,
                                 const __nv_bfloat16* __restrict__ hidden,
                                 const float* __restrict__ enorm, const float* __restrict__ hnorm,
-                                float eps, int H, __nv_bfloat16* __restrict__ out) {
-    constexpr int S  = kQwen4PackStreams;
-    const bool emb   = blockIdx.x == 0;
-    const int s      = emb ? 0 : int(blockIdx.x) - 1;
-    const auto row   = int(blockIdx.y) * S + s;
-    const auto src   = emb ? std::int64_t(blockIdx.y) * H : row * H;
+                                float eps, int width, __nv_bfloat16* __restrict__ out) {
+    constexpr int S      = kQwen4PackStreams;
+    constexpr int copies = Pairs ? 2 : 1;
+    const int H          = Pairs ? Rounds * 256 : width;
+    const bool emb       = Pairs ? blockIdx.x < 2 : blockIdx.x == 0;
+    const int s    = emb ? (Pairs ? int(blockIdx.x) * (S / copies) : 0) : int(blockIdx.x) - copies;
+    const auto row = int(blockIdx.y) * S + s;
+    const auto src = emb ? std::int64_t(blockIdx.y) * H : row * H;
     const auto* gain = emb ? enorm : hnorm + s * H;
     float values[Rounds], gains[Rounds];
     float sum = 0;
@@ -199,18 +205,29 @@ __global__ void mtp_rows_kernel(const __nv_bfloat16* __restrict__ embedding,
         }
     }
     for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, off);
-    __shared__ float red[8];
+    __shared__ __align__(16) float red[8];
     const int lane = threadIdx.x % 32;
     const int warp = threadIdx.x / 32;
     if (lane == 0) red[warp] = sum;
     __syncthreads();
-    if (warp == 0) {
-        sum = lane < 8 ? red[lane] : 0.f;
-        for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, off);
-        if (lane == 0) red[0] = rsqrtf(sum / float(H) + eps);
+    float inv;
+    if constexpr (Pairs) {
+        // Every warp reads the same eight sums of squares. The
+        // original XOR-16 and XOR-8 partners are all positive zero.
+        // Match XOR-4, XOR-2 and XOR-1 before the final rsqrt.
+        const auto* partials = reinterpret_cast<const float4*>(red);
+        const auto a = partials[0], b = partials[1];
+        sum = ((a.x + b.x) + (a.z + b.z)) + ((a.y + b.y) + (a.w + b.w));
+        inv = rsqrtf(__fadd_rn(__fdiv_rn(sum, float(H)), eps));
+    } else {
+        if (warp == 0) {
+            sum = lane < 8 ? red[lane] : 0.f;
+            for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, off);
+            if (lane == 0) red[0] = rsqrtf(sum / float(H) + eps);
+        }
+        __syncthreads();
+        inv = red[0];
     }
-    __syncthreads();
-    const float inv = red[0];
     const auto base = row * 2 * H;
 #pragma unroll
     for (int j = 0; j < Rounds; ++j) {
@@ -219,7 +236,7 @@ __global__ void mtp_rows_kernel(const __nv_bfloat16* __restrict__ embedding,
             const auto v = __float2bfloat16_rn(values[j] * inv * gains[j]);
             if (emb) {
 #pragma unroll
-                for (int p = 0; p < S; ++p) out[base + p * 2 * H + c] = v;
+                for (int p = 0; p < S / copies; ++p) out[base + p * 2 * H + c] = v;
             } else
                 out[base + H + c] = v;
         }
@@ -290,13 +307,15 @@ void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor&
         S < 1) {
         throw std::invalid_argument("qwen4_mtp_pack: shapes or dtypes mismatch");
     }
-    // The models' four streams on a grid that fits a wave: the embedding's extra block costs one
-    // more on a larger prompt.
+    // Split only while all six blocks per column fit one block per SM.
     if (S == kQwen4PackStreams && (H == 2048 || H == 2560) && T > 0 && T <= 256 &&
         !overlaps(out, embedding) && !overlaps(out, hidden) && !overlaps(out, enorm) &&
         !overlaps(out, hnorm)) {
-        const auto kernel = H == 2048 ? mtp_rows_kernel<8> : mtp_rows_kernel<10>;
-        kernel<<<dim3(S + 1, T), 256, 0, stream>>>(
+        const bool pairs  = mtp_pack_pairs(T, device_class().sms);
+        const auto kernel = pairs
+                                ? (H == 2048 ? mtp_rows_kernel<8, true> : mtp_rows_kernel<10, true>)
+                                : (H == 2048 ? mtp_rows_kernel<8> : mtp_rows_kernel<10>);
+        kernel<<<dim3(S + (pairs ? 2 : 1), T), 256, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(embedding.data),
             static_cast<const __nv_bfloat16*>(hidden.data), static_cast<const float*>(enorm.data),
             static_cast<const float*>(hnorm.data), eps, H, static_cast<__nv_bfloat16*>(out.data));

@@ -1273,8 +1273,11 @@ int main() {
         return 77;
     }
     int failures = 0;
-    for (int d : {514, 768, 1024, 1152, 1536, 2048, 2816, 5120, 5376})
+    for (int d : {512, 514, 766, 768, 770, 1022, 1024, 1026, 1152, 1278, 1280, 1282, 1534, 1536,
+                  1538, 2048, 2816, 5120, 5376})
         for (bool last : {false, true}) failures += check_vision_norm(d, 9, last);
+    failures += check_vision_norm(1152, 576, false);
+    for (int t : {910, 911}) failures += check_vision_norm(1152, t, false);
     // Every whole-stripe width plus partial rows in the adjacent dispatch classes.
     for (int d : {512,  514,  1024, 1026, 1536, 1538, 2048, 2050, 2558, 2560, 2562, 2816,
                   3072, 3074, 4096, 4098, 5120, 5376, 6144, 6146, 7168, 7170, 8192})

@@ -973,7 +973,10 @@ public:
     // speculative launch's width.
     std::array<TokenId, kMaximumConcurrency*(kMaximumCopyDrafts + 1)> step_tokens{};
     std::array<std::int32_t, kMaximumConcurrency> step_counts{};
-    std::array<ops::TokenLogprobs, kMaximumConcurrency> round_logprobs{};
+    // The step's log probabilities where a row asked, as runtime::GeneratedRound::logprobs, and the
+    // pinned records of a speculative launch's rows (read_speculative_logprobs).
+    std::vector<ops::TokenLogprobs> round_logprobs;
+    std::optional<PinnedHostBuffer> verify_logprobs_host;
     // Rows whose final hidden held a NaN or an infinity, in the step's row order (publish_step).
     NumericStatus numeric_status;
     std::array<std::uint8_t, kMaximumConcurrency> step_faults{};
@@ -1563,7 +1566,15 @@ private:
     [[nodiscard]] bool clear_lane_strict(SequenceState& sequence, RequestControl& request) noexcept;
     void clear_lane_best_effort(SequenceState& sequence, RequestControl& request) noexcept;
     void ordered_reset(SequenceState& sequence);
-    [[nodiscard]] StateImageSelectors state_selectors(const SequenceState& sequence) const;
+    // The slots of the sequence's state, the linear part maybe before its last round's fold.
+    [[nodiscard]] StateImageSelectors state_slots(const SequenceState& sequence) const;
+    // Those a call reads the state from and writes it to: the source is whole, what the last round
+    // left of its fold is launched first.
+    [[nodiscard]] StateImageSelectors state_selectors(const SequenceState& sequence);
+    // For a speculative round, whose calls fold that themselves (folds_launched).
+    [[nodiscard]] StateImageSelectors round_state_selectors(const SequenceState& sequence);
+    // The state becomes an image that is read only and copied on other streams.
+    void freeze_state(StateImageHandle state, std::uint32_t frontier);
     [[nodiscard]] detail::PhysicalResources
     sequence_exclusive_state_resources(const SequenceState& sequence) const;
     [[nodiscard]] std::uint32_t owned_checkpoint_references(const SequenceState& sequence,
@@ -1672,6 +1683,8 @@ private:
                                                 std::uint32_t steps);
     // `bound`: the step's load bound on a row's drafts (SpeculativeOptions::load).
     // `masks_first`: the rows' masks are filled and released before the round is submitted.
+    // The rows' calls are launched, with the folds their states owed.
+    void folds_launched(const LaunchRows& part);
     void launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks, std::uint32_t bound,
                     bool masks_first);
     void launch_dflash(const LaunchRows& part, runtime::MaskedUnit& masks, std::uint32_t bound);
@@ -1716,6 +1729,9 @@ private:
     [[nodiscard]] Drafting drafting_of(const LaunchWindow& window, std::size_t rows) const;
     void collect_ordinary(const LaunchRows& part, double seconds, std::uint32_t steps);
     void collect_speculative(const LaunchRows& part, double seconds);
+    // Into round_logprobs, `width` records a step row: those of the tokens that a speculative
+    // launch's rows licensed, for the rows that asked, from the logits its verify left.
+    void read_speculative_logprobs(const LaunchRows& part, std::size_t width);
     [[nodiscard]] runtime::BatchedGeneratedRound
     publish_step(std::size_t rows, const LaunchRows& speculative, const LaunchRows& plain,
                  std::uint32_t ordinary_steps, runtime::ExecutionTiming timing);

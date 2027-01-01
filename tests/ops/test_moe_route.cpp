@@ -113,7 +113,7 @@ void check_strip_combine(DeviceContext& device, int tokens, int k, int hidden) {
     }
 }
 
-void check_select(DeviceContext& device, int experts, int k, bool sigmoid) {
+void check_select(DeviceContext& device, int experts, int k, bool sigmoid, bool scaled = true) {
     constexpr int tokens = 17;
     std::vector<float> logits(tokens * experts), bias(experts), scale(experts);
     for (int e = 0; e < experts; ++e) {
@@ -136,7 +136,7 @@ void check_select(DeviceContext& device, int experts, int k, bool sigmoid) {
     a.sigmoid        = sigmoid;
     a.routed_scale   = 1.25F;
     a.selection_bias = sigmoid ? static_cast<float*>(b.p) : nullptr;
-    a.expert_scale   = static_cast<float*>(g.p);
+    a.expert_scale   = scaled ? static_cast<float*>(g.p) : nullptr;
     a.ids            = static_cast<int*>(ids.p);
     a.weights        = static_cast<float*>(weights.p);
     moe::launch_select(a, device.stream);
@@ -159,7 +159,7 @@ void check_select(DeviceContext& device, int experts, int k, bool sigmoid) {
         for (int i = 0; i < k; ++i) sum += score[order[i]];
         for (int i = 0; i < k; ++i) {
             const int e          = order[i];
-            const float expected = score[e] / sum * a.routed_scale * scale[e];
+            const float expected = score[e] / sum * a.routed_scale * (scaled ? scale[e] : 1.0F);
             if (selected[t * k + i] != e || !(std::abs(result[t * k + i] - expected) < 1e-5F))
                 throw std::runtime_error("incorrect MoE pick or weight");
         }
@@ -272,7 +272,8 @@ void check_plan(DeviceContext& device, int experts, int tokens) {
         }
     }
     auto input = to_device(ids);
-    DeviceBuffer output((2 * n + 3 * jobs + 1) * sizeof(int));
+    constexpr int tickets = 97;
+    DeviceBuffer output((2 * n + 3 * jobs + 1 + tickets) * sizeof(int));
     output.fill(0xff);
     moe::PlanArgs p;
     p.ids          = static_cast<int*>(input.p);
@@ -286,13 +287,16 @@ void check_plan(DeviceContext& device, int experts, int tokens) {
     p.job_begin    = p.job_expert + jobs;
     p.job_count    = p.job_begin + jobs;
     p.job_total    = p.job_count + jobs;
+    p.zero_tickets = p.job_total + 1;
+    p.zero_count   = tickets;
     moe::launch_plan(p, device.stream);
     CUDA_CHECK(cudaStreamSynchronize(device.stream));
     if (from_device<int>(p.slot_of, n) != slots || from_device<int>(p.packed_token, n) != packed ||
         from_device<int>(p.job_expert, jobs) != job_expert ||
         from_device<int>(p.job_begin, jobs) != job_begin ||
         from_device<int>(p.job_count, jobs) != job_count ||
-        from_device<int>(p.job_total, 1)[0] != total) {
+        from_device<int>(p.job_total, 1)[0] != total ||
+        from_device<int>(p.zero_tickets, tickets) != std::vector<int>(tickets, 0)) {
         throw std::runtime_error("incorrect MoE job or stable slot map");
     }
 }
@@ -318,6 +322,10 @@ int main() {
                 check_strip_combine(device, t, k, edge + 64);
             }
         }
+        // Cross the first window, the wider CTA and the next round at top-8.
+        for (int e : {128, 256, 257, 512}) {
+            for (int t : {255, 256, 257, 1023, 1024, 1025, 2049}) check_plan(device, e, t);
+        }
         for (int e : {255, 256, 257, 512, 513, 640}) {
             check_plan(device, e, 19);
             check_plan(device, e, 8193);
@@ -333,6 +341,8 @@ int main() {
             check_fused(device, e, 16, 8, true, true);
             check_fused(device, e, 1, 10, false, true);
         }
+        // A standalone prompt with full and partial expert rows, no optional inputs.
+        for (int e : {127, 128, 129, 255, 256, 257}) check_select(device, e, 8, false, false);
         for (int e : {32, 64, 65, 128, 129, 256, 257, 384, 512, 513, 1024}) {
             for (int k : {1, 2, 8, 32}) {
                 check_select(device, e, k, false);

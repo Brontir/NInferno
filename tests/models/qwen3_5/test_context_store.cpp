@@ -219,6 +219,76 @@ bool holds(const q36::StateImageDevicePool& pool, std::int32_t slot, unsigned ch
 
 // The checkpoint that moves next is copied to Host ahead: no plan sees the copy, the move takes it
 // and copies nothing, and the copy of an image that has changed is never used.
+// A state that still owes a round's fold is neither copied nor frozen; settled, zeroed, or with
+// another slot's fold in its place, it is copied. A slot given back owes nothing to its next owner.
+void test_left_folds(ninferno::DeviceContext& device) {
+    constexpr std::int32_t kChannels = 3 * 128;
+    const q36::StateImageSpec spec{.linear = {.layers          = 2,
+                                              .conv_channels   = kChannels,
+                                              .conv_width      = 3,
+                                              .value_heads     = 1,
+                                              .value_head_dim  = 128,
+                                              .key_head_dim    = 128,
+                                              .slot_count      = 3,
+                                              .conv_dtype      = ninferno::DType::BF16,
+                                              .recurrent_dtype = ninferno::DType::FP16},
+                                   .hidden = 8};
+    ninferno::GdnReplayRecordSpec columns{.layers          = 2,
+                                          .record_capacity = 1,
+                                          .width           = 2,
+                                          .conv_channels   = kChannels,
+                                          .qk_heads        = 1,
+                                          .value_heads     = 1,
+                                          .key_dim         = 128,
+                                          .value_dim       = 128};
+    ninferno::LayoutBuilder builder;
+    const auto layout   = q36::plan_state_image_device_pool(builder, spec);
+    const auto recorded = ninferno::plan_gdn_replay_records(builder, columns);
+    const auto owed     = ninferno::plan_gdn_owed_records(builder, columns, 3);
+    ninferno::DeviceArena arena(builder.finish(256));
+    const ninferno::DeviceSpan backing{arena.base(), arena.capacity()};
+    CUDA_CHECK(cudaMemset(backing.data, 0, backing.bytes));
+    q36::StateImageDevicePool pool(backing, layout);
+    pool.leave_folds(backing, owed, device.stream);
+    const ninferno::GdnReplayRecords records(backing, recorded);
+    const auto owe = [&](std::int32_t slot) {
+        const ninferno::ops::GdnReplayFoldRow row{slot, slot, 1};
+        const std::int32_t place = 0;
+        pool.owed_folds()->owe(records, {&row, 1}, {&place, 1}, device.stream);
+    };
+    const auto copies = [&](std::int32_t slot) {
+        try {
+            pool.copy_slot(slot, (slot + 1) % 3, device.stream);
+            return true;
+        } catch (const std::logic_error&) { return false; }
+    };
+    expect(copies(0), "a whole state is copied");
+    owe(0);
+    expect(!copies(0), "a state that owes a fold is copied");
+    pool.settle_folds(0, device.stream);
+    expect(copies(0), "a settled state is not copied");
+    owe(0);
+    pool.zero_slot(0, device.stream);
+    expect(copies(0), "a zeroed state owes what it owed");
+    owe(0);
+    owe(1);
+    expect(!copies(1) && copies(0), "two slots owe from one place");
+    pool.settle_folds(1, device.stream);
+
+    store::StateImageStore images(pool, nullptr, 3);
+    const auto active       = images.reserve_reset(0, device.stream);
+    const std::int32_t slot = images.physical_slot(*active);
+    owe(slot);
+    bool frozen = true;
+    try {
+        images.freeze(*active);
+    } catch (const std::logic_error&) { frozen = false; }
+    expect(!frozen, "a state that owes a fold becomes a checkpoint");
+    expect(images.release(*active) && !pool.owed_folds()->owes(slot),
+           "a slot given back owes what its sequence did");
+    device.synchronize();
+}
+
 void test_copy_ahead(ninferno::DeviceContext& device) {
     const q36::StateImageSpec spec{
         .linear = {.layers         = 1,
@@ -1196,6 +1266,7 @@ int main() {
     try {
         ninferno::DeviceContext device(0);
         test_state_store(device);
+        test_left_folds(device);
         test_copy_ahead(device);
         test_shared_rings(device);
         test_unreferenced_host_pages(device);

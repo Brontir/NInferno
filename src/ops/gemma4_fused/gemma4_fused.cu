@@ -1174,6 +1174,70 @@ __global__ void vision_norm_kernel(__nv_bfloat162* x, const __nv_bfloat162* bran
         rounded_output<Block, Passes, FourTerms>(residual, gain, out, d, eps, scratch);
 }
 
+// Two virtual workers per lane, separated by the 128 physical threads. Preserve the
+// original eight warp sums and combine warp i with i+4 before publishing the rest.
+template <int Steps>
+__device__ __forceinline__ float vision_pair_inverse(const __nv_bfloat162 (&v)[Steps], int d,
+                                                     float eps, float* sums) {
+    float a[2] = {};
+#pragma unroll
+    for (int j = 0; j < Steps; ++j) {
+        if (j + 1 < Steps || threadIdx.x + 128 * j < d / 2) {
+            const auto x = __bfloat1622float2(v[j]);
+            a[j % 2] += x.x * x.x + x.y * x.y;
+        }
+    }
+    const float lo = warp_reduce_sum(a[0]);
+    const float hi = warp_reduce_sum(a[1]);
+    if ((threadIdx.x & 31) == 0) sums[threadIdx.x / 32] = lo + hi;
+    __syncthreads();
+    const float total = (sums[0] + sums[2]) + (sums[1] + sums[3]);
+    return rsqrtf(total / static_cast<float>(d) + eps);
+}
+
+template <int Steps, bool Normalize>
+__global__ void vision_pair_kernel(__nv_bfloat162* x, const __nv_bfloat162* branch,
+                                   const __nv_bfloat162* post, const __nv_bfloat162* next,
+                                   float eps, __nv_bfloat162* out, int d) {
+    const auto base = std::int64_t(blockIdx.x) * (d / 2);
+    __shared__ float scratch[2][4];
+    __nv_bfloat162 v[Steps], w[Steps], residual[Steps], gain[Steps];
+#pragma unroll
+    for (int j = 0; j < Steps; ++j) {
+        const int i = threadIdx.x + 128 * j;
+        if (j + 1 < Steps || i < d / 2) {
+            v[j]        = branch[base + i];
+            w[j]        = post[i];
+            residual[j] = x[base + i];
+            if constexpr (Normalize) gain[j] = next[i];
+        }
+    }
+    const float inv = vision_pair_inverse(v, d, eps, scratch[0]);
+#pragma unroll
+    for (int j = 0; j < Steps; ++j) {
+        const int i = threadIdx.x + 128 * j;
+        if (j + 1 < Steps || i < d / 2) {
+            const auto a = __bfloat1622float2(v[j]);
+            const auto b = __bfloat1622float2(w[j]);
+            const auto y = __floats2bfloat162_rn(a.x * inv * b.x, a.y * inv * b.y);
+            residual[j]  = __hadd2_rn(y, residual[j]);
+            x[base + i]  = residual[j];
+        }
+    }
+    if constexpr (Normalize) {
+        const float factor = vision_pair_inverse(residual, d, eps, scratch[1]);
+#pragma unroll
+        for (int j = 0; j < Steps; ++j) {
+            const int i = threadIdx.x + 128 * j;
+            if (j + 1 < Steps || i < d / 2) {
+                const auto a  = __bfloat1622float2(residual[j]);
+                const auto b  = __bfloat1622float2(gain[j]);
+                out[base + i] = __floats2bfloat162_rn(a.x * factor * b.x, a.y * factor * b.y);
+            }
+        }
+    }
+}
+
 } // namespace
 
 namespace {
@@ -2051,15 +2115,35 @@ bool try_gemma4_vision_norm(Tensor& x, const Tensor& branch, const Tensor& post,
          extents_overlap(out, x) || extents_overlap(out, *next) || extents_overlap(out, branch) ||
          extents_overlap(out, post)))
         return false;
-    rounded_dispatch(d, [&]<int Block, int Passes, bool FourTerms>() {
-        const auto kernel = next ? vision_norm_kernel<Block, Passes, FourTerms, true>
-                                 : vision_norm_kernel<Block, Passes, FourTerms, false>;
-        kernel<<<t, Block, 0, stream>>>(
+    const auto launch = [&](auto kernel, int threads) {
+        kernel<<<t, threads, 0, stream>>>(
             static_cast<__nv_bfloat162*>(x.data), static_cast<const __nv_bfloat162*>(branch.data),
             static_cast<const __nv_bfloat162*>(post.data),
             next ? static_cast<const __nv_bfloat162*>(next->data) : nullptr, eps,
             next ? static_cast<__nv_bfloat162*>(out.data) : nullptr, d);
-    });
+    };
+    // Keep at most five pairs per thread and two MiB per plane.
+    // A row pitch in whole 128-byte units keeps the same transaction
+    // alignment across patches. Large images keep eight warps.
+    if (d <= 1280 && d % 64 == 0 && std::int64_t(d) * t <= (1 << 20) &&
+        device_class().features.mma_bf16_native) {
+        // Each 128-thread stripe handles 256 channels. Predicate just the last one.
+        const auto paired = [&]<int Steps>() {
+            launch(next ? vision_pair_kernel<Steps, true> : vision_pair_kernel<Steps, false>, 128);
+        };
+        if (d <= 768)
+            paired.template operator()<3>();
+        else if (d <= 1024)
+            paired.template operator()<4>();
+        else
+            paired.template operator()<5>();
+    } else {
+        rounded_dispatch(d, [&]<int Block, int Passes, bool FourTerms>() {
+            launch(next ? vision_norm_kernel<Block, Passes, FourTerms, true>
+                        : vision_norm_kernel<Block, Passes, FourTerms, false>,
+                   Block);
+        });
+    }
     CUDA_CHECK(cudaGetLastError());
     return true;
 }

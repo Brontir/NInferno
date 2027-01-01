@@ -458,7 +458,7 @@ __device__ __forceinline__ void select_token(const SelectArgs& a, int token, int
 // until it can publish the offsets, with one full-width prefix per warp in shared memory.
 template <int Warps, int Experts>
 __device__ __forceinline__ void plan_experts(const PlanArgs& a, int* base, int* offsets,
-                                             int* job_offsets, int tid) {
+                                             int* job_offsets, int tid, bool publish) {
     static_assert(Warps <= 32);
     const int E    = a.experts;
     const int lane = tid & 31, warp = tid >> 5;
@@ -515,7 +515,7 @@ __device__ __forceinline__ void plan_experts(const PlanArgs& a, int* base, int* 
 #endif
         __syncthreads();
     }
-    if (lane == 31 && warp == active - 1) *a.job_total = prior + job;
+    if (publish && lane == 31 && warp == active - 1) *a.job_total = prior + job;
     start += before - slots;
     job += prior - njobs;
 #pragma unroll
@@ -537,8 +537,9 @@ __device__ __forceinline__ void plan_experts(const PlanArgs& a, int* base, int* 
 // expert); (2) each expert's slots start at offsets[e] and warp w's share of them at offsets[e] +
 // base[w][e]; (3) every warp walks its range in order and hands out slots, so an expert's slots
 // follow the assignment order.
-template <int Warps, bool Distributed = false>
-__device__ __forceinline__ void plan_body(const PlanArgs& a, int* plan_smem) {
+template <int Warps, bool Distributed = false, bool Windows = false>
+__device__ __forceinline__ void plan_body(const PlanArgs& a, int* plan_smem, int span = 0) {
+    static_assert(!Windows || (Distributed && Warps % 4 == 0));
     const int E      = a.experts;
     int* base        = plan_smem;             // [Warps][E]
     int* offsets     = plan_smem + Warps * E; // [E]
@@ -547,14 +548,31 @@ __device__ __forceinline__ void plan_body(const PlanArgs& a, int* plan_smem) {
     const int lane   = tid & 31;
     const int warp   = tid >> 5;
     const int A      = a.assignments;
-    const int chunk  = (A + Warps - 1) / Warps;
-    const int lo     = min(A, warp * chunk);
-    const int hi     = min(A, lo + chunk);
+    // One CTA per contiguous window. Reserve the first and last quarter
+    // of the counter rows to count all assignments before and after the
+    // window. The ordinary scan then yields global offsets for the middle
+    // warps. Only those warps assign slots. No CTA needs another's writes.
+    constexpr int side = Windows ? Warps / 4 : 0;
+    const bool publish = !Windows || blockIdx.x == 0;
+    const int chunk    = Windows ? span : (A + Warps - 1) / Warps;
+    const int extent   = (Warps - 2 * side) * chunk;
+    const int first    = Windows ? static_cast<int>(blockIdx.x) * extent : 0;
+    const int after    = Windows ? min(A, first + extent) : A;
+    const int lo       = min(after, first + max(0, warp - side) * chunk);
+    const int hi       = warp < side ? lo : min(after, lo + chunk);
 
     // The call's fused-combine tickets start at zero (PlanArgs::zero_tickets).
-    for (int i = tid; i < a.zero_count; i += blockDim.x) a.zero_tickets[i] = 0;
+    if (publish) {
+        for (int i = tid; i < a.zero_count; i += blockDim.x) a.zero_tickets[i] = 0;
+    }
     for (int i = tid; i < Warps * E; i += blockDim.x) base[i] = 0;
     __syncthreads();
+    if constexpr (Windows) {
+        const int row = (warp % side) * E;
+        for (int i = tid; i < first; i += blockDim.x) atomicAdd(&base[row + a.ids[i]], 1);
+        for (int i = after + tid; i < A; i += blockDim.x)
+            atomicAdd(&base[row + (Warps - side) * E + a.ids[i]], 1);
+    }
     for (int x = lo + lane; x < hi; x += 32) atomicAdd(&base[warp * E + a.ids[x]], 1);
     __syncthreads();
     if constexpr (!Distributed) {
@@ -603,13 +621,13 @@ __device__ __forceinline__ void plan_body(const PlanArgs& a, int* plan_smem) {
     } else {
         static_assert(kMaxExperts <= Warps * 64);
         if (E <= Warps * 32)
-            plan_experts<Warps, 1>(a, base, offsets, job_offsets, tid);
+            plan_experts<Warps, 1>(a, base, offsets, job_offsets, tid, publish);
         else
-            plan_experts<Warps, 2>(a, base, offsets, job_offsets, tid);
+            plan_experts<Warps, 2>(a, base, offsets, job_offsets, tid, publish);
     }
     // The job list: expert e's slots cut into runs of job_columns.
     const int width = a.job_columns;
-    for (int e = tid; e < E; e += blockDim.x) {
+    for (int e = tid; publish && e < E; e += blockDim.x) {
         const int begin = offsets[e];
         const int total = (e + 1 < E ? offsets[e + 1] : A) - begin;
         for (int j = 0; j * width < total; ++j) {

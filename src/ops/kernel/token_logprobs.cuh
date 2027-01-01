@@ -155,9 +155,10 @@ __device__ __noinline__ void logprob_single(const __nv_bfloat16* x, int token_do
 __launch_bounds__(kLogprobBlock) __global__
     void token_logprobs_kernel(const __nv_bfloat16* logits, std::int32_t physical_rows,
                                std::int32_t token_domain, const std::int32_t* sampled,
-                               const SamplingConfig* configs, TokenLogprobs* out) {
+                               const SamplingConfig* configs, std::int32_t alternatives,
+                               TokenLogprobs* out) {
     const int row  = static_cast<int>(blockIdx.x);
-    const int want = configs[row].logprobs;
+    const int want = configs != nullptr ? configs[row].logprobs : alternatives;
     if (want < 0) { return; }
     const int top              = min(min(want, kMaximumTopLogprobs), token_domain);
     const __nv_bfloat16* x     = logits + static_cast<std::int64_t>(row) * physical_rows;
@@ -192,6 +193,11 @@ __launch_bounds__(kLogprobBlock) __global__
         __syncthreads();
     }
 
+    // Keep two distinct ids per stripe, ordered by coarse bucket and then
+    // inverted id. Only membership matters here. Rebuild all 36 bits from
+    // the selected logits before ranking, including the low four BF16 bits.
+    static_assert(logprob_width(0) + kLogprobIdBits == 32);
+    unsigned int local[2] = {};
     // Pass 1: the online log-sum-exp and the top digit's histogram.
     float m = -CUDART_INF_F;
     float s = 0.0f;
@@ -206,8 +212,17 @@ __launch_bounds__(kLogprobBlock) __global__
                 s += expf(value - m);
             }
             if (top > 0) {
-                bin = static_cast<int>(logprob_key(raw, v) >> logprob_shift(0)) &
-                      ((1 << logprob_width(0)) - 1);
+                const auto key             = logprob_key(raw, v);
+                bin                        = static_cast<int>(key >> logprob_shift(0));
+                constexpr unsigned id_mask = (1u << kLogprobIdBits) - 1;
+                unsigned packed            = (static_cast<unsigned>(bin) << kLogprobIdBits) |
+                                  (id_mask - static_cast<unsigned>(v));
+#pragma unroll
+                for (auto& kept : local) {
+                    const unsigned int next = min(packed, kept);
+                    kept                    = max(packed, kept);
+                    packed                  = next;
+                }
             }
         }
         // Direct updates avoid a match for every distinct high digit. A flat warp is the
@@ -261,17 +276,38 @@ __launch_bounds__(kLogprobBlock) __global__
             // coarse_count includes the threshold bucket and every higher
             // bucket. The histogram is dead. Store the low and high halves
             // separately so adjacent readers stay in adjacent banks.
-            logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
-                if (live) {
-                    const auto key = logprob_key(raw, v);
-                    if (key >= prefix) {
-                        const int pos                 = atomicAdd(&picked_count, 1);
-                        hist[pos]                     = static_cast<int>(key);
-                        hist[pos + kLogprobShortlist] = static_cast<int>(key >> 32);
-                    }
+            const unsigned cut = static_cast<unsigned>(prefix >> logprob_shift(0));
+#pragma unroll
+            for (const auto packed : local) {
+                if (packed != 0 && (packed >> kLogprobIdBits) >= cut) {
+                    const unsigned id             = logprob_key_id(packed);
+                    const auto key                = logprob_key(x[id], id);
+                    const int pos                 = atomicAdd(&picked_count, 1);
+                    hist[pos]                     = static_cast<int>(key);
+                    hist[pos + kLogprobShortlist] = static_cast<int>(key >> 32);
                 }
-            });
+            }
             __syncthreads();
+            // The collected keys are a subset with unique ids. Equality
+            // proves coverage. If a third qualifying id occurred in any
+            // stripe, let every thread see the miss before resetting.
+            const bool missed = picked_count != coarse_count;
+            __syncthreads();
+            if (missed) {
+                if (threadIdx.x == 0) picked_count = 0;
+                __syncthreads();
+                logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
+                    if (live) {
+                        const auto key = logprob_key(raw, v);
+                        if (key >= prefix) {
+                            const int pos                 = atomicAdd(&picked_count, 1);
+                            hist[pos]                     = static_cast<int>(key);
+                            hist[pos + kLogprobShortlist] = static_cast<int>(key >> 32);
+                        }
+                    }
+                });
+                __syncthreads();
+            }
             if (threadIdx.x == 0) out[row].count = top;
             if (threadIdx.x >= coarse_count) return;
             const auto read_key = [&](int i) {

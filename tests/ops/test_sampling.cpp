@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -727,7 +728,9 @@ int uneven_groups_contract() {
     config.top_p       = 0.91f;
     config.seed        = 644811;
     int failures       = 0;
-    for (const int cap : {31, 32, 33, 63}) {
+    for (const int cap : {2, 31, 32, 33, 50, 63, 64}) {
+        config.min_p      = cap == 50 ? 0.4f : 0.0f;
+        config.top_p      = cap == 64 ? 1.0f : 0.91f;
         config.top_k      = cap;
         const auto oracle = distribution_oracle(column, vocab, config);
         const auto result =
@@ -891,7 +894,7 @@ int increment_counts_contract() {
 // id ascending), NaN as -inf. Row 1 asks for nothing and must stay untouched; row 2 has many
 // equal logits, so the id order decides the list. Row 3 requests only the sampled token.
 int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_winners = false,
-                            int leaders = 0, int first_top = 5) {
+                            int leaders = 0, int first_top = 5, int step = 1) {
     constexpr int batch = 4;
     const std::vector<int> wanted{first_top, -1, ops::kMaximumTopLogprobs, 0};
     std::vector<float> logits(static_cast<std::size_t>(physical_rows) * batch, 0.0f);
@@ -909,7 +912,7 @@ int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_w
     }
     // A flat winning bucket exercises both sides of the short-list limit.
     // The true top contains just the lowest ids, regardless of gather order.
-    for (int i = 0; i < leaders; ++i) { logits[i] = 16.0f; }
+    for (int i = 0; i < leaders; ++i) { logits[i * step] = 16.0f; }
     if (boundary_winners) {
         // Equal winners straddle 4096-id boundaries. The fifth rank must include the last
         // valid id, even if it is the only token in the final interval.
@@ -944,6 +947,27 @@ int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_w
         std::cerr << "token_logprobs(" << what << ")\n";
         ++failures;
     };
+    // The same row as a request's own columns, without its settings on the device.
+    for (int row = 0; row < batch; ++row) {
+        if (wanted[row] < 0) { continue; }
+        const std::size_t at = static_cast<std::size_t>(row);
+        Tensor column(static_cast<std::uint16_t*>(device_logits.p) + at * physical_rows,
+                      DType::BF16, {physical_rows, 1});
+        Tensor token(static_cast<std::int32_t*>(device_sampled.p) + row, DType::I32, {1});
+        DeviceBuffer device_one = to_device(std::vector<ops::TokenLogprobs>(1));
+        ops::token_logprobs(column, token, token_domain, wanted[row],
+                            static_cast<ops::TokenLogprobs*>(device_one.p), nullptr);
+        cuda_synchronize();
+        const ops::TokenLogprobs one    = from_device<ops::TokenLogprobs>(device_one, 1)[0];
+        const ops::TokenLogprobs& other = got[at];
+        const auto count                = static_cast<std::size_t>(std::max(one.count, 0));
+        if (one.count != other.count ||
+            std::memcmp(&one.sampled, &other.sampled, sizeof(float)) != 0 ||
+            std::memcmp(one.ids, other.ids, count * sizeof(std::int32_t)) != 0 ||
+            std::memcmp(one.values, other.values, count * sizeof(float)) != 0) {
+            fail("row " + std::to_string(row) + " as a request's column: another record");
+        }
+    }
     for (int row = 0; row < batch; ++row) {
         const ops::TokenLogprobs& result = got[static_cast<std::size_t>(row)];
         const std::string label = "domain " + std::to_string(token_domain) + " row " + std::to_string(row);
@@ -1516,6 +1540,11 @@ int main() {
     failures += token_logprobs_contract(248320, 248077, false, 0, 1);
     for (int leaders : {127, 128, 129}) {
         failures += token_logprobs_contract(8216, 8213, false, leaders);
+    }
+    // Two winners fit, a third forces the exact re-read. A later
+    // larger id must not displace a tied smaller id in either case.
+    for (int leaders : {2, 3, 5}) {
+        failures += token_logprobs_contract(8216, 8213, false, leaders, 2, 1024);
     }
     failures += token_logprobs_contract(260, 200);
     failures += token_logprobs_contract(8, 3); // fewer tokens than asked
