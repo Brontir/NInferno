@@ -1287,7 +1287,7 @@ int check_fp4() {
     c.epilogue                                                     = ops::MoeEpilogue::Store;
     std::uint32_t seed                                             = 400;
     int failures                                                   = 0;
-    for (const auto activation : {ops::MoeActivation::SwiGlu, ops::MoeActivation::GeGlu,
+    for (const auto activation : {ops::MoeActivation::SwiGlu, ops::MoeActivation::GeGluTanh,
                                   ops::MoeActivation::Situ, ops::MoeActivation::Relu2}) {
         c.config.activation = activation;
         c.config.alpha      = 0.25F; // Situ's caps, small enough to bind
