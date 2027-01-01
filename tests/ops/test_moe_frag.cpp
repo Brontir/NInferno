@@ -419,6 +419,36 @@ int check_iq2_prompts(const Case& c, std::uint32_t seed) {
     return failures;
 }
 
+// A gate bank and an up bank in two formats run as two launches. The tile of 8 slots keeps the
+// general kernel, and every tile sums K in one order, so the wider ones must give its bytes.
+int check_prompt_halves(const Case& c, QType up, std::uint32_t seed) {
+    Layer l       = make_layer(c, seed);
+    l.gate_up     = make_bank(c.gate_up, c.experts * c.inter, c.hidden, seed + 7);
+    const auto ub = make_bank(up, c.experts * c.inter, c.hidden, seed + 8);
+    const auto of = [](const Bank& b, QType q) {
+        return ggml_frag_format(q) ? b.frag_weight : b.published_weight;
+    };
+    l.frag.gate_up = of(*l.gate_up, c.gate_up);
+    l.frag.up      = of(*ub, up);
+    const auto x   = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 5);
+    int failures   = 0;
+    for (const int t : {1, 31, 32, 33, 63, 64, 65, 129}) {
+        dmoe::MoePlan p;
+        p.router_schedule    = 3;
+        p.gate_up_schedule   = 3;
+        p.down_schedule      = 4;
+        p.job_columns        = dmoe::plan_job_columns(p);
+        const auto reference = run(c, l, l.frag, x, t, &p);
+        for (const int schedule : {4, 5}) {
+            p.gate_up_schedule = schedule;
+            p.job_columns      = dmoe::plan_job_columns(p);
+            failures += compare(c.label + " " + dmoe::plan_name(p) + " T=" + std::to_string(t),
+                                reference, run(c, l, l.frag, x, t, &p));
+        }
+    }
+    return failures;
+}
+
 // Published IQ3_S uses grouped W4A8. Route every token to every expert so
 // the last job has a known width. Compare the 64-slot GateUp tile to the
 // existing 32-slot one with the same router and register MMA Down stage.
@@ -575,6 +605,23 @@ int main() {
         failures += check_iq2_prompts(
             {"iq2s Situ prompt", QType::GGML_IQ2_S, QType::GGML_IQ4_NL, 4, 4, 2304, 1152, A::Situ},
             seed + 5);
+        failures += check_iq2_prompts({"iq3xxs SwiGLU prompt", QType::GGML_IQ3_XXS,
+                                       QType::GGML_IQ4_NL, 4, 4, 2048, 704, A::SwiGlu},
+                                      seed + 6);
+        failures += check_iq2_prompts({"iq3xxs GeGLU prompt", QType::GGML_IQ3_XXS,
+                                       QType::GGML_IQ4_NL, 4, 4, 2816, 704, A::GeGluTanh},
+                                      seed + 7);
+        failures += check_iq2_prompts({"iq3xxs Situ prompt", QType::GGML_IQ3_XXS,
+                                       QType::GGML_IQ4_NL, 4, 4, 2304, 1152, A::Situ},
+                                      seed + 8);
+        for (const auto& [gate, up] : {std::pair{QType::GGML_IQ3_XXS, QType::GGML_IQ3_S},
+                                       std::pair{QType::GGML_IQ2_S, QType::GGML_IQ3_XXS},
+                                       std::pair{QType::GGML_IQ3_S, QType::GGML_IQ2_S}}) {
+            failures +=
+                check_prompt_halves({"prompt halves " + std::to_string(static_cast<int>(gate)),
+                                     gate, QType::GGML_IQ3_XXS, 4, 4, 2048, 512, A::SwiGlu},
+                                    up, seed += 100);
+        }
         failures += check_iq3s_gate_up(
             {"iq3s SwiGLU prompt", QType::GGML_IQ3_S, QType::GGML_Q4_0, 4, 4, 2048, 512, A::SwiGlu},
             seed + 3);

@@ -25,13 +25,26 @@
     X(GgmlIq4Nl, wide::Iq4Nl)                                                                      \
     X(GgmlIq4Xs, wide::Iq4Xs)                                                                      \
     X(GgmlIq3Xxs, wide::Iq3Xxs)                                                                    \
-    X(GgmlIq3S, wide::Iq3S)
+    X(GgmlIq3S, wide::Iq3S)                                                                        \
+    X(GgmlIq2S, wide::Iq2S)                                                                        \
+    X(GgmlIq2Xs, wide::Iq2Xs)                                                                      \
+    X(GgmlIq2Xxs, wide::Iq2Xxs)                                                                    \
+    X(Nvfp4, wide::Nvfp4<false>)
 
 namespace ninferno::ops::detail::generic {
 
 // Whether a weight format has a wide codec (NINFERNO_WIDE_CODECS).
 [[nodiscard]] bool wide_supports(QType qtype);
 [[nodiscard]] bool wide_compiled(WeightCodec codec) noexcept;
+
+// Whether the tile takes a codec's rows that end inside a superblock, at a whole quarter of it
+// (wide::ShortRows). ggml gives a K-quant's tensor of such rows one of these formats.
+[[nodiscard]] constexpr bool wide_short_rows(WeightCodec codec) noexcept {
+    return codec == WeightCodec::Q8 || codec == WeightCodec::GgmlQ40 || codec == WeightCodec::Nvfp4;
+}
+
+// Whether the tile takes rows of k values of a format.
+[[nodiscard]] bool wide_takes_k(QType qtype, std::int32_t k);
 
 // The launch of `tokens` tokens (a pass at most) into `rows` output rows on the current device.
 // SwiGLU's gate and up rows are both the grid's, interleaved in eights, so one lane holds the two

@@ -329,8 +329,9 @@ void check_readers(const DeviceClass& device, const generic::Problem& problem, c
     } catch (const std::exception& error) { describe_threw(where, a.route, true, error); }
     // Without workspace a W4A4, W4A8, I8 or ring selection runs an A16 route instead
     // (workspace_free_route): the heuristic's, under the invariant profile the one of its own
-    // order of additions. The description names that route, and the evidence is the evidence of the
-    // walk that gave it, never the selection's of another route.
+    // order of additions, the FP8 tile's the walk's with its tables. The description names that
+    // route, and the evidence is the evidence of the walk that gave it, never the selection's of
+    // another route.
     ++g_describe_attempts;
     try {
         const auto d =
@@ -344,7 +345,9 @@ void check_readers(const DeviceClass& device, const generic::Problem& problem, c
         const generic::Problem a16{problem.qtype, LinearPolicy::A16Only, problem.n, problem.k,
                                    problem.epilogue};
         const generic::RouteAnswer stand_in =
-            ops::invariant_routes_active()
+            a.route.family == generic::Family::Fp8BlockMma
+                ? generic::auto_answer(generic::ask_below_profiles(t, prefill), a16, w)
+            : ops::invariant_routes_active()
                 ? generic::invariant_a16_answer(a16, w, t)
                 : generic::heuristic_answer(generic::ask_below_profiles(t, prefill), a16, w);
         // The route the run path takes for this call (the description's asked route is that).
@@ -575,8 +578,9 @@ void check_known() {
         // the cost model, the rules, the MMQ gate: what the tiles of a prefill leave them
         {"rtx4090", q8, big, a16, 64, false, 0, "cost-model"},
         {"rtx4090", q8, big, a16, 1, false, 0, "rmma-rule"},
-        {"rtx4090", QType::GGML_IQ2_S, big, a16, 24, true, 0, "rmma-rule"},
-        {"rtx4090", QType::GGML_IQ2_S, big, LinearPolicy::AllowA8, 512, true, 0,
+        {"rtx4090", QType::GGML_IQ1_S, big, a16, 24, true, 0, "rmma-rule"},
+        {"rtx4090", QType::GGML_IQ2_S, big, a16, 24, true, 0, "wide-prefill-rule"},
+        {"rtx4090", QType::GGML_IQ1_S, big, LinearPolicy::AllowA8, 512, true, 0,
             "mmq-prefill-gate"},
         {"rtx2080ti", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "mmq-prefill-gate"},
         // the block-scaled FP8 tile of a prefill call on a board with the E4M3 MMA (#1265); A16Only
@@ -586,10 +590,12 @@ void check_known() {
         // a route probe forcing quantized activations times that tile too, not the register MMA
         {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 5,
             "route-probe", "", "fp8b.128x128"},
-        // and the tile of a weight with a multiplier a row: beside W4A4 matrices, where they run
-        // (alone, the table's band of 16-bit routes)
+        // and the tile of a weight with a multiplier a row: beside W4A4 matrices, where they run.
+        // Alone it takes two rows an activation where the build has the kernels (below), else the
+        // table's band of 16-bit routes
         {"rtx5090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA8, 4096, true, 0,
-            "route-table", "measured"},
+         ops::detail::kNativeNvfp4 ? "fp8-pair-rule" : "route-table",
+         ops::detail::kNativeNvfp4 ? "ranker" : "measured"},
         {"rtx4090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA4, 4096, true, 0,
             "rmma-rule"},
     };
@@ -766,12 +772,16 @@ const std::map<std::string_view, std::string_view> kUnreachedKinds = {};
 // What this build leaves unreached on top of kUnreached, read from the build and never from an arch
 // number: the W4A4 rule answers only where a W4A4 MMA kernel is compiled in (w4a4_schedule_count
 // is 0 on a build without them, so route_admits refuses every W4A4 route and the rule has nothing
-// to answer with). A build that has the kernels keeps the rule held: it must be reached and must
-// answer on its own.
+// to answer with), and the FP8 rule of two terms where its kernels are, which are built beside
+// those (fp8_row_terms). A build that has the kernels keeps the rule held: it must be reached and
+// must answer on its own.
 std::map<std::string_view, std::string_view> build_unreached() {
     std::map<std::string_view, std::string_view> excused;
     if (generic::w4a4_schedule_count() == 0) {
         excused.emplace("w4a4-rule", "no W4A4 MMA kernel in this build");
+    }
+    if (!ops::detail::kNativeNvfp4) {
+        excused.emplace("fp8-pair-rule", "no FP8 kernel of two terms in this build");
     }
     return excused;
 }

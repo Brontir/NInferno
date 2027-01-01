@@ -1,5 +1,6 @@
 // A16 IQ3_S grouped GateUp, Up and Down projections.
 #define NINFERNO_MOE_HALVES
+#include "ops/moe/moe_iq_prompt_up.cuh"
 #include "ops/moe/moe_iq_short_down.cuh"
 #include "ops/moe/moe_step_tile.cuh"
 
@@ -36,6 +37,59 @@ struct SignedBlock : Base {
     }
 };
 
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+// Join a pair of rows of the four-byte grid at the gather. Each byte of
+// the high word supplies index bits for two MMAs. Gather the low bytes
+// of MMA 0 and 2, then 1 and 3. Interleave them with those high bytes
+// directly, saving the intermediate concatenation of four low bytes.
+// Repeat for MMA 4..7. The source planes and their alignment are unchanged.
+struct JoinedIq3S : SignedBlock<StepTile<8>::kThreads> {
+    struct Run {
+        uint4 index; // 9-bit indices in pairs (0,2), (1,3), (4,6), (5,7)
+        uint4 sg;
+        unsigned dsc;
+    };
+
+    __device__ static __forceinline__ Run load(const generic::GemmArgs& a, int row, int k0) {
+        const int h            = (k0 >> 7) & 1;
+        const unsigned qd      = (k0 >> 5) & 3U;
+        const std::int64_t blk = static_cast<std::int64_t>(row) * a.groups_per_row + (k0 >> 8);
+        const auto* cb         = a.codes + 104 * blk;
+        const auto* q          = reinterpret_cast<const uint2*>(cb + 32 * h);
+        const auto* sg         = reinterpret_cast<const uint2*>(cb + 72 + 16 * h);
+        const uint2 s0 = sg[0], s1 = sg[1];
+        const unsigned high = *reinterpret_cast<const unsigned*>(cb + 64 + 4 * h) >> qd;
+        const unsigned sc   = reinterpret_cast<const unsigned*>(a.high)[blk];
+        const unsigned d    = reinterpret_cast<const unsigned short*>(a.scales)[blk];
+        const uint2 q0 = q[0], q1 = q[1], q2 = q[2], q3 = q[3];
+        const unsigned sel = qd | ((qd + 4U) << 4);
+        const auto two     = [&](unsigned x, unsigned y, unsigned bits, unsigned ctl) {
+            return __byte_perm(__byte_perm(x, y, sel), bits, ctl) & 0x01ff01ffU;
+        };
+        Run r;
+        r.index = make_uint4(two(q0.x, q1.x, high, 0x5140U), two(q0.y, q1.y, high >> 4, 0x5140U),
+                             two(q2.x, q3.x, high, 0x7160U), two(q2.y, q3.y, high >> 4, 0x7160U));
+        const int sh = 4 * qd;
+        r.sg         = make_uint4(s0.x >> sh, s0.y >> sh, s1.x >> sh, s1.y >> sh);
+        r.dsc        = d | ((sc >> (16 * h)) << 16);
+        return r;
+    }
+
+    __device__ static __forceinline__ float sub_scale(const Run& r, int g) {
+        const unsigned n = (r.dsc >> (16 + 4 * g)) & 15U;
+        return generic::half_bits(r.dsc) * static_cast<float>(1 + 2 * static_cast<int>(n));
+    }
+
+    __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
+        const unsigned two  = generic::uint4_word(r.index, 2 * (j >> 2) + (j & 1));
+        const unsigned idx  = j & 2 ? two >> 16 : two & 511U;
+        const unsigned nib  = (generic::uint4_word(r.sg, j >> 1) >> (16 * (j & 1))) & 15U;
+        const unsigned mask = ((nib * 0x00204081U) & 0x01010101U) * 126U;
+        generic::byte_codes<64, kF16>(table()[idx] ^ mask, lo, hi);
+    }
+};
+#endif
+
 using SignedIq3S = SignedBlock<Tile::kThreads>;
 
 struct StepIq3S {
@@ -65,11 +119,22 @@ __global__ __launch_bounds__(Tile::kThreads, 5) void iq3s_down(GemmArgs a) {
 
 void launch_gemm_ggml_iq3s(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                            cudaStream_t stream) {
+    // NINFERNO-SPECIAL(arch:sm80..sm88): The joined load trades integer
+    // instructions for byte permutes. The gain held on native BF16
+    // Ampere for two or three full rounds. Four rounds lost at short T.
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+    constexpr int round = 8 * kStepValues<Base>;
+    if (stage == Stage::GateUp && (args.w.k == 2 * round || args.w.k == 3 * round) &&
+        build_features().mma_bf16_native &&
+        launch_step_tile<StepDecoder<JoinedIq3S>, kStepGateUp>(stage, schedule, args, grid, stream))
+        return;
+#endif
     if (build_features().mma_bf16_native &&
         launch_step_tile<StepIq3S, kStepGateUp | kStepUp | kStepDown>(stage, schedule, args, grid,
                                                                       stream)) {
         return;
     }
+    if (launch_iq_prompt_up<SignedBlock<128>>(stage, schedule, args, grid, stream)) return;
     if (stage == Stage::Down && args.sub_tiles == 1 && args.row_step == 1 &&
         args.rows % Tile::kRowsPerCta == 0 && short_iq3s_down(args.w.k) &&
         build_features().mma_tensor) {

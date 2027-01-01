@@ -783,6 +783,21 @@ bool launch_moe_w4a8_ggml32(generic::WeightCodec codec, Stage stage, const GemmA
 // sm_120a family builds only; false elsewhere or for another codec.
 bool launch_moe_w4a8_mx(generic::WeightCodec codec, Stage stage, const GemmArgs& args,
                         const MoeW4a8Activation& act, dim3 grid, cudaStream_t stream);
+// An NVFP4 bank on the FP4 block-scaled MMA, the activation as the sum of two NVFP4 rows
+// (moe_a4x2.cu; builds with the native NVFP4 kernels, which alone may call these). The buffers are
+// the W4A8 tier's, `ld` = K in whole 128s: both rows' codes, both rows' E4M3 scales in the bytes of
+// `scales`, and the row's factor in its first `sums`.
+inline constexpr int kMoeA4x2Slots = 128; // of a CTA; any shorter job will do
+// MXFP4 banks (gpt-oss), us a layer's experts on tiles of 64 and of 128 slots, decision 433: 128
+// slots an expert, RTX 5090 883 and 870, RTX 5070 Ti 1,722 and 1,740; 192, 1,201 and 1,085, 2,379
+// and 2,260; 512, 2,847 and 2,372, 5,733 and 5,238.
+inline constexpr int kMoeMx8WideSlots = 192;
+void launch_moe_a4x2_quantize(const void* x, int ldx, int k, int rows, const MoeW4a8Buffers& out,
+                              cudaStream_t stream);
+void launch_moe_mx8_wide_quantize(const void* x, int ldx, int k, int rows,
+                                  const MoeW4a8Buffers& out, cudaStream_t stream);
+void launch_moe_a4x2(Stage stage, bool mx, const GemmArgs& args, const MoeW4a8Activation& act,
+                     int jobs, cudaStream_t stream);
 bool launch_moe_w4a8_superblock(generic::WeightCodec codec, Stage stage, const GemmArgs& args,
                                 const MoeW4a8Activation& act, dim3 grid, cudaStream_t stream);
 bool launch_moe_w4a8_codebook(generic::WeightCodec codec, Stage stage, const GemmArgs& args,
@@ -913,15 +928,25 @@ static_assert(arena_tickets::kMoeCombine + kCombineTickets <= arena_tickets::kMo
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
                         const SelectArgs* select = nullptr, const PlanArgs* plan = nullptr);
 
+// The BF16 router of a wide call whose plan sums K in one order (kPrefillSchedule): the register
+// MMA's bytes with x staged in shared memory, for the calls that fill a board of `sms` SMs at most
+// twice. False: not a call for it, nothing launched.
+[[nodiscard]] bool launch_router_staged(const GemmArgs& args, int sms, cudaStream_t stream);
+
 // The caller's BF16 [E, T] logits as FP32 (MoeConfig::router_input_logits), and the R8 activations
 // the router quantizes beside its own work where the gate/up needs them.
 void launch_projected_router(const GemmArgs& args, cudaStream_t stream);
 
 // Route choices the test compares with their alternatives, process-wide: the MXFP4 banks'
 // block-scaled MMA against MXFP8 activations (sm_120a family builds; the int8 W4A8 otherwise) and
-// the R8 down stage's fused combine. Both are on by default.
+// the R8 down stage's fused combine, and the staged router (launch_router_staged) against the
+// register MMA's. All are on by default.
 void set_mx8(bool enabled);
+// The slots an expert has on average from which MXFP4 banks take the tile of 128
+// (kMoeMx8WideSlots); either tile gives the same bytes.
+void set_mx8_wide_slots(int slots);
 void set_fused_combine(bool enabled);
+void set_staged_router(bool enabled);
 // The CTAs of a W4A8 tile an SM holds in the launches from here on (moe_bench --ctas), -1:
 // moe_w4a8_ctas's.
 void set_w4a8_ctas(int ctas);

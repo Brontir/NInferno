@@ -249,22 +249,29 @@ int check(const Case& c) {
                     std::string(c.name) + " [" + std::to_string(c.n) + "," + std::to_string(c.k) +
                     "] " + (policy == ops::LinearPolicy::A16Only ? "a16" : "a8") +
                     (prefill ? " prefill" : "") + " T=" + std::to_string(tokens);
-                const bool one_kernel = ops::detail::fp8_shape_kernels(kF32Scales) &&
-                                        !ops::detail::fp8_narrow_generic(kF32Scales, c.k, tokens);
-                if (one_kernel && run(c, bf16.weight, dense, tokens, policy) !=
-                                      run(c, same.weight, dense, tokens, policy)) {
-                    std::cerr << label << ": FP32 words of BF16 multipliers change the output\n";
-                    ++failures;
-                }
-                const auto exact =
-                    check_exact(c, full, run(c, f32.weight, one_value, tokens, policy), tokens);
-                if (exact.wrong != 0) {
-                    std::cerr << label << ": " << exact.wrong << " outputs are not the nearest, "
-                              << exact.first << '\n';
-                    ++failures;
-                }
-                if (exact.telling == 0) {
-                    std::cerr << label << ": no output tells a rounded multiplier apart\n";
+                try {
+                    const bool one_kernel =
+                        ops::detail::fp8_shape_kernels(kF32Scales) &&
+                        !ops::detail::fp8_narrow_generic(kF32Scales, c.k, tokens);
+                    if (one_kernel && run(c, bf16.weight, dense, tokens, policy) !=
+                                          run(c, same.weight, dense, tokens, policy)) {
+                        std::cerr << label
+                                  << ": FP32 words of BF16 multipliers change the output\n";
+                        ++failures;
+                    }
+                    const auto exact =
+                        check_exact(c, full, run(c, f32.weight, one_value, tokens, policy), tokens);
+                    if (exact.wrong != 0) {
+                        std::cerr << label << ": " << exact.wrong
+                                  << " outputs are not the nearest, " << exact.first << '\n';
+                        ++failures;
+                    }
+                    if (exact.telling == 0) {
+                        std::cerr << label << ": no output tells a rounded multiplier apart\n";
+                        ++failures;
+                    }
+                } catch (const std::exception& e) {
+                    std::cerr << label << ": " << e.what() << '\n';
                     ++failures;
                 }
             }

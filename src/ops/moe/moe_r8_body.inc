@@ -34,7 +34,8 @@ const int count = kDecodeDown ? 1 : min(NT, a.job_count[job]);
 const int tid    = static_cast<int>(threadIdx.x);
 const int lane   = tid & 31;
 const int warp   = tid >> 5;
-const int blocks = a.w.k / 32;
+constexpr bool kSerial = requires { S::kSerialGateRows; };
+const int blocks       = kSerial ? 2 * 32 : a.w.k / 32;
 const int groups = blocks / kGroup;
 constexpr bool kR8Pair = requires { C::kR8GatePair; };
 const int lanes        = kR8Pair ? 32 : a.r8_lanes;
@@ -51,7 +52,7 @@ const std::int64_t row_base =
 // memory. Both own full row tiles and a full warp per row.
 constexpr bool kRegisterGate = requires { S::kIq2GateNear; };
 constexpr bool kSharedGate   = requires { S::kIq2XsSharedNear; };
-constexpr bool kFullGate     = kRegisterGate || kSharedGate;
+constexpr bool kFullGate     = kRegisterGate || kSharedGate || kSerial;
 static_assert(!(kRegisterGate && kSharedGate));
 static_assert(!kFullGate || St == Stage::GateUp);
 constexpr int kNear = [] {
@@ -63,22 +64,27 @@ constexpr int kNear = [] {
         return moe_r8_near_slots(NT, St);
     }
 }();
+constexpr int kStaged = [] {
+    if constexpr (requires { S::kSerialGateRows; }) return S::kSerialGateRows;
+    return kNear;
+}();
+static_assert(!kSerial || (kR8Pair && NT == 8 && kNear == 4 && kGroup == 1));
 constexpr int kAccSlots = kRegisterGate ? NT : kNear;
 constexpr int kFar      = NT - kAccSlots;
 static_assert(!kSharedGate || (kFar == 6 && !kRelocated && std::is_same_v<C, W4a8Iq2XsLevels>));
 static_assert(!kRegisterGate || (kFar == 0 && std::is_same_v<C, W4a8Iq2SFrag>));
-const int x_blocks  = (kPre ? a.x_ld : a.w.k) / 32;
+const int x_blocks  = kSerial ? blocks : (kPre ? a.x_ld : a.w.k) / 32;
 auto* x_lo          = reinterpret_cast<uint4*>(moe_r8_shared);
-auto* x_hi          = x_lo + kNear * x_blocks;
-auto* x_scale       = reinterpret_cast<float*>(x_hi + kNear * x_blocks);
-auto* x_sum = x_scale + kNear * x_blocks; // codecs with a min: scale times the codes' sum
+auto* x_hi          = x_lo + kStaged * x_blocks;
+auto* x_scale       = reinterpret_cast<float*>(x_hi + kStaged * x_blocks);
+auto* x_sum         = x_scale + kStaged * x_blocks; // codecs with a min: scale times the codes' sum
 // Below sm_80 a codebook codec's grid is staged in shared memory once per CTA, after the
 // activation, as generic R8 stages it (NINFERNO_R8_STAGED_GRID): from the global table a warp's
 // look-ups took a line each of an L1 that answers one line a clock.
 // The paired row warps also reuse their small grid across both sets.
 constexpr int kGridWords = (kR8Pair || NINFERNO_R8_STAGED_GRID) ? generic::r8_grid_words<C>() : 0;
 [[maybe_unused]] auto* grid_words =
-    reinterpret_cast<std::uint32_t*>(moe_r8_shared + moe_r8_grid_offset<C>(kNear, x_blocks * 32));
+    reinterpret_cast<std::uint32_t*>(moe_r8_shared + moe_r8_grid_offset<C>(kStaged, x_blocks * 32));
 if constexpr (kGridWords > 0) stage_grid<kGridWords, S::kThreads>(grid_words, C::grid(), tid);
 
 const auto weight_row = [&](int l, int s) -> int {
@@ -103,8 +109,9 @@ const auto weight_row = [&](int l, int s) -> int {
 //   GV100:       Q5_0 118.8 / 193.5 / 259.1 / 324.6 against 97.3 / 160.8 / 230.3 / 288.7
 // and every other format the same or ahead on each of those and the RTX 4060 Ti and 4070 Ti,
 // but IQ3_XXS at T = 3 / 4 (1..2 % behind on the RTX 5070 Ti and GV100, within a timer step).
-Raw ring[kSets][kRows][kStride];
-const auto fetch = [&](int group) {
+using Packets = Raw[kSets][kRows][kStride];
+Packets ring;
+const auto fetch = [&](int group, Packets& dst) {
 #pragma unroll
     for (int s = 0; s < kSets; ++s)
 #pragma unroll
@@ -114,23 +121,23 @@ const auto fetch = [&](int group) {
 #pragma unroll
                 for (int q = 0; q < kStride; ++q) {
                     if constexpr (relocated) {
-                        ring[s][r][q] = C::load(w, weight_row(l, s), group * kGroup + q);
+                        dst[s][r][q] = C::load(w, weight_row(l, s), group * kGroup + q);
                     } else {
-                        ring[s][r][q] = C::load(a.w, weight_row(l, s), group * kGroup + q);
+                        dst[s][r][q] = C::load(a.w, weight_row(l, s), group * kGroup + q);
                     }
                 }
             }
         }
 };
-if (sl < groups) fetch(sl);
+if (kSerial || sl < groups) fetch(sl, ring);
 
 // The near slots' activation (GateUp: the slot's token; Down: the slot's intermediate row); slots
 // past the job's count hold zeros. kPre: a slot's row of codes is copied here once: every row group
 // of the CTA reads it, and through L1, between the weights' lines, most of those reads missed (RTX
 // 2080 Ti, Q6_K at four slots: 77 %).
 if constexpr (kPre) {
-    stage_activation<C::kMin, kNear, S::kThreads>(a, col0, min(count, kNear), x_blocks, tid, x_lo,
-                                                  x_hi, x_scale, x_sum);
+    stage_activation<C::kMin, kStaged, S::kThreads>(a, col0, min(count, kStaged), x_blocks, tid,
+                                                    x_lo, x_hi, x_scale, x_sum);
 } else if constexpr (kShortDown) {
     stage_short_down<C::kMin>(a, col0, count, x_blocks, tid, x_lo, x_hi, x_scale, x_sum);
 } else {
@@ -269,8 +276,8 @@ const auto compute_block = [&](const Ready (&raws)[kSets][kRows][kStride], int q
             // read (most jobs hold one token at decode widths).
             if (n >= count) break;
             if (n > 0) {
-                if constexpr (kRegisterGate) {
-                    x = n < kNear ? near_column(n * x_blocks + slot) : far_column(n, slot);
+                if constexpr (kRegisterGate || kSerial) {
+                    x = n < kStaged ? near_column(n * x_blocks + slot) : far_column(n, slot);
                 } else {
                     x = near_column(n * x_blocks + slot);
                 }
@@ -300,9 +307,9 @@ const auto compute_block = [&](const Ready (&raws)[kSets][kRows][kStride], int q
 };
 // The blocks of a lane's group. kPre: they sit where the router's r8_x_slot put them, in the wave
 // of `lanes` groups they are loaded with, each block of a group `step` past the one before.
-const auto compute = [&](int group) {
+const auto compute = [&](int group, const Packets& src) {
     int slot = group * kGroup, step = 1;
-    if constexpr (kPre) {
+    if constexpr (kPre && !kSerial) {
         const int wave = group & ~(lanes - 1);
         step           = min(lanes, x_blocks / kGroup - wave);
         slot           = wave * kGroup + sl;
@@ -313,23 +320,31 @@ const auto compute = [&](int group) {
 #pragma unroll
         for (int r = 0; r < kRows; ++r)
 #pragma unroll
-            for (int q = 0; q < kStride; ++q) raws[s][r][q] = moe_r8_ready<C>(a.w, ring[s][r][q]);
+            for (int q = 0; q < kStride; ++q) raws[s][r][q] = moe_r8_ready<C>(a.w, src[s][r][q]);
 #pragma unroll
     for (int j = 0; j < kGroup; ++j) {
         compute_block(raws, j % kStride, j / kStride, slot + j * step);
     }
 };
 
-// The first group's loads were issued before the activation was staged, a later one's go out behind
-// the group before it. The body stands in the kernel once: with the first group's apart, Q3_K at
-// eight slots was 64 KB of code, and an RTX 2080 Ti's warps waited for instructions three times as
-// long as at four slots, the stage 20 to 25 % longer.
+if constexpr (kSerial) {
+    // At kGroup == 1 a router slot and its weight group coincide.
+    // Finish each packet before reusing its lane for the next round.
+    compute(sl, ring);
+    Packets second;
+    fetch(sl + 32, second);
+    compute(sl + 32, second);
+} else {
+    // The first load overlaps activation staging. Keep a single loop body elsewhere.
+    // Unrolling the first group of Q3_K at eight slots took 64 KB of code and
+    // cost 20 to 25 % on an RTX 2080 Ti waiting for instructions.
 #pragma unroll 1
-for (int g = sl; g < groups;) {
-    compute(g);
-    g += lanes;
-    if (g >= groups) break;
-    fetch(g);
+    for (int g = sl; g < groups;) {
+        compute(g, ring);
+        g += lanes;
+        if (g >= groups) break;
+        fetch(g, ring);
+    }
 }
 
 // The dependents (GemmArgs::pdl) start behind the K loop: started at the head, their CTAs sat

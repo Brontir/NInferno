@@ -2,6 +2,7 @@
 #include "runtime/engine/family_experts.h"
 
 #include "runtime/engine/hf_text_frontend.h"
+#include "runtime/engine/prompt_activations_note.h"
 
 #include "core/startup.h"
 #include "models/inkling2/model.h"
@@ -48,8 +49,12 @@ FamilyLoad load_inkling2(const EngineOptions& options, DeviceContext& device) {
     }
     {
         StartupPhaseScope binding(options.startup_observer, StartupPhase::TargetPlan);
-        loaded->model = models::inkling2::Model::load(options.artifact_path, device,
-                                                      models::expert_offload_load(options));
+        loaded->model =
+            models::inkling2::Model::load(options.artifact_path, device,
+                                          options.activations == ActivationMode::Exact
+                                              ? models::inkling2::ActivationProfile::A16
+                                              : models::inkling2::ActivationProfile::Artifact,
+                                          models::expert_offload_load(options));
         if (drafts) {
             const auto& c   = loaded->model->config();
             loaded->drafter = models::speculation::DFlashDrafter::load(
@@ -96,6 +101,8 @@ FamilyLoad load_inkling2(const EngineOptions& options, DeviceContext& device) {
     summary.prefill_signature    = "inkling2-prefill-1:" + std::to_string(config.visits()) + "x" +
                                 std::to_string(config.hidden_size) + ":" +
                                 std::to_string(config.vocab_size);
+    summary.prompt_activations =
+        prompt_activations_note(model.prompt_experts(), "inkling2_text", "the experts'");
     summary.drafter = std::move(drafter_note);
     out.model       = std::move(loaded);
     return out;

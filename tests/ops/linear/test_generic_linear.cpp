@@ -866,7 +866,8 @@ int check_invariance(const Format& f, Op op, std::int32_t out_rows, std::int32_t
         {generic::route_workspace_bytes(generic::Route{generic::Family::W4a4Mma, 0}, k, wide),
          generic::route_workspace_bytes(generic::Route{generic::Family::W4a8Mma, 0}, k, wide),
          generic::route_workspace_bytes(generic::Route{generic::Family::I8Mma, 0}, k, wide),
-         generic::route_workspace_bytes(generic::Route{generic::Family::Fp8BlockMma, 0}, k, wide),
+         generic::route_workspace_bytes({generic::Family::Fp8BlockMma, generic::kFp8PairSchedules},
+                                        k, wide),
          generic::rmma_group_sums_bytes(generic::codec_of(device.weight), k, wide),
          std::size_t{256}}));
     const std::uint64_t demotions = generic::route_demotion_count();
@@ -2555,9 +2556,13 @@ int check_nvfp4_a8_routes() {
         // native (#1253).
         const bool speed_w4a8 =
             wide && (t > 32 || !ninferno::device_class().features.mma_bf16_native);
+        // A prompt's is the wide tile's where FP16 products have FP16 sums (decision 446).
+        const auto prompt = generic::wide_refusal(0, dw.weight) == generic::ScheduleRefusal::None
+                                ? generic::Family::WideMma
+                                : generic::Family::W4a8Mma;
         const ops::ScopedPrefillRoutes prefill(true);
         if ((!ranked && (r8.family == generic::Family::W4a8Mma) != speed_w4a8) ||
-            (r8p.family == generic::Family::W4a8Mma) == tiled ||
+            (!tiled && r8p.family != prompt) ||
             (tiled &&
              ((fixed.has_value() && !ranked && !(r8 == *fixed)) || !(r8p == *fixed_prefill))) ||
             generic::owned_prefill_w4a8(dw.weight, a8, t) == tiled) {
@@ -2607,8 +2612,8 @@ int check_nvfp4_a8_routes() {
              {std::pair{16, true}, std::pair{17, true}, std::pair{64, true}, std::pair{17, false},
               std::pair{33, false}}) {
             const ops::ScopedPrefillRoutes profile(in_prefill);
-            const bool expect_w4a8 = in_prefill;
-            if (expect_w4a8) {
+            const bool expect_generic = in_prefill;
+            if (expect_generic) {
                 failures +=
                     check_case(nvfp4, o.op, o.n, o.k, t, a8, 47U, nullptr, ActivationCompute::A8);
             }
@@ -2636,22 +2641,32 @@ int check_nvfp4_a8_routes() {
                 ops::linear_swiglu(tx, w, tout, a8, workspace, nullptr);
             }
             cuda_check(cudaDeviceSynchronize(), "nvfp4 A8 owned shape");
+            // The generic path's call takes exactly its route's planes, the wide tile's or W4A8's;
+            // the plan none (linear, linear_add) or its projected gate/up plane (linear_swiglu past
+            // 16 columns).
+            const bool on_wide = generic::wide_refusal(0, w) == generic::ScheduleRefusal::None;
             const std::size_t planes =
-                generic::route_workspace_bytes(generic::Route{generic::Family::W4a8Mma, 0}, o.k, t);
-            // The W4A8 call takes exactly its planes; the plan none (linear, linear_add) or its
-            // projected gate/up plane (linear_swiglu past 16 columns).
-            const bool took_w4a8 = workspace.peak_used() == planes;
-            if (took_w4a8 != expect_w4a8) {
+                on_wide ? generic::wide_workspace_bytes(o.k, o.n,
+                                                        gated(o.op) ? generic::Epilogue::SwiGlu
+                                                        : o.op == Op::Add
+                                                            ? generic::Epilogue::AddResidual
+                                                            : generic::Epilogue::Store,
+                                                        t)
+                        : generic::route_workspace_bytes(
+                              generic::Route{generic::Family::W4a8Mma, 0}, o.k, t);
+            const bool took_generic = workspace.peak_used() == planes;
+            if (took_generic != expect_generic) {
                 std::cerr << "nvfp4 A8 " << op_name(o.op) << " [" << rows << "," << o.k
                           << "] T=" << t << (in_prefill ? " prefill" : " speed")
                           << ": workspace use " << workspace.peak_used()
-                          << " against the W4A8 planes' " << planes << "\n";
+                          << " against the route's planes' " << planes << "\n";
                 ++failures;
             }
         }
     }
     if (failures == 0) {
-        std::cout << "nvfp4 A8 (no A4): W4A8 in a prefill, the native plans elsewhere; A4 keeps "
+        std::cout << "nvfp4 A8 (no A4): the generic path in a prefill, the native plans elsewhere; "
+                     "A4 keeps "
                      "W4A4 (A16 without a divisor)\n";
     }
     return failures;
@@ -2665,10 +2680,12 @@ int check_nvfp4_a8_routes() {
 // call keeps the A16 route. Under a prefill pin
 // (`pin`): A16 keeps the A16 route; a family this format has no kernel of leaves the call to the
 // tile, and the pin ledger notes the band as one that pin could not take, the A16 route the one it
-// could.
+// could. `two_terms`: a row-scaled weight under a policy of 16 bits, whose activations are two E4M3
+// rows that hold the BF16 value itself (decision 441).
 int check_fp8_a8(QType qtype, Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
                  bool in_prefill, std::uint32_t seed,
-                 ninferno::PrefillRoute pin = ninferno::PrefillRoute::Auto) {
+                 ninferno::PrefillRoute pin = ninferno::PrefillRoute::Auto,
+                 bool two_terms             = false) {
     const ops::ScopedPrefillRoutes prefill(in_prefill);
 
     struct PinScope {
@@ -2717,7 +2734,8 @@ int check_fp8_a8(QType qtype, Op op, std::int32_t out_rows, std::int32_t k, std:
     const std::string label = std::string(format_of(qtype).name) + " A8 " + op_name(op) + " [" +
                               std::to_string(rows_n) + "," + std::to_string(k) +
                               "] T=" + std::to_string(t) + (in_prefill ? " prefill" : " speed") +
-                              (pin == ninferno::PrefillRoute::Auto ? "" : " pinned");
+                              (pin == ninferno::PrefillRoute::Auto ? "" : " pinned") +
+                              (two_terms ? " two terms" : "");
     const auto run = [&](ops::LinearPolicy policy, std::vector<std::uint16_t>& bits) {
         DeviceBuffer out(residual.size() * 2);
         if (op == Op::Add) {
@@ -2743,15 +2761,21 @@ int check_fp8_a8(QType qtype, Op op, std::int32_t out_rows, std::int32_t k, std:
         bits = download_bf16(out.p, residual.size());
     };
     std::vector<std::uint16_t> a16, a8;
-    run(ops::LinearPolicy::A16Only, a16);
+    {
+        // A prompt's call of a row-scaled weight is the tile's under this policy too.
+        const ops::ScopedPrefillRoutes speed(in_prefill && !generic::fp8_row_scaled(qtype));
+        run(ops::LinearPolicy::A16Only, a16);
+    }
     ops::clear_route_pin_ledger();
     const std::uint64_t before = generic::fp8_block_a8_call_count();
     // A weight with a multiplier a row takes it where the policy and the board run W4A4.
-    const auto policy =
-        generic::fp8_row_scaled(qtype) ? ops::LinearPolicy::AllowA4 : ops::LinearPolicy::AllowA8;
+    const auto policy = two_terms                        ? ops::LinearPolicy::A16Only
+                        : generic::fp8_row_scaled(qtype) ? ops::LinearPolicy::AllowA4
+                                                         : ops::LinearPolicy::AllowA8;
     run(policy, a8);
     const bool took   = generic::fp8_block_a8_call_count() != before;
-    const bool expect = (!generic::fp8_row_scaled(qtype) || generic::fp8_row_a8_policy(policy)) &&
+    const bool expect = (!generic::fp8_row_scaled(qtype) ||
+                         generic::fp8_row_terms(policy) == (two_terms ? 2 : 1)) &&
                         in_prefill && t >= generic::kPrefillBandMinTokens &&
                         current_device_class().features.mma_fp8 &&
                         pin != ninferno::PrefillRoute::A16;
@@ -2787,11 +2811,63 @@ int check_fp8_a8(QType qtype, Op op, std::int32_t out_rows, std::int32_t k, std:
     const double rel_rms = sq_ref > 0.0 ? std::sqrt(sq_diff / sq_ref) : 0.0;
     // SwiGLU adds the gate's and the up's errors and SiLU's slope: 0.05 * sqrt(2) there (a numpy
     // model of the fixture: Store 2.6 % mean, SwiGLU 3.6 % mean, 4.9 % worst of 300 draws).
-    const double bound = op == Op::SwiGlu ? 0.07 : 0.05;
-    if (!std::isfinite(worst) || rel_rms > bound || worst > 0.2 * peak) {
+    // Two terms are the BF16 value: a few outputs fall on the other side of their rounding.
+    const double bound = two_terms ? 0.0005 : op == Op::SwiGlu ? 0.07 : 0.05;
+    if (two_terms) std::cout << label << ": relative rms " << rel_rms << "\n";
+    if (!std::isfinite(worst) || rel_rms > bound || worst > (two_terms ? 0.008 : 0.2) * peak) {
         std::cerr << label << ": A8 vs A16 relative rms " << rel_rms << ", largest difference "
                   << worst << " of peak " << peak << "\n";
         ++failures;
+    }
+    return failures;
+}
+
+// Prompt calls of a row-scaled FP8 weight that its tile of two terms cannot take, each on the
+// 16-bit route --prefill-route a16 names: a workspace too small, none, and gate rows that end
+// inside a tile.
+int check_fp8_pair_stand_ins(QType qtype) {
+    constexpr std::int32_t kK = 1024, kTokens = 75;
+    const auto activation = make_linear_activation(kK, kTokens, 431U, ActivationCompute::A16);
+    DeviceBuffer x(activation.size() * 2);
+    x.copy_from_host(activation.data(), x.bytes);
+    int failures = 0;
+    for (const bool gate : {false, true}) {
+        const std::int32_t rows = gate ? 2600 : 2688;
+        const Weight& weight =
+            cached_weight(qtype, gate ? 2 * rows : rows, kK, 433U).device->weight;
+        const auto run = [&](std::optional<std::size_t> room) {
+            Tensor tx(x.p, DType::BF16, {kK, kTokens});
+            DeviceBuffer out(static_cast<std::size_t>(rows) * kTokens * 2);
+            Tensor tout(out.p, DType::BF16, {rows, kTokens});
+            generic::Call call = generic::store_call(tx, weight, tout);
+            if (gate) {
+                call.rows = call.segment_rows[0] = call.up_offset = rows;
+                call.epilogue                                     = generic::Epilogue::SwiGlu;
+            }
+            DeviceArena workspace(room.value_or(256));
+            const ops::ScopedPrefillRoutes prefill(true);
+            generic::run(call, ops::LinearPolicy::A16Only, room ? &workspace : nullptr, nullptr);
+            cuda_check(cudaDeviceSynchronize(), "run");
+            return download_bf16(out.p, static_cast<std::size_t>(rows) * kTokens);
+        };
+        ops::RoutePins pins;
+        pins.prefill = ninferno::PrefillRoute::A16;
+        ops::set_route_pins(pins);
+        const auto pinned = run(256);
+        ops::set_route_pins(ops::RoutePins{});
+        const std::size_t whole = generic::workspace_capacity_bytes(
+            {qtype, ops::LinearPolicy::A16Only, rows, kK,
+             gate ? generic::Epilogue::SwiGlu : generic::Epilogue::Store},
+            &weight, kTokens, kTokens);
+        std::vector<std::optional<std::size_t>> rooms = {std::size_t{256}, std::nullopt};
+        if (gate) rooms.push_back(std::max<std::size_t>(whole, 256)); // the rows alone refuse it
+        for (const auto& room : rooms) {
+            if (run(room) == pinned) continue;
+            std::cerr << format_of(qtype).name << (gate ? " gate" : "") << " with "
+                      << (room ? std::to_string(*room) + " bytes" : std::string("no workspace"))
+                      << ": not the 16-bit route's bytes\n";
+            ++failures;
+        }
     }
     return failures;
 }
@@ -3517,6 +3593,16 @@ int main() {
         for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
             failures += check_wide_widths(f, op, 520, 2816, 230, 67U);
         }
+        // Rows that end inside a superblock, after one, two and three of its quarters; of parts of
+        // two superblocks too; fewer rows than a unit, whose last one ends the plane.
+        for (const std::int32_t k : {320, 2688, 2880, 5056}) {
+            if (!generic::wide_takes_k(f.qtype, k)) continue;
+            for (const std::int32_t t : {17, 97, 200}) {
+                check(Op::Linear, 60, k, t);
+                for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) check(op, 520, k, t);
+            }
+            failures += check_wide_widths(f, Op::Linear, 520, k, 230, 73U);
+        }
         // Parts of two superblocks, the last of one.
         failures += check_wide_widths(f, Op::Linear, 264, 4864, 230, 71U);
     }
@@ -3908,6 +3994,28 @@ int main() {
             failures += check_fp8_a8(fp8, op, 256, 512, 200, true, 301U);
             failures += check_fp8_a8(fp8, op, 128, 384, 17, true, 307U);
             failures += check_fp8_a8(fp8, op, 256, 512, 32, false, 311U);
+        }
+    }
+    // Two terms: a width that ends inside eight tokens, and rows that end inside a tile.
+    for (const QType fp8 : {QType::FP8_E4M3FN_ROW_F32, QType::FP8_E4M3FN_ROW_BF16}) {
+        constexpr auto kAuto = ninferno::PrefillRoute::Auto;
+        for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
+            failures += check_fp8_a8(fp8, op, 4096, 1024, 203, true, 401U, kAuto, true);
+            failures += check_fp8_a8(fp8, op, 2048, 2048, 17, true, 407U, kAuto, true);
+            failures += check_fp8_a8(fp8, op, 128, 384, 17, true, 409U, kAuto, true);
+            if (gated(op)) continue;
+            failures += check_fp8_a8(fp8, op, 2600, 1664, 75, true, 411U, kAuto, true);
+        }
+        if (generic::fp8_row_terms(ops::LinearPolicy::A16Only) != 2) continue;
+        failures += check_fp8_a8(fp8, Op::Linear, 2688, 1024, 64, true, 413U,
+                                 ninferno::PrefillRoute::A16, true);
+        failures += check_fp8_pair_stand_ins(fp8);
+        const std::vector<generic::Route> tiles = {{generic::Family::Fp8BlockMma, 4},
+                                                   {generic::Family::Fp8BlockMma, 5},
+                                                   {generic::Family::Fp8BlockMma, 6}};
+        for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
+            failures += check_invariance(format_of(fp8), op, 256, 640, ops::LinearPolicy::A16Only,
+                                         419U, &tiles);
         }
     }
     // Every depth of the row-scaled tile gives a token the same bytes, whatever the call's width.

@@ -100,10 +100,45 @@ __global__ __launch_bounds__(Iq2DownTile::kThreads,
 #include "ops/moe/moe_gemm_body.inc"
 }
 
-template <class Base>
+// IQ2_S: each qh byte supplies two successive index bytes with their high
+// two bits. Interleave even bytes with qh and odd bytes with qh >> 4.
+// Each fixed byte permute then supplies two 10-bit indices. Shift the
+// sign word once per four groups and fold signs()' final shift into the
+// multiplier, putting the four sign selectors directly in bits 5,13,21,29.
+template <class Base, int Threads>
+struct Iq2SPairs : Iq2Signs<Base, Threads> {
+    using Parent = Iq2Signs<Base, Threads>;
+    using Run    = typename Base::Run;
+    static_assert(!Parent::kParity && !Base::kF16);
+
+    __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
+        const unsigned side = threadIdx.x & 1U;
+        const unsigned x    = j < 4 ? r.idx.x : r.idx.y;
+        const unsigned high = r.qh >> (4 * (j & 1));
+        const unsigned bytes =
+            j < 4 ? ((j & 1) ? 0x5341U : 0x5240U) : ((j & 1) ? 0x7361U : 0x7260U);
+        const unsigned two   = __byte_perm(x, high, bytes) & 0x03ff03ffU;
+        const unsigned idx   = j & 2 ? two >> 16 : two & 1023U;
+        const unsigned word  = (j < 4 ? r.sg.x : r.sg.y) >> (4 * side);
+        const unsigned signs = (word >> (8 * (j & 3))) & 15U;
+        const unsigned sel =
+            Parent::table()[2 * idx + side] | ((signs * 0x04081020U) & 0x20202020U);
+        lo = __byte_perm(0x002cc800U, 0xc2c14241U, sel);
+        hi = __byte_perm(0x002cc800U, 0xc2c14241U, sel >> 16);
+    }
+};
+
+template <class Base, bool Down = false>
 struct Iq2Steps {
+    // Use the build target in both host and device passes. Base::kF16
+    // describes only the device pass on Turing and cannot select a kernel.
+    static constexpr bool kBytePairs =
+        NINFERNO_BUILD_ARCH >= 80 && !std::is_same_v<Base, generic::GgmlIq2XsDecoder>;
+    // Only the four-warp Down earned the switch. With eight warps,
+    // a short Down leaves half of them idle and can regress on Ada.
     template <int Threads>
-    using At = Iq2Signs<Base, Threads>;
+    using At = std::conditional_t<kBytePairs && (!Down || Threads == StepTile<4>::kThreads),
+                                  Iq2SPairs<Base, Threads>, Iq2Signs<Base, Threads>>;
 };
 
 template <class Base>
@@ -113,8 +148,20 @@ void launch_iq2_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
     if constexpr (kStepPairs && std::is_same_v<Base, generic::GgmlIq2XsDecoder>) {
         if (launch_step_tile<Steps, kStepGateUp, true>(stage, schedule, args, grid, stream)) return;
     }
-    if (launch_step_tile<Steps, kStepGateUp | kStepUp | kStepDown>(stage, schedule, args, grid,
-                                                                   stream)) {
+    if constexpr (Steps::kBytePairs) {
+        // With two projections, a final round that leaves some warps idle
+        // can lose on full eight-column jobs. Keep its original decoder.
+        if (stage == Stage::GateUp && args.w.k % (8 * kStepValues<Base>) != 0) {
+            using Partial = StepDecoder<Iq2Signs<Base, StepTile<8>::kThreads>>;
+            if (launch_step_tile<Partial, kStepGateUp>(stage, schedule, args, grid, stream)) return;
+            return launch_moe<Base>(stage, schedule, args, grid, stream);
+        }
+    }
+    if (stage == Stage::Down) {
+        if (launch_step_tile<Iq2Steps<Base, true>, kStepDown>(stage, schedule, args, grid, stream))
+            return;
+    } else if (launch_step_tile<Steps, kStepGateUp | kStepUp>(stage, schedule, args, grid,
+                                                              stream)) {
         return;
     }
     if (stage == Stage::Down && args.sub_tiles == 1 && args.expert_codes == nullptr) {
