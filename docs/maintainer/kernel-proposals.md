@@ -10415,3 +10415,16 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   1.87 %. On the 61-list final stage alone, 41.85 % warm. Doubling the width of
   every level slowed 22 of 40 long pilot cases. Keep 256 threads up to 32 lists and
   at every intermediate level, 512 only for the final 33 to 64. No projection timing.
+
+## A register transpose for projected top-16 candidates
+
+- **Use.** Form one list per 1,024 projected BF16 logits for DFlash2.
+- **Prediction.** Moving the lowest two bitonic levels into registers and exchanging
+  two lane bits with two register bits saves 24 of 52 shuffle comparisons or moves.
+  Budget 5 to 20 % on wide vocabularies after extra selects, less on tiny grids.
+- **Measured.** Across seven boards, 18.74 % at 32,768 rows and up in 420 cells
+  including cold calls, 4.13 % at 4,096 rows. Seven of the full 728 cells fell below
+  parity. The worst was a cold 1,023 by 8 on Turing, a ratio of 0.956 with a median
+  absolute deviation of 0.130. Keep the strided loads and the existing shared
+  reduction. Adjacent loads and a warp reduction had no consistent extra benefit.
+  Timings cover only the producer, before the merge and after the projection.

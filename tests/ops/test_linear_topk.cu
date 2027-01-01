@@ -395,6 +395,38 @@ int run_full(QType qtype, const char* profile, const DeviceBuffer& hidden,
     return failures;
 }
 
+// One projected list. Equal maxima in each register of the same lane and
+// both halves of a warp must retain ascending local IDs.
+int run_projected_ties(const DeviceBuffer& hidden) {
+    constexpr int rows = 1024;
+    auto fixture       = make_rowsplit(QType::Q4_G64_FP16, rows);
+    constexpr int expected[kTopK]{1, 17, 257, 273, 513, 529, 769, 785, 0, 2, 3, 4, 5, 6, 7, 8};
+    for (int i = 0; i < 8; ++i) {
+        patch_rowsplit_row(fixture, fixture.weight.qtype, expected[i], 2.0F);
+    }
+    std::vector<std::int32_t> host_map(rows);
+    for (int row = 0; row < rows; ++row) host_map[row] = rows - 1 - row;
+    DeviceBuffer map = to_device(host_map);
+    GuardedDeviceBuffer ids(kTopK * 4), scores(kTopK * 4);
+    Tensor x(hidden.p, DType::BF16, {kHidden, 1});
+    Tensor id_map(map.p, DType::I32, {rows});
+    Tensor out_ids(ids.data(), DType::I32, {kTopK, 1});
+    Tensor out_scores(scores.data(), DType::FP32, {kTopK, 1});
+    WorkspaceArena work(
+        ops::linear_topk_workspace_capacity_bytes(fixture.weight.qtype, rows, kHidden, 1, 1));
+    ops::linear_topk(x, fixture.weight, id_map, out_ids, out_scores, work, nullptr);
+    const auto got    = from_device<int>(ids.data(), kTopK);
+    const auto values = from_device<float>(scores.data(), kTopK);
+    for (int i = 0; i < kTopK; ++i) {
+        if (got[i] != host_map[expected[i]] || !(values[0] > 0) ||
+            values[i] != (i < 8 ? values[0] : 0)) {
+            std::cerr << "linear_topk projected ties at rank " << i << '\n';
+            return 1;
+        }
+    }
+    return ids.verify_guards("projected tied IDs") + scores.verify_guards("projected tied scores");
+}
+
 int run_q4(const DeviceBuffer& hidden, const std::vector<double>& base_score) {
     FixtureWeight fixture = make_rowsplit(QType::Q4_G64_FP16, kShortRows);
     for (std::size_t index = 0; index < kShortWinnerRows.size(); ++index) {
@@ -534,6 +566,7 @@ int main() {
         hidden.copy_from_host(host_hidden.data(), hidden.bytes);
 
         int failures = 0;
+        failures += run_projected_ties(hidden);
         failures += run_full(QType::Q8_G32_FP16, "q8-full", hidden,
                              base_scores(QType::Q8_G32_FP16, host_hidden));
         failures += run_full(QType::FP8_E4M3FN_ROW_BF16, "fp8-full", hidden,
