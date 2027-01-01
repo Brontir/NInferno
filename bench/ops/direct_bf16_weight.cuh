@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/weight.h"
+#include "core/weight_peak.h"
 #include "ninferno_bench_common.h"
 
 #include <cuda_bf16.h>
@@ -18,9 +19,7 @@ struct DirectBf16Weight {
     DeviceBuffer storage;
     Weight weight{};
 
-    [[nodiscard]] std::uint64_t model_weight_bytes() const noexcept {
-        return static_cast<std::uint64_t>(storage.bytes);
-    }
+    [[nodiscard]] std::uint64_t model_weight_bytes() const noexcept { return weight.payload_bytes; }
 };
 
 namespace detail {
@@ -41,13 +40,18 @@ inline std::size_t direct_bf16_bytes(std::int32_t n, std::int32_t k) {
 inline DirectBf16Weight make_direct_bf16_weight(std::int32_t n, std::int32_t k,
                                                 std::uint32_t seed = 0x51U) {
     const std::size_t bytes = detail::direct_bf16_bytes(n, k);
-    DirectBf16Weight result{DeviceBuffer(bytes), {}};
+    // The matrix, then its largest magnitude (Weight::peak).
+    DirectBf16Weight result{DeviceBuffer(bytes + 16), {}};
     const std::uint64_t elements = static_cast<std::uint64_t>(n) * k;
     CUDA_CHECK(fixture::fill_values(static_cast<__nv_bfloat16*>(result.storage.p), elements, seed,
                                     -0.05F, 0.05F));
+    auto* const peak =
+        reinterpret_cast<float*>(static_cast<std::byte*>(result.storage.p) + (bytes + 3) / 4 * 4);
+    launch_weight_peak(result.storage.p, elements, peak, nullptr);
     CUDA_CHECK(cudaDeviceSynchronize());
 
     Weight& weight         = result.weight;
+    weight.peak            = peak;
     weight.payload         = result.storage.p;
     weight.payload_bytes   = bytes;
     weight.qtype           = QType::BF16;

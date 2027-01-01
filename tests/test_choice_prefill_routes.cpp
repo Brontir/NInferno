@@ -471,6 +471,7 @@ int main() {
         const auto& query                 = rt::plan_prefill_route_query();
         const rt::PlanDeviceFacts rtx4090 = device_of(ninferno::board_registry::row(0x2684));
         const rt::PlanDeviceFacts rtx2080 = device_of(ninferno::board_registry::row(0x1E07));
+        const rt::PlanDeviceFacts rtx5090 = device_of(ninferno::board_registry::row(0x2B85));
         const auto fast                   = ninferno::ActivationMode::Fast;
         check(query(rtx4090, "q8_g32_fp16", 4096, 4096, false, 1024, fast) ==
                       rt::PlanPrefillKernel::Wide &&
@@ -496,15 +497,22 @@ int main() {
                       rt::PlanPrefillKernel::Unknown,
               "exact activations: a 16-bit kernel; a format the facts do not name: no answer");
         // A BF16 linear asked at AllowA8 (Fast) answers as its recorded A16Only would: no A8 route
-        // reads a 16-bit weight.
-        check(query(rtx4090, "bf16", 4096, 4096, false, 1024, fast) == rt::PlanPrefillKernel::A16,
-              "a BF16 linear under fast activations: a 16-bit kernel");
-        // The kernel the call runs, not the one it asks (#1276): an FP8 B128 call on whole
-        // 128-row tiles takes the block-scaled FP8 tile; one whose rows leave a part tile is
-        // demoted to the A16 route (Fp8Layout) and priced as that.
+        // reads a 16-bit weight. From 1,024 rows on the wide tile does (decision 448).
+        check(
+            query(rtx4090, "bf16", 4096, 4096, false, 1024, fast) == rt::PlanPrefillKernel::Wide &&
+                query(rtx4090, "bf16", 512, 4096, false, 1024, fast) ==
+                    rt::PlanPrefillKernel::A16 &&
+                query(rtx2080, "bf16", 4096, 4096, false, 1024, fast) == rt::PlanPrefillKernel::A16,
+            "a BF16 linear under fast activations: the wide tile, else a 16-bit kernel");
         check(query(rtx4090, "fp8_e4m3fn_b128_f32", 4096, 4096, false, 1024, fast) ==
+                  rt::PlanPrefillKernel::Wide,
+              "FP8 B128 on the RTX 4090: the wide tile (decision 449)");
+        // The kernel the call runs, not the one it asks (#1276): on an RTX 50 an FP8 B128 call on
+        // whole 128-row tiles takes the E4M3 tile; one whose rows leave a part tile is demoted to
+        // the A16 route (Fp8Layout) and priced as that.
+        check(query(rtx5090, "fp8_e4m3fn_b128_f32", 4096, 4096, false, 1024, fast) ==
                       rt::PlanPrefillKernel::OtherA8 &&
-                  query(rtx4090, "fp8_e4m3fn_b128_f32", 4160, 4096, false, 1024, fast) ==
+                  query(rtx5090, "fp8_e4m3fn_b128_f32", 4160, 4096, false, 1024, fast) ==
                       rt::PlanPrefillKernel::A16,
               "FP8 B128: the tile on whole 128-row tiles, the A16 route on a part tile");
     }

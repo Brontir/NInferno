@@ -1,0 +1,12 @@
+{"note": "What verify calls miss with side drafts beside them (DECISIONS 355): one sampled chat at a time, fixed chains of three drafts (`chain` rows of a call), `sides` side drafts, on an RTX 4070 Ti. Means over the staged decode calls of 70 s of a server: `distinct` experts a layer's call routes to, `missed` of them copied from RAM, with `held` of the experts in the cache.",
+ "rows": [
+  {"model": "unsloth/gemma-4-26B-A4B-it-GGUF UD-Q4_K_XL", "type": "gemma4_text", "experts": 128, "used": 8, "held": 0.215, "chain": 4, "sides": 0, "distinct": 18.64, "missed": 4.8552, "calls": 57753},
+  {"model": "unsloth/gemma-4-26B-A4B-it-GGUF UD-Q4_K_XL", "type": "gemma4_text", "experts": 128, "used": 8, "held": 0.215, "chain": 4, "sides": 1, "distinct": 20.04, "missed": 5.5296, "calls": 51993},
+  {"model": "unsloth/gemma-4-26B-A4B-it-GGUF UD-Q4_K_XL", "type": "gemma4_text", "experts": 128, "used": 8, "held": 0.215, "chain": 4, "sides": 3, "distinct": 22.64, "missed": 6.987, "calls": 44283},
+  {"model": "unsloth/gemma-4-26B-A4B-it-GGUF UD-Q4_K_XL", "type": "gemma4_text", "experts": 128, "used": 8, "held": 0.359, "chain": 4, "sides": 0, "distinct": 18.75, "missed": 2.0756, "calls": 88536},
+  {"model": "unsloth/gemma-4-26B-A4B-it-GGUF UD-Q4_K_XL", "type": "gemma4_text", "experts": 128, "used": 8, "held": 0.359, "chain": 4, "sides": 1, "distinct": 20.34, "missed": 2.4524, "calls": 82776},
+  {"model": "unsloth/gemma-4-26B-A4B-it-GGUF UD-Q4_K_XL", "type": "gemma4_text", "experts": 128, "used": 8, "held": 0.359, "chain": 4, "sides": 3, "distinct": 22.95, "missed": 3.0854, "calls": 73146},
+  {"model": "unsloth/gemma-4-26B-A4B-it-GGUF UD-Q4_K_XL", "type": "gemma4_text", "experts": 128, "used": 8, "held": 0.574, "chain": 4, "sides": 0, "distinct": 18.81, "missed": 0.5268, "calls": 136630},
+  {"model": "unsloth/gemma-4-26B-A4B-it-GGUF UD-Q4_K_XL", "type": "gemma4_text", "experts": 128, "used": 8, "held": 0.574, "chain": 4, "sides": 1, "distinct": 20.36, "missed": 0.6029, "calls": 127030},
+  {"model": "unsloth/gemma-4-26B-A4B-it-GGUF UD-Q4_K_XL", "type": "gemma4_text", "experts": 128, "used": 8, "held": 0.574, "chain": 4, "sides": 3, "distinct": 22.93, "missed": 0.7383, "calls": 111639}
+ ]}

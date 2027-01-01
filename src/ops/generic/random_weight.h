@@ -7,6 +7,7 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/weight.h"
+#include "core/weight_peak.h"
 #include "core/weight_view.h"
 
 #include <cuda_runtime.h>
@@ -30,6 +31,8 @@ inline QuantLayout layout_of(QType q) {
         return QuantLayout::BlockScaleK32E8M0;
     case QType::FP8_E4M3FN_ROW_F32:
         return QuantLayout::RowScale;
+    case QType::FP8_E4M3FN_B128_F32:
+        return default_weight_layout(q);
     case QType::U4_G128_ZP_FP16:
     case QType::U4_G32_ZP_FP16:
     case QType::U4_G64_ZP_FP16:
@@ -49,9 +52,19 @@ inline QuantLayout layout_of(QType q) {
 // A random parent of [rows, k] and its native Weight.
 struct RandomWeight {
     DeviceBuffer buffer;
+    DeviceBuffer peak; // of a BF16 one: WeightParent::peak
     WeightParent parent;
     Weight weight;
 };
+
+inline void bound_bf16(RandomWeight& w) {
+    if (w.parent.geometry.format != QType::BF16) return;
+    w.peak = DeviceBuffer(sizeof(float));
+    launch_weight_peak(w.buffer.p, w.parent.geometry.elements, static_cast<float*>(w.peak.p),
+                       nullptr);
+    CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    w.parent.peak = static_cast<const float*>(w.peak.p);
+}
 
 inline RandomWeight random_weight(QType q, std::int32_t rows, std::int32_t k, std::uint32_t seed) {
     const std::uint64_t shape[2] = {static_cast<std::uint64_t>(rows), static_cast<std::uint64_t>(k)};
@@ -72,8 +85,9 @@ inline RandomWeight random_weight(QType q, std::int32_t rows, std::int32_t k, st
         for (std::uint64_t i = 1; i < host.size(); i += 2) host[i] = 0x3c ^ (host[i] & 0x81);
         break;
     case QType::FP8_E4M3FN_ROW_BF16:
+    case QType::FP8_E4M3FN_B128_F32:
         for (std::uint64_t i = 0; i < g.code_bytes; ++i) host[i] &= 0xb7; // finite E4M3
-        fill16(g.scale_offset, g.scale_bytes, 0x3c00);                     // BF16 0.0078
+        fill16(g.scale_offset, g.scale_bytes, 0x3c00);                    // 0.0078 in either
         break;
     case QType::NVFP4:
         for (std::uint64_t i = g.scale_offset; i < g.scale_offset + g.scale_bytes; ++i) {
@@ -104,6 +118,7 @@ inline RandomWeight random_weight(QType q, std::int32_t rows, std::int32_t k, st
     out.buffer.copy_from_host(host.data(), host.size());
     out.parent.data                 = static_cast<const std::byte*>(out.buffer.p);
     out.parent.weight_scale_divisor = 1.0F;
+    bound_bf16(out);
     WeightView view{g.shape, {WeightRegion{&out.parent, 0, g.elements}}};
     out.weight = native_weight(view, 4.0F);
     return out;
@@ -121,6 +136,7 @@ inline RandomWeight clone_weight(const RandomWeight& source) {
                           cudaMemcpyDeviceToDevice));
     CUDA_CHECK(cudaStreamSynchronize(nullptr));
     out.parent.data = static_cast<const std::byte*>(out.buffer.p);
+    bound_bf16(out);
     WeightView view{g.shape, {WeightRegion{&out.parent, 0, g.elements}}};
     out.weight = native_weight(view, 4.0F);
     return out;

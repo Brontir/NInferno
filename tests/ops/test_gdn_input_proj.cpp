@@ -5,6 +5,7 @@
 #include "ninferno/ops/prefill_routes.h"
 
 #include "ops/input_projection_test_common.h"
+#include "ops/workspace_query.h"
 
 #include <cuda_runtime.h>
 
@@ -336,7 +337,8 @@ int run_nvfp4_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearP
                                     4096, activation, kHidden, tokens, criterion);
     failures += verify_output_range_sampled("gdn z" + suffix, z, kZRows, 0, kZRows, parent.host,
                                             kQkvRows, activation, kHidden, tokens, criterion);
-    if (workspace.peak_used() != capacity) {
+    if (!test::workspace_query_holds(workspace.peak_used(), capacity,
+                                     a8 && test::query_covers_fp4_pairs(QType::NVFP4, kRows))) {
         std::cerr << "gdn workspace" << suffix << ": query/execution high-water mismatch\n";
         ++failures;
     }
