@@ -134,7 +134,7 @@ struct WideGrid {
         return whole + helpers + (own > 0 ? shared() : 0);
     }
 
-    // The warps of wide_collect_kernel: each has a warp's rows of a unit.
+    // The warp-sized sets of rows left for the second kernel, counted at the full width.
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int collectors() const noexcept {
         return own > 0 ? 0 : shared() * kWideWarps;
     }
@@ -195,10 +195,32 @@ inline constexpr int kWideAheadSuperblocks = 4; // of one column of units, at le
     return columns / 8 + 1;
 }
 
-// The warps of a CTA of wide_collect_kernel: as few as a CTA an SM leaves.
+// A CTA of full-width collectors, as priced in wide_clocks. Keep the producer plan and
+// the number of parts independent of how the second kernel divides the columns.
 [[nodiscard]] constexpr int wide_collect_warps(const WideGrid& g, int sms) noexcept {
     const int warps = (g.collectors() + sms - 1) / sms;
     return warps < 1 ? 1 : warps < kWideWarps ? warps : kWideWarps;
+}
+
+// Give several warps the same 32 rows, each taking one or two groups of sixteen tokens.
+// Keep the original full-width collector when the extra warps would need a second wave.
+[[nodiscard]] constexpr int wide_collect_groups(int columns) noexcept {
+    return columns == 32 ? 2 : columns / 32;
+}
+
+struct WideCollectLaunch {
+    int groups, warps, ctas;
+};
+
+[[nodiscard]] constexpr WideCollectLaunch wide_collect_launch(const WideGrid& g, int sms) noexcept {
+    const int groups  = wide_collect_groups(g.columns);
+    const int readers = g.collectors() * groups;
+    if (readers <= kWideWarps * sms && readers > 0) {
+        const int warps = (readers + sms - 1) / sms;
+        return {groups, warps, (readers + warps - 1) / warps};
+    }
+    const int warps = wide_collect_warps(g, sms);
+    return {1, warps, (g.collectors() + warps - 1) / warps};
 }
 
 // A CTA's sums of a part, in bytes.
