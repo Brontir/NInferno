@@ -10593,3 +10593,24 @@ version still spills on all three builds. For the Qwen, Gemma and
 Inkling weights across job widths combined, 92/108 ≥1.05×, 0 below parity, minimum 1.0317×.
 Revisit if served prompts lose speed or future compiler versions
 increase the spills.
+
+### Apply the Inkling 2 sigmoid gate in the split attention join
+
+- **Regime and cost.** With D128 and multiple key splits, a lane
+  already owns four final channels. Keep the rounded BF16 context
+  in registers and gate it before writing. Save one grid and 12,288
+  logical bytes per column at 24 query heads. The observer retains
+  the raw context. Keep the separate gate for narrow heads, a single
+  split and the prompt tiles.
+- **Prediction before timing.** Expect 1.15–1.60× for the pair
+  at T3–4 and 1.02–1.15× including attention. Require byte equality.
+  Test a smaller gate block and early sigmoid factors independently.
+- **Measured.** The late gate beat both alternatives on aggregate
+  on three boards. Against 1bf0bcb3b, new bias tensors from Inkling 2
+  Mini UD-IQ3_XXS blocks 18 and 23, generated BF16 activations, nine
+  paired ABBA/BAAB samples. Geometric means for RTX 3090, 4060 Ti,
+  4080 S, 5070 Ti and 5080 are 1.203×, 1.232×, 1.228×, 1.207× and
+  1.206×. Of 104 eligible cells, 102 clear 1.05×. At T4 B8 S16 the
+  3090 and 4060 Ti reach only 1.046× and 1.036×. Including attention,
+  gains are 1.7–3.0%. The observer's isolated ungated join slows
+  by 1.5–2.2% on aggregate. All 1060 final byte comparisons pass.

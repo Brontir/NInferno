@@ -4,9 +4,12 @@
 // after the family's numerics are qualified against llama.cpp.
 #include "ninferno/ops/inkling2.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ninferno/ops/sigmoid_mul.h"
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
+#include "core/pdl.cuh"
+#include "ops/common/math.cuh"
 #include "ops/common/warp.cuh"
 #include "ops/inkling2/prompt_attention.h"
 #include "ops/softmax_attention/gemma4/kv_address.h"
@@ -958,7 +961,9 @@ __global__ void attention_join_kernel(AttnParams p) {
 // These stripes coalesce the four channels even though the 130-float
 // record stride alternates its 16-byte alignment. S is set by the host.
 template <int S>
-__global__ void attention_join_wide_kernel(AttnParams p) {
+__global__ void attention_join_wide_kernel(AttnParams p, const __nv_bfloat16* gate) {
+    // Replace the aligned gate kernel's trigger for a dependent output projection.
+    if (gate && threadIdx.x == 0) pdl::trigger_dependents();
     const int h = blockIdx.x, col = p.first + blockIdx.y, lane = threadIdx.x, i = lane;
     const std::int64_t qh = static_cast<std::int64_t>(col) * p.q_heads + h;
     const float* part     = p.part + qh * p.splits * kAttnPart;
@@ -979,7 +984,14 @@ __global__ void attention_join_wide_kernel(AttnParams p) {
     }
     __nv_bfloat16* o = p.out + qh * p.d;
 #pragma unroll
-    for (int j = 0; j < 4; ++j) { o[i + 32 * j] = __float2bfloat16(acc[j] / zt); }
+    for (int j = 0; j < 4; ++j) {
+        // sigmoid_mul consumes the stored BF16 context.
+        const auto y = __float2bfloat16(acc[j] / zt);
+        o[i + 32 * j] =
+            gate ? __float2bfloat16_rn(__bfloat162float(y) *
+                                       sigmoid(__bfloat162float(gate[qh * p.d + i + 32 * j])))
+                 : y;
+    }
 }
 
 // The key splits a call takes: enough blocks to cover the SMs twice, at most kAttnMaxSplit.
@@ -1017,7 +1029,8 @@ int attention_launch_columns(int columns) {
 }
 
 // `columns` columns of a call from p.first on.
-void launch_attention(const AttnParams& p, int columns, cudaStream_t stream) {
+void launch_attention(const AttnParams& p, int columns, const __nv_bfloat16* gate,
+                      cudaStream_t stream) {
     const dim3 grid(p.kv_heads, columns, p.splits);
     const auto launch = [&]<int G>() {
         if (p.d == 128) {
@@ -1044,7 +1057,7 @@ void launch_attention(const AttnParams& p, int columns, cudaStream_t stream) {
     if (p.splits > 1) {
         if (p.d == 128) {
             const auto launch = [&]<int S>() {
-                attention_join_wide_kernel<S><<<dim3(p.q_heads, columns), 32, 0, stream>>>(p);
+                attention_join_wide_kernel<S><<<dim3(p.q_heads, columns), 32, 0, stream>>>(p, gate);
             };
             static_assert(kAttnMaxSplit == 16);
             switch (p.splits) {
@@ -1489,7 +1502,8 @@ std::size_t inkling2_attention_scratch_bytes(std::int32_t q_heads, std::int32_t 
 
 void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, const Tensor& bias,
                         const Gemma4KvLayer& cache, const Tensor& positions, std::int32_t extent,
-                        const Tensor& scratch, Tensor& out, cudaStream_t stream) {
+                        const Tensor& scratch, Tensor& out, cudaStream_t stream,
+                        const Tensor& gate) {
     const char* op = "inkling2_attention";
     need_bf16(q, op, "q");
     need_bf16(r, op, "r");
@@ -1511,8 +1525,14 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
          "D <= 128 (a multiple of 4), Dr <= 32, Hq / Hkv <= 4, q/out [D, Hq, T, B], "
          "r [Dr, Hq, T, B], sink [Hq, T, B], "
          "bias [extent, Dr], positions [T, B]");
+    if (gate.data) {
+        need_bf16(gate, op, "gate");
+        need(gate.ne[0] == d && gate.ne[1] == hq && gate.ne[2] == tokens && gate.ne[3] == batch &&
+                 !overlaps(gate, out),
+             op, "separate gate [D, Hq, T, B]");
+    }
     if (detail::inkling2_prompt_takes(d, dr, tokens)) {
-        return detail::inkling2_prompt_attention(
+        detail::inkling2_prompt_attention(
             {.q         = static_cast<const __nv_bfloat16*>(q.data),
              .r         = static_cast<const __nv_bfloat16*>(r.data),
              .sink      = static_cast<const __nv_bfloat16*>(sink.data),
@@ -1528,6 +1548,8 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
              .window    = cache.window,
              .tokens    = tokens},
             batch, stream);
+        if (gate.data) sigmoid_mul(gate, out, stream);
+        return;
     }
     AttnParams p{};
     p.q         = static_cast<const __nv_bfloat16*>(q.data),
@@ -1547,14 +1569,18 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
         need(scratch.data != nullptr &&
                  scratch.bytes() >= inkling2_attention_scratch_bytes(hq, hkv, columns),
              op, "scratch of inkling2_attention_scratch_bytes");
+        need(!gate.data || !overlaps(gate, scratch), op, "gate outside the partials");
         p.part = static_cast<float*>(scratch.data);
     }
+    const auto* fuse =
+        d == 128 && p.splits > 1 ? static_cast<const __nv_bfloat16*>(gate.data) : nullptr;
     const int most = attention_launch_columns(columns);
     for (; p.first < columns; p.first += most) {
-        launch_attention(p, std::min(most, columns - p.first), stream);
+        launch_attention(p, std::min(most, columns - p.first), fuse, stream);
         // The next launch's partials take this one's place.
         if (p.splits > 1) { p.part -= std::ptrdiff_t(most) * hq * p.splits * kAttnPart; }
     }
+    if (gate.data && !fuse) sigmoid_mul(gate, out, stream);
 }
 
 } // namespace ninferno::ops

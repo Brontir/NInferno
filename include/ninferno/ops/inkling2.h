@@ -219,8 +219,11 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
 [[nodiscard]] std::size_t
 inkling2_attention_scratch_bytes(std::int32_t q_heads, std::int32_t kv_heads, std::int32_t columns);
 
+// An optional separate contiguous BF16 gate with the shape of out applies
+// sigmoid_mul to the rounded context. Omit it to inspect the context itself.
 void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, const Tensor& bias,
                         const Gemma4KvLayer& cache, const Tensor& positions, std::int32_t extent,
-                        const Tensor& scratch, Tensor& out, cudaStream_t stream);
+                        const Tensor& scratch, Tensor& out, cudaStream_t stream,
+                        const Tensor& gate = {});
 
 } // namespace ninferno::ops
