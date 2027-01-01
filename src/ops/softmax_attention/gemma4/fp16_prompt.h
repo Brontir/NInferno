@@ -7,7 +7,9 @@ namespace ninferno::ops::detail {
 // The tile of a full layer whose products are summed in FP16, and of one on Volta: twice the rows
 // of the other one's, half the reads of the keys. With sums in FP32 it is up to 25 % slower on an
 // RTX 5070 Ti, so the invariant routes keep PrefillConfig's (launch.cu).
-inline constexpr int kGemma4TallWarpRows = NINFERNO_BUILD_ARCH >= 89 ? 16 : 8;
+inline constexpr int kGemma4TallWarpRows = 8;
+// Twice as many again for a call long enough to fill them (gemma4_taller): the same bytes.
+inline constexpr int kGemma4TallerWarpRows = 16;
 inline constexpr int kGemma4TallKeys     = 64;
 
 // Whether a layer's window is wide enough for it, as Glimmer's of 2048 keys is: its 128 rows see
@@ -25,6 +27,12 @@ constexpr bool gemma4_fp16_sums(int arch, int head_dim, bool tall) {
     // 4090 they are 4 to 8 % slower.
     return tall ? head_dim == 128 || arch == 75 || arch >= 89 : arch == 75 || arch >= 120;
 }
+
+// Builds with the tile of 256 rows (DECISIONS 434).
+constexpr bool gemma4_taller_tile(int arch) { return arch >= 89; }
+
+// From how many tokens a call takes it.
+inline constexpr int kGemma4TallerTokens = 512;
 
 template <class Geo, int Arch>
 inline constexpr bool kGemma4Fp16Full = gemma4_fp16_sums(Arch, Geo::D, true);

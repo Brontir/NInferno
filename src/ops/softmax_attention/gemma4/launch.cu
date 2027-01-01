@@ -226,6 +226,12 @@ bool wide_prefill(std::int32_t tokens, std::int32_t window, bool fp8) {
     return (!fp8 || kFp8Hardware) && tokens >= kWidePrefillMinTokens;
 }
 
+// Whether a call of `tokens` tokens that the tall tile takes has it at 256 rows.
+bool gemma4_taller(std::int32_t tokens) {
+    const Gemma4PrefillSlices slices = g_prefill_slices.load(std::memory_order_relaxed);
+    if (slices != Gemma4PrefillSlices::Auto) { return slices == Gemma4PrefillSlices::Wide; }
+    return tokens >= kGemma4TallerTokens;
+}
 
 // The decode key tile of a geometry, at its widest decode CTA.
 template <class Geo, int Arch = kGemma4BuildArch>
@@ -391,7 +397,7 @@ void launch_attention(const Gemma4AttentionArgs& args, dim3 grid, cudaStream_t s
                 return;
             }
         }
-        constexpr bool Tall = WR == kGemma4TallWarpRows;
+        constexpr bool Tall = WR >= kGemma4TallWarpRows;
         if constexpr (!Partial && !Chain &&
                       (Tall ? kGemma4Fp16Full<Geo, kGemma4BuildArch>
                             : kGemma4Fp16Sliding<Geo, kGemma4BuildArch> &&
@@ -712,7 +718,11 @@ bool gemma4_attention_prefill_wide(std::int32_t head_dim, std::int32_t q_heads,
     bool wide = false;
     with_prefill_tile(head_dim, q_heads, kv_heads, window, tokens, fp8,
                       [&]<class Geo, class TileGeo, int WR, bool Bf16Only>() {
-                          wide = !std::is_same_v<Geo, TileGeo>;
+                          wide = !std::is_same_v<Geo, TileGeo> ||
+                                 (Geo::Parts == 1 && gemma4_taller_tile(kGemma4BuildArch) &&
+                                  kGemma4Fp16Full<Geo, kGemma4BuildArch> &&
+                                  gemma4_tall_window(window) && !invariant_routes_active() &&
+                                  gemma4_taller(tokens));
                       });
     return wide;
 }
@@ -767,6 +777,12 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
                           (kGemma4VoltaHmma || kGemma4Fp16Full<Geo, kGemma4BuildArch>)) {
                 if (gemma4_tall_window(args.window) &&
                     (kGemma4VoltaHmma || !invariant_routes_active())) {
+                    if constexpr (gemma4_taller_tile(kGemma4BuildArch)) {
+                        if (gemma4_taller(args.tokens)) {
+                            full.template operator()<kGemma4TallerWarpRows, kGemma4TallKeys>();
+                            return;
+                        }
+                    }
                     full.template operator()<kGemma4TallWarpRows, kGemma4TallKeys>();
                     return;
                 }

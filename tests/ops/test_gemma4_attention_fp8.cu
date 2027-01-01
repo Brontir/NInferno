@@ -37,6 +37,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -303,13 +304,14 @@ int run(const Geometry& g, const Call& call) {
     const bool half =
         !coded && T > ops::detail::kGemma4DecodeMaxTokens && !ops::invariant_routes_active() &&
         ops::detail::gemma4_fp16_sums(NINFERNO_BUILD_ARCH, D, ops::detail::gemma4_tall_window(W));
-    // A D512 prefill call: the 32-row and the 64-row (wide) tile must give the same bytes (the
+    // A D512 prefill call: the 32-row and the 64-row (wide) tile must give the same bytes, and a
+    // tall tile of 128 rows (outside the invariant routes) those of the one of 256 (the
     // appended rows are already in the planes; the attention alone runs again under each). Only
     // where this build runs the wide tile for the call (FP8 hardware, a tile that fits, group 8 or
     // 16, a full layer): elsewhere both runs would be the narrow tile, and the row says so.
     std::int64_t slices_differ = 0;
     const char* slices_note    = "";
-    if (D == 512 && T > 16) {
+    if ((D == 512 || half) && T > 16) {
         using ops::detail::Gemma4PrefillSlices;
 
         // The override back to Auto on every exit, an exception's too.
@@ -332,7 +334,9 @@ int run(const Geometry& g, const Call& call) {
         };
         const auto under = [&](Gemma4PrefillSlices slices) {
             const SlicesOverride scope(slices);
-            const ops::ScopedInvariantRoutes profile; // where these tiles take the call everywhere
+            // D = 512: the profile where these tiles take the call everywhere.
+            std::optional<ops::ScopedInvariantRoutes> profile;
+            if (D == 512) { profile.emplace(); }
             DeviceBuffer o(dout.bytes);
             Tensor ot(o.p, DType::BF16, {D, Hq, T});
             ops::gemma4_attention(Tensor(dq.p, DType::BF16, {D, Hq, T}),
