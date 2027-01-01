@@ -262,6 +262,19 @@ WeightGeometry weight_geometry(QType format, QuantLayout layout,
     return out;
 }
 
+bool weight_has_peak(const WeightGeometry& geometry) noexcept {
+    return geometry.format == QType::BF16 && geometry.shape.size() == 2;
+}
+
+WeightParent described_weight_parent(WeightGeometry geometry, std::uintptr_t index) {
+    WeightParent out;
+    out.geometry             = std::move(geometry);
+    out.data                 = reinterpret_cast<const std::byte*>((index + 1) << 32);
+    out.weight_scale_divisor = out.geometry.format == QType::NVFP4 ? 1.0F : 0.0F;
+    if (weight_has_peak(out.geometry)) out.peak = reinterpret_cast<const float*>(out.data);
+    return out;
+}
+
 WeightRegion contiguous_weight_region(const WeightView& view) {
     if (view.parts.empty()) { throw std::invalid_argument("weight view has no regions"); }
     WeightRegion merged = view.parts.front();
@@ -439,6 +452,7 @@ Weight native_weight(const WeightView& view, float input_divisor) {
     if (g.layout == QuantLayout::Contiguous) {
         out.qdata        = region.parent->data + mul(region.begin, word_bytes(g.format));
         out.priced_bytes = standalone_bytes(view, g);
+        out.peak         = region.parent->peak;
         return out;
     }
     if (g.shape.size() != 2 || view.shape[1] != g.shape[1]) {
