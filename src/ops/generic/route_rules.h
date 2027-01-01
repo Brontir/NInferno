@@ -1376,6 +1376,19 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "return r8_index(4, 2); } } if (iq2 && p.n >= 4096) return r8_index(4, 2); return "
      "r8_index(4, 1); }",
      4096, "gb203:84sm", "RTX 5080", "IQ2_XS 9216x2560 14.1 -> 12.8 us", ""},
+    // --- the wide prompt tile (generic_wide.cpp) ---
+    {"kWidePlainRows", Basis::PlacedBetweenMeasured, "generic_wide.cpp",
+     "constexpr std::int32_t kWidePlainRows = 1024;", 1024,
+     "ga102:82sm, ad106:34sm, gb202:170sm, gb203:70sm",
+     "RTX 3090, RTX 4060 Ti, RTX 5090, RTX 5070 Ti",
+     "rows of a BF16 or FP8 matrix from which a prompt takes the tile (decisions 448, 449): 1024 "
+     "by "
+     "2048 is the faster one at most widths (BF16 at 4,096 tokens 358 -> 242 us, 511 -> 352, 129 "
+     "-> "
+     "152 and 252 -> 183), 256 by 2688 in FP8 the slower one there (114 -> 218 and 177 -> 281); "
+     "none "
+     "was timed between",
+     ""},
     // --- ggml's vector kernel's launch (ggml_mmq/ggml_vec.cu) ---
     {"kVecWarps", Basis::Structural, "ggml_mmq/ggml_vec.cu", "constexpr int kVecWarps = 4;", 4,
      kUnknown, kUnknown,
