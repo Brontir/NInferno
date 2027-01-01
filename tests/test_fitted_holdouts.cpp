@@ -403,8 +403,9 @@ const std::vector<Spec>& specs() {
          {"launch_node_seconds"}}, // a lookup of kLaunchNode (recorded)
         {fit::kRoundCost,
          Mode::Definitions,
-         {"kMostPricedRows",  // counted: the widest token column the matrices' price covers
-          "kPricedStreams"}}, // a bound, not a fit
+         {"kMostPricedRows", // counted: the widest token column the matrices' price covers
+          "kPricedStreams",  // a bound, not a fit
+          "kStateRow"}},     // counted: the elements of a recurrent state a column
         {fit::kMoeSpread, Mode::Definitions, {"kMoeTileRows"}}, // the kernels' tile, no fit
         {fit::kOffloadPrice, Mode::Definitions, {}},
         {fit::kWave,
