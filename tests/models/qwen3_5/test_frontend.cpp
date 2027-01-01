@@ -3410,9 +3410,9 @@ int test_multimodal_prompt_over_removed_32k_cap(const Frontend& frontend) {
 int test_gemma4_merged_patches() {
     // The fixture's vocabulary with Gemma's names for the image tokens.
     const auto gemma_names = [](std::string text) {
-        for (const auto& [from, to] : {std::pair{"<|vision_start|>", "<|image>"},
-                                       std::pair{"<|vision_end|>", "<image|>"},
-                                       std::pair{"<|image_pad|>", "<|image|>"}}) {
+        for (const auto& [from, to] :
+             {std::pair{"<|vision_start|>", "<|image>"}, std::pair{"<|vision_end|>", "<image|>"},
+              std::pair{"<|image_pad|>", "<|image|>"}}) {
             const std::string name = from;
             for (std::size_t at = 0; (at = text.find(name, at)) != std::string::npos;) {
                 text.replace(at, name.size(), to);
@@ -3421,10 +3421,10 @@ int test_gemma4_merged_patches() {
         return text;
     };
     const FrontendResources fixture = resources();
-    const fi::Tokenizer tokenizer({.tokenizer_json = gemma_names(fixture.tokenizer_json),
-                                   .tokenizer_config_json =
-                                       gemma_names(fixture.tokenizer_config_json),
-                                   .generation_config_json = fixture.generation_config_json});
+    const fi::Tokenizer tokenizer(
+        {.tokenizer_json         = gemma_names(fixture.tokenizer_json),
+         .tokenizer_config_json  = gemma_names(fixture.tokenizer_config_json),
+         .generation_config_json = fixture.generation_config_json});
     const auto chat = fi::CompiledChatTemplate::resolve(
         "{% for m in messages %}{% for part in m.content %}{% if part.type == 'image' %}"
         "<|image|>{% endif %}{% endfor %}{% endfor %}");
@@ -3434,8 +3434,7 @@ int test_gemma4_merged_patches() {
         options.merged_patches = merged;
         auto cache = std::make_shared<fi::MediaPreprocessCache>(ninferno::kDefaultMediaCacheBytes,
                                                                 ninferno::kDefaultMediaLiveBytes);
-        const fi::Processor processor(tokenizer, chat, options,
-                                      std::move(cache));
+        const fi::Processor processor(tokenizer, chat, options, std::move(cache));
         fi::ChatMessage message;
         message.role = ninferno::ChatRole::User;
         message.parts.push_back(
@@ -3450,7 +3449,7 @@ int test_gemma4_merged_patches() {
     const auto patches  = apart.media_payloads.at(0)->span();
     const auto merged   = together.media_payloads.at(0)->span();
     const int width     = grid.w;
-    bool same = patches.size() == merged.size() && width % 3 == 0 && grid.h % 3 == 0 &&
+    bool same           = patches.size() == merged.size() && width % 3 == 0 && grid.h % 3 == 0 &&
                 apart.input_ids == together.input_ids;
     std::size_t at = 0;
     for (int row = 0; same && row < grid.h / 3; ++row) {
@@ -3461,10 +3460,11 @@ int test_gemma4_merged_patches() {
                     for (int channel = 0; channel < 3; ++channel, ++at) {
                         const float split =
                             bf16_value(patches[static_cast<std::size_t>(patch) * 768 +
-                                          static_cast<std::size_t>((y % 16 * 16 + x % 16) * 3 +
-                                                                   channel)]);
+                                               static_cast<std::size_t>((y % 16 * 16 + x % 16) * 3 +
+                                                                        channel)]);
                         // Each is rounded to BF16's eight bits.
-                        same = same && std::abs(2.0F * bf16_value(merged[at]) - 1.0F - split) < 0.01F;
+                        same =
+                            same && std::abs(2.0F * bf16_value(merged[at]) - 1.0F - split) < 0.01F;
                     }
                 }
             }
