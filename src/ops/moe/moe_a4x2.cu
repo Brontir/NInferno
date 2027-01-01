@@ -185,6 +185,10 @@ struct Tile {
     std::uint32_t a_scale[2][kSlots][2 * kScaleSteps][kTerms];
 };
 
+__device__ __forceinline__ void ldmatrix_x1(unsigned& r0, unsigned addr) {
+    asm volatile("ldmatrix.sync.aligned.m8n8.x1.shared.b16 {%0}, [%1];\n" : "=r"(r0) : "r"(addr));
+}
+
 // Eight neighbouring rows' 16 bytes in different banks.
 __device__ __forceinline__ int placed(int row, int segment) {
     return (segment ^ ((row >> 1) & (kPieces - 1))) * 16;
