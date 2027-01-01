@@ -57,8 +57,8 @@ const LentWidth* lent_width(std::span<const LentWidth> widths, const LentPrices&
         const double calls  = std::ceil(static_cast<double>(tokens) / width);
         const double link   = prices.link_rate > 0 ? prices.link_rate : 1.0;
         const double beside = prices.prompt_rate > 0 && prices.link_rate > 0
-                                  ? kBeside * tokens / calls / prices.prompt_rate
-                                  : 0.0;
+                                         ? kBeside * tokens / calls / prices.prompt_rate
+                                         : 0.0;
         const auto copied   = static_cast<double>(prices.missed_bytes + lent);
         // The lent experts are missed by the call too, and copied once more to their slots.
         return calls * (std::max(0.0, copied / link - beside) + static_cast<double>(lent) / link);

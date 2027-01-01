@@ -730,9 +730,9 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
     plain.drafter = 0;
     plain.chunk   = rung->rung.prefill_chunk;
     choice::Task task;
-    task.concurrency    = static_cast<std::uint32_t>(streams);
-    task.contexts       = {inputs.options.max_context_automatic ? runtime::kExpertOffloadContext
-                                                                : inputs.options.max_context};
+    task.concurrency = static_cast<std::uint32_t>(streams);
+    task.contexts    = {inputs.options.max_context_automatic ? runtime::kExpertOffloadContext
+                                                             : inputs.options.max_context};
     // A prompt call routes to nearly every expert and waits for those the cache lacks: by 66 ms a
     // call on an RTX 4070 Ti and 143 on a 4060 Ti, where their copies take 67 and 150 (#2599).
     const double held   = drafts ? price.cache_fraction : price.plain_fraction;
@@ -744,7 +744,7 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
         const double all = choice::single_request_seconds(model, card, quant, plain, task, prompt);
         const double answer =
             task.answer / choice::speed_of(model, card, quant, plain, task.concurrency,
-                                           prompt + task.answer / 2.0, prompt)
+                                            prompt + task.answer / 2.0, prompt)
                               .decode_per_stream;
         const double calls = std::ceil(static_cast<double>(prompt) / plain.chunk);
         return all - answer + calls * copies + answer / *rate;
