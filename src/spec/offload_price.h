@@ -16,7 +16,7 @@ namespace ninferno::spec {
 // How a model's misses fall as the cache holds more of its experts (offload_miss_share): how much
 // its layers have favourites.
 struct OffloadMisses {
-    double share = 0, power = 0;
+    double share = 0, power = 0; // share (-ln c)^power, c the part of its experts the cache holds
     // The growth with the requests: C^growth. Texts whose experts differ take the cache from each
     // other, and models differ in how far theirs do.
     double growth = 0;
@@ -32,12 +32,12 @@ struct OffloadMisses {
 };
 
 // Of a model that nobody counted: the medians of those counted, and the dearest copies.
-inline constexpr OffloadMisses kOffloadMisses{0.463, 2.62, 0.474, 2.48, 1.117, 1.627};
+inline constexpr OffloadMisses kOffloadMisses{0.12, 1.71, 0.48, 2.27, 1.112, 1.627};
 // The further rows of a request: drafts, half of which are not what the target answers. Beside one
 // request they miss a little more often than its first row, beside several more: kOffloadMissAdded
 // C^kOffloadMissAddedGrowth times.
-inline constexpr double kOffloadMissAdded       = 1.406;
-inline constexpr double kOffloadMissAddedGrowth = 0.219;
+inline constexpr double kOffloadMissAdded       = 1.411;
+inline constexpr double kOffloadMissAddedGrowth = 0.216;
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
