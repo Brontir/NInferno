@@ -297,6 +297,9 @@ struct Profile {
     // (RTX 3090, Qwen4 Q4_K_M 4 GiB: 2:3 against 2:2 without offload, 5-7 % under it at C2-C8).
     // Not written to a profile file.
     std::vector<LoadBound> load_cap;
+    // The requests the server is started for, where the load table is to weigh them (facts_load;
+    // price_expert_offload sets it); 0: it ends at the first count that loses.
+    std::int32_t load_asked = 0;
     // What the requests decoded together do to a plain decode step's price (#777), by number of
     // streams: the step of C streams over one stream's (spec::StepPrices::plain), at
     // C = 2..kPricedStreams, priced with joint_scale. The pool rule (product::pool_rule) weighs a
@@ -318,6 +321,10 @@ struct Profile {
 
 struct SelectOptions {
     double min_gain = 0.03;
+    // What a kind of text (the thinking default, the answers') must gain where the overall default
+    // drafts; unset: min_gain. That is the toll for holding a drafter, and a start that weighed it
+    // whole has paid it: 0 under the expert offload (DECISIONS 355).
+    std::optional<double> kind_gain;
     // The part of the start's tokens that is thinking (thinking_share.h; 0: its chats do not
     // think); unset: the profile's own (Profile::thinking_share).
     std::optional<double> thinking_share;
@@ -336,13 +343,18 @@ struct SelectOptions {
     // weights), which price its rounds with every pair's tokens a round (spec/pairs.h);
     // null: the pair's own, another file's or the lab's conversion.
     std::shared_ptr<const RoundFacts> facts;
-    // By configuration label: its gain's mean scale over the served stream counts (1 to 8: R_1 /
-    // R_C priced with the expert offload's misses, 1 at one request), which a candidate's speed
-    // is weighed at (price_expert_offload, #1570). Under offload a depth's gain can rise with the
-    // requests (the misses of C requests overlap): judged at one request alone, a profile turned
-    // plain whose depth wins at every C past 1, and plain at one request kept every C plain.
-    // A choice's speed stays its one-request one. Empty: one request.
+    // By configuration label: what its speed is multiplied by where the candidates are weighed
+    // (price_expert_offload, #1570): its gain over the loads of the server against the one at one
+    // request. Under the offload a depth's gain can rise with the requests (the misses of C
+    // requests overlap): judged at one request alone, a profile turned plain whose depth wins at
+    // every C past 1, and plain at one request kept every C plain. A choice's speed stays its
+    // one-request one. Empty: one request.
     std::map<std::string, double> load_mean;
+    // The same at the load asked for alone. Of a drafter's depths whose costs over the loads are
+    // within load_tie of the best, the one faster there is taken: what the price cannot tell apart
+    // goes by the requests the server is started for (DECISIONS 355).
+    std::map<std::string, double> load_asked;
+    double load_tie = 1;
     // A default runs every section it covers, and one that loses to plain decode on any of them
     // is no candidate: here, a section may run at this fraction of plain decode's speed. 1 from
     // measurements; under the expert offload's price (an estimate of every round's misses) 0.90,
