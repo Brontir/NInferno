@@ -207,6 +207,12 @@ std::vector<std::byte> joined_scales(const Reader& reader, const DevicePlacement
     return out;
 }
 
+// What helps a host that cannot pin what a model keeps off the GPU.
+constexpr const char* kMappedRemedy =
+    "Use a smaller quantization (Qwen4-35B-A3B's UD-IQ3_XXS and below keep an 11.5 GB table) "
+    "or free memory. A host table can stay on the disk (--host-table disk: its rows read a "
+    "call at a time), and --expert-offload off keeps routed experts on the GPU.";
+
 // Why the weight arena did not fit, with the numbers.
 std::string device_shortage(const MaterializationPlan& plan, const char* error) {
     std::size_t free_bytes  = 0;
@@ -222,13 +228,11 @@ std::string device_shortage(const MaterializationPlan& plan, const char* error) 
 
 void require_mapped_host_fits(std::uint64_t mapped_bytes, std::size_t mapped_objects,
                               const HostMemory& memory) {
-    require_pinned_host_fits(
-        mapped_bytes, memory,
-        "what this model keeps off the GPU (" + std::to_string(mapped_objects) +
-            " object(s) it reads in place from pinned Host memory)",
-        "Use a smaller quantization (Qwen4-35B-A3B's UD-IQ3_XXS and below keep an 11.5 GB table) "
-        "or free memory. A host table can stay on the disk (--host-table disk: its rows read a "
-        "call at a time), and routed experts stay on the GPU without --expert-offload.");
+    require_pinned_host_fits(mapped_bytes, memory,
+                             "what this model keeps off the GPU (" +
+                                 std::to_string(mapped_objects) +
+                                 " object(s) it reads in place from pinned Host memory)",
+                             kMappedRemedy);
 }
 
 // The bound of a BF16 matrix on the device (WeightParent::peak), to be found once it is there.
@@ -569,7 +573,12 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
         if (storage.mapped) { throw ArtifactError("duplicate mapped placement"); }
         const auto& geometry   = reader.geometry(handle);
         const auto& descriptor = reader.directory().tensor(handle);
-        storage.mapped.emplace(room_of(handle), std::move(next));
+        try {
+            storage.mapped.emplace(room_of(handle), std::move(next));
+        } catch (const PinnedHostError& refused) { // the memory went since the check above
+            throw PinnedHostError(std::string(refused.what()) + " " + kMappedRemedy,
+                                  refused.bytes());
+        }
         if (i + 1 < plan.mapped_objects.size()) {
             next = PinnedHostBuffer::begin(room_of(plan.mapped_objects[i + 1]));
         }

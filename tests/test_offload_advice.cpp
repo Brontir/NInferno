@@ -154,6 +154,19 @@ int main() {
               by_itself(dense, "RTX 4060 Ti 16GB").offload_why.empty(),
           "a model that fits with room, and a dense one, stay as they are");
 
+    // A context that neither holds: the refusal is the whole model's, with its numbers, and names
+    // no offload.
+    sv::ServeOptions beyond     = asked(moe, "RTX 4060");
+    beyond.expert_offload_given = false;
+    beyond.max_context          = 262144;
+    beyond.kv_cache             = ninferno::KvCacheStorage::BFloat16;
+    const auto refused          = sv::plan_without_load(beyond);
+    check(!refused.fits && refused.offload_why.empty() && !refused.offloaded &&
+              !refused.json.contains("expert_offload_why") &&
+              !refused.json.contains("fits_offloaded") &&
+              refused.text.find("does not fit: ") != std::string::npos,
+          "a context beyond both starts is refused as the whole model's: " + refused.text);
+
     // The rule, of two plans that fit.
     pr::StartPlan whole_plan, other;
     whole_plan.fits = other.fits = true;
