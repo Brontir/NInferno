@@ -1,0 +1,38 @@
+blk.16.ffn_post_conv.weight 36864 4ab56c38f6348f90c3d6959919e9fe6d602e343f58568cff2cc07130d4784c53
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11conv_kernelILi4ELb0ELb1ELb1EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops11conv_kernelILi4ELb0ELb1ELb1EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 21.778 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11conv_kernelILi7ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops11conv_kernelILi7ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 24.394 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11conv_kernelILi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops11conv_kernelILi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 15.265 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11conv_kernelILi1ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops11conv_kernelILi1ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 27.287 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops20expert_filter_kernelENS0_6detail3moe11CombineArgsENS0_12ExpertFilterE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops20expert_filter_kernelENS0_6detail3moe11CombineArgsENS0_12ExpertFilterE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 2048 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 17.473 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops20combine_pairs_kernelENS0_6detail3moe11CombineArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops20combine_pairs_kernelENS0_6detail3moe11CombineArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 43 registers, used 0 barriers, 424 bytes cmem[0]
+ptxas info    : Compile time = 9.759 ms
+PASS groups=100 checks=100

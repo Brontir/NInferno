@@ -1,0 +1,76 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5070 Ti, 620.73.04, P5, 1350 MHz, 30.14, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+blk.9.ffn_post_conv.weight 36864 0182a9ce2f9b1b2e059ce2d8737995c43d7d1f3b71ac83cdd9e96fb1864c8e68
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops12chain_kernelILi32ELi1ELb0EEEvNS0_11CombineArgsENS0_6CausalE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops12chain_kernelILi32ELi1ELb0EEEvNS0_11CombineArgsENS0_6CausalE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 1408 bytes smem
+ptxas info    : Compile time = 18.704 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops12chain_kernelILi64ELi1ELb0EEEvNS0_11CombineArgsENS0_6CausalE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops12chain_kernelILi64ELi1ELb0EEEvNS0_11CombineArgsENS0_6CausalE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 2816 bytes smem
+ptxas info    : Compile time = 17.070 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops12chain_kernelILi64ELi2ELb1EEEvNS0_11CombineArgsENS0_6CausalE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops12chain_kernelILi64ELi2ELb1EEEvNS0_11CombineArgsENS0_6CausalE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 5632 bytes smem
+ptxas info    : Compile time = 26.993 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops12chain_kernelILi32ELi2ELb1EEEvNS0_11CombineArgsENS0_6CausalE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops12chain_kernelILi32ELi2ELb1EEEvNS0_11CombineArgsENS0_6CausalE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 2816 bytes smem
+ptxas info    : Compile time = 26.642 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops12chain_kernelILi64ELi2ELb0EEEvNS0_11CombineArgsENS0_6CausalE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops12chain_kernelILi64ELi2ELb0EEEvNS0_11CombineArgsENS0_6CausalE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 5632 bytes smem
+ptxas info    : Compile time = 24.214 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops12chain_kernelILi32ELi2ELb0EEEvNS0_11CombineArgsENS0_6CausalE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops12chain_kernelILi32ELi2ELb0EEEvNS0_11CombineArgsENS0_6CausalE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 2816 bytes smem
+ptxas info    : Compile time = 22.535 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11conv_kernelILi4ELb0ELb1ELb1EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11conv_kernelILi4ELb0ELb1ELb1EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers
+ptxas info    : Compile time = 26.883 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11conv_kernelILi7ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11conv_kernelILi7ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 22.778 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11conv_kernelILi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11conv_kernelILi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 15.976 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11conv_kernelILi1ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11conv_kernelILi1ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKfS4_iNS0_17Inkling2ConvStateEPS2_iifS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 24.477 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops20combine_pairs_kernelENS0_11CombineArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops20combine_pairs_kernelENS0_11CombineArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 15.271 ms
+PASS groups=80 checks=480
