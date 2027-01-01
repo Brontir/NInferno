@@ -766,6 +766,14 @@ int main() {
     failures += depth_mix_case(2304, 2, 12, 4, 31u);
     failures += depth_mix_case(1032, 9, 2, 2, 32u);
     failures += depth_mix_case(2304, 8, 3, 4, 33u);
+    failures += depth_mix_case(2304, 3, 2, 1, 37u);
+    failures += depth_mix_case(2304, 4, 4, 1, 38u);
+    // Two live bank states and four message queries in a repeated core visit.
+    failures += depth_mix_case(2304, 4, 2, 4, 34u);
+    // Only eight output channels live in the last CTA. The other warps must
+    // still contribute all query weights before the output guard.
+    failures += depth_mix_case(264, 3, 12, 4, 35u);
+    failures += depth_mix_case(8, 1, 5, 3, 36u);
     failures += conv_case(1024, 8, false, 41u);
     failures += conv_case(1024, 8, true, 51u);
     failures += conv_case(2304, 1, false, 61u);
