@@ -1830,10 +1830,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     const std::int32_t a = t * c.top_k;
     // The list of jobs is the shorter the more slots a CTA has; the workspace holds the longer one.
-    const bool mx8_wide = mx8_wide_plan(w, p, a, g.experts);
-    const int job_columns =
-        mx8_wide || (p.w4a8_gate_up && p.w4a8_down && a4x2_plan(w, p)) ? kMoeA4x2Slots
-                                                                       : p.job_columns;
+    const bool mx8_wide     = mx8_wide_plan(w, p, a, g.experts);
+    const int job_columns   = mx8_wide || (p.w4a8_gate_up && p.w4a8_down && a4x2_plan(w, p))
+                                  ? kMoeA4x2Slots
+                                  : p.job_columns;
     const std::int32_t jobs = max_jobs(a, g.experts, job_columns);
 
     // The shared expert, through the generic projection path: x and its own buffers only, and

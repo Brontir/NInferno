@@ -796,8 +796,8 @@ void launch_moe_a4x2_quantize(const void* x, int ldx, int k, int rows, const Moe
                               cudaStream_t stream);
 void launch_moe_mx8_wide_quantize(const void* x, int ldx, int k, int rows,
                                   const MoeW4a8Buffers& out, cudaStream_t stream);
-void launch_moe_a4x2(Stage stage, bool mx, const GemmArgs& args, const MoeW4a8Activation& act, int jobs,
-                     cudaStream_t stream);
+void launch_moe_a4x2(Stage stage, bool mx, const GemmArgs& args, const MoeW4a8Activation& act,
+                     int jobs, cudaStream_t stream);
 bool launch_moe_w4a8_superblock(generic::WeightCodec codec, Stage stage, const GemmArgs& args,
                                 const MoeW4a8Activation& act, dim3 grid, cudaStream_t stream);
 bool launch_moe_w4a8_codebook(generic::WeightCodec codec, Stage stage, const GemmArgs& args,

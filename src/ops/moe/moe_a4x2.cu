@@ -147,14 +147,14 @@ __global__ __launch_bounds__(256) void moe_mx8_wide_quantize_kernel(
         float v[32];
         generic::w4a8_load_block(x + row * ldx + block * 32, v);
         float most = 0.0F;
-#pragma unroll
+#    pragma unroll
         for (int i = 0; i < 32; ++i) { most = fmaxf(most, fabsf(v[i])); }
         if (most > 0.0F) {
             // 2^e >= most / 448, e in [1, 253]: both it and its inverse are normal.
             const unsigned bits = __float_as_uint(most * (1.0F / 448.0F));
             e = max(1U, min(253U, (bits >> 23) + ((bits & 0x7fffffU) != 0 ? 1U : 0U)));
             const float inverse = __uint_as_float((254U - e) << 23);
-#pragma unroll
+#    pragma unroll
             for (int i = 0; i < 8; ++i) {
                 const __nv_fp8x2_storage_t lo = __nv_cvt_float2_to_fp8x2(
                     make_float2(v[4 * i] * inverse, v[4 * i + 1] * inverse), __NV_SATFINITE,
@@ -194,13 +194,13 @@ __device__ __forceinline__ int placed(int row, int segment) {
     return (segment ^ ((row >> 1) & (kPieces - 1))) * 16;
 }
 
-// The two arithmetics of the tile. Both hold of a slot 128 bytes a K step: two NVFP4 rows' codes, or
-// the E4M3 codes of the step's two halves.
+// The two arithmetics of the tile. Both hold of a slot 128 bytes a K step: two NVFP4 rows' codes,
+// or the E4M3 codes of the step's two halves.
 enum class Codes { TwoFp4, Mx };
 
 template <Stage St, bool kRelocated, Codes C>
 __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4a8Activation act) {
-    constexpr bool kMx = C == Codes::Mx;
+    constexpr bool kMx    = C == Codes::Mx;
     constexpr bool kGated = St == Stage::GateUp, kFirst = St != Stage::Down;
     constexpr int kOut = kGated ? kTileRows / 2 : kTileRows; // output rows of a CTA
     extern __shared__ __align__(16) unsigned char storage[];
@@ -244,7 +244,8 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
                            : std::int64_t{kFirst ? a.packed_token[col0 + at] : col0 + at};
     };
     const std::int64_t src = max(source_of(slot), std::int64_t{0});
-    const auto* x_scale    = reinterpret_cast<const std::uint8_t*>(act.scales) + src * (act.ld / (kMx ? 32 : 8));
+    const auto* x_scale =
+        reinterpret_cast<const std::uint8_t*>(act.scales) + src * (act.ld / (kMx ? 32 : 8));
     const auto weight_of   = [&](int r) { return local(r) < a.rows ? weight_row(r) : -1; };
     const int steps        = (w.k + kStepK - 1) / kStepK;
 
@@ -296,10 +297,9 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
         if constexpr (kMx) {
             const std::uintptr_t word =
                 (mx_from & ~std::uintptr_t{3}) + static_cast<unsigned>(step * 4 + s_k * 4);
-            cp_async_zfill<4>(&to.b_scale[s_k][s_row], reinterpret_cast<const std::uint8_t*>(word),
-                              s_from >= 0 && (mx_from & 3) + min(4, w.k / 32 - step * 4) > s_k * 4
-                                  ? 4
-                                  : 0);
+            cp_async_zfill<4>(
+                &to.b_scale[s_k][s_row], reinterpret_cast<const std::uint8_t*>(word),
+                s_from >= 0 && (mx_from & 3) + min(4, w.k / 32 - step * 4) > s_k * 4 ? 4 : 0);
         } else {
             cp_async_zfill<4>(
                 &to.b_scale[s_k][s_row],
@@ -397,8 +397,8 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
                     const int at = warp_m * (kSlots / kWarpsM) + m * 16;
                     unsigned v[4];
                     ldmatrix_x4(v[0], v[1], v[2], v[3],
-                                smem_addr(&tile.a[K32 / 2][at + a_row][placed(
-                                    at + a_row, K32 % 2 * 2 + a_part)]));
+                                smem_addr(&tile.a[K32 / 2][at + a_row]
+                                                 [placed(at + a_row, K32 % 2 * 2 + a_part)]));
                     const unsigned as = scales[at + a_scale_row][0][step % kScaleSteps];
 #    pragma unroll
                     for (int n = 0; n < kMmaN; ++n) {
@@ -446,15 +446,14 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
                     const int r = tile_row(n) + 2 * t + c, l = local(r);
                     if (l >= a.rows) { continue; }
                     const int row0 = weight_row(r);
-                    const float v0 =
-                        acc[m][n][2 * h + c] * inverse * row_scale(row0) +
-                        moe_bias(a, moe_bias_row<kRelocated>(a, expert, row0));
+                    const float v0 = acc[m][n][2 * h + c] * inverse * row_scale(row0) +
+                                     moe_bias(a, moe_bias_row<kRelocated>(a, expert, row0));
                     float value = v0;
                     if constexpr (kGated) {
                         const int row1 = row0 + a.up_offset;
-                        const float v1 = acc[m][n + kMmaN / 2][2 * h + c] * inverse *
-                                             row_scale(row1) +
-                                         moe_bias(a, moe_bias_row<kRelocated>(a, expert, row1));
+                        const float v1 =
+                            acc[m][n + kMmaN / 2][2 * h + c] * inverse * row_scale(row1) +
+                            moe_bias(a, moe_bias_row<kRelocated>(a, expert, row1));
                         value = moe_activation(a, v0, v1);
                     } else if constexpr (St == Stage::Up) {
                         value = moe_up_activation(a, v0);
@@ -513,7 +512,8 @@ void launch_moe_mx8_wide_quantize([[maybe_unused]] const void* x, [[maybe_unused
 #endif
 }
 
-void launch_moe_a4x2([[maybe_unused]] Stage stage, [[maybe_unused]] bool mx, [[maybe_unused]] const GemmArgs& args,
+void launch_moe_a4x2([[maybe_unused]] Stage stage, [[maybe_unused]] bool mx,
+                     [[maybe_unused]] const GemmArgs& args,
                      [[maybe_unused]] const MoeW4a8Activation& act, [[maybe_unused]] int jobs,
                      [[maybe_unused]] cudaStream_t stream) {
 #ifndef NINFERNO_WITHOUT_NVFP4
@@ -522,11 +522,14 @@ void launch_moe_a4x2([[maybe_unused]] Stage stage, [[maybe_unused]] bool mx, [[m
                     static_cast<unsigned>(jobs));
     switch (stage) {
     case Stage::GateUp:
-        return mx ? launch_tile<Stage::GateUp, Codes::Mx>(args, act, grid, stream) : launch_tile<Stage::GateUp, Codes::TwoFp4>(args, act, grid, stream);
+        return mx ? launch_tile<Stage::GateUp, Codes::Mx>(args, act, grid, stream)
+                  : launch_tile<Stage::GateUp, Codes::TwoFp4>(args, act, grid, stream);
     case Stage::Up:
-        return mx ? launch_tile<Stage::Up, Codes::Mx>(args, act, grid, stream) : launch_tile<Stage::Up, Codes::TwoFp4>(args, act, grid, stream);
+        return mx ? launch_tile<Stage::Up, Codes::Mx>(args, act, grid, stream)
+                  : launch_tile<Stage::Up, Codes::TwoFp4>(args, act, grid, stream);
     case Stage::Down:
-        return mx ? launch_tile<Stage::Down, Codes::Mx>(args, act, grid, stream) : launch_tile<Stage::Down, Codes::TwoFp4>(args, act, grid, stream);
+        return mx ? launch_tile<Stage::Down, Codes::Mx>(args, act, grid, stream)
+                  : launch_tile<Stage::Down, Codes::TwoFp4>(args, act, grid, stream);
     default:
         throw std::invalid_argument("moe: no four-bit tile for this stage");
     }
