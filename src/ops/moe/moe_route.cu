@@ -47,6 +47,28 @@ __global__ __launch_bounds__(kPlanWarps * 32) void plan_kernel(PlanArgs a) {
     plan_body<kPlanWarps, Distributed>(a, plan_smem);
 }
 
+template <int Warps>
+__global__ __launch_bounds__(Warps * 32) void plan_windows(PlanArgs a, int span) {
+    extern __shared__ int plan_smem[];
+    plan_body<Warps, true, true>(a, plan_smem, span);
+}
+
+// Bound repeated reads at 32 per assignment regardless of sequence length.
+// Each of the middle warps owns an integral number of 32-lane rounds.
+constexpr int kMaxWindows = 32;
+
+template <int Warps>
+void launch_windows(const PlanArgs& a, cudaStream_t stream) {
+    constexpr int lanes = 32 * (Warps / 2);
+    constexpr int round = kMaxWindows * lanes;
+    const int span      = 32 * ((a.assignments + round - 1) / round);
+    const int extent    = span * (Warps / 2);
+    const int grid      = (a.assignments + extent - 1) / extent;
+    const auto bytes    = sizeof(int) * (Warps + 2) * a.experts;
+    plan_windows<Warps><<<grid, Warps * 32, bytes, stream>>>(a, span);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 // A call of at most kPlanWarps tokens selects and plans in one CTA, one launch fewer: warp t
 // selects token t as select_kernel's warp does, and after the barrier the CTA plans, up to 128
 // assignments as a short call does (plan_short), more as plan_kernel does.
@@ -478,6 +500,16 @@ std::size_t plan_shared_bytes(int experts) {
 
 void launch_plan(const PlanArgs& args, cudaStream_t stream) {
     const std::size_t smem = plan_shared_bytes(args.experts);
+    // At least eight independent windows. Double the warp count once the
+    // grid would require another round, where the expert counters still
+    // fit without opting into extra shared memory.
+    constexpr int lanes = 32 * (kPlanWarps / 2);
+    if (args.assignments >= 8 * lanes && args.assignments <= std::numeric_limits<int>::max() / 2 &&
+        args.experts <= 2 * lanes) {
+        if (args.experts <= lanes && args.assignments >= kMaxWindows * lanes)
+            return launch_windows<2 * kPlanWarps>(args, stream);
+        return launch_windows<kPlanWarps>(args, stream);
+    }
     static ::ninferno::PerDevice<bool> attribute;
     // Eight full warps of experts amortize the cross-warp scan. Smaller plans
     // fit the default shared-memory limit and retain the one-warp scan.

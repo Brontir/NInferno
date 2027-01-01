@@ -3125,6 +3125,23 @@ width. Minimum 1.0515x vs the selected width.
 All 1128 full-output comparisons matched. Generated inputs and
 job assignments. Isolated kernel times only.
 
+## Plan contiguous MoE windows with global expert counts
+
+Forecast before the holdout. At 2K–4K prompt tokens, independent windows
+should take 1.5–3x less time than asking one CTA to assign all slots.
+Count earlier and later assignments into the outer quarters of the prefix
+table. Its middle warps then have global offsets for exactly one disjoint
+window, so the slot order stays token-major within every expert. Limit
+rereads to 32 windows. Keep the existing planner below 2,048 assignments
+and above 512 experts. A larger CTA fits when there are at most 256 experts
+and becomes useful as the grid reaches its round limit.
+
+The isolated standalone planner measured 2.210x over the strongest tested
+stock schedule on 465 shapes with 128/256/512 experts across five GPUs.
+All 465 passed 1.05x, worst 1.173x. The extreme concentrated test averaged
+1.597x. Three of 490 low-fan-in stress cases lost, worst 0.929x.
+All slot maps, job lists, counts and tickets matched a CPU stable grouping.
+
 ## Store both rows of an aligned W4A8 Down lane together
 
 The first IQ4_NL permutation screen gained 2.8% on a 5080,
