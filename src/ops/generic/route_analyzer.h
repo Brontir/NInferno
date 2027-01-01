@@ -92,10 +92,14 @@ struct Settings {
     // queues (route_analyzer.cpp price_rmma_queue) where that law was scored: Q4, Q5 and Q6 by 64,
     // BF16 and ggml's blocks, sm_75 or later. And r8 and vec count what a codebook's lookups take
     // and run at the clock the queues do (Card::run_clk). The ring tile has a factor of its own
-    // (kRingClock) and counts what a warp alone on its partition waits (kRingBesideMma). ggml_mmq,
-    // a quarter too cheap on Turing already, keeps the boost clock (#2302). What orders routes
-    // (rank, the ranker's features) was scored without all that and keeps it so.
+    // (kRingClock), and counts what a warp alone on its partition waits (kRingBesideMma) and what
+    // its kernels take to begin (kRingStart). ggml_mmq, a quarter too cheap on Turing already,
+    // keeps the boost clock (#2302). What orders routes (rank, the ranker's features) was scored
+    // without all that and keeps it so.
     bool queue_law = false;
+    // Whether the round has the weight walk's companion beside it (core/weight_walk_shape.h): a
+    // ring tile then finds the first unit of each CTA read.
+    bool read_ahead = false;
 };
 
 // The board numbers and architecture facts a price reads. Built by card_of; nullopt where the

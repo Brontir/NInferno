@@ -4,6 +4,7 @@
 #include "core/format_facts.h"
 #include "core/machine_facts.h"
 #include "core/weight_view.h"
+#include "core/weight_walk_shape.h"
 #include "models/common/weight_use.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/segmented_projection.h"
@@ -151,9 +152,10 @@ double kernel_ns(const CardRates& card, const LinearGroup& group, QType format, 
                         std::int32_t(group.k), rows};
     const auto policy = models::effective_policy(
         group.a16 ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8, card.activations);
-    const ra::Settings settings{.launch    = ra::LaunchMode::Graph,
-                                .mmq_apart = card.compute_capability < 80, // a round on Turing
-                                .queue_law = true};
+    const ra::Settings settings{.launch     = ra::LaunchMode::Graph,
+                                .mmq_apart  = card.compute_capability < 80, // a round on Turing
+                                .queue_law  = true,
+                                .read_ahead = weight_walk_rule(board_of(card)).has_value()};
     try {
         // The exact profile's kernels are fixed, not chosen by speed.
         const bool chosen     = card.activations != ActivationMode::Exact;

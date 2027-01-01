@@ -1436,7 +1436,8 @@ std::optional<int> ring_schedule_of(std::string_view route) {
 //
 // What the SMs of an RTX 40 or 50 do of it in a clock of the board's reference rate: under the tile
 // they run a tenth over that, 1.06 to 1.17 of it in these calls and 1.05 to 1.14 in a server's
-// rounds. An RTX 30's do as well, and take the more for the tile's work.
+// rounds. An RTX 30's do as well: in a round's price they have it (Settings::queue_law), and the
+// order of routes was scored without.
 constexpr double kRingClock = 1.1;
 
 // What a round's time adds to that (Settings::queue_law). An SM that runs one CTA of four warps has
@@ -1449,6 +1450,13 @@ constexpr double kRingClock = 1.1;
 // 40 are not taken: with them the exact rounds of the step exam are priced 12.6 % off in their
 // level, for 9.4.
 constexpr double kRingBesideMma = 11.9;
+
+// What the tile's launch and its quantizer's take in a round past an empty kernel's, ns. Raced as
+// in a round, with the code out of the caches, they take 1.3 and 1.6 us more than the rest of this
+// price: 2,043 calls of 1 to 64 tokens on six boards, RTX 3060 to 5090, which it then has 8.0 % off
+// for 12.4. In a served round, where a model's layers launch the same quantizer a hundred times,
+// that one begins sooner: the rounds of the step exam say 0.6 (DECISIONS 453).
+constexpr double kRingStart = 1200, kRingQuantizerStart = 600;
 
 // Passes that go in one launch (ring_passes_together), `most_passes` of T tokens at most, bring the
 // weight from the DRAM once and start once: `launched` is how many did.
@@ -1482,7 +1490,7 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
                         (tile.planes == 2 || g::ring_hides_quantizer(shape, work, tile, board));
     const double instructions =
         g::ring_warp_instructions(work, tile) + (direct ? g::kRingQuantizeInstructions : 0);
-    const double clock = c.cc >= 89 ? kRingClock * c.clk : c.clk;
+    const double clock = c.cc >= 89 || s.queue_law ? kRingClock * c.clk : c.clk;
     const double fed   = (tile.threads() / 32.0) / kPartitions * (instructions + mma * beside);
     const double alone = s.queue_law ? (instructions + work.decode + mma) / load.on_an_sm : 0.0;
     const double sm    = load.units * std::max(fed, alone) / clock;
@@ -1492,23 +1500,28 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     // The quantizer's launch and the tile's behind it, each at the mode's: a graph's node is half a
     // stream's launch.
     const double behind = s.launch == LaunchMode::Graph ? c.node : second_kernel(c);
-    const double quantizer =
-        direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, launched * T, parts)) + behind;
-    const double launch = launch_ns(c, s, together.ctas);
+    const double quantizer = direct
+                                 ? 0.0
+                                 : launch_ns(c, s, g::ring_quantizer_ctas(k, launched * T, parts)) +
+                                       behind + (s.queue_law ? kRingQuantizerStart : 0.0);
+    const double launch    = launch_ns(c, s, together.ctas) + (s.queue_law ? kRingStart : 0.0);
     const double gather = tile.planes == 2 ? std::min(load.others, 1) * tile.rows * tile.columns *
                                                  4.0 / (c.l2bpc * c.clk)
                                            : load.others * g::ring_part_clocks(tile) / c.clk;
     const double both   = std::sqrt(std::hypot(sm * sm, read * read));
+    // What the CTAs wait for before their first product: a DRAM latency and the first unit. The
+    // companion has read those into the L2 while the kernels before the call ran.
+    const double first = s.read_ahead ? 0.0 : c.l0 + read / share;
     if (g_terms != nullptr) {
         note("ctas", together.ctas);
         note("passes", launched);
         note("launch (tile)", launch);
         note("launch (quantizer)", quantizer);
-        note("DRAM latency L0", c.l0);
+        note("first unit's read", first);
         note("sums of a tile's other CTAs", gather);
         note_round("share", share, sm / share, read / share, both / share);
     }
-    return launch + quantizer + c.l0 + gather + (2 * sm + read + (share - 1) * both) / share;
+    return launch + quantizer + first + gather + (2 * sm + (share - 1) * both) / share;
 }
 
 // A call of any width: the passes of the schedule's widest tile, then the rest. The features of the
