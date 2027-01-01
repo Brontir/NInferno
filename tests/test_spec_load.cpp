@@ -338,7 +338,8 @@ int main() {
             at.overall.config      = sp::SpecConfig::parse("mtp:2");
             at.overall.tok_s       = 140.5;
             at.overall.plain_tok_s = 100;
-            const bool moved       = sp::depths_over_loads(at, streams, can);
+            at.start_streams       = streams;
+            const bool moved       = sp::depths_over_loads(at, can);
             expect(moved == (at.overall.config.k != 2), "it says whether a depth moved");
             return at.overall;
         };
@@ -607,6 +608,10 @@ int main() {
         expect(sp::load_label(sp::facts_load(p)) == "2:2,4:0",
                "a lead of half a percent keeps the depth (" + sp::load_label(sp::facts_load(p)) +
                    ")");
+        p.start_streams = 3;
+        expect(sp::load_label(sp::facts_load(p)) == "2:2,3:3,4:0",
+               "but not at the load its start is for (" + sp::load_label(sp::facts_load(p)) + ")");
+        p.start_streams                            = 0;
         p.joint_scale[p.overall.config.label()][3] = 1.015 * 0.8 / 1.1;
         expect(sp::load_label(sp::facts_load(p)) == "2:2,3:3,4:0",
                "a lead of one and a half does not (" + sp::load_label(sp::facts_load(p)) + ")");

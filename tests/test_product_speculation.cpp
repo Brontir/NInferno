@@ -234,10 +234,11 @@ int main() {
                                        {"mtp:3", {0.401, 0.401, 0.401, 0.401}},
                                        {"dflash:7", {0.3, 0.3, 0.3, 0.3}}});
             sp::select(p, {.served = sp::engine_support("qwen3_5_text")});
-            p.joint_scale = {{"mtp:2", {{2, 0.9}, {4, 0.7}, {8, 0.6}}},
-                             {"mtp:3", {{2, 0.9}, {4, 0.8}, {8, 0.7}}},
-                             {"dflash:7", {{2, 0.9}, {4, 0.9}, {8, 0.9}}}};
-            (void)sp::depths_over_loads(p, streams, sp::engine_support("qwen3_5_text"));
+            p.joint_scale   = {{"mtp:2", {{2, 0.9}, {4, 0.7}, {8, 0.6}}},
+                               {"mtp:3", {{2, 0.9}, {4, 0.8}, {8, 0.7}}},
+                               {"dflash:7", {{2, 0.9}, {4, 0.9}, {8, 0.9}}}};
+            p.start_streams = streams;
+            (void)sp::depths_over_loads(p, sp::engine_support("qwen3_5_text"));
             p.load       = sp::facts_load(p);
             p.load_basis = "facts";
             const auto mtp =

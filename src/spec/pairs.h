@@ -172,7 +172,7 @@ facts_load_one(const Profile& profile, const Choice& runs, bool thinking);
 void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card,
                 const ProposalRows* rows);
 
-// The depth of each choice the Engine runs, by the loads of a start for `streams` requests: of its
+// The depth of each choice the Engine runs, by the loads of its start (start_streams): of its
 // drafter's depths that `support` runs, the tune measured and price_load priced, the first over
 // server_loads (first_over_loads, DECISIONS 390 and 450). select takes the depth at one request,
 // where depths are often within what the price can tell, and under load no round drafts deeper than
@@ -181,8 +181,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
 // counts too: of 94 pairs of depths priced within 1 % of each other the one ahead was 0.5 % the
 // faster. Whether one changed: the load table is then derived again. Nothing under a start for one,
 // and without prices.
-[[nodiscard]] bool depths_over_loads(Profile& profile, std::uint32_t streams,
-                                     const EngineSupport& support);
+[[nodiscard]] bool depths_over_loads(Profile& profile, const EngineSupport& support);
 
 // The exam of price_load against the lab's measured tables (#1315): every published profile with a
 // load table (spec-tune --load on its GPU class), the table priced for that class's lab board from

@@ -862,6 +862,7 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
         return *gain * scale->second;
     };
     const std::int32_t asked = std::min(p.load_asked, kPricedStreams);
+    const auto started       = std::max(p.load_asked, static_cast<std::int32_t>(p.start_streams));
     // The entries' gains under a bound of `bound`, ascending; empty where one of them does not
     // gain, or is not priced where last_drafted weighs the losses.
     const auto gains_under = [&](std::int32_t bound, std::int32_t streams) {
@@ -898,7 +899,7 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
         // one has its own best depth, not a lighter load's (Gemma 4 for four requests, RTX 4090:
         // two drafts stayed from two requests and serve 3.5 % slower than four, DECISIONS 355).
         const std::int32_t before = depths.empty() ? deepest : depths.back();
-        if (depth != 0 && before != depth && before <= cap && streams != asked) {
+        if (depth != 0 && before != depth && before <= cap && streams != started) {
             const std::vector<double> kept = gains_under(before, streams);
             if (!kept.empty() && (kept.front() > 1 || served.front() <= 1) &&
                 served.front() <= kept.front() * kDepthTie &&
@@ -999,9 +1000,8 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     profile.load_basis       = "facts";
 }
 
-bool depths_over_loads(Profile& p, std::uint32_t streams, const EngineSupport& support) {
-    p.start_streams                        = streams;
-    const std::vector<std::uint32_t> loads = server_loads(streams);
+bool depths_over_loads(Profile& p, const EngineSupport& support) {
+    const std::vector<std::uint32_t> loads = server_loads(p.start_streams);
     if (loads.size() < 2 || p.joint_scale.empty()) { return false; }
     const auto choose = [&](Choice& c, std::optional<bool> sections) {
         struct Depth {

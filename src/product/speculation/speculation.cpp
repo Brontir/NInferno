@@ -229,9 +229,10 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
                        const spec::CardRates& card, const spec::ProposalRows* rows,
                        std::uint32_t streams, const spec::EngineSupport& support) {
+    resolved.profile.start_streams = streams;
     spec::price_load(resolved.profile, facts, card, rows);
     if (resolved.profile.load_basis == "facts" &&
-        spec::depths_over_loads(resolved.profile, streams, support)) {
+        spec::depths_over_loads(resolved.profile, support)) {
         resolved.profile.load = spec::facts_load(spec::runnable_of(resolved.profile, facts));
     }
     // Over the choices the facts can run (price_load's), not one it dropped (Opus on #1327).
@@ -866,7 +867,7 @@ SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) 
         options.portable_within = 0;
         options.served          = subject.support; // the choices the Engine runs
         spec::select(p, options);
-        (void)spec::depths_over_loads(p, p.start_streams, subject.support);
+        (void)spec::depths_over_loads(p, subject.support);
         if (others > 0) {
             auto& kinds = subject.resolved->other_kinds;
             kinds.insert(kinds.begin(), std::move(whole));
