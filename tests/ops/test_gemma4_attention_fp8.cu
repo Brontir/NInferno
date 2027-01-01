@@ -387,6 +387,11 @@ int run(const Geometry& g, const Call& call) {
             const auto wide   = under(Gemma4PrefillSlices::Wide);
             for (std::size_t i = 0; i < narrow.size(); ++i) {
                 slices_differ += narrow[i] != wide[i];
+                if (narrow[i] != wide[i] && slices_differ <= 8) {
+                    const std::size_t at = i / D;
+                    std::printf("    token %zu head %zu dim %zu: %04x narrow, %04x wide\n", at / Hq,
+                                at % Hq, i % D, narrow[i], wide[i]);
+                }
             }
             slices_note = " (wide tile ran)";
         }
