@@ -4,9 +4,12 @@
 // after the family's numerics are qualified against llama.cpp.
 #include "ninferno/ops/inkling2.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ninferno/ops/sigmoid_mul.h"
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
+#include "core/pdl.cuh"
+#include "ops/common/math.cuh"
 #include "ops/common/warp.cuh"
 #include "ops/inkling2/prompt_attention.h"
 #include "ops/softmax_attention/gemma4/kv_address.h"
@@ -135,11 +138,13 @@ __global__ void depth_mix_token_kernel(MixParams p, int chunks) {
 // after another). The first gathers every sum the weights need over its chunk (each state's sum of
 // squares, its dot with every query) into `part`; the second adds the chunks' sums, takes the
 // softmax, and writes its chunk of every output.
+// Allocate shared storage in each entry point. Function-local shared variables
+// can make nvlink charge unrelated static storage to these kernels under RDC.
 template <int S, int Q>
-__global__ void depth_mix_sums_kernel(MixParams p, float* part) {
+__device__ __forceinline__ void mix_sums(const MixParams& p, float* part,
+                                         float (*warp_part)[S * (Q + 1)]) {
     constexpr int kLive  = S * (Q + 1);
     constexpr int kWarps = kMixThreads / 32;
-    __shared__ float warp_part[kWarps][kLive];
     const int chunk = blockIdx.x, chunks = gridDim.x, t = blockIdx.y;
     const int h             = chunk * kMixThreads + threadIdx.x;
     const std::int64_t base = static_cast<std::int64_t>(t) * p.hidden;
@@ -184,10 +189,9 @@ __global__ void depth_mix_sums_kernel(MixParams p, float* part) {
 }
 
 template <int Live>
-__global__ void depth_mix_out_kernel(MixParams p, const float* part) {
-    constexpr int S = kInkling2MaxMixStates, Q = kInkling2MaxMixQueries;
-    __shared__ float total[kMixSums];
-    __shared__ float weight[Q][Live];
+__device__ __forceinline__ void mix_out(const MixParams& p, const float* part, float* total,
+                                        float (*weight)[Live]) {
+    constexpr int S = kInkling2MaxMixStates;
     const int chunk = blockIdx.x, chunks = gridDim.x, t = blockIdx.y;
     if (threadIdx.x < kMixSums) {
         float sum = 0.0F;
@@ -226,6 +230,45 @@ __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
         // rounded negative zero in the last live state.
         if constexpr (Live < S) { a = __fadd_rn(a, 0.0F); }
         p.out[r][base + h] = __float2bfloat16(a);
+    }
+}
+
+template <int S, int Q>
+__global__ void depth_mix_sums_kernel(MixParams p, float* part) {
+    __shared__ float partial[kMixThreads / 32][S * (Q + 1)];
+    mix_sums<S, Q>(p, part, partial);
+}
+
+template <int Live>
+__global__ void depth_mix_out_kernel(MixParams p, const float* part) {
+    __shared__ float total[kMixSums], weight[kInkling2MaxMixQueries][Live];
+    mix_out<Live>(p, part, total, weight);
+}
+
+// Independent CTAs consume the same two-stage partial format. Axis z is
+// uniform within a block, including every shuffle and barrier.
+template <int Q>
+__global__ void depth_pair_sums_kernel(const __grid_constant__ MixParams msg,
+                                       const __grid_constant__ MixParams attn, float* part,
+                                       float* other) {
+    if (blockIdx.z) {
+        __shared__ float partial[kMixThreads / 32][4 * (Q + 1)];
+        mix_sums<4, Q>(attn, other, partial);
+    } else {
+        __shared__ float partial[kMixThreads / 32][2 * (4 + 1)];
+        mix_sums<2, 4>(msg, part, partial);
+    }
+}
+
+__global__ void depth_pair_out_kernel(const __grid_constant__ MixParams msg,
+                                      const __grid_constant__ MixParams attn, const float* part,
+                                      const float* other) {
+    if (blockIdx.z) {
+        __shared__ float total[kMixSums], weight[kInkling2MaxMixQueries][4];
+        mix_out<4>(attn, other, total, weight);
+    } else {
+        __shared__ float total[kMixSums], weight[kInkling2MaxMixQueries][2];
+        mix_out<2>(msg, part, total, weight);
     }
 }
 
@@ -279,11 +322,13 @@ struct ConvRing {
 };
 
 template <int kStep, bool Dynamic, bool Add = false, bool Tile = false>
-__device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* w,
-                                           const __nv_bfloat16* taps, int heads,
-                                           Inkling2ConvState st, __nv_bfloat16* out, int channels,
-                                           int tokens, float scale, const __nv_bfloat16* residual) {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x, b = blockIdx.y;
+__device__ __forceinline__ void
+apply_conv(const __nv_bfloat16* x, const float* w, const __nv_bfloat16* taps, int heads,
+           Inkling2ConvState st, __nv_bfloat16* out, int channels, int tokens, float scale,
+           const __nv_bfloat16* residual, float* filtered = nullptr, int kv_head = 0,
+           int sequence = 0) {
+    const int block = filtered ? kv_head : int(blockIdx.x);
+    const int c = block * blockDim.x + threadIdx.x, b = filtered ? sequence : int(blockIdx.y);
     if (c >= channels) { return; }
     const int head = Dynamic ? c / (channels / heads) : 0;
     const ConvRing ring(st, b, tokens);
@@ -334,6 +379,9 @@ __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* 
             const auto v = __float2bfloat16(y * scale);
             if constexpr (Add) {
                 out[i] = __float2bfloat16(skip[j] + __bfloat162float(v));
+            } else if (filtered) {
+                // A short K/V head is consumed by this block after the BF16 boundary.
+                filtered[t * 128 + threadIdx.x] = __bfloat162float(v);
             } else {
                 out[i] = v;
             }
@@ -344,7 +392,7 @@ __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* 
         }
         // launch_static_conv covers the entire short sequence. Dynamic taps
         // still advance one step at a time, and long calls use steps of eight.
-        if (Tile || kStep == 4 || kStep == 7 || tokens - start <= kStep) { break; }
+        if (Tile || filtered || kStep == 4 || kStep == 7 || tokens - start <= kStep) { break; }
         start += kStep;
     }
     if (ring.whole) { return; }
@@ -574,6 +622,12 @@ __global__ void norm_pair_kernel(const __nv_bfloat16* a, const __nv_bfloat16* b,
 // ---------------------------------------------------------------------------------------------
 // attention prepare: one warp a head row
 
+struct PrepareCache {
+    __nv_bfloat16 *key, *value;
+    detail::Gemma4KvAddress kv;
+    int tokens;
+};
+
 struct PrepareParams {
     __nv_bfloat16 *q, *k, *v, *r;
     const float *q_clip, *rel_clip;
@@ -583,15 +637,23 @@ struct PrepareParams {
     bool full;
 };
 
+// Keep the narrow prepare kernel's original argument and generated code.
+struct StripeParams : PrepareParams {
+    PrepareCache cache;
+};
+
 // Four full warp stripes in each Q, K and V row. R uses the same
 // 32-lane reduction tree with zeroes in the high half.
-__global__ void prepare_stripes_kernel(PrepareParams p) {
-    const int row = blockIdx.x * 4 + (threadIdx.x >> 5);
-    const int t = blockIdx.y, lane = threadIdx.x & 31;
+// Keep the full-layer scale a compile-time no-op in the static filter.
+// Mutating a larger argument in the block made a per-thread copy on SM120.
+template <bool Sliding = false>
+__device__ __forceinline__ void prepare_stripe(const StripeParams& p, int row, int t,
+                                               const float* filtered = nullptr, int owner = -1) {
+    const int lane = threadIdx.x & 31;
     const int hq = p.q_heads, hkv = p.kv_heads;
     if (row >= 2 * hq + 2 * hkv) { return; }
     const auto tau = [&] {
-        if (!p.full) { return 1.0F; }
+        if (Sliding || !p.full) { return 1.0F; }
         const float pos = static_cast<float>(p.positions[t]) + 1.0F;
         return 1.0F + p.alpha * logf(fmaxf(1.0F, pos / p.floor));
     };
@@ -611,11 +673,25 @@ __global__ void prepare_stripes_kernel(PrepareParams p) {
     const int head = q ? row : row - hq - (v ? hkv : 0);
     const auto at  = static_cast<std::int64_t>(t) * (q ? hq : hkv) + head;
     auto* x        = (q ? p.q : v ? p.v : p.k) + at * 128;
+    __nv_bfloat16* dst = nullptr;
+    if (!q && p.cache.key) {
+        const auto& a = p.cache.kv;
+        // The filter CTA already owns one sequence. The separate preparation
+        // grid numbers its columns across all sequences.
+        const int s   = Sliding ? owner : t / p.cache.tokens;
+        const int off = t - s * p.cache.tokens;
+        if (detail::gemma4_kv_stores(a, s, off)) {
+            const int binding = detail::gemma4_kv_binding(a, s);
+            const int slot    = detail::gemma4_kv_slot(a, binding, p.positions[t]);
+            dst = (v ? p.cache.value : p.cache.key) + detail::gemma4_kv_plane_offset(a, binding) +
+                  (static_cast<std::int64_t>(head) * a.capacity + slot) * 128;
+        }
+    }
     float values[4], sq = 0;
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
         const int i       = lane + 32 * j;
-        const float value = __bfloat162float(x[i]) *
+        const float value = (filtered ? filtered[i] : __bfloat162float(x[i])) *
                             (q ? p.q_clip[static_cast<std::int64_t>(head) * 128 + i] : 1.0F);
         values[j] = value;
         sq += value * value;
@@ -624,7 +700,56 @@ __global__ void prepare_stripes_kernel(PrepareParams p) {
     const float f =
         v ? rsqrtf(sq / 128 + p.eps) : p.qk_clip / fmaxf(sqrtf(sq), p.qk_clip) * (q ? tau() : 1.0F);
 #pragma unroll
-    for (int j = 0; j < 4; ++j) { x[lane + 32 * j] = __float2bfloat16(values[j] * f); }
+    for (int j = 0; j < 4; ++j) {
+        const auto z     = __float2bfloat16(values[j] * f);
+        x[lane + 32 * j] = z;
+        if (dst) dst[lane + 32 * j] = z;
+    }
+}
+
+// Keep the original argument list for wider grids and the observer path.
+// The empty destination compiles away all cache address work.
+__global__ void prepare_stripes_kernel(PrepareParams p) {
+    prepare_stripe(StripeParams{p, {}}, blockIdx.x * 4 + (threadIdx.x >> 5), blockIdx.y);
+}
+
+__global__ void prepare_append_kernel(const __grid_constant__ StripeParams p) {
+    prepare_stripe(p, blockIdx.x * 4 + (threadIdx.x >> 5), blockIdx.y);
+}
+
+// One block owns the consecutive inputs of one K or V head. Q and relative
+// stripes have no dependency on that state and run alongside the filters.
+template <int Step>
+__global__ void conv_prepare_kernel(const __grid_constant__ StripeParams p, ConvPlane key,
+                                    ConvPlane value, int tokens, float scale) {
+    // Issue the longer K/V work for every sequence before the short stripes.
+    const int block = int(blockIdx.y * gridDim.x + blockIdx.x);
+    const int other = block - 2 * p.kv_heads * int(gridDim.y);
+    if (other >= 0) {
+        const int stripes = (2 * p.q_heads + 3) / 4;
+        const int t       = other / stripes;
+        const int i       = (other % stripes) * 4 + (threadIdx.x >> 5);
+        const int row     = i < p.q_heads ? i : i + 2 * p.kv_heads;
+        prepare_stripe<true>(p, row, t);
+        return;
+    }
+    const int sequence = block / (2 * p.kv_heads);
+    const int row      = block % (2 * p.kv_heads);
+    const bool v       = row >= p.kv_heads;
+    const int head     = row - (v ? p.kv_heads : 0);
+    const auto plane   = v ? value : key;
+    __shared__ float part[Step * 128];
+    apply_conv<Step, false>(plane.data, plane.weight, nullptr, 1, plane.state, plane.data,
+                            p.kv_heads * 128, tokens, scale, nullptr, part, head, sequence);
+    __syncthreads();
+    // Recreate the 4 x 32 per-lane sum and XOR tree of prepare_stripes_kernel.
+#pragma unroll
+    for (int j = 0; j < Step; j += 4) {
+        const int t = j + (threadIdx.x >> 5);
+        if (t < tokens)
+            prepare_stripe<true>(p, p.q_heads + row, sequence * tokens + t, part + t * 128,
+                                 sequence);
+    }
 }
 
 __global__ void prepare_kernel(PrepareParams p) {
@@ -915,7 +1040,9 @@ __global__ void attention_join_kernel(AttnParams p) {
 // These stripes coalesce the four channels even though the 130-float
 // record stride alternates its 16-byte alignment. S is set by the host.
 template <int S>
-__global__ void attention_join_wide_kernel(AttnParams p) {
+__global__ void attention_join_wide_kernel(AttnParams p, const __nv_bfloat16* gate) {
+    // Replace the aligned gate kernel's trigger for a dependent output projection.
+    if (gate && threadIdx.x == 0) pdl::trigger_dependents();
     const int h = blockIdx.x, col = p.first + blockIdx.y, lane = threadIdx.x, i = lane;
     const std::int64_t qh = static_cast<std::int64_t>(col) * p.q_heads + h;
     const float* part     = p.part + qh * p.splits * kAttnPart;
@@ -936,7 +1063,14 @@ __global__ void attention_join_wide_kernel(AttnParams p) {
     }
     __nv_bfloat16* o = p.out + qh * p.d;
 #pragma unroll
-    for (int j = 0; j < 4; ++j) { o[i + 32 * j] = __float2bfloat16(acc[j] / zt); }
+    for (int j = 0; j < 4; ++j) {
+        // sigmoid_mul consumes the stored BF16 context.
+        const auto y = __float2bfloat16(acc[j] / zt);
+        o[i + 32 * j] =
+            gate ? __float2bfloat16_rn(__bfloat162float(y) *
+                                       sigmoid(__bfloat162float(gate[qh * p.d + i + 32 * j])))
+                 : y;
+    }
 }
 
 // The key splits a call takes: enough blocks to cover the SMs twice, at most kAttnMaxSplit.
@@ -974,7 +1108,8 @@ int attention_launch_columns(int columns) {
 }
 
 // `columns` columns of a call from p.first on.
-void launch_attention(const AttnParams& p, int columns, cudaStream_t stream) {
+void launch_attention(const AttnParams& p, int columns, const __nv_bfloat16* gate,
+                      cudaStream_t stream) {
     const dim3 grid(p.kv_heads, columns, p.splits);
     const auto launch = [&]<int G>() {
         if (p.d == 128) {
@@ -1001,7 +1136,7 @@ void launch_attention(const AttnParams& p, int columns, cudaStream_t stream) {
     if (p.splits > 1) {
         if (p.d == 128) {
             const auto launch = [&]<int S>() {
-                attention_join_wide_kernel<S><<<dim3(p.q_heads, columns), 32, 0, stream>>>(p);
+                attention_join_wide_kernel<S><<<dim3(p.q_heads, columns), 32, 0, stream>>>(p, gate);
             };
             static_assert(kAttnMaxSplit == 16);
             switch (p.splits) {
@@ -1065,10 +1200,9 @@ std::size_t inkling2_depth_mix_scratch_bytes(std::int32_t hidden, std::int32_t t
     return chunks * static_cast<std::size_t>(tokens) * kMixSums * sizeof(float);
 }
 
-void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, std::int32_t hidden,
-                        std::int32_t tokens, const Inkling2MixOutputs& out, const Tensor& scratch,
-                        cudaStream_t stream) {
-    const char* op = "inkling2_depth_mix";
+namespace {
+MixParams mix_params(const Inkling2MixStates& states, const Tensor& query, std::int32_t hidden,
+                     std::int32_t tokens, const Inkling2MixOutputs& out, const char* op) {
     need(states.count >= 1 && states.count <= kInkling2MaxMixStates, op, "1..12 states");
     need(out.count >= 1 && out.count <= kInkling2MaxMixQueries, op, "1..4 outputs");
     need_f32(query, op, "query");
@@ -1087,6 +1221,45 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
     p.count   = states.count;
     p.queries = out.count;
     p.hidden  = hidden;
+    return p;
+}
+} // namespace
+
+bool try_inkling2_depth_pair(const Inkling2MixRequest& messages,
+                             const Inkling2MixRequest& attention, std::int32_t hidden,
+                             std::int32_t tokens, DeviceArena& work, cudaStream_t stream) {
+    // At most nine chunks per token. Keep the token shortcut for wider grids.
+    if (hidden < kMixThreads || hidden > 9 * kMixThreads || hidden % kMixThreads || tokens < 1 ||
+        tokens > 16 || messages.states.count != 2 || messages.out.count != 4 ||
+        attention.states.count < 2 || attention.states.count > 4 ||
+        (attention.out.count != 1 && attention.out.count != 3) ||
+        (attention.out.count == 1 && tokens >= 2 * device_sms())) {
+        return false;
+    }
+    const auto request = [&](const Inkling2MixRequest& arg) {
+        return mix_params(arg.states, arg.query, hidden, tokens, arg.out, "inkling2_depth_pair");
+    };
+    const auto msg = request(messages), attn = request(attention);
+    auto scope      = work.scope();
+    const int words = static_cast<int>(inkling2_depth_mix_scratch_bytes(hidden, tokens) / 4);
+    auto* part      = static_cast<float*>(work.alloc(DType::FP32, {2 * words}).data);
+    const dim3 grid(hidden / kMixThreads, tokens, 2);
+    if (attn.queries == 1) {
+        depth_pair_sums_kernel<1><<<grid, kMixThreads, 0, stream>>>(msg, attn, part, part + words);
+    } else {
+        depth_pair_sums_kernel<4><<<grid, kMixThreads, 0, stream>>>(msg, attn, part, part + words);
+    }
+    CUDA_CHECK(cudaGetLastError());
+    depth_pair_out_kernel<<<grid, kMixThreads, 0, stream>>>(msg, attn, part, part + words);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
+void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, std::int32_t hidden,
+                        std::int32_t tokens, const Inkling2MixOutputs& out, const Tensor& scratch,
+                        cudaStream_t stream) {
+    const char* op = "inkling2_depth_mix";
+    const auto p   = mix_params(states, query, hidden, tokens, out, op);
     need(scratch.data != nullptr &&
              scratch.bytes() >= inkling2_depth_mix_scratch_bytes(hidden, tokens),
          op, "scratch of inkling2_depth_mix_scratch_bytes");
@@ -1361,9 +1534,10 @@ void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tens
     CUDA_CHECK(cudaGetLastError());
 }
 
-void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
-                                const Tensor& rel_clip, const Tensor& positions,
-                                const Inkling2PrepareParams& params, cudaStream_t stream) {
+namespace {
+StripeParams prepare_args(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
+                          const Tensor& rel_clip, const Tensor& positions,
+                          const Inkling2PrepareParams& params) {
     const char* op = "inkling2_attention_prepare";
     need_bf16(q, op, "q");
     need_bf16(k, op, "k");
@@ -1377,7 +1551,7 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
              q_clip.ne[1] == hq && rel_clip.ne[0] == dr && rel_clip.ne[1] == hq &&
              positions.ne[0] == tokens,
          op, "shapes q [D, Hq, T], k/v [D, Hkv, T], r [Dr, Hq, T], clips [Hq, D] / [Hq, Dr]");
-    PrepareParams p{};
+    StripeParams p{};
     p.q = static_cast<__nv_bfloat16*>(q.data), p.k = static_cast<__nv_bfloat16*>(k.data);
     p.v = static_cast<__nv_bfloat16*>(v.data), p.r = static_cast<__nv_bfloat16*>(r.data);
     p.q_clip    = static_cast<const float*>(q_clip.data),
@@ -1386,8 +1560,67 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
     p.q_heads = hq, p.kv_heads = hkv, p.d = d, p.dr = dr;
     p.qk_clip = params.qk_clip, p.rel_clip_value = params.rel_clip, p.eps = params.eps;
     p.alpha = params.alpha, p.floor = params.floor, p.full = params.full;
+    if (params.append) {
+        const auto& cache  = *params.append;
+        const auto binding = detail::gemma4_kv_binding(cache, d, hkv, op);
+        const int t        = params.row_tokens;
+        need(d == 128 && dr == 16 && !binding.fp8 && cache.window >= 0 && t >= 1 &&
+                 t <= binding.address.capacity && std::int64_t(t) * binding.batch == tokens &&
+                 positions.data && positions.dtype == DType::I32 && positions.is_contiguous() &&
+                 positions.ne[1] == 1 && positions.ne[2] == 1 && positions.ne[3] == 1,
+             op, "BF16 append needs D128/Dr16, one cache binding per sequence and I32 positions");
+        p.cache = {static_cast<__nv_bfloat16*>(cache.k.data),
+                   static_cast<__nv_bfloat16*>(cache.v.data), binding.address, t};
+    }
+    return p;
+}
+} // namespace
+
+bool try_inkling2_conv_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
+                               const Tensor& rel_clip, const Tensor& positions,
+                               const Inkling2PrepareParams& params, std::int32_t tokens,
+                               const Tensor& key_weight, const Tensor& value_weight,
+                               const Inkling2ConvState& key_state,
+                               const Inkling2ConvState& value_state, cudaStream_t stream) {
+    if (params.full || tokens < 1 || tokens >= 8 ||
+        (params.append && params.row_tokens != tokens) || q.ne[0] != 128 || r.ne[0] != 16 ||
+        q.ne[2] % tokens || q.ne[2] / tokens > 65535 || k.ne[1] > INT32_MAX / 128 ||
+        q.ne[1] > INT32_MAX / 128)
+        return false;
+    const auto p    = prepare_args(q, k, v, r, q_clip, rel_clip, positions, params);
+    const int batch = q.ne[2] / tokens, channels = p.kv_heads * 128;
+    const auto kr = k.view({channels, tokens, batch}), vr = v.view({channels, tokens, batch});
+    check_conv(kr, key_weight, {}, 1, key_state, kr, nullptr);
+    check_conv(vr, value_weight, {}, 1, value_state, vr, nullptr);
+    if (key_state.data == value_state.data || key_state.rows != value_state.rows ||
+        overlaps(k, v) || overlaps(q, k) || overlaps(q, v) || overlaps(q, r) || overlaps(r, k) ||
+        overlaps(r, v))
+        return false;
+    const ConvPlane key{p.k, static_cast<const float*>(key_weight.data), nullptr, key_state};
+    const ConvPlane value{p.v, static_cast<const float*>(value_weight.data), nullptr, value_state};
+    const int stripes = (2 * p.q_heads + 3) / 4;
+    if (std::int64_t(2 * p.kv_heads + tokens * stripes) * batch > INT32_MAX) return false;
+    const dim3 grid(2 * p.kv_heads + tokens * stripes, batch);
+    const auto kernel = tokens == 1   ? conv_prepare_kernel<1>
+                        : tokens <= 4 ? conv_prepare_kernel<4>
+                                      : conv_prepare_kernel<7>;
+    kernel<<<grid, 128, 0, stream>>>(p, key, value, tokens, 1.f / std::sqrt(5.f));
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
+void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
+                                const Tensor& rel_clip, const Tensor& positions,
+                                const Inkling2PrepareParams& params, cudaStream_t stream) {
+    const auto p = prepare_args(q, k, v, r, q_clip, rel_clip, positions, params);
+    const int d = p.d, dr = p.dr, hq = p.q_heads, hkv = p.kv_heads, tokens = q.ne[2];
     if (d == 128 && dr == 16) {
-        prepare_stripes_kernel<<<dim3((2 * (hq + hkv) + 3) / 4, tokens), 128, 0, stream>>>(p);
+        const dim3 grid((2 * (hq + hkv) + 3) / 4, tokens);
+        if (p.cache.key) {
+            prepare_append_kernel<<<grid, 128, 0, stream>>>(p);
+        } else {
+            prepare_stripes_kernel<<<grid, 128, 0, stream>>>(p);
+        }
     } else {
         prepare_kernel<<<dim3(2 * hq + 2 * hkv, tokens), 32, 0, stream>>>(p);
     }
@@ -1404,7 +1637,8 @@ std::size_t inkling2_attention_scratch_bytes(std::int32_t q_heads, std::int32_t 
 
 void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, const Tensor& bias,
                         const Gemma4KvLayer& cache, const Tensor& positions, std::int32_t extent,
-                        const Tensor& scratch, Tensor& out, cudaStream_t stream) {
+                        const Tensor& scratch, Tensor& out, cudaStream_t stream,
+                        const Tensor& gate) {
     const char* op = "inkling2_attention";
     need_bf16(q, op, "q");
     need_bf16(r, op, "r");
@@ -1426,8 +1660,14 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
          "D <= 128 (a multiple of 4), Dr <= 32, Hq / Hkv <= 4, q/out [D, Hq, T, B], "
          "r [Dr, Hq, T, B], sink [Hq, T, B], "
          "bias [extent, Dr], positions [T, B]");
+    if (gate.data) {
+        need_bf16(gate, op, "gate");
+        need(gate.ne[0] == d && gate.ne[1] == hq && gate.ne[2] == tokens && gate.ne[3] == batch &&
+                 !overlaps(gate, out),
+             op, "separate gate [D, Hq, T, B]");
+    }
     if (detail::inkling2_prompt_takes(d, dr, tokens)) {
-        return detail::inkling2_prompt_attention(
+        detail::inkling2_prompt_attention(
             {.q         = static_cast<const __nv_bfloat16*>(q.data),
              .r         = static_cast<const __nv_bfloat16*>(r.data),
              .sink      = static_cast<const __nv_bfloat16*>(sink.data),
@@ -1443,6 +1683,8 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
              .window    = cache.window,
              .tokens    = tokens},
             batch, stream);
+        if (gate.data) sigmoid_mul(gate, out, stream);
+        return;
     }
     AttnParams p{};
     p.q         = static_cast<const __nv_bfloat16*>(q.data),
@@ -1462,14 +1704,18 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
         need(scratch.data != nullptr &&
                  scratch.bytes() >= inkling2_attention_scratch_bytes(hq, hkv, columns),
              op, "scratch of inkling2_attention_scratch_bytes");
+        need(!gate.data || !overlaps(gate, scratch), op, "gate outside the partials");
         p.part = static_cast<float*>(scratch.data);
     }
+    const auto* fuse =
+        d == 128 && p.splits > 1 ? static_cast<const __nv_bfloat16*>(gate.data) : nullptr;
     const int most = attention_launch_columns(columns);
     for (; p.first < columns; p.first += most) {
-        launch_attention(p, std::min(most, columns - p.first), stream);
+        launch_attention(p, std::min(most, columns - p.first), fuse, stream);
         // The next launch's partials take this one's place.
         if (p.splits > 1) { p.part -= std::ptrdiff_t(most) * hq * p.splits * kAttnPart; }
     }
+    if (gate.data && !fuse) sigmoid_mul(gate, out, stream);
 }
 
 } // namespace ninferno::ops

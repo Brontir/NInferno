@@ -23,6 +23,68 @@ bool flat_pack(int ldx, int k, int ld, std::int64_t tasks) {
     return ldx == k && k == ld && tasks <= 64 * kFlatThreads;
 }
 
+#if NINFERNO_BUILD_ARCH >= 80
+// A warp a block for short activations. One contiguous load and one
+// contiguous store per warp. Keep both integer reductions within it.
+constexpr int kPackWarps = 8;
+
+bool short_pack(std::int64_t tasks, int sms) { return tasks <= 2 * kPackWarps * sms; }
+
+template <bool MX, bool Flat>
+__global__ void warp_pack(const __nv_bfloat16* __restrict__ x, int ldx, int k, int ld, int tasks,
+                          std::int8_t* __restrict__ codes, float* __restrict__ scales,
+                          float* __restrict__ sums) {
+    const int task = blockIdx.x * kPackWarps + threadIdx.x / 32;
+    if (task >= tasks) return;
+    const int lane   = threadIdx.x & 31;
+    const int blocks = ld / 32;
+    const int row    = Flat ? 0 : task / blocks;
+    const int col    = Flat ? task * 32 : (task - row * blocks) * 32;
+    std::int8_t code = 0;
+    float scale      = 0.0F;
+    int sum          = 0;
+    if (Flat || col < k) {
+        const auto at = static_cast<std::int64_t>(row) * ldx + col + lane;
+        const float v = __uint_as_float(static_cast<unsigned>(__bfloat16_as_ushort(x[at])) << 16);
+        // fmaxf with zero drops NaNs, as in the serial max. Nonnegative
+        // float bits have the same ordering as unsigned integers.
+        const unsigned mag = __float_as_uint(fmaxf(0.0F, fabsf(v)));
+        const float amax   = __uint_as_float(__reduce_max_sync(0xffffffffU, mag));
+        if constexpr (MX) {
+            if (amax > 0.0F) {
+                const unsigned bits = __float_as_uint(amax * (1.0F / 448.0F));
+                int e           = static_cast<int>(bits >> 23) + ((bits & 0x7fffffU) != 0 ? 1 : 0);
+                e               = max(1, min(253, e));
+                scale           = __uint_as_float(static_cast<unsigned>(e) << 23);
+                const float inv = __uint_as_float(static_cast<unsigned>(254 - e) << 23);
+                code            = static_cast<std::int8_t>(
+                    __nv_cvt_float_to_fp8(v * inv, __NV_SATFINITE, __NV_E4M3));
+            }
+        } else {
+            const float inv = amax > 0.0F ? 127.0F / amax : 0.0F;
+            const int q     = max(-127, min(127, __float2int_rn(v * inv)));
+            code            = static_cast<std::int8_t>(q);
+            sum             = __reduce_add_sync(0xffffffffU, q);
+            scale           = amax / 127.0F;
+        }
+    }
+    codes[task * 32 + lane] = code;
+    if (lane == 0) {
+        scales[task] = scale;
+        if constexpr (!MX) sums[task] = scale * static_cast<float>(sum);
+    }
+}
+
+template <bool MX>
+void launch_short_pack(const void* x, int ldx, int k, int tasks, const MoeW4a8Buffers& out,
+                       cudaStream_t stream) {
+    const int grid = (tasks + kPackWarps - 1) / kPackWarps;
+    auto kernel    = ldx == k && k == out.ld ? warp_pack<MX, true> : warp_pack<MX, false>;
+    kernel<<<grid, kPackWarps * 32, 0, stream>>>(static_cast<const __nv_bfloat16*>(x), ldx, k,
+                                                 out.ld, tasks, out.codes, out.scales, out.sums);
+}
+#endif
+
 // One thread per (row, 32-value block of ld): quantize_x_task.
 template <bool Flat>
 __global__ __launch_bounds__(Flat ? kFlatThreads : 256) void moe_w4a8_quantize_kernel(
@@ -89,6 +151,13 @@ void launch_moe_mx8_quantize(const void* x, int ldx, int k, int rows, const MoeW
                              cudaStream_t stream) {
     if (rows <= 0) return;
     const std::int64_t tasks = static_cast<std::int64_t>(rows) * (out.ld / 32);
+#if NINFERNO_BUILD_ARCH >= 80
+    if (short_pack(tasks, device_class().sms)) {
+        launch_short_pack<true>(x, ldx, k, static_cast<int>(tasks), out, stream);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+#endif
     if (flat_pack(ldx, k, out.ld, tasks)) {
         const auto grid = static_cast<unsigned>((tasks + kFlatThreads - 1) / kFlatThreads);
         moe_mx8_quantize_kernel<true><<<grid, kFlatThreads, 0, stream>>>(
@@ -105,6 +174,13 @@ void launch_moe_w4a8_quantize(const void* x, int ldx, int k, int rows, const Moe
                               cudaStream_t stream) {
     if (rows <= 0) return;
     const std::int64_t tasks = static_cast<std::int64_t>(rows) * (out.ld / 32);
+#if NINFERNO_BUILD_ARCH >= 80
+    if (short_pack(tasks, device_class().sms)) {
+        launch_short_pack<false>(x, ldx, k, static_cast<int>(tasks), out, stream);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+#endif
     if (flat_pack(ldx, k, out.ld, tasks)) {
         const auto grid = static_cast<unsigned>((tasks + kFlatThreads - 1) / kFlatThreads);
         moe_w4a8_quantize_kernel<true>

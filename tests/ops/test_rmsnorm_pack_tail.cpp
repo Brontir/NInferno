@@ -120,8 +120,8 @@ int main() {
         failures += run_case(3, 3, 1701U, true);
         failures += run_case(16, 8, 1708U, true);
         kRows = 2048;
-        for (int width : {2, 4, 8, 9, 16})
-            for (int batch : {1, 3, 8})
+        for (int width = 2; width <= 16; ++width)
+            for (int batch = 1; batch <= 8; ++batch)
                 failures += run_case(width, batch, 2900U + width * 8 + batch);
         failures += run_case(8, 4, 2901U, true);
         std::cout << (failures == 0 ? "OK" : "FAIL") << " rmsnorm_pack_tail\n";

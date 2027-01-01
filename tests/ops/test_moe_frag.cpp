@@ -411,7 +411,8 @@ int check_iq2_prompts(const Case& c, std::uint32_t seed) {
         p.gate_up_schedule = schedule;
         p.down_schedule    = 4;
         p.job_columns      = dmoe::plan_job_columns(p);
-        for (const int t : {31, 32, 33, 63, 64, 65, 129}) {
+        // Fill only one column in each successive group of eight and check the last real one.
+        for (const int t : {1, 7, 9, 17, 25, 31, 32, 33, 63, 64, 65, 129}) {
             failures += compare(c.label + " " + dmoe::plan_name(p) + " T=" + std::to_string(t),
                                 run(c, l, l.published, x, t, &p), run(c, l, l.frag, x, t, &p));
         }
