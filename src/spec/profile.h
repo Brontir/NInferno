@@ -583,6 +583,10 @@ struct GpuKey {
     // Whether the start's chats think where a request does not say: its model's template, or the
     // server's own switch (product::chats_think).
     bool thinks = true;
+    // Whether the start can run a DFlash drafter the model carries. False where the model's host
+    // table stays on the disk (runtime::host_table_on_disk): the host reads the rows of a call's
+    // tokens before it launches the call, and a DFlash round drafts its tokens inside the call.
+    bool block_drafters = true;
 };
 
 // Whether the published profile's class is one of the device's own keys, and if not, the note

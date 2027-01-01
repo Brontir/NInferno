@@ -1022,6 +1022,23 @@ ProposalRows artifact_proposal_rows(const artifact::Directory& dir) {
     return out;
 }
 
+namespace {
+
+// What a start without DFlash drafters (GpuKey::block_drafters) reads of a target's: the model is
+// resolved as one that does not carry them.
+void leave_out_block_drafters(SpeculationManifest& manifest) {
+    std::erase_if(manifest.drafters, [](const ManifestDrafter& d) {
+        return d.kind == "dflash" || d.kind == "dflash2";
+    });
+}
+
+void leave_out_block_drafters(std::set<std::string>& components) {
+    components.erase("dflash");
+    components.erase("dflash2");
+}
+
+} // namespace
+
 ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
                                         const std::string& artifact_id,
                                         const GpuKey& gpu,
@@ -1050,7 +1067,10 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
         } else if (!manifest) {
             unread = why;
         }
-        if (manifest) { out.fallback = manifest->fallback.empty() ? "none" : manifest->fallback; }
+        if (manifest) {
+            out.fallback = manifest->fallback.empty() ? "none" : manifest->fallback;
+            if (!gpu.block_drafters) { leave_out_block_drafters(*manifest); }
+        }
     }
 
     // 1. A maintainer's own tune, only when named (--spec-profile): one left beside the artifact is
@@ -1122,6 +1142,7 @@ ResolvedSpeculation resolve_speculation(const std::filesystem::path& artifact,
                const auto* entry = entry_by_shape(artifact, components,
                                                   hub_repo_of_artifact(artifact), entry_by_repo)) {
         shape_entry = entry;
+        if (!gpu.block_drafters) { leave_out_block_drafters(components); }
         if (resolve_entry_pair(*entry, components, artifact, gpu, out)) {
             const std::string hub = hub_repo_of_artifact(artifact);
             attach_class_load(entry->profiles, gpu, served_repo(hub, nullptr), out, quant);
@@ -1154,6 +1175,16 @@ ResolvedSpeculation resolve_planned_speculation(
     std::string_view weights, std::string_view quant, std::string_view engine,
     std::string_view repo, const std::optional<ProposalRows>& rows,
     std::shared_ptr<const RoundFacts> facts, std::string_view model_type) {
+    if (!gpu.block_drafters) {
+        std::optional<SpeculationManifest> carried = manifest;
+        std::set<std::string> left                 = components;
+        GpuKey start                               = gpu;
+        start.block_drafters                       = true;
+        if (carried) { leave_out_block_drafters(*carried); }
+        leave_out_block_drafters(left);
+        return resolve_planned_speculation(carried, entry, left, start, label, weights, quant,
+                                           engine, repo, rows, std::move(facts), model_type);
+    }
     ResolvedSpeculation out;
     out.planned_rows = rows;
     SelectOptions options;
