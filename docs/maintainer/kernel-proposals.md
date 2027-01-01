@@ -8194,6 +8194,31 @@ The five-percent test applies to the kernel only.
   four targets. These timings exclude the projection, experts
   and possible overlap with other streams.
 
+### Stage softmax exponents before the short expert plan
+
+- **Reach.** Qwen3.8 Flash-Next, E512 K10, 48 generic MoE calls
+  at T1 to T8. The 256-thread short-plan CTA leaves a selecting
+  warp to evaluate 16 exponentials per lane.
+- **Prediction.** Split only the maximum reduction and exponentials
+  across the available warps. Keep all sums in the original order.
+  Expect 8 to 25 percent through T4, less through T8. Require exact
+  ids, weights, packed slots, job lists and ticket clearing.
+- **Screen.** On RTX 3090 and 4080 SUPER no eight-warp rows gained
+  5 percent in 72 tests. The generic builds used 120 to 122 registers
+  instead of 90. On a 5080 all 36 rows cleared 5 percent, at 64
+  instead of 75 registers. Bounding the local rank queue lost on
+  concentrated inputs. Two scoring warps per token gained
+  7.69 percent on real gate matrices on the 5070 Ti, 5080
+  and 5090. Automatic groups of eight, four, two or one gained
+  13.07 percent in the same comparison.
+- **Decision.** Use automatic groups in full SM12x builds. With a
+  fresh activation seed and the proposed launcher, E512 K10 gained
+  12.52 percent at the median across 48 selections and
+  6.00 percent with the SIMT gate projection included.
+  The two public gate matrices are from blocks 2 and 35. Activations
+  are generated. All GPU words matched. The four added kernels
+  total 158,464 device-text bytes on 120a.
+
 ## Router scores that come ready
 
 - Regime: a mixture whose gate reads another input than its experts and is multiplied before the MoE Op: Mistral 5 Nano (512 experts, top-10, a latent of 768), every width.

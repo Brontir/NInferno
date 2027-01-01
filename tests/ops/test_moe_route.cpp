@@ -276,8 +276,8 @@ int main() {
             check_plan(device, e, 19);
             check_plan(device, e, 8193);
         }
-        for (int e : {257, 512, 513}) {
-            for (int t : {1, 3, 4, 6, 7, 8, 9, 12, 13, 16}) {
+        for (int e : {257, 383, 511, 512, 513}) {
+            for (int t : {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 16}) {
                 check_fused(device, e, t, 10, false);
                 check_fused(device, e, t, 10, true);
                 check_fused(device, e, t, 10, true, true);

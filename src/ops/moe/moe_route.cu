@@ -76,11 +76,49 @@ constexpr std::size_t wide_shared_bytes(int tokens) {
 
 static_assert(wide_shared_bytes(kPlanWarps) <= kStaticSharedBytesPerBlock);
 
-template <int Warps, bool SigmoidWindow = false, bool Prepared = false, typename... Projected>
+// Distribute a row across a power of two warps. Only the maximum reduction
+// crosses warps. The selecting warp still sums the original sixteen values per
+// lane and uses the same butterfly, including the final ordered renormalization.
+template <int PerRow>
+__device__ __forceinline__ void stage_softmax(const SelectArgs& s, int tid, int* peaks,
+                                              unsigned* scores) {
+    static_assert(PerRow > 0 && (PerRow & (PerRow - 1)) == 0);
+    constexpr int stride = 32 * PerRow;
+    constexpr int items  = kWideExperts / stride;
+    const int token = tid / stride, slot = tid % stride;
+    float values[items];
+    float peak = -CUDART_INF_F;
+#pragma unroll
+    for (int j = 0; j < items; ++j) {
+        const int e = slot + j * stride;
+        const float u =
+            token < s.tokens && e < s.experts ? s.logits[token * s.experts + e] : -CUDART_INF_F;
+        values[j] = u;
+        peak      = fmaxf(peak, u);
+    }
+#pragma unroll
+    for (int o = 16; o; o >>= 1) peak = fmaxf(peak, __shfl_xor_sync(0xffffffffU, peak, o));
+    if ((tid & 31) == 0) peaks[tid / 32] = __float_as_int(peak);
+    __syncthreads();
+    peak = __int_as_float(peaks[token * PerRow + tid % PerRow]);
+#pragma unroll
+    for (int o = PerRow / 2; o; o >>= 1) peak = fmaxf(peak, __shfl_xor_sync(0xffffffffU, peak, o));
+    if (token < s.tokens) {
+#pragma unroll
+        for (int j = 0; j < items; ++j) {
+            scores[token * kWideExperts + slot + stride * j] =
+                __float_as_uint(expf(values[j] - peak));
+        }
+    }
+}
+
+template <int Warps, bool SigmoidWindow = false, int ScoreWarps = 0, typename... Projected>
 __global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs s, PlanArgs p,
                                                                       Projected... projected) {
     static_assert(Warps >= kPlanShortWarps);
-    static_assert(sizeof...(Projected) == 1 ? SigmoidWindow : !Prepared);
+    constexpr bool Prepared = ScoreWarps != 0;
+    static_assert(sizeof...(Projected) == 1 ? SigmoidWindow : !(Prepared && SigmoidWindow));
+    static_assert(!Prepared || ScoreWarps <= Warps);
     extern __shared__ __align__(16) int plan_smem[];
     const int tid  = static_cast<int>(threadIdx.x);
     const int warp = tid >> 5, lane = tid & 31;
@@ -89,7 +127,11 @@ __global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs
         pdl::wait_for_dependencies();
         s.sigmoid = 1;
     }
-    if constexpr (Prepared) {
+    if constexpr (Prepared && !SigmoidWindow) {
+        s.sigmoid = 0;
+        stage_softmax<ScoreWarps>(s, tid, plan_smem, scores);
+        __syncthreads();
+    } else if constexpr (Prepared) {
         // For up to four scores per lane, share the sigmoid work across the CTA.
         // Each warp later selects from its own row in the existing scratch.
         const auto* input = (projected, ...);
@@ -108,8 +150,8 @@ __global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs
                                                                 warp, lane, plan_smem,
                                                                 scores + warp * kWideExperts);
         } else {
-            select_token_lanes<16, false, true, SigmoidWindow>(s, warp, lane, plan_smem,
-                                                               scores + warp * kWideExperts);
+            select_token_lanes<16, false, true, SigmoidWindow, Prepared>(
+                s, warp, lane, plan_smem, scores + warp * kWideExperts);
         }
     }
     __syncthreads();
@@ -436,9 +478,9 @@ bool try_projected_plan(const SelectArgs& select, const PlanArgs& plan, const vo
     constexpr int per_lane = 4;
     const bool share       = select.tokens * kWideExperts <= per_lane * kPlanWarps * 32;
     const bool narrow      = !share && select.tokens <= kSelectWarps;
-    const auto kernel      = share    ? select_plan_wide_kernel<kPlanWarps, true, true, Row>
-                             : narrow ? select_plan_wide_kernel<kSelectWarps, true, false, Row>
-                                      : select_plan_wide_kernel<kPlanWarps, true, false, Row>;
+    const auto kernel      = share    ? select_plan_wide_kernel<kPlanWarps, true, kPlanWarps, Row>
+                             : narrow ? select_plan_wide_kernel<kSelectWarps, true, 0, Row>
+                                      : select_plan_wide_kernel<kPlanWarps, true, 0, Row>;
     const unsigned threads = 32 * (narrow ? kSelectWarps : kPlanWarps);
     CUDA_CHECK(pdl::launch({dim3(1), dim3(threads), wide_shared_bytes(select.tokens), stream}, pdl,
                            true, kernel, select, plan, static_cast<Row>(input)));
@@ -463,7 +505,23 @@ void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStre
     }
     if (select.experts > 256 && select.experts <= kWideExperts &&
         plan.assignments <= kPlanShortWarps * 32) {
-        const bool small  = select.tokens <= kSelectWarps;
+        const bool small = select.tokens <= kSelectWarps;
+#ifdef NINFERNO_BUILD_ARCH_SPECIFIC
+        // A full SM12x build reduces register use with staged scores (75 to 64).
+        // SM86/89 instead used 120 to 122 registers, with losses above four tokens.
+        if (!select.sigmoid && small) {
+            // Use the largest power of two warps that fits per token.
+            const auto kernel =
+                select.tokens <= 1   ? select_plan_wide_kernel<kSelectWarps, false, 8>
+                : select.tokens <= 2 ? select_plan_wide_kernel<kSelectWarps, false, 4>
+                : select.tokens <= 4 ? select_plan_wide_kernel<kSelectWarps, false, 2>
+                                     : select_plan_wide_kernel<kSelectWarps, false, 1>;
+            CUDA_CHECK(pdl::launch(
+                {dim3(1), dim3(kSelectWarps * 32), wide_shared_bytes(select.tokens), stream}, false,
+                true, kernel, select, plan));
+            return;
+        }
+#endif
         const auto kernel = select.sigmoid ? (small ? select_plan_wide_kernel<kSelectWarps, true>
                                                     : select_plan_wide_kernel<kPlanWarps, true>)
                                            : (small ? select_plan_wide_kernel<kSelectWarps>
