@@ -10071,3 +10071,23 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   RTX 3090, 4060 Ti, 4080 Super, 5070 Ti and 5080, T1–8. At eight K warps 3.62–4.46× for the
   projections, 1.92–2.56× including paired expansions. At sixteen, 2.66–3.74× and 1.50–2.11×.
   The unclustered settings were exercised explicitly. This is no measurement of serving speed.
+
+### Keep short K64 gain and forget controller products in registers
+
+- **Count.** Inkling 2 Mini already packs each gain and forget pair.
+  Each K64 output needs two K32 steps, even on a four-way split.
+  Keep both fragments and the selected accumulator order in one warp.
+  Issue all six planes at once after grouped Down. Three paired grids
+  become one, with no new scratch or output layout.
+- **Prediction.** On BF16 controller expansions at T1–8, beat the best
+  existing pair by 1.15× with four K warps and 1.05× on a serial K loop.
+  Check both a hot address and rotating physical copies, then measure
+  an independent layer and include the shared Down producer.
+- **Measured.** Block 16 of Inkling 2 Mini UD-IQ3_XXS gave 2.089×
+  over the fastest generic control at 24 addresses. On block 9 with
+  generated activations, RTX 3060, 4060 Ti, 4080 S, 5060 Ti and 5080,
+  H2304 and T1–8 at 12 addresses, expansion gained 2.175× and the
+  Down plus expansion segment gained 1.336×. Each of 240 cells
+  cleared 1.05× against the best control. The outputs, low-rank
+  vectors and guards agreed byte for byte. The observations concern
+  forced schedules in isolated graph segments.

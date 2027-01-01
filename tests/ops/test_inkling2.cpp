@@ -390,6 +390,62 @@ int controller_down_case(int k, int n, int t) {
     return failures;
 }
 
+int control_expand_case(int n, int t) {
+    constexpr int k = 64;
+    const ops::ScopedInvariantRoutes routes;
+    auto values = to_device_bf16(bf16_values(3 * k * t, 911u, -2, 2));
+    auto matrix = to_device_bf16(bf16_values(6 * n * k, 913u, -1, 1));
+    DeviceBuffer result(12 * n * t), ref(12 * n * t);
+    DeviceArena work(4U << 20);
+    DeviceContext device;
+    ops::Inkling2ControlExpansion group[3];
+    Weight planes[6]{}, pairs[3]{};
+    const auto weight = [&](Weight& w, int offset, int rows) {
+        w.qtype  = QType::BF16;
+        w.layout = QuantLayout::Contiguous;
+        w.qdata = w.payload = static_cast<std::uint16_t*>(matrix.p) + offset * k;
+        w.payload_bytes     = std::size_t(rows) * k * 2;
+        w.n = w.shape[0] = w.padded_shape[0] = rows;
+        w.k = w.shape[1] = w.padded_shape[1] = k;
+        w.ndim                               = 2;
+    };
+    const auto plane = [=](void* p, int i, int rows) {
+        return Tensor(static_cast<std::uint16_t*>(p) + i * rows * t, DType::BF16, {rows, t});
+    };
+    for (int i = 0; i < 6; ++i) weight(planes[i], i * n, n);
+    for (int j = 0; j < 3; ++j) {
+        weight(pairs[j], 2 * j * n, 2 * n);
+        group[j] = {plane(values.p, j, k),     &planes[2 * j],
+                    &planes[2 * j + 1],        &pairs[j],
+                    plane(result.p, 2 * j, n), plane(result.p, 2 * j + 1, n)};
+    }
+    const auto run = [&] { return ops::try_inkling2_control_expand(group, work, device.stream); };
+    if (!device_class().features.mma_bf16_native || t > 8) return run() ? 1 : 0;
+    for (int j = 0; j < 3; ++j) {
+        auto g = plane(ref.p, 2 * j, n), f = plane(ref.p, 2 * j + 1, n);
+        if (!ops::try_inkling2_control_pair(group[j].x, planes[2 * j], planes[2 * j + 1], pairs[j],
+                                            g, f, work, device.stream))
+            return 1;
+    }
+    if (!run()) return 1;
+    cuda_synchronize(device.stream);
+    const int failures =
+        verify_exact("inkling2_control_expand", from_device<std::uint16_t>(ref, 6 * n * t),
+                     from_device<std::uint16_t>(result, 6 * n * t));
+    const auto saved  = group[2];
+    group[2].gain_out = group[1].forget_out;
+    if (run()) return 1;
+    group[2].gain_out.data = group[0].x.data;
+    if (run()) return 1;
+    group[2]        = saved;
+    group[2].packed = &pairs[1];
+    if (run()) return 1;
+    group[2] = saved;
+    --pairs[1].payload_bytes;
+    if (run()) return 1;
+    return failures;
+}
+
 int projection_pair_case(int t) {
     constexpr int n = 2304, k = 64;
     auto values       = to_device_bf16(bf16_values(k * t, 91u, -2, 2));
@@ -809,6 +865,7 @@ int main() {
     for (int t : {1, 3, 4, 8, 9}) failures += controller_down_case(4608, 64, t);
     failures += controller_down_case(2080, 48, 5);
     for (int t : {1, 3, 16, 64}) failures += projection_pair_case(t);
+    for (int t : {1, 3, 4, 8, 9}) failures += control_expand_case(2304, t);
     failures += control_norm_case(2304, 7, 3);
     failures += control_norm_case(2048, 5, 3);
     failures += control_norm_case(4096, 2, 3);

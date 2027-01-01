@@ -145,6 +145,17 @@ void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStrea
                                              const Weight& pair, Tensor& gain, Tensor& forget,
                                              DeviceArena& work, cudaStream_t stream);
 
+// Three independently packed BF16 pairs with all low-rank inputs ready.
+// On refusal the original per-controller pair calls remain available.
+struct Inkling2ControlExpansion {
+    Tensor x;
+    const Weight *gain, *forget, *packed;
+    Tensor gain_out, forget_out;
+};
+
+[[nodiscard]] bool try_inkling2_control_expand(Inkling2ControlExpansion (&calls)[3],
+                                               DeviceArena& work, cudaStream_t stream);
+
 // A rounded controller update followed by an ordinary weighted RMSNorm.
 // Each output must be fresh. Returns false without launching if the geometry,
 // alignment or disjointness of one FFN or three attention planes does not fit.
