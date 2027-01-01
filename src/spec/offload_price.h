@@ -32,12 +32,12 @@ struct OffloadMisses {
 };
 
 // Of a model that nobody counted: the medians of those counted, and the dearest copies.
-inline constexpr OffloadMisses kOffloadMisses{0.466, 2.63, 0.48, 2.47, 1.118, 1.627};
+inline constexpr OffloadMisses kOffloadMisses{0.463, 2.63, 0.48, 2.48, 1.117, 1.627};
 // The further rows of a request: drafts, half of which are not what the target answers. Beside one
 // request they miss a little more often than its first row, beside several more: kOffloadMissAdded
 // C^kOffloadMissAddedGrowth times.
-inline constexpr double kOffloadMissAdded       = 1.352;
-inline constexpr double kOffloadMissAddedGrowth = 0.242;
+inline constexpr double kOffloadMissAdded       = 1.406;
+inline constexpr double kOffloadMissAddedGrowth = 0.219;
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
@@ -65,7 +65,7 @@ struct OffloadPrice {
 // experts_used / experts (spec/moe_spread.h). The share is fitted to the misses a server's decode
 // counters show, one, two, four and eight chats in turn
 // (tests/fixtures/round_cost/expert_misses.json, examined by tests/test_spec_step_exam.cpp): six
-// model types, 20 to 75 % of the experts held, no draft to three, under the eviction of DECISIONS
+// model types, 14 to 75 % of the experts held, no draft to three, under the eviction of DECISIONS
 // 344, whose cache this is a law of. A drafter's own block is counted apart and misses
 // OffloadMisses::drafter times the target's first row.
 //
