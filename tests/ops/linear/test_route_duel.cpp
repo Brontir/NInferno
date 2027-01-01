@@ -291,6 +291,10 @@ void check_order() {
     const std::array sure{DuelBid{.round_us = 100, .timing_us = 100, .gap = 6},
                           DuelBid{.round_us = 100, .timing_us = 100, .gap = 0}};
     check(duel_order(sure, rounds(200)) == Routes{1}, "a clear lead is not timed again");
+    const std::array near{DuelBid{.round_us = 100, .timing_us = 100, .gap = 6},
+                          DuelBid{.round_us = 100, .timing_us = 100, .gap = 6, .tile = true}};
+    check(duel_order(near, rounds(1000)) == Routes{1},
+          "a ring tile priced near the cheapest is timed however clear the scores are");
 }
 
 void check_width() {
@@ -502,6 +506,26 @@ void check_calls(const std::filesystem::path& directory) {
     check(walked.evidence.source != "relative" && longer.routes.size() > 2 &&
               longer.routes.front() == walked.route && longer.lag >= 0,
           "a board the fit is not carried to duels the walk's route against the ranking's first");
+}
+
+// A tile the ranking scores last has its duel all the same where its price is near the cheapest
+// route's. Both matrices are Gemma 4 12B NVFP4's, at 8 tokens. Raced, the tile is 5 % ahead on the
+// first and 16 % behind on the second (DECISIONS 484).
+void check_near() {
+    if (NINFERNO_BUILD_ARCH != 86) return; // the tile has NVFP4's scales by their lines there alone
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const auto menu = [](std::uint32_t pci, int sms, int n, int k) {
+        const Problem p{QType::NVFP4, ops::LinearPolicy::AllowA8, n, k, Epilogue::Store};
+        return duel_menu_query(
+            board_class({.pci_device_id = pci, .major = 8, .minor = 6, .sms = sms}), p, 8, 1, false,
+            0);
+    };
+    const auto near = menu(0x2504, 28, 8192, 3840); // RTX 3060
+    check(near.tile && near.routes.front().family != Family::RingMma &&
+              std::ranges::any_of(near.routes, [](Route r) { return r.family == Family::RingMma; }),
+          "a tile priced near the cheapest route is in the duel, whatever its score");
+    check(!menu(0x2204, 82, 3840, 4096).tile,
+          "one priced far from it is not for that reason"); // 3090
 }
 
 // The ring tile is one of the ranking's routes: a duel times it where the ranking puts it near its
@@ -984,6 +1008,7 @@ int main(int argc, char** argv) {
     check_calls(directory);
     std::filesystem::remove_all(directory);
     check_ring(directory);
+    check_near();
     std::filesystem::remove_all(directory);
     check_rounds(directory);
     std::filesystem::remove_all(directory);

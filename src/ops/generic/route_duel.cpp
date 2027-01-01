@@ -8,6 +8,7 @@
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/relative_selector.h"
+#include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_table.h"
 
 #include <nlohmann/json.hpp>
@@ -96,6 +97,11 @@ constexpr double kMostGain = 0.5;
 // models' rounds the best routes saved 0 to 3 % at one stream and 5 to 25 % at eight (RTX 3090,
 // 4090 and 5090).
 constexpr double kOwnGain = 0.05;
+// The ring tile's likewise, to eight tokens, where its price lies within this of the cheapest other
+// route's. The scores are those of the races a fit was grown on, and the tile has changed since on
+// some boards and formats: RTX 3060, Gemma 4 12B NVFP4 at one request, three matrices of 8 tokens
+// whose tile scored last were 5 to 13 % shorter on it and had no duel (DECISIONS 484).
+constexpr double kTileNear = 0.10;
 // Calls of one width whose duels would save less than this share of its rounds together keep their
 // routes. A share of the rounds of all widths fell on few of them: where three and four sequences
 // had the companion's tile, the calls left out were those of one and two, whose rounds took 0.4 %
@@ -231,6 +237,25 @@ bool takes_duels(const Ask& ask) {
 
 bool followed(const std::optional<Route>& route) { return route && followed_by_companion(*route); }
 
+// Whether the ring tile's price, as a round runs the call, is near the cheapest other route's.
+bool tile_near(Route tile, const Problem& problem, std::int32_t tokens,
+               std::span<const RelativeCandidate> ranked) {
+    namespace ra    = route_analyzer;
+    const auto card = ra::card_of(device_class());
+    if (!card) return false;
+    const ra::Call call{problem.qtype, problem.epilogue, problem.n, problem.k, tokens};
+    const ra::Settings round{.launch = ra::LaunchMode::Graph, .queue_law = true};
+    const auto own = ra::price_ns(*card, call, route_name(tile), round);
+    if (!own) return false;
+    std::optional<double> least;
+    for (const auto& c : ranked) {
+        if (c.route.family == Family::RingMma) continue;
+        const auto ns = ra::price_ns(*card, call, route_name(c.route), round);
+        if (ns && (!least || *ns < *least)) least = ns;
+    }
+    return least && *own <= (1 + kTileNear) * *least;
+}
+
 } // namespace
 
 bool followed_by_companion(Route route) {
@@ -273,12 +298,19 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     if (const auto taken = std::ranges::find(ranked, menu.routes[0], &RelativeCandidate::route);
         taken != ranked.end())
         menu.lag = taken->score - first;
+    if (ask.tokens <= kRingContestedTokens) {
+        const auto tile = ring_of(problem, weight, ask.tokens);
+        menu.tile       = tile && !followed(tile) && *tile != menu.routes[0] &&
+                    tile_near(*tile, problem, ask.tokens, ranked);
+        if (menu.tile) add(*tile);
+    }
     const auto& list = relative_candidates(ask, problem, weight).empty() ? kUnseen : kTrusted;
     ranked.resize(std::min(ranked.size(), list.routes));
     std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > list.span; });
     for (const auto& c : ranked) add(c.route);
     add(walk);
     std::erase_if(menu.routes, [&](Route r) { return round_keeps_matrix(ask, walk, r); });
+    if (menu.routes.size() < 2) menu.tile = false;
     return menu;
 }
 
@@ -428,9 +460,10 @@ std::vector<std::size_t> duel_order(std::span<const DuelBid> bids,
     std::vector<std::size_t> order(bids.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     const auto saved = [&](std::size_t i) {
-        const double share =
-            bids[i].own ? kOwnGain
-                        : kGain * std::exp(-kGainRate * bids[i].gap) + kLagGain * bids[i].lag;
+        const double scored = kGain * std::exp(-kGainRate * bids[i].gap) + kLagGain * bids[i].lag;
+        const double share  = bids[i].own    ? kOwnGain
+                              : bids[i].tile ? std::max(kOwnGain, scored)
+                                             : scored;
         return bids[i].round_us * std::min(share, kMostGain);
     };
     const auto rate = [&](std::size_t i) { return saved(i) / std::max(bids[i].timing_us, 1.0); };

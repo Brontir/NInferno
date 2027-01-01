@@ -47,11 +47,13 @@ inline constexpr std::string_view kOwnKernel = "own";
 // the ranking's first ones and the evidence walk's. `gap`: the score of the ranking's second route
 // over its first; `lag`: that of `routes[0]` over it, where the walk's route serves. The winner has
 // to beat `routes[0]`, or the own kernel of the weight's shape where that one runs the call
-// (DuelCall::own). Without another kernel to beat it there is nothing to time.
+// (DuelCall::own). Without another kernel to beat it there is nothing to time. `tile`: the ring
+// tile is one of the others, at a price near the cheapest (kTileNear), however far back it scores.
 struct DuelMenu {
     std::vector<Route> routes;
     float gap = 0;
     float lag = 0;
+    bool tile = false;
 };
 
 [[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight);
@@ -179,6 +181,7 @@ struct DuelBid {
     float gap        = 0;     // DuelMenu::gap
     float lag        = 0;     // DuelMenu::lag
     bool own           = false; // DuelCall::own: no score says where the call's own kernel lies
+    bool tile          = false; // DuelMenu::tile: nor do the scores say it of the ring tile
 };
 
 // The calls worth a duel, in the order the budget is spent in: the most time expected back for a
