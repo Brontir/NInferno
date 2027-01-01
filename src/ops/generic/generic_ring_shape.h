@@ -308,11 +308,10 @@ inline constexpr double kRingDirectShare = 0.9;
 
 // Whether the tile sets back the memory it reads other CTAs' sums from (generic_ring.cuh, "Who
 // quantizes"), which then nobody has to set before it: one that quantizes its activation itself
-// (`direct`), and a 16-bit one of the columns a long call's passes have. The wider ones, which only
-// end a call, have no register left for it: on Blackwell IQ2_S's of 96 columns kept 16 words of its
-// loop in the frame.
+// (`direct`), and every 16-bit one. Set by the quantizer, the sums of a tile of 80 columns are 7 MB
+// a call on an RTX 5090, of which the tile reads a fifth.
 [[nodiscard]] constexpr bool ring_sets_back(const RingTile& tile, bool direct) noexcept {
-    return direct || (tile.planes == 2 && tile.columns <= kRingMaxColumns);
+    return direct || tile.planes == 2;
 }
 
 // The bytes of a pass's activation in the workspace, a launch before the tile's: its codes, scales
