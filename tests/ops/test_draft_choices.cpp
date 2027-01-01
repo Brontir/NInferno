@@ -138,11 +138,15 @@ struct Expected {
     std::vector<std::int32_t> tokens;  // [batch][8]
     std::vector<double> probabilities; // [batch][8]
     std::vector<double> values;        // [batch][8], the logits
+    // [batch]: how much the scale of a column under penalties may be off. It is 1 less the eight's
+    // sum that FP32 rounds, against that and what the penalties leave of them.
+    std::vector<double> cancelled;
 };
 
 Expected oracle(const std::vector<std::uint16_t>& logits, const std::vector<std::int32_t>& map,
                 int rows, int batch) {
     Expected out;
+    out.cancelled.assign(batch, 0.0);
     for (int b = 0; b < batch; ++b) {
         std::vector<double> value(static_cast<std::size_t>(rows));
         for (int v = 0; v < rows; ++v) {
@@ -189,7 +193,11 @@ void weigh(Expected& expected, const std::vector<ops::SamplingConfig>& configs,
             adjusted += p[r] * factor;
             after += weighed.back().first;
         }
-        if (adjusts) { before = adjusted / (std::max(1.0 - before, 0.0) + adjusted); }
+        if (adjusts) {
+            const double whole    = std::max(1.0 - before, 0.0) + adjusted;
+            expected.cancelled[b] = 1e-6 / whole;
+            before                = adjusted / whole;
+        }
         std::stable_sort(weighed.begin(), weighed.end(),
                          [](const auto& l, const auto& r) { return l.first > r.first; });
         for (int r = 0; r < kBest; ++r) {
@@ -289,8 +297,9 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
         for (int b = 0; noised && b < batch; ++b) { first[b] = want.tokens[b * kBest]; }
         failures += verify_exact((label + " next").c_str(), got_next, first);
         // The noise adds up to thirty to an FP32 exponent.
-        const double tolerance = noised ? 3e-5 : 1e-5;
         for (std::size_t i = 0; i < p.size(); ++i) {
+            const double tolerance =
+                noised ? 3e-5 + want.cancelled[i / kBest] : 1e-5;
             if (!(std::abs(p[i] - want.probabilities[i]) <=
                   tolerance * want.probabilities[i] + 1e-30)) {
                 std::cerr << label << ": probability " << i << " is " << p[i] << ", not "

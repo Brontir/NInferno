@@ -303,6 +303,29 @@ double noise_of(std::uint64_t seed, std::int32_t place, std::int32_t token) {
 // The Op's noise in the runs that have one.
 std::optional<ops::SelectorNoise> g_noise;
 
+// Penalties that tell tokens apart, in the runs that have them, and how often a row's output has a
+// token. In the others every token has the same count, which changes no choice.
+bool g_penalties            = false;
+constexpr float kRepetition = 1.2F, kFrequency = 0.5F, kPresence = 0.25F;
+
+std::int32_t count_of(std::int32_t token) { return g_penalties ? token % 3 : 7; }
+
+void penalize(std::vector<ops::SamplingConfig>& configs, std::int32_t* counts) {
+    for (ops::SamplingConfig& config : configs) {
+        config.repetition_penalty = g_penalties ? kRepetition : 1.0F;
+        config.presence_penalty   = g_penalties ? kPresence : 2.0F;
+        config.frequency_penalty  = g_penalties ? kFrequency : 3.0F;
+        config.token_counts       = counts;
+    }
+}
+
+double penalized(double edge, std::int32_t token) {
+    const std::int32_t count = count_of(token);
+    if (count == 0) { return edge; }
+    return (edge > 0 ? edge / kRepetition : edge * kRepetition) - kPresence -
+           double(kFrequency) * count;
+}
+
 struct WalkResult {
     std::vector<std::int32_t> drafts;
     std::vector<double> probabilities;
@@ -325,6 +348,11 @@ WalkResult walk_oracle(const std::vector<std::int32_t>& candidate_ids,
             std::array<double, kCandidates> edges{};
             for (std::int32_t candidate = 0; candidate < kCandidates; ++candidate) {
                 edges[candidate] = lattice[edge_base + candidate];
+                if (g_penalties) {
+                    edges[candidate] =
+                        penalized(edges[candidate],
+                                  candidate_ids[candidate_offset(batch, step, candidate)]);
+                }
                 if (g_noise.has_value() && configs[batch].temperature > 0.0F) {
                     edges[candidate] -=
                         double(g_noise->weight) * configs[batch].temperature *
@@ -532,16 +560,15 @@ int run(bool ties = false, bool dependent = false) {
         }
     } else
         configs = choose_configs(candidate_ids, lattice, base_positions);
-    std::vector<int> host_counts(kTokenDomain, 7);
+    std::vector<int> host_counts(kTokenDomain);
+    for (int token = 0; token < kTokenDomain; ++token) { host_counts[token] = count_of(token); }
     DeviceBuffer counts = to_device(host_counts);
     for (auto& config : configs) {
-        config.top_k             = 1;
-        config.top_p             = 0.01F;
-        config.min_p             = 0.9F;
-        config.presence_penalty  = 2.0F;
-        config.frequency_penalty = 3.0F;
-        config.token_counts      = static_cast<int*>(counts.p);
+        config.top_k = 1;
+        config.top_p = 0.01F;
+        config.min_p = 0.9F;
     }
+    penalize(configs, static_cast<int*>(counts.p));
     const WalkResult expected = walk_oracle(candidate_ids, lattice, configs, base_positions);
 
     DeviceBuffer candidate_device = to_device(candidate_ids);
@@ -667,8 +694,8 @@ int run(bool ties = false, bool dependent = false) {
                      (batch_size == 2 && kSteps == 4))) {
                     auto next_positions = base_positions;
                     for (auto& position : next_positions) position += 4096;
-                    const auto next_configs =
-                        choose_configs(candidate_ids, lattice, next_positions);
+                    auto next_configs = choose_configs(candidate_ids, lattice, next_positions);
+                    penalize(next_configs, static_cast<int*>(counts.p));
                     const auto next_expected =
                         walk_oracle(candidate_ids, lattice, next_configs, next_positions);
                     cuda_check(cudaMemcpyAsync(position_device.p, next_positions.data(),
@@ -850,8 +877,11 @@ int main() {
             for (const auto form : {CodebookForm::Q4_0Weight, CodebookForm::Bf16Tensor}) {
                 g_form = form;
                 for (const int steps : {1, 2, 3, 4, 5, 7, 15}) {
-                    kSteps = steps;
-                    failures += run();
+                    for (const bool penalties : {false, true}) {
+                        kSteps      = steps;
+                        g_penalties = penalties;
+                        failures += run();
+                    }
                 }
             }
         }

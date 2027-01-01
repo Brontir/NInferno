@@ -135,9 +135,6 @@ __device__ __forceinline__ float sum_block(float value, float* warp_sums) {
     return sum;
 }
 
-// What a banned token loses of its logit: nothing is left of its chance, and it stays a number.
-constexpr float kRuledOut = -80.0F;
-
 // The choices of a column that its row's sampling weighs anew. Warp 0 calls, lane r < 8 with the
 // choice of rank r, its probability, the logarithm of its noise's factor, and what the request's
 // penalties and bias add to its logit, `adjusts` where it has any.
@@ -284,11 +281,7 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
                                          positions[row_of] + offset + column - row_of * steps,
                                          kSamplePurposeDecode, token));
         }
-        if (adjusts) {
-            // The counts as the last round left them.
-            const float ruled = sampling_penalized_logit(value, token, configs[row_of], {});
-            adjustment        = max(ruled - value, kRuledOut);
-        }
+        if (adjusts) { adjustment = draft_adjustment(value, token, configs[row_of]); }
     }
     write_weighed(token, probability, factor, adjusts, adjustment, next + column,
                   tokens + column * kBest, probabilities + column * kBest);
