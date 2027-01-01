@@ -9067,3 +9067,14 @@ untouched. Decision 388 has the served results.
   -47 and +2 %, so few slots keep int8. Half a tile's rows and slots: 27 % slower. Weights asked into L2
   ahead of the loop, short K steps and split sectors all lose.
 - **Decision.** Kept, by the measured accuracy of a family: [421](decisions/421.md).
+
+## MXFP4 experts of a long prompt on the tile of 128 slots by 256 rows
+
+- Gap-map regime and counted law. gpt-oss's experts read a prompt on tiles of 64 slots by 64 rows with
+  E4M3 activations: 39 % of a 32K prompt on an RTX 5070 Ti. 4,096 tokens: 5.7 ms a layer.
+- Composition. The frame of the entry above with one term an activation: weights packed in shared memory,
+  one `ldmatrix.x1` and two byte permutations for a B operand, activations permuted in blocks of 32.
+- Predicted: -20 % at 2,048 tokens, by the bytes from L2.
+- **Measured,** the same bytes out. RTX 5090: -10 % at 1,536 tokens, -12 at 2,048, -17 at 4,096; level at
+  1,024, +21 at 256. RTX 5070 Ti: -5, -6, -9; level at 1,024, +18 at 256.
+- **Decision.** Kept from 192 slots an expert: [433](decisions/433.md).
