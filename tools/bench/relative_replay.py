@@ -63,9 +63,9 @@ def compare(rows, before, after):
         times, query = row["times_us"], row["query"]
         if old in times and new in times:
             band = next((f"to {top}" for top in BANDS if query["tokens"] <= top), "wider")
-            group = sums[query["pci_id"], band, query["format"], query["policy"]]
-            group[0] += times[old]
-            group[1] += times[new]
+            of_group = sums[query["pci_id"], band, query["format"], query["policy"]]
+            of_group[0] += times[old]
+            of_group[1] += times[new]
     worse = [(key, new / old) for key, (old, new) in sums.items() if new > WORSE * old]
     return moved, sorted(worse, key=lambda entry: -entry[1])
 
@@ -81,8 +81,8 @@ def verdict(rows, before, after):
                        for (pci, band, form, policy), ratio in worse[:5])
     return (f"{told}, and {len(worse)} groups are over 1 % slower ({groups}): fit again from the "
             "stored races (docs/maintainer/route-regret.md), 40 minutes of a CPU and no GPU. Where "
-            "the change made a kernel faster or slower the stored times are not its own: race those "
-            "calls, and list the digest with what they say")
+            "the change made a kernel faster or slower the stored times are not its own: race "
+            "those calls, and list the digest with what they say")
 
 
 def main():
