@@ -786,6 +786,12 @@ python3 tools/bench/fit_relative_selector.py \
 cmp reproduced.inc src/ops/generic/relative_model.inc
 ```
 
+The header also names a digest of the inputs the trees were grown on, an architecture each: those of
+one race of every format, policy, width and kernel family. The probe of a start asks eight calls, so
+a change of an input can leave the fit active and the file no longer what this command writes. The
+host test computes the digests again and fails then: fit again from the stored races, which takes 40
+minutes of a CPU and no GPU, or keep the input as the trees know it.
+
 A fit holds the races of one build's kernels. After a change of some of them the calls of the
 changed kernels are raced again, on every board, and `--earlier` and `--earlier-rounds` name the
 archives of the former fit: they fill in the calls the new races do not hold, and the header of
