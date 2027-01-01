@@ -1787,12 +1787,15 @@ void character_choices_contract(const ConstraintCompiler& compiler) {
         std::string regex;
         std::vector<std::string> admitted, refused;
     };
+
     const std::vector<Case> cases = {
         {"(.|\\n){2,4}", {"ab", "a\nb", "\n\n\n\n", "\u0436\n\u20ac"}, {"a", "abcde", ""}},
         {"(a|b|[0-9]|-){1,3}", {"a", "b7-", "000"}, {"c", "a a", "abab"}},
         {"([^a-y]|x){2}", {"zx", "x!", "\u0436x"}, {"ay", "zb", "z"}},
         {"([^a]|a|b)+", {"a", "ba\n", "\u0436"}, {""}},
-        {"x(\u0436|\u044f|\u20ac){1,2}y", {"x\u0436y", "x\u20ac\u044fy"}, {"xy", "x\u0431y", "xay"}},
+        {"x(\u0436|\u044f|\u20ac){1,2}y",
+         {"x\u0436y", "x\u20ac\u044fy"},
+         {"xy", "x\u0431y", "xay"}},
         {"(ab|c){2}", {"abc", "cc", "abab"}, {"ac", "b", "c"}}};
     for (const Case& one : cases) {
         OutputConstraintSpec spec;
