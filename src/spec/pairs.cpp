@@ -929,6 +929,16 @@ std::vector<LoadBound> facts_load(const Profile& p) {
           std::pair<const Choice*, std::optional<bool>>{&runs.thinking, true},
           std::pair<const Choice*, std::optional<bool>>{&runs.non_thinking, false}}) {
         if (c->config.enabled()) { entries.push_back({c, thinking, true}); }
+        // Under the offload a kind of text that turned plain keeps its say, as in the table the
+        // depth was chosen with (facts_load_one). The kinds lie closer than its price can tell, and
+        // the board goes with the one that gains least: Nemotron's answers turned plain by 1 % of
+        // price, and its thinking, priced 7 % ahead at two requests, served 7 % behind (DECISIONS
+        // 355).
+        const bool kept = p.load_asked > 1 && thinking && runs.overall.config.enabled() &&
+                          (!*thinking || p.thinking_share > 0);
+        if (kept && !c->config.enabled() && measured_gain(p, runs.overall.config, *thinking)) {
+            entries.push_back({&runs.overall, thinking, false});
+        }
     }
     return load_over(p, entries);
 }
