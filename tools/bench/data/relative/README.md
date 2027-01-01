@@ -27,6 +27,14 @@ control and grouping labels. No file contains model weights or customer prompts.
 | earlier/rounds/89-ad103-2705.jsonl.gz | 22,042 | `adaefb3191eecaaecb4a4a236e6faa4ee10f27d564f1554cea9a1082f3186ad6` |
 | earlier/rounds/89-ad104-2782.jsonl.gz | 22,042 | `9a6d384d79c7ca3642f884579a875e48025db224bd47b6dfd0b12cc991ca519e` |
 | held/races/89-ad106-2805.jsonl.gz | 17,813 | `2f81dcd4f66bc305bdffde60793f0da32bd6eb5a580fb6e66db9a5e71d607f7d` |
+| held/ring64/120-gb202-2b85.jsonl.gz | 106 | `10ba684e72e9381903490ca85f333a79b00a93e9f1e3de1371eaa317ede6cbf5` |
+| held/ring64/120-gb203-2c05.jsonl.gz | 116 | `9cf09599dba760da89d7a12a4719c756364073bc19171ac0a1dbae0a1378ef83` |
+| held/ring64/86-ga102-2204.jsonl.gz | 104 | `b80733dee2b428af0b664971fdc49a0fb600941c85bb585c8ef53332e97f9a8a` |
+| held/ring64/86-ga106-2504.jsonl.gz | 136 | `25e76f2d6b17d2fa95fda965b915304eef68513ef70e09bf54428f02d8f1f869` |
+| held/ring64/89-ad102-2684.jsonl.gz | 110 | `7fef02f8f4070e941ae295e23283fd53fccd21552455a0f55ebe66e6140acdd4` |
+| held/ring64/89-ad103-2705.jsonl.gz | 84 | `ae96d835621d76138dbc69db43eef306329df0a621664f838e154ad51a9a0323` |
+| held/ring64/89-ad104-2782.jsonl.gz | 134 | `5950ed165b70a8e46cda21fd747a816164daa315400b2b8be7aab1d7d54f29c9` |
+| held/ring64/89-ad106-2805.jsonl.gz | 118 | `fa40fe894d68d5b1f26a8e6e4223ff89a5c1433108ef96440ab11922b07e6c41` |
 | held/rounds/89-ad106-2805.jsonl.gz | 17,763 | `81b5236d4cee3d4bc9664321f70b403cb6d87349a07cea777c0fd03781e7d959` |
 | races/120-gb202-2b85.jsonl.gz | 19,239 | `b1b51d40726d9296fd6f57d14a246f9424e1aa26d1a6d35a1b5dc2791a44214e` |
 | races/120-gb203-2c05.jsonl.gz | 19,739 | `cbb6ac0297e6e8dae568d01f3f4b123f7a973b33d4e112e02bba0d41a699d04c` |
@@ -71,6 +79,9 @@ state the identity of their checkout over the full list of
 
 `held/` holds the RTX 4060 Ti's races and rounds of the same calls. No fit takes them: they examine
 it on a board it has not seen.
+`held/ring64/` holds 16-bit calls of 56 and 64 tokens that the ring tile can take, raced on nine
+boards on 1 January 2027, the whole menu of each as a round runs it. No fit takes them either: a rule
+gives the tile those calls ([462](../../../../docs/maintainer/decisions/462.md)).
 
 Run the tools from the repository root. The reference fit used CPython 3.14.4, NumPy 2.5.5
 and LightGBM 4.7.0 with native Linux feature exporters of each architecture. A fit records

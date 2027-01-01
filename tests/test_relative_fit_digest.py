@@ -21,8 +21,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
 from relative_fit_digest import (OWN, RULES, board_lines, duel_digest, duel_inputs, fit_menu,
-                                 fit_scope, kernel_digest, limit_lines, measurement_identity,
-                                 race_limits, ring_digest, scope_lines, selected_inputs, within)
+                                 fit_scope, input_digest, input_requests, input_sample,
+                                 kernel_digest, limit_lines, measurement_identity, race_limits,
+                                 ring_digest, scope_lines, selected_inputs, within)
 
 import relative_board
 import relative_census
@@ -732,6 +733,30 @@ class RelativeFitDigestTest(unittest.TestCase):
         for bad in (["0"], ["nvfp4="], ["nvfp4=x"], ["16", "32"], ["nvfp4=16", "nvfp4=17"]):
             with self.subTest(arguments=bad), self.assertRaisesRegex(ValueError, "--max-tokens"):
                 race_limits(bad)
+
+    def test_the_inputs_of_a_fit_are_seen_a_family_at_a_time(self):
+        def race(tokens, k, *routes, arch=86):
+            return dict(arch=arch, query=dict(format="q4k", policy="a8", tokens=tokens, k=k),
+                        times_us=dict.fromkeys(routes, 1.0))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "races.gz"
+            with gzip.open(path, "wt", encoding="utf-8") as file:
+                file.writelines(json.dumps(row) + "\n" for row in (
+                    race(4, 512, "rmma.b", "rmma.a", "r8.a"), race(4, 256, "rmma.c"),
+                    race(8, 512, "rmma.a"), race(4, 512, "rmma.a", arch=89)))
+            sample = input_sample([path])
+        # One route of a family at a width, of the first query by its text.
+        self.assertEqual([(q["tokens"], q["k"], routes) for q, routes in sample[86]],
+                         [(4, 256, ["rmma.c"]), (4, 512, ["r8.a"]), (8, 512, ["rmma.a"])])
+        self.assertEqual(len(sample[89]), 1)
+        self.assertEqual(input_requests(sample[89])[0]["features_for"], ["rmma.a"])
+        answers = [dict(relative_inputs=[[1.0, 2.0]]), dict(relative_inputs=[None]),
+                   dict(relative_inputs=[[0.5]])]
+        identity = input_digest(sample[86], answers)
+        self.assertEqual(input_digest(sample[86], json.loads(json.dumps(answers))), identity)
+        for changed in ([1.0, 2.5], None):
+            self.assertNotEqual(
+                input_digest(sample[86], [dict(relative_inputs=[changed]), *answers[1:]]), identity)
 
     def test_checked_in_fit_carries_the_scope_of_its_archive(self):
         # The table is derived, never typed: the fit in the tree states the scope of the

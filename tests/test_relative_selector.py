@@ -10,6 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
+import relative_fit_digest
 import relative_fit_trees
 
 
@@ -172,6 +173,19 @@ class RelativeSelector(unittest.TestCase):
                           "the dense kernels changed since the fit's races: race them and refit, "
                           "or list this build in src/ops/generic/relative_fit_aged.txt")
         self.assertTrue(answer["relative_fit_reviewed"])
+
+    def test_the_fit_was_grown_on_this_builds_inputs(self):
+        # A price the analyzer gives a kernel is an input of the trees. The probe of a start asks
+        # few calls, so a change can leave the fit active on inputs it was not grown on, and the
+        # documented command then writes another file than the stored one (#2579).
+        data = ROOT / "tools/bench/data/relative"
+        sample = relative_fit_digest.input_sample(data.glob("races/*.gz"))[self.fitted]
+        answers = self.query(relative_fit_digest.input_requests(sample))
+        stored = (ROOT / "src/ops/generic/relative_model.inc").read_text(encoding="utf-8")
+        self.assertIn(f"// Inputs of SM{self.fitted} SHA-256 "
+                      f"{relative_fit_digest.input_digest(sample, answers)}\n", stored,
+                      "an input of the ranking changed since the fit: fit it again from the "
+                      "stored races (docs/maintainer/route-regret.md), which needs no GPU")
 
     def test_the_margin_guards_a_change_of_kernel_family_only(self):
         # Every outcome by its rule, over calls of the fit's own formats: a schedule of the
