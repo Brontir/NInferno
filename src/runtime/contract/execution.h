@@ -60,8 +60,8 @@ struct GeneratedRound {
     std::span<const TokenId> tokens;
     // Per row, a kRowFault* when the round faulted for it (empty: none).
     std::span<const std::uint8_t> row_faults;
-    // Per row, the sampled token's log probabilities for a row that asked (count < 0: none);
-    // empty when no row asked. A row that asks produces one token a round.
+    // Beside each token its log probabilities (count < 0: none, and past a row's tokens); empty
+    // when no row asked.
     std::span<const ops::TokenLogprobs> logprobs;
 };
 
