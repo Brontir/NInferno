@@ -3517,6 +3517,16 @@ int main() {
         for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
             failures += check_wide_widths(f, op, 520, 2816, 230, 67U);
         }
+        // Rows that end inside a superblock, after one, two and three of its quarters; of parts of
+        // two superblocks too; fewer rows than a unit, whose last one ends the plane.
+        for (const std::int32_t k : {320, 2688, 2880, 5056}) {
+            if (!generic::wide_takes_k(f.qtype, k)) continue;
+            for (const std::int32_t t : {17, 97, 200}) {
+                check(Op::Linear, 60, k, t);
+                for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) check(op, 520, k, t);
+            }
+            failures += check_wide_widths(f, Op::Linear, 520, k, 230, 73U);
+        }
         // Parts of two superblocks, the last of one.
         failures += check_wide_widths(f, Op::Linear, 264, 4864, 230, 71U);
     }

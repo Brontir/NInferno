@@ -9141,6 +9141,35 @@ restriction follows those misses and is separate from the frozen threshold.
   the fastest existing control with gains in the mix across boards.
   Report adverse widths and any unsupported paths.
 
+### Widen a tall attention tile once and mask just its edges
+
+**Prediction before timing on 77c8ee1c0.** In the 128-row prompt
+of decision 376, a group of 16 one-byte keys or values is widened
+to BF16 and then rounded to FP16. Try overlapping its loads (5 to
+15%), skipping per-value overflow checks where the row scale
+proves them redundant (5 to 12%), and skipping visibility tests
+only when the whole warp sees the tile. Keep the existing FP16
+sums, online softmax, FP32 accumulation order, masks and grid.
+Require exact output bytes against this same fast launch.
+
+After screening, test the packed correction (4 to 7%) and that
+correction with the mask (5 to 9%) against stock and the mask
+alone on fresh data. Check full and sliding calls, pages, pads,
+sinks, both codecs, every BF16 input and nonfinite scale cases.
+
+**Results.** Moving loads or changing the clip can also change
+whether the compiler folds a rescale into the tile add. Reject
+the versions that changed a byte. Keep those two operations
+separate before Blackwell, fused there, as in the stock builds.
+The combined change beat stock by 7.98% on RTX 3090, 9.80% on
+RTX 4080 SUPER, 5.40% on RTX 5070 Ti and 5.56% on RTX 5080,
+medians over 28, 35, 35 and 35 paired tall-tile cells. 113 of
+133 reached 5%. The weakest was +0.05% on a short prompt.
+Keep the 32-key narrow-window tile unchanged (0 to 3.36%
+on RTX 50, with no D128 narrow measurement). These are kernel
+times on generated tensors. The invariant routes, BF16 cache
+and decode keep their arithmetic.
+
 ### Reserve the bounded head's row list in smaller blocks
 
 - **Regime.** The BF16 head marks a row when at least one upper
@@ -9197,6 +9226,36 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+## gpt-oss's prompt attention on 256 rows a CTA, and calls that fill every round of the board
+
+- Gap-map regime and counted law. The full layers of gpt-oss take 43 % of a 24K prompt on an RTX 5070 Ti.
+  A CTA reads each key row from L2 for 128 rows. A call takes ceil(CTAs / SMs) rounds: an RTX 5090 with
+  170 SMs pays 4 rounds of 128 rows for the 3.01 that 1,024 tokens fill.
+- Composition. The tile of decision 376 with twice the warp rows; on RTX 50 the chained launch of Gemma's
+  512-wide layers (a CTA takes the next span of keys of any block of rows), at 256 rows for heads of 64 and
+  at 128 for heads of 128; the launch picks by rounds.
+- Predicted: -13 % by 256 rows where the rounds are whole; -25 to -34 % on the RTX 5090 with spans.
+- **Measured,** gpt-oss after 24,576 tokens: -15 to -17 % on an RTX 2080 Ti, 4060 Ti, 4070 Ti SUPER and 4090,
+  -7 to -12 % on a 5070 Ti; on the 5090 -12 to -21 % with spans at 768 to 2,048 tokens. Heads of 128 on 256
+  rows: 2.1 to 4 times as slow (registers), refuted. Spans on the 5070 Ti: -3 to +7 %, not taken.
+- **Decision.** Kept: [434](decisions/434.md).
+
+## A prompt tile with FP16 sums that keeps the next tile beside it in shared memory
+
+- Gap-map regime and counted law. gpt-oss's full layers, 4,096 tokens after 16,384 on an RTX 5070 Ti (`ncu`): the tensor
+  cores work 52 % of the time, instructions issue in 44 % of the cycles, and a third of a warp's wait is for a unit
+  that another warp has. Four barriers a tile of 64 keys, eight over one-byte rows, put all warps into the same
+  phase: products, exponents, products.
+- Composition. Two tiles of keys and values in shared memory. A thread asks for its chunks two tiles ahead into
+  registers and writes them, widened, a tile ahead. One barrier a tile; the order of every sum as it was.
+  Variants: a third tile with every second warp a step late; no mask over BF16 tiles that are seen whole.
+- Predicted: 15 to 25 % less, for the time outside the products (48 %) falls to what does not hide behind them.
+- **Measured,** a call: heads of 64 over FP8 -18 to -41 % on an RTX 2080 Ti, 3060, 3090, 4070 Ti, 4090 and 5070 Ti, over
+  BF16 -12 to -34 %; heads of 128 with two tiles -3 to -13 % on an RTX 3060, 3090, 4070 Ti and 4090. A third tile: 3 % more for heads of 128 on the
+  5070 Ti; 1.3 to 2.2 times as slow on the 3090, 4070 Ti and 4090 (shared memory), +1 % for heads of 64, refuted.
+  The mask alone: -3 to -5 % for heads of 64, -1 to -2 % for those of 128.
+- **Decision.** Kept: [440](decisions/440.md).
 
 ## FP16 state pairs at a DeltaNet prompt chunk boundary
 
@@ -9712,6 +9771,17 @@ invariant profile bypasses it. No model throughput was measured.
   Compare complete code sections on the parent and proposed builds.
 - On our boards (decision 407): +3.5 % with one chat and +3.1 % with two, `exact`, Qwen4 35B
   UD-IQ2_M on an RTX 3090. Kept on RTX 30 and 40.
+
+## The wide prompt tile on rows that end inside a superblock
+
+- Gap-map regime and counted law. Q8_0 and Q4_0 matrices with a K of 2,880 (gpt-oss) or 2,688 (Nemotron)
+  stay on the int8 tile of 64 by 64: each weight is read from L2 for 64 tokens and not 96 or 256 rows' worth
+  of activation at once.
+- Composition. The wide tile as it is, a superblock's number in quarters, the quarters past a row's end with
+  scales of zero and their codes read from a quarter the row has.
+- Predicted: the time of a neighbour of the same size with whole superblocks (2,880 by 4,096).
+- **Measured,** RTX 5070 Ti, 5,120 by 2,880: -27 % at 128 tokens, -19 at 1,024, -14 at 2,048.
+- **Decision.** Kept: [436](decisions/436.md).
 
 ### Mixed IQ2 experts on the eight-slot exact tile
 
