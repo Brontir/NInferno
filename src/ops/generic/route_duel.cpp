@@ -8,7 +8,6 @@
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/relative_selector.h"
-#include "ops/generic/route_analyzer.h"
 #include "ops/generic/route_table.h"
 
 #include <nlohmann/json.hpp>
@@ -97,11 +96,6 @@ constexpr double kMostGain = 0.5;
 // models' rounds the best routes saved 0 to 3 % at one stream and 5 to 25 % at eight (RTX 3090,
 // 4090 and 5090).
 constexpr double kOwnGain = 0.05;
-// The ring tile's likewise, to eight tokens, where its price lies within this of the cheapest other
-// route's. The scores are those of the races a fit was grown on, and the tile has changed since on
-// some boards and formats: RTX 3060, Gemma 4 12B NVFP4 at one request, three matrices of 8 tokens
-// whose tile scored last were 5 to 13 % shorter on it and had no duel (DECISIONS 484).
-constexpr double kTileNear = 0.10;
 // Calls of one width whose duels would save less than this share of its rounds together keep their
 // routes. A share of the rounds of all widths fell on few of them: where three and four sequences
 // had the companion's tile, the calls left out were those of one and two, whose rounds took 0.4 %
@@ -279,9 +273,10 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     if (const auto taken = std::ranges::find(ranked, menu.routes[0], &RelativeCandidate::route);
         taken != ranked.end())
         menu.lag = taken->score - first;
-    // The tile stands in every duel, not only where its price is near: of a small matrix the prices
-    // say too little. A drafter's [1024,8192] at one token on an RTX 3060 has the tile 30 % over
-    // the register MMA, whose price is 28 % too low, and takes 19 % less on it (DECISIONS 484).
+    // The tile stands in every duel, however far back it scores: its score is that of the tile the
+    // fit's races timed, and the kernel has changed since on some boards and formats. A drafter's
+    // [1024,8192] in NVFP4 at one token takes 19 % less on it on an RTX 3060, and the ranking's
+    // list leaves it out (DECISIONS 484).
     if (ask.tokens <= kRingContestedTokens) {
         const auto tile = ring_of(problem, weight, ask.tokens);
         if (tile && !followed(tile)) add(*tile);
@@ -295,26 +290,9 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     return menu;
 }
 
-bool tile_near(const Ask& ask, const Problem& problem, const Weight& weight, const DuelMenu& menu) {
-    namespace ra    = route_analyzer;
-    const auto tile = [](Route r) { return r.family == Family::RingMma; };
-    if (ask.tokens > kRingContestedTokens || menu.routes.size() < 2 || tile(menu.routes[0]))
-        return false;
-    const auto timed = std::ranges::find_if(
-        menu.routes, [&](Route r) { return tile(r) && !followed_by_companion(r); });
-    const auto card = ra::card_of(device_class());
-    if (timed == menu.routes.end() || !card) return false;
-    const ra::Call call{problem.qtype, problem.epilogue, problem.n, problem.k, ask.tokens};
-    const ra::Settings round{.launch = ra::LaunchMode::Graph, .queue_law = true};
-    const auto own = ra::price_ns(*card, call, route_name(*timed), round);
-    if (!own) return false;
-    std::optional<double> least;
-    for (const auto& c : relative_shortlist(ask, problem, weight)) {
-        if (tile(c.route)) continue;
-        const auto ns = ra::price_ns(*card, call, route_name(c.route), round);
-        if (ns && (!least || *ns < *least)) least = ns;
-    }
-    return least && *own <= (1 + kTileNear) * *least;
+bool tile_overtook(const DuelMenu& menu, const DuelResult& result) {
+    return !menu.routes.empty() && menu.routes[0].family != Family::RingMma && result.route &&
+           result.route->family == Family::RingMma;
 }
 
 std::optional<Route> rounds_tile(const Ask& ask, const Problem& problem, const Weight& weight) {

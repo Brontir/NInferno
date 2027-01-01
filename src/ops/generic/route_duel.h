@@ -57,12 +57,6 @@ struct DuelMenu {
 
 [[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight);
 
-// Whether `menu`, the call's, has the ring tile to beat its first route, and the tile's price, as a
-// round runs the call, is near the cheapest other route's (kTileNear). It prices every route: for
-// the start that weighs a duel, not for the dispatch, which asks for the menu at every launch.
-[[nodiscard]] bool tile_near(const Ask& ask, const Problem& problem, const Weight& weight,
-                             const DuelMenu& menu);
-
 // The identity of the kernels a duel of this build times: the relative fit's
 // (relative_kernel_digest) and the ring tile's, which that one leaves out, since no race of a fit
 // timed the tile. The winners are kept under it.
@@ -186,7 +180,7 @@ struct DuelBid {
     float gap        = 0;     // DuelMenu::gap
     float lag        = 0;     // DuelMenu::lag
     bool own           = false; // DuelCall::own: no score says where the call's own kernel lies
-    bool tile          = false; // tile_near: nor do the scores say it of the ring tile
+    bool tile          = false; // the scores are wrong about its ring tile (tile_overtook)
 };
 
 // The calls worth a duel, in the order the budget is spent in: the most time expected back for a
@@ -211,6 +205,11 @@ struct DuelResult {
     std::optional<Route> route;
     std::vector<std::pair<std::string, double>> times_us; // by route_name, or "own"
 };
+
+// Whether the ring tile won the duel of `menu` from a route that the scores had before it. They are
+// then wrong about the tile of that format on this board: of an older kernel, or of none. A start
+// that sees it times the tile's other calls of the format too (DECISIONS 484).
+[[nodiscard]] bool tile_overtook(const DuelMenu& menu, const DuelResult& result);
 
 // What a start tells of the calling thread's device.
 struct DuelSetup {
