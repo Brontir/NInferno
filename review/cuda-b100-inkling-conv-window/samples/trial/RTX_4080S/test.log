@@ -1,0 +1,116 @@
+verified 12_attn_v.bin 16384 fb53b43935ad78abf03d594d209c96686f29fefd744d5eae4c5c724f12505858
+verified 12_attn_k.bin 16384 f1be16624d6d41653702a420cd383c89716392e307995917b4fcacf203a2e961
+verified 12_ffn_post.bin 36864 57382a695bb60cb5e63c28049769d5fef013930ce87b545b2aba86eaf02a6162
+verified 12_attn_post.bin 36864 36aeec70e65c0b8e10a636aa8c3c81207438a058befe83203de84742843e9d7e
+verified 17_attn_k.bin 16384 01c522c2f18845bf350283bb7b16c2d0272269d7e4ab4e647921a7f1cd8ad9ef
+verified 17_attn_v.bin 16384 e30a9bbf02f9fa7a78fd9aefa8e9f3d790fa44c43f74cdaf4504714e17b99a09
+verified 17_ffn_post.bin 36864 046fd37eca7db2dc0a728de23859d90b6f5208994f2906d19b5a689a2acff179
+verified 17_attn_post.bin 36864 42a7258a47ea23e577d2585ceebc93f6a7315cfa9d70f2a49c0b12bc09b042c4
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_Z13stream_kernelILi1ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z13stream_kernelILi1ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 12.413 ms
+ptxas info    : Compiling entry function '_Z13stream_kernelILi1ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z13stream_kernelILi1ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 11.406 ms
+ptxas info    : Compiling entry function '_Z18stream_pair_kernelILi1ELb0EEv9ConvPlaneS0_iiif' for 'sm_89'
+ptxas info    : Function properties for _Z18stream_pair_kernelILi1ELb0EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers, 528 bytes cmem[0]
+ptxas info    : Compile time = 10.731 ms
+ptxas info    : Compiling entry function '_Z11once_kernelILi4ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z11once_kernelILi4ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 11.540 ms
+ptxas info    : Compiling entry function '_Z11once_kernelILi4ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z11once_kernelILi4ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 13.602 ms
+ptxas info    : Compiling entry function '_Z16once_pair_kernelILi4ELb0EEv9ConvPlaneS0_iiif' for 'sm_89'
+ptxas info    : Function properties for _Z16once_pair_kernelILi4ELb0EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers, 528 bytes cmem[0]
+ptxas info    : Compile time = 12.831 ms
+ptxas info    : Compiling entry function '_Z11once_kernelILi7ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z11once_kernelILi7ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 16.887 ms
+ptxas info    : Compiling entry function '_Z11once_kernelILi7ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z11once_kernelILi7ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 21.934 ms
+ptxas info    : Compiling entry function '_Z16once_pair_kernelILi7ELb0EEv9ConvPlaneS0_iiif' for 'sm_89'
+ptxas info    : Function properties for _Z16once_pair_kernelILi7ELb0EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 528 bytes cmem[0]
+ptxas info    : Compile time = 16.538 ms
+ptxas info    : Compiling entry function '_Z11conv_kernelILi8ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z11conv_kernelILi8ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 32.365 ms
+ptxas info    : Compiling entry function '_Z11conv_kernelILi8ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z11conv_kernelILi8ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 40.833 ms
+ptxas info    : Compiling entry function '_Z16conv_pair_kernelILi8ELb0EEv9ConvPlaneS0_iiif' for 'sm_89'
+ptxas info    : Function properties for _Z16conv_pair_kernelILi8ELb0EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 42 registers, used 0 barriers, 528 bytes cmem[0]
+ptxas info    : Compile time = 35.811 ms
+ptxas info    : Compiling entry function '_Z16conv_pair_kernelILi8ELb1EEv9ConvPlaneS0_iiif' for 'sm_89'
+ptxas info    : Function properties for _Z16conv_pair_kernelILi8ELb1EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 0 barriers, 528 bytes cmem[0]
+ptxas info    : Compile time = 63.064 ms
+ptxas info    : Compiling entry function '_Z11conv_kernelILi4ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z11conv_kernelILi4ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 19.833 ms
+ptxas info    : Compiling entry function '_Z11conv_kernelILi4ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z11conv_kernelILi4ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 23.203 ms
+ptxas info    : Compiling entry function '_Z16conv_pair_kernelILi4ELb0EEv9ConvPlaneS0_iiif' for 'sm_89'
+ptxas info    : Function properties for _Z16conv_pair_kernelILi4ELb0EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 528 bytes cmem[0]
+ptxas info    : Compile time = 19.994 ms
+ptxas info    : Compiling entry function '_Z16conv_pair_kernelILi4ELb1EEv9ConvPlaneS0_iiif' for 'sm_89'
+ptxas info    : Function properties for _Z16conv_pair_kernelILi4ELb1EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 0 barriers, 528 bytes cmem[0]
+ptxas info    : Compile time = 34.172 ms
+ptxas info    : Compiling entry function '_Z11conv_kernelILi1ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z11conv_kernelILi1ELb0ELb0ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 37.737 ms
+ptxas info    : Compiling entry function '_Z11conv_kernelILi1ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_' for 'sm_89'
+ptxas info    : Function properties for _Z11conv_kernelILi1ELb0ELb1ELb0EEvPK13__nv_bfloat16PKfS2_i17Inkling2ConvStatePS0_iifS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 472 bytes cmem[0]
+ptxas info    : Compile time = 26.182 ms
+ptxas info    : Compiling entry function '_Z16conv_pair_kernelILi1ELb0EEv9ConvPlaneS0_iiif' for 'sm_89'
+ptxas info    : Function properties for _Z16conv_pair_kernelILi1ELb0EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 35 registers, used 0 barriers, 528 bytes cmem[0]
+ptxas info    : Compile time = 33.166 ms
+ptxas info    : Compiling entry function '_Z16conv_pair_kernelILi1ELb1EEv9ConvPlaneS0_iiif' for 'sm_89'
+ptxas info    : Function properties for _Z16conv_pair_kernelILi1ELb1EEv9ConvPlaneS0_iiif
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers, 528 bytes cmem[0]
+ptxas info    : Compile time = 33.037 ms
+GPU NVIDIA GeForce RTX 4080 SUPER sm=89 sms=80 seed=64777 reps=7
+PASS 1323 byte comparisons, 189 oracle calls
