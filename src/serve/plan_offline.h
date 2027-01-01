@@ -19,6 +19,15 @@
 
 namespace ninferno::serve {
 
+// What a request holds with the routed experts in system RAM and a cache of them on the card.
+struct OffloadedFit {
+    std::string quant; // the quantization it was planned at, where the request names none
+    runtime::PlanRung rung;
+    std::uint32_t concurrency = 0;
+    std::uint32_t cache_mib   = 0;
+    std::uint64_t host_bytes  = 0; // of the experts
+};
+
 struct OfflinePlan {
     std::string text;    // the terminal report
     nlohmann::json json; // "ninferno-dry-plan/1"
@@ -27,7 +36,17 @@ struct OfflinePlan {
     // The model has routed experts its family runs under --expert-offload (the options a refusal
     // names).
     bool expert_offload = false;
+    // Under --expert-offload, what the plan that fits holds; without it, where no plan fits, what
+    // the same request would hold under --expert-offload auto. None where the host cannot pin
+    // every expert.
+    std::optional<OffloadedFit> offloaded;
 };
+
+// "--expert-offload auto holds 32,768 tokens x 4 contexts (...)", for a refusal and a plan.
+[[nodiscard]] std::string describe(const OffloadedFit& fit);
+// The same for a start the card's memory refused, planned at the free memory now: "" where the
+// offload is not on offer, or the model or the card cannot be read.
+[[nodiscard]] std::string offload_advice(ServeOptions options);
 
 // --plan --no-load. Throws std::runtime_error when the model cannot be read (no listing offline,
 // no header) or the device cannot be (no GPU and no --plan-device). `weight_bytes`: a safetensors
