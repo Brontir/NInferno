@@ -6,7 +6,6 @@
 #include "ops/generic/generic_wide_call.cuh"
 #include "ops/moe/moe_gemm.cuh"
 
-#include <cstdlib>
 #include <type_traits>
 
 namespace ninferno::ops::detail::moe {
@@ -491,14 +490,14 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     }
 }
 
-// Of a job of at most 16 slots: half the warps of a CTA above. An SM holds several.
+// A CTA of jobs of at most 16 slots: half the warps of wide_tile's, and several an SM.
 inline constexpr int kNarrowThreads = generic::kWideThreads / 2;
 inline constexpr int kNarrowRows    = generic::kWideRows / 2;
 
-// wide_tile for a job of one or two eights. So few products pass before a superblock's are through
-// that its weights would be late if they were asked for a run ahead, and the lines between two runs
-// gone from L1: the next superblock's are all on their way while this one is multiplied. The sums
-// of the superblocks before stay in registers.
+// wide_tile for a job of one or two eights. A superblock's products are so few that its weights are
+// late if a run asks for the next one's, and the lines that two runs share have left L1 by then: a
+// whole superblock is on its way while the one before it is multiplied. The sums of the superblocks
+// before stay in registers.
 template <class C, Stage S, int Eights>
 __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::GemmArgs& w,
                                             int first_row, const std::uint8_t* values,
@@ -562,20 +561,14 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
         }
     };
     uint4 x[4][Eights]; // of the pairs of steps of two runs
-    const auto ask_x = [&](int s, int run) {
-#pragma unroll
-        for (int j = 0; j < 2; ++j) {
-#pragma unroll
-            for (int n = 0; n < Eights; ++n) {
-                x[2 * (run & 1) + j][n] = *reinterpret_cast<const uint4*>(
-                    values + c * 16 +
-                    static_cast<std::size_t>(at[n] + s * kPairs + 2 * run + j) * kPairBytes);
-            }
-        }
+    const auto ask_x = [&](int s, int pair, int n) {
+        x[pair & 3][n] = *reinterpret_cast<const uint4*>(
+            values + c * 16 + static_cast<std::size_t>(at[n] + s * kPairs + pair) * kPairBytes);
     };
     Superblock now, next;
     ask(0, now);
-    ask_x(0, 0);
+#pragma unroll
+    for (int j = 0; j < 2 * Eights; ++j) ask_x(0, j % 2, j / 2);
     if (superblocks > 1) ask(1, next);
     wide::Sums<Eights> sum, before;
 #pragma unroll 1
@@ -594,11 +587,6 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
         }
 #pragma unroll
         for (int u = 0; u < 4; ++u) {
-            if (u < 3) {
-                ask_x(s, u + 1);
-            } else if (!last) {
-                ask_x(s + 1, 0);
-            }
 #pragma unroll
             for (int step = 0; step < 4; ++step) {
 #pragma unroll
@@ -617,6 +605,12 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
                         wide::multiply(sum.at[f][n], words,
                                        (step & 1) == 0 ? make_uint2(v.x, v.y)
                                                        : make_uint2(v.z, v.w));
+                        // The pairs of the run after this one, one between two products.
+                        const int of = (step * kSixteens + f) * Eights + n - 4;
+                        if (of >= 0 && of < 2 * Eights) {
+                            ask_x(s + (u == 3 && !last ? 1 : 0), 2 * ((u + 1) & 3) + of % 2,
+                                  of / 2);
+                        }
                     }
                 }
             }
@@ -672,9 +666,10 @@ __global__ void __launch_bounds__(generic::kWideThreads, 1)
     }
 }
 
-// The same over jobs of at most 16 slots.
-template <class C, Stage S, bool kRelocated, int Ctas>
-__global__ void __launch_bounds__(kNarrowThreads, Ctas)
+// The same over jobs of at most 16 slots. An SM holds two CTAs of a gate and up, and three of a
+// Down, whose rows are short and the CTA's start and end a larger part of it.
+template <class C, Stage S, bool kRelocated>
+__global__ void __launch_bounds__(kNarrowThreads, S == Stage::Down ? 3 : 2)
     moe_narrow_kernel(GemmArgs a, const std::uint8_t* values, const float* scales) {
     const int job = blockIdx.y;
     if (job >= *a.job_total) return;
@@ -703,14 +698,10 @@ template <class C, Stage S, bool kRelocated>
 void launch_tile(const GemmArgs& a, const std::uint8_t* values, const float* scales, int rows,
                  int jobs, cudaStream_t stream) {
     if (a.w4a8_columns == 16) {
-        static const int lab =
-            std::getenv("NINFERNO_LAB_WARPS") ? std::atoi(std::getenv("NINFERNO_LAB_WARPS")) : 2;
         constexpr int kShared = C::kTable > 0 ? generic::kWideOutputBytes + C::kTable : 0;
         const dim3 grid((rows + kNarrowRows - 1) / kNarrowRows, jobs);
         CUDA_CHECK(pdl::launch({grid, dim3(kNarrowThreads), kShared, stream}, false, false,
-                               lab == 3 ? moe_narrow_kernel<C, S, kRelocated, 3>
-                                        : moe_narrow_kernel<C, S, kRelocated, 2>,
-                               a, values, scales));
+                               moe_narrow_kernel<C, S, kRelocated>, a, values, scales));
         return;
     }
     const dim3 grid((rows + generic::kWideRows - 1) / generic::kWideRows, jobs);

@@ -1488,16 +1488,14 @@ std::optional<MoeAnswer> prefill_schedule_authority(const MoeCall& c) {
 }
 
 // A prompt's call with a stage on the FP16 tile. The other stage, and with it the jobs' width, is
-// as the two rules above have it; two FP16 stages take jobs of 64 slots.
+// as the two rules above have it; two FP16 stages take jobs of 64 slots, or of 16 where the
+// experts have few.
 std::optional<MoeAnswer> prefill_fp16_authority(const MoeCall& c) {
     if (!c.prefill_band() || !fp16_layer(c.weights)) { return std::nullopt; }
     const auto other = c.w4a8_prefill() ? prefill_w4a8_authority(c) : prefill_schedule_authority(c);
     MoePlan p        = with_fp16(other->plan, c.weights);
     if (p.fp16_gate_up && p.fp16_down) {
-        static const double lab = std::getenv("NINFERNO_LAB_NARROW")
-                                      ? std::atof(std::getenv("NINFERNO_LAB_NARROW"))
-                                      : 1e9;
-        p.job_columns           = c.slots() <= lab ? 16 : kJobColumns;
+        p.job_columns = c.slots() <= kMoeNarrowTileSlots ? 16 : kJobColumns;
     }
     return MoeAnswer{p, MoeAuthority::PrefillFp16, by_rule("prefill-fp16")};
 }

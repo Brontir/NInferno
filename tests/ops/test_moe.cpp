@@ -997,8 +997,8 @@ int check_invariance(const Case& c, std::uint32_t seed) {
     ops::detail::moe::set_staged_router(true);
     int failures = 0;
     const std::pair<std::int32_t, std::int32_t> windows[] = {
-        {0, 1},  {0, 2},  {0, 4},  {0, 8},  {0, 9},     {5, 3},    {31, 7},  {40, 16}, {299, 1},
-        {0, 17}, {0, 64}, {0, 65}, {5, 17}, {100, 200}, {283, 17}, {1, 299}, {17, 130}};
+        {0, 1},  {0, 2},  {0, 4},  {0, 8},  {0, 9},     {5, 3},    {31, 7},  {40, 16},  {299, 1},
+        {0, 17}, {0, 64}, {0, 65}, {5, 17}, {100, 200}, {283, 17}, {1, 299}, {17, 130}, {60, 36}};
     int compared = 0;
     for (const auto [offset, t] : windows) {
         if (t <= apart) continue;
@@ -3982,7 +3982,15 @@ int check_fp16() {
             std::cerr << c.label << ": took " << ops::detail::moe::plan_name(plan) << '\n';
             ++failures;
         }
-        failures += check_case(c, seed, {1, 17, 90, 130, 400});
+        // Experts of few tokens take jobs of 16 slots, which have a tile of their own.
+        const auto few = ops::detail::moe::select_plan(l.weights, c.config, 30, true);
+        if (plan.fp16_gate_up && plan.fp16_down &&
+            (few.job_columns != 16 || plan.job_columns != 64)) {
+            std::cerr << c.label << ": jobs of " << few.job_columns << " and " << plan.job_columns
+                      << " slots\n";
+            ++failures;
+        }
+        failures += check_case(c, seed, {1, 17, 30, 90, 130, 400});
         failures += check_invariance(c, seed);
         // The expert offload does not move the published int4 banks (moe_expert_plane_bytes).
         if (u4_zp_group(c.gate_up) == 0 && u4_zp_group(c.down) == 0) {
