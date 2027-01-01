@@ -29,6 +29,8 @@
     X(GgmlIq2S, wide::Iq2S)                                                                        \
     X(GgmlIq2Xs, wide::Iq2Xs)                                                                      \
     X(GgmlIq2Xxs, wide::Iq2Xxs)                                                                    \
+    X(GgmlIq1S, wide::Iq1S)                                                                        \
+    X(GgmlIq1M, wide::Iq1M)                                                                        \
     X(Nvfp4, wide::Nvfp4<false>)                                                                   \
     X(Bf16, wide::Bf16<false>)                                                                     \
     X(Fp8, wide::Fp8RowBf16)                                                                       \
