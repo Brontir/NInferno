@@ -516,6 +516,9 @@ class GrammarMatcher::Impl : public EarleyParser {
 
   bool FillNextTokenBitmask(DLTensor* next_token_bitmask, int index, bool debug_print = false);
 
+  std::chrono::steady_clock::time_point mask_deadline_ =
+      std::chrono::steady_clock::time_point::max();
+
   /*! \brief NInferno local change: whether the next mask has a 64th of the vocabulary or more to try
    * token by token. */
   bool MaskTriesManyTokens() const;
@@ -2036,6 +2039,7 @@ void GrammarMatcher::Impl::FillBitmaskForStates(
     tmp_accepted_bitset_ |= accepted;
   }
 
+  uint32_t tried_tokens = 0;
   for (const auto& [state, adaptive_token_mask_it] : latest_states_with_masks) {
     const auto& adaptive_token_mask = adaptive_token_mask_it->second;
 
@@ -2110,6 +2114,11 @@ void GrammarMatcher::Impl::FillBitmaskForStates(
           }
         }
         prev_matched_size = std::min(prev_matched_size, lcp_len);
+      }
+
+      // NInferno local change (see README.ninferno.md): an ambiguous grammar can take seconds here.
+      if ((tried_tokens++ & 31U) == 0U && std::chrono::steady_clock::now() > mask_deadline_) {
+        throw MaskDeadlineError("the token mask took too long");
       }
 
       // Step 2.2. Find if the current token is accepted or rejected.
@@ -2756,6 +2765,10 @@ bool GrammarMatcher::FillNextTokenBitmask(
     DLTensor* next_token_bitmask, int index, bool debug_print
 ) {
   return pimpl_->FillNextTokenBitmask(next_token_bitmask, index, debug_print);
+}
+
+void GrammarMatcher::SetMaskDeadline(std::chrono::steady_clock::time_point deadline) {
+  pimpl_->mask_deadline_ = deadline;
 }
 
 bool GrammarMatcher::TraverseDraftTree(

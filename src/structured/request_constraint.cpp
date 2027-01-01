@@ -510,6 +510,8 @@ void RequestConstraint::fill_round(std::span<const TokenId> drafts, std::uint32_
     };
     try {
         ConstraintGate gate = gate_;
+        const auto deadline = started + round_masks_limit_;
+        track.matcher->set_mask_deadline(deadline);
         write_row(row_at(0), gate, *track.matcher);
         advanced();
         bool consumable = true;
@@ -518,7 +520,9 @@ void RequestConstraint::fill_round(std::span<const TokenId> drafts, std::uint32_
             // A draft the row admits is always admitted here; one it does not ends what
             // acceptance can consume (the masked choice at this column differs from it).
             if (consumable && !advance(gate, drafts[index], track, why)) { consumable = false; }
+            if (std::chrono::steady_clock::now() > deadline) { throw MaskTooSlow(); }
             if (consumable && !track.matcher->terminated()) {
+                track.matcher->set_mask_deadline(deadline); // a reopened grammar has a new one
                 write_row(row_at(index + 1), gate, *track.matcher);
                 advanced();
             } else {
@@ -530,6 +534,12 @@ void RequestConstraint::fill_round(std::span<const TokenId> drafts, std::uint32_
         }
         restore();
         masked_positions_ += rows;
+    } catch (const MaskTooSlow&) {
+        // The matchers stay as they are: a violated constraint calls them no more.
+        too_slow_ = true;
+        violate("its token masks take too long to compute: the grammar can read one text in too "
+                "many ways. Avoid a counted group whose parts can follow or contain one another");
+        stop_only();
     } catch (const std::exception& error) {
         try {
             restore();
@@ -705,6 +715,7 @@ OutputConstraintStats RequestConstraint::stats() const {
     out.active    = true;
     out.violated  = violated_;
     out.violation = violation_;
+    out.too_slow          = too_slow_;
     out.complete  = !violated_ && gate_.mode == ConstraintGate::Mode::Open && matcher_.completed();
     out.masked_positions  = masked_positions_;
     out.mask_host_seconds = static_cast<double>(mask_host_ns_) * 1.0e-9;
