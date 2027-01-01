@@ -297,8 +297,8 @@ struct Profile {
     // (RTX 3090, Qwen4 Q4_K_M 4 GiB: 2:3 against 2:2 without offload, 5-7 % under it at C2-C8).
     // Not written to a profile file.
     std::vector<LoadBound> load_cap;
-    // The requests the server is started for, which the load table weighs (facts_load); 0: nobody
-    // said, and it ends at the first count that loses. Not written to a profile file.
+    // The requests the server is started for, where the load table is to weigh them (facts_load;
+    // price_expert_offload sets it); 0: it ends at the first count that loses.
     std::int32_t load_asked = 0;
     // What the requests decoded together do to a plain decode step's price (#777), by number of
     // streams: the step of C streams over one stream's (spec::StepPrices::plain), at
