@@ -6,6 +6,7 @@
 //   * V is decoded in registers: an ldmatrix.trans b16 lane holds two keys of two adjacent
 //     dimensions, one FP16 B fragment for an even and an odd n8 tile.
 
+#include "ops/common/warp_magnitude.cuh"
 #include "ops/kv_cache/hadamard_d256.cuh"
 #include "ops/softmax_attention/dense/causal_cache/fp8/tile_io.cuh"
 #include "ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh"
@@ -18,13 +19,50 @@ namespace ninferno::ops::detail {
 // FP16 of its value times 2^-8, exactly; `scales` are the keys' times 2^8.
 __device__ __forceinline__ void fp8_prompt_decode_pair(unsigned codes, unsigned scales,
                                                        unsigned& even, unsigned& odd) {
-    const unsigned e = ((codes << 8) & 0x80008000u) | ((codes << 7) & 0x3f803f80u);
-    const unsigned o = (codes & 0x80008000u) | ((codes >> 1) & 0x3f803f80u);
+    // Each code as a signed halfword: a selector of 8 + i is byte i's sign eight times. Seven
+    // places up sign and magnitude stand where FP16 has them, one more sign bit beside, which the
+    // mask drops.
+    unsigned even_codes, odd_codes;
+    asm("prmt.b32 %0, %1, %1, 0xA280;" : "=r"(even_codes) : "r"(codes));
+    asm("prmt.b32 %0, %1, %1, 0xB391;" : "=r"(odd_codes) : "r"(codes));
+    const unsigned e = (even_codes << 7) & 0xbf80bf80u;
+    const unsigned o = (odd_codes << 7) & 0xbf80bf80u;
     const __half2 s2 = load_vec<__half2>(&scales);
     const __half2 ve = __hmul2(load_vec<__half2>(&e), s2);
     const __half2 vo = __hmul2(load_vec<__half2>(&o), s2);
     even             = load_vec<unsigned>(&ve);
     odd              = load_vec<unsigned>(&vo);
+}
+
+// E4M3 x E4M3 summed in FP16, as causal_prompt_add_half takes it, in units of
+// kFp8PromptHalfUnit: tensor cores before RTX 50 sum it in FP32 at half the rate (there
+// mma_fp8_e4m3 has a form that does not lose it). Before sm_89 the codes are read as FP16 of their
+// values times 2^-8 (mma_fp8_e4m3 says how).
+inline constexpr bool kFp8PromptHalfSums = !NINFERNO_SM120_BLOCK_SCALED_MMA;
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 890
+inline constexpr float kFp8PromptHalfUnit = 1.0f;
+#else
+inline constexpr float kFp8PromptHalfUnit = 65536.0f;
+#endif
+__device__ __forceinline__ void fp8_prompt_mma_acc16(unsigned (&c)[2], const unsigned (&a)[4],
+                                                     unsigned b0, unsigned b1) {
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 890
+    asm volatile("mma.sync.aligned.m16n8k32.row.col.f16.e4m3.e4m3.f16 "
+                 "{%0,%1}, {%2,%3,%4,%5}, {%6,%7}, {%0,%1};\n"
+                 : "+r"(c[0]), "+r"(c[1])
+                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#else
+    const auto low = [](unsigned x) {
+        const unsigned h = __byte_perm(x, 0u, 0x1404);
+        return (h & 0x80008000u) | ((h >> 1) & 0x3f803f80u);
+    };
+    const auto high = [](unsigned x) {
+        const unsigned h = __byte_perm(x, 0u, 0x3424);
+        return (h & 0x80008000u) | ((h >> 1) & 0x3f803f80u);
+    };
+    mma_f16_acc16(c[0], c[1], low(a[0]), low(a[1]), high(a[0]), high(a[1]), low(b0), high(b0));
+    mma_f16_acc16(c[0], c[1], low(a[2]), low(a[3]), high(a[2]), high(a[3]), low(b1), high(b1));
+#endif
 }
 
 struct Fp8PromptCodec {
@@ -35,9 +73,10 @@ struct Fp8PromptCodec {
     static constexpr int kStageBytes        = 2 * kTileBytes + 2 * kScaleBytes;
     static constexpr int kSweepStages       = 2;
     static constexpr CausalPromptCtas kCtas = kFp8PromptCtas;
+    static constexpr CausalPromptTurn kTurn = CausalPromptTurn::Parts;
+    static constexpr bool kRotatedValues    = false;
     // The parts that a sweep's state comes back in between two blocks.
     static constexpr int kStateParts     = 1;
-    static constexpr bool kQueriesCopied = false;
     static constexpr bool kInterleaved   = true;
     static constexpr bool kShiftsScales  = false;
 
@@ -71,11 +110,22 @@ struct Fp8PromptCodec {
                       : 0.0f;
         }
         normalized_hadamard_d256_inplace(q_values, lane);
-        float largest = 0.0f;
+        float largest = 0.0f, squares = 0.0f;
 #pragma unroll
-        for (int k = 0; k < 8; ++k) largest = fmaxf(largest, fabsf(q_values[k]));
-        const float absmax = warp_max(largest, 0xffffffffu);
-        const float qs     = absmax > 0.0f ? absmax / kKVCacheFp8MaxFinite : 0.0f;
+        for (int k = 0; k < 8; ++k) {
+            largest = fmaxf(largest, fabsf(q_values[k]));
+            squares = fmaf(q_values[k], q_values[k], squares);
+        }
+        float qs = warp_max_magnitude(largest) / kKVCacheFp8MaxFinite;
+        if constexpr (kFp8PromptHalfSums) {
+            // The codes 2^n times smaller, so that their length is 8 at most: a key's is under
+            // 448 x 16, and no sum of their products leaves the FP16 range. A power of two keeps
+            // every code but those under a fiftieth of the largest, whose last places go.
+            const float length = sqrtf(warp_sum(squares));
+            if (qs > 0.0f) {
+                qs = ldexpf(qs, static_cast<int>(ceilf(log2f(length * 0.125f / qs))));
+            }
+        }
         const float inv    = qs > 0.0f ? 1.0f / qs : 0.0f;
 #pragma unroll
         for (int k = 0; k < 8; ++k)
@@ -84,7 +134,7 @@ struct Fp8PromptCodec {
         if ((lane >> 2) == (row & 7)) { queries.scale[(row & 15) >> 3] = qs; }
     }
 
-    template <class Geometry, unsigned Parts, int Threads>
+    template <class Geometry, unsigned Parts, int Threads, int KeyScalesAt = 2 * kTileBytes>
     __device__ __forceinline__ static void issue(unsigned char* stage, const Cache& cache, int page,
                                                  int kv_head, int valid, int tid) {
         using ::ninferno::ops::cp_async_zfill;
@@ -115,7 +165,7 @@ struct Fp8PromptCodec {
         if constexpr (Parts & kPromptKeysLow) half(0, stage, cache.keys);
         if constexpr (Parts & kPromptKeysHigh) {
             half(1, stage, cache.keys);
-            scales(0, stage + 2 * kTileBytes, cache.key_scales);
+            scales(0, stage + KeyScalesAt, cache.key_scales);
         }
         if constexpr (Parts & kPromptValuesLow) {
             half(0, stage + kTileBytes, cache.values);
@@ -128,23 +178,36 @@ struct Fp8PromptCodec {
     __device__ __forceinline__ static void
     scores(CausalPromptScores& score, const unsigned char* smem, const unsigned char* stage,
            const Queries& queries, int row_base, int lane) {
+        scores_over<From, To>(score, smem, stage, stage + 2 * kTileBytes, queries, row_base, lane);
+    }
+
+    template <int From, int To>
+    __device__ __forceinline__ static void
+    scores_over(CausalPromptScores& score, const unsigned char* smem, const unsigned char* keys,
+                const unsigned char* key_scales, const Queries& queries, int row_base, int lane) {
+        if constexpr (kFp8PromptHalfSums && To - From == 2) { // a sum of each half, one by one
+            scores_over<0, 1>(score, smem, keys, key_scales, queries, row_base, lane);
+            scores_over<1, 2>(score, smem, keys, key_scales, queries, row_base, lane);
+            return;
+        }
         constexpr int DB16         = kCausalHeadDim / 2;
         constexpr int QKKs         = kCausalHeadDim / 32;
         const __nv_bfloat16* q_b16 = reinterpret_cast<const __nv_bfloat16*>(smem);
-        const __nv_bfloat16* k_b16 = reinterpret_cast<const __nv_bfloat16*>(stage);
-        const __half* ks_s         = reinterpret_cast<const __half*>(stage + 2 * kTileBytes);
+        const __nv_bfloat16* k_b16 = reinterpret_cast<const __nv_bfloat16*>(keys);
+        const __half* ks_s         = reinterpret_cast<const __half*>(key_scales);
         const int lid              = lane & 3;
         const int a_mat            = lane >> 3;
         const int a_rin            = lane & 7;
         const int a_rowoff         = a_rin + ((a_mat & 1) << 3);
         const int a_coloff         = (a_mat >> 1) << 3;
         const int b_koff           = ((lane >> 3) & 1) << 3;
-        if constexpr (From == 0) {
+        if constexpr (From == 0 && !kFp8PromptHalfSums) {
 #pragma unroll
             for (int nt = 0; nt < kCausalPromptScoreTiles; ++nt) {
                 score[nt][0] = score[nt][1] = score[nt][2] = score[nt][3] = 0.0f;
             }
         }
+        [[maybe_unused]] CausalPromptHalfScores sum = {};
 #pragma unroll
         for (int k = From * QKKs / 2; k < To * QKKs / 2; ++k) {
             unsigned af[4];
@@ -157,20 +220,27 @@ struct Fp8PromptCodec {
                 unsigned bf[2];
                 ldmatrix_x2(bf[0], bf[1],
                             smem_addr(&k_b16[brow * DB16 + causal_swizzle(brow, k * 16 + b_koff)]));
-                mma_fp8_e4m3(score[nt][0], score[nt][1], score[nt][2], score[nt][3], af[0], af[1],
-                             af[2], af[3], bf[0], bf[1]);
+                if constexpr (kFp8PromptHalfSums) {
+                    fp8_prompt_mma_acc16(sum[nt], af, bf[0], bf[1]);
+                } else {
+                    mma_fp8_e4m3(score[nt][0], score[nt][1], score[nt][2], score[nt][3], af[0],
+                                 af[1], af[2], af[3], bf[0], bf[1]);
+                }
             }
         }
+        if constexpr (kFp8PromptHalfSums) causal_prompt_add_half<To>(score, sum);
         if constexpr (To < 2) return;
+        const float unit     = kFp8PromptHalfSums ? kFp8PromptHalfUnit : 1.0f;
+        const float scale[2] = {queries.scale[0] * unit, queries.scale[1] * unit};
 #pragma unroll
         for (int nt = 0; nt < kCausalPromptScoreTiles; ++nt) {
             const int key   = nt * 8 + 2 * lid;
             const float ks0 = __half2float(ks_s[key]);
             const float ks1 = __half2float(ks_s[key + 1]);
-            score[nt][0] *= queries.scale[0] * ks0;
-            score[nt][1] *= queries.scale[0] * ks1;
-            score[nt][2] *= queries.scale[1] * ks0;
-            score[nt][3] *= queries.scale[1] * ks1;
+            score[nt][0] *= scale[0] * ks0;
+            score[nt][1] *= scale[0] * ks1;
+            score[nt][2] *= scale[1] * ks0;
+            score[nt][3] *= scale[1] * ks1;
         }
     }
 

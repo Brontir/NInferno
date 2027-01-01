@@ -995,7 +995,7 @@ int test_prompt_continuation() {
             positions = positions && continued.positions[axis * all + index] == expected;
         }
     }
-    int failures = check(Frontend::resumable(prompt), "a text prompt is not resumable");
+    int failures = check(frontend.resumable(prompt), "a text prompt is not resumable");
     failures += check(continued.token_ids.size() == all &&
                           std::equal(source.token_ids.begin(), source.token_ids.end(),
                                      continued.token_ids.begin()) &&
@@ -1010,6 +1010,47 @@ int test_prompt_continuation() {
                       "a continued prompt summarizes the wrong length");
     failures += check(FrontendFactory::inspect(Frontend::copy(prompt)).token_ids == source.token_ids,
                       "a copied prompt differs from its source");
+    return failures;
+}
+
+// A prompt with an image goes on with its image, whose pixels it shares; one that keeps too many of
+// them, or lost them, does not resume.
+int test_media_prompt_continuation() {
+    const auto input = image_text_input(gradient_ppm(), "What is it?", "a.ppm");
+    ninferno::models::qwen3_5::FrontendOptions options;
+    options.max_context       = 256; // the largest prompt: 256 tokens of
+    const std::size_t largest = 256 * 4 * 1536 * sizeof(std::uint16_t); // four patches
+    const Frontend roomy      = make_frontend(resources(), options);
+    const std::size_t image =
+        FrontendFactory::inspect(roomy.prepare(input)).media_payloads.at(0)->span().size_bytes();
+    const auto frontend_for = [&](std::size_t a_lane) {
+        options.media_live_bytes = largest + ninferno::kMaximumConcurrency * a_lane;
+        return make_frontend(resources(), options);
+    };
+    const Frontend frontend = frontend_for(image);
+    const auto prompt       = frontend.prepare(input);
+    const auto& source      = FrontendFactory::inspect(prompt);
+    int failures = check(frontend.resumable(prompt), "a prompt with a small image does not resume");
+    failures += check(!frontend_for(image - 1).resumable(prompt),
+                      "a prompt keeps more pixels than its share");
+    const std::vector<ninferno::TokenId> generated{11, 12, 13};
+    const auto resumed    = Frontend::continued(prompt, generated);
+    const auto& continued = FrontendFactory::inspect(resumed);
+    failures += check(continued.media_payloads == source.media_payloads &&
+                          continued.vision_items.size() == 1 && frontend.resumable(resumed),
+                      "a prompt that goes on lost its image");
+    const std::size_t base = source.token_ids.size(), all = base + generated.size();
+    bool positions = source.rope_delta != 0; // an image's tokens share positions
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        for (std::size_t index = 0; index < all; ++index) {
+            positions = positions &&
+                        continued.positions[axis * all + index] ==
+                            (index < base ? source.positions[axis * base + index]
+                                          : static_cast<std::int32_t>(index) + source.rope_delta);
+        }
+    }
+    failures +=
+        check(positions, "a prompt with an image that goes on moved off decode's positions");
     return failures;
 }
 
@@ -4791,6 +4832,7 @@ int main() {
     failures += test_context_capacity_guard();
     failures += test_copy_hints();
     failures += test_prompt_continuation();
+    failures += test_media_prompt_continuation();
     failures += test_developer_renders_as_system();
     failures += test_selected_template_instruction_prefix();
     failures += test_gemma4_thought_opened_after_tool_response();

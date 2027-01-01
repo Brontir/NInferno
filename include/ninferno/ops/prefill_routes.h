@@ -65,7 +65,7 @@ private:
 /**
  * Whether causal_softmax_attention in the prefill profile gives a token the same bytes in a one-row
  * call of any width (one token on) over a KV row of any capacity, by the KV storage and the
- * architecture the tree is built for (NINFERNO_BUILD_ARCH). BF16, INT8 and FP8 do from sm_80 on:
+ * architecture the tree is built for (NINFERNO_BUILD_ARCH). every storage does from sm_80 on:
  * the prompt kernel folds blocks of keys cut by their position (causal_cache/prompt/schedule.h),
  * which a wide call runs in turn and a narrow one side by side. INT8 has one exception: a tile of
  * 64 keys with a value past 1016 divides its scales before it sums in FP16, so where such a key is
@@ -77,7 +77,8 @@ private:
                                                              int build_arch) noexcept {
     return build_arch >= 80 &&
            (storage == KvCacheStorage::BFloat16 || storage == KvCacheStorage::Int8Group64 ||
-            storage == KvCacheStorage::Fp8E4M3Row256);
+            storage == KvCacheStorage::Fp8E4M3Row256 || storage == KvCacheStorage::Nvfp4Group16 ||
+            storage == KvCacheStorage::Fp8KeyNvfp4Value);
 }
 
 /**

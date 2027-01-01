@@ -2,7 +2,7 @@
 
 // A16 IQ1 gate/up. Keep the existing job layout, weight loads, scale
 // application and K reduction. Change the representation of one operand.
-#include "ops/moe/moe_gemm.cuh"
+#include "ops/moe/moe_step_tile.cuh"
 
 namespace ninferno::ops::detail::moe {
 
@@ -92,8 +92,18 @@ struct Iq1Gate : Base {
 };
 
 template <class Base>
+struct Iq1Steps {
+    template <int Threads>
+    using At = Iq1Gate<Base, StepTile<Threads / 32>>;
+};
+
+template <class Base>
 void launch_iq1_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                     cudaStream_t stream) {
+    if (launch_step_tile<Iq1Steps<Base>, kStepGateUp | kStepUp | kStepDown>(stage, schedule, args,
+                                                                            grid, stream)) {
+        return;
+    }
     if (stage == Stage::GateUp && args.sub_tiles == 1 && build_features().mma_tensor) {
         const auto tile    = schedule_info(schedule);
         const auto matches = [&](auto t) {

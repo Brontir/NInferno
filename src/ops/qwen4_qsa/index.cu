@@ -257,17 +257,34 @@ inline constexpr int kScorePools = 64; // pools a step
 // one order, so a score's bytes follow its row and pool alone. Grid (ceil(blocks / (64 Steps)),
 // ceil(W / R), B): a CTA scores R rows against Steps tiles of 64 pools, one tile ahead in flight;
 // a warp takes 16 pools of a tile. The keys are the MMA's rows, two rows' four heads its columns.
-template <int R>
+template <int R, bool Split = false>
 __global__ void __launch_bounds__(kScorePools * 2)
     qsa_score_kernel(const float* __restrict__ query, RowsView rows, CacheView cache,
                      SelectionView sel, int steps) {
     static_assert(R % 2 == 0);
-    __shared__ __align__(16) uint4 qs[R * kHeads][kDim / 8], ks[2][kScorePools][kDim / 8];
+    // The short launches always take one step. Each warp scores exactly
+    // one physical page, so it can also stage that page with one lookup.
+#    if NINFERNO_BUILD_ARCH == 120
+    constexpr bool single = R <= 8;
+#    else
+    constexpr bool single = false;
+#    endif
+    static_assert(kPagePools == 16 && kDim == 128);
+    if constexpr (single) steps = 1;
+    __shared__ __align__(16) uint4 qs[R * kHeads][kDim / 8],
+        ks[single ? 1 : 2][kScorePools][kDim / 8];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, b = blockIdx.z;
     const int in = lane & 7, matrix = lane >> 3, gid = lane >> 2, lid = lane & 3;
     const int i0 = sel.row0 + blockIdx.y * R, first = rows.positions[b * rows.width];
+#    if NINFERNO_BUILD_ARCH == 120
+    const int stop = min(live_rows(rows, b), sel.row0 + sel.score_rows);
+    const int here = min(R, stop - i0);
+    // Keep the original tile's score footprint even across the all-pools boundary.
+    const int visible = (first + (Split ? stop : i0 + here)) / kPool;
+#    else
     const int here    = min(R, min(live_rows(rows, b), sel.row0 + sel.score_rows) - i0);
     const int visible = (first + i0 + here) / kPool; // by the tile's last live row
+#    endif
     int j0            = blockIdx.x * steps * kScorePools;
     // Up to 512 pools every one is selected.
     if (here <= 0 || visible <= kTopPools || j0 >= visible) return;
@@ -281,10 +298,25 @@ __global__ void __launch_bounds__(kScorePools * 2)
                          cache.pooled + pooled_row(table, min(from + p, end - 1)) + c * 8);
         }
     };
-    issue(0, j0);
-    cp_commit();
-    if (j0 + kScorePools < end) issue(1, j0 + kScorePools);
-    cp_commit();
+    if constexpr (single) {
+        const int from = j0 + warp * kPagePools;
+        // A trailing warp may have no live pools. Keep the table access
+        // inside the live prefix and finish the page with its last key.
+        const auto* page = cache.pooled + pooled_row(table, min(from, end - 1) & ~(kPagePools - 1));
+        const int last   = max(0, end - 1 - from);
+#    pragma unroll
+        for (int i = 0; i < kPagePools / 2; ++i) {
+            const int p = 2 * i + (lane >> 4), c = lane & 15;
+            cp_async<16>(&ks[0][warp * kPagePools + p][c ^ (p & 7)],
+                         page + min(p, last) * kDim + c * 8);
+        }
+        cp_commit();
+    } else {
+        issue(0, j0);
+        cp_commit();
+        if (j0 + kScorePools < end) issue(1, j0 + kScorePools);
+        cp_commit();
+    }
     const float* q = query + (static_cast<std::int64_t>(b) * rows.width + i0) * kHeads * kDim;
     for (int e = tid; e < R * kHeads * (kDim / 8); e += kScorePools * 2) {
         const int h = e / (kDim / 8), c = e % (kDim / 8);
@@ -298,7 +330,7 @@ __global__ void __launch_bounds__(kScorePools * 2)
                                         load_vec<unsigned>(v + 2), load_vec<unsigned>(v + 3));
     }
     for (int stage = 0; j0 < end; j0 += kScorePools, stage ^= 1) {
-        cp_wait<1>();
+        cp_wait<single ? 0 : 1>();
         __syncthreads();
         float acc[R / 2][4]{};
 #    pragma unroll
@@ -319,6 +351,11 @@ __global__ void __launch_bounds__(kScorePools * 2)
 #    pragma unroll
         for (int n = 0; n < R / 2; ++n) {
             const auto part = [](float dot0, float dot1) {
+                // Splitting the original eight-row tile must preserve its contraction.
+                // The two-row kernel can round the other product first on sm_120.
+                if constexpr (Split)
+                    return fmaf(fmaxf(dot0, 0.0F), kInvSqrtDim,
+                                __fmul_rn(fmaxf(dot1, 0.0F), kInvSqrtDim));
                 return fmaxf(dot0, 0.0F) * kInvSqrtDim + fmaxf(dot1, 0.0F) * kInvSqrtDim;
             };
             const float near = part(acc[n][0], acc[n][1]), far = part(acc[n][2], acc[n][3]);
@@ -330,13 +367,14 @@ __global__ void __launch_bounds__(kScorePools * 2)
                                sel.pools +
                            j] = j < (rank + 1) / kPool ? s : -INFINITY;
         }
+        if constexpr (single) break;
         __syncthreads();
         if (j0 + 2 * kScorePools < end) issue(stage, j0 + 2 * kScorePools);
         cp_commit();
     }
 }
 
-template <int R>
+template <int R, bool Split = false>
 void launch_score(const float* query, RowsView rows, CacheView cache, SelectionView sel,
                   cudaStream_t stream) {
     const int tile  = min(sel.score_rows, rows.width - sel.row0);
@@ -347,7 +385,8 @@ void launch_score(const float* query, RowsView rows, CacheView cache, SelectionV
         std::int64_t(tiles) * groups * rows.batch / (2 * std::max(device_class().sms, 1));
     const int steps = R > 8 ? static_cast<int>(std::clamp<std::int64_t>(waves, 1, 8)) : 1;
     const dim3 grid((tiles + steps - 1) / steps, groups, rows.batch);
-    qsa_score_kernel<R><<<grid, kScorePools * 2, 0, stream>>>(query, rows, cache, sel, steps);
+    qsa_score_kernel<R, Split>
+        <<<grid, kScorePools * 2, 0, stream>>>(query, rows, cache, sel, steps);
     CUDA_CHECK(cudaGetLastError());
 }
 #else
@@ -1004,12 +1043,25 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     for (s.row0 = 0; s.row0 < width; s.row0 += s.score_rows) {
         const int tile = std::min(s.score_rows, width - s.row0);
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
-        if (tile <= 2)
+        if (tile <= 2) {
             launch_score<2>(q, r, c, s, stream);
-        else if (tile <= 8)
+        } else if (tile <= 8) {
+#    if NINFERNO_BUILD_ARCH == 120
+            // Spend at most two CTAs per SM on extra reads of the same keys.
+            const auto grid = std::int64_t((s.blocks + kScorePools - 1) / kScorePools) * batch;
+            const auto fit  = device_class().wave(2);
+            if (grid * ((tile + 1) / 2) <= fit)
+                launch_score<2, true>(q, r, c, s, stream);
+            else if (tile <= 4 || grid * 2 <= fit)
+                launch_score<4, true>(q, r, c, s, stream);
+            else
+                launch_score<8>(q, r, c, s, stream);
+#    else
             launch_score<8>(q, r, c, s, stream);
-        else
+#    endif
+        } else {
             launch_score<16>(q, r, c, s, stream);
+        }
 #else
         // Trade per-lane accumulators for more warps on short query tiles.
         const int blocks = (s.blocks - 1) / 64 + 1;
