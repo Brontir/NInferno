@@ -9785,6 +9785,22 @@ invariant profile bypasses it. No model throughput was measured.
   ahead of the loop, short K steps and split sectors all lose.
 - **Decision.** Kept, by the measured accuracy of a family: [421](decisions/421.md).
 
+## Two lanes to encode an MXFP4 expert's 32 activation values
+
+- **Regime.** The E4M3 activation plane of decision 433 on the wide prompt route.
+  K2880 in gpt-oss, 1536 input tokens or more with four choices among 32 experts.
+- **Law.** One thread currently holds all 32 floats, issues four separated loads and
+  permutes eight packed words. Two lanes can reduce one block maximum by a single
+  exchange. Each holds sixteen values and writes two words on either side of the
+  existing interleave. Four lanes would narrow the stores again.
+- **Prediction.** 10 to 30 % higher throughput for K2880 when inputs stay in L2.
+  The scale stores and DRAM traffic may erase it for larger work sets.
+- **Measured.** 12.03 to 8.28 us on RTX 5060 Ti, 17.41 to 11.22 on RTX 5070 Ti
+  and 7.17 to 4.61 on RTX 5080 for 2048 rows of K2880. Across 135 quantizer calls,
+  101 at least 5 % faster, eight below parity with a minimum of 0.980 times the
+  original throughput. At 16384 rows of K2880 the change is within 2 % on each.
+  Four lanes and a paired BF16 maximum gave no consistent additional benefit.
+
 ## MXFP4 experts of a long prompt on the tile of 128 slots by 256 rows
 
 - Gap-map regime and counted law. gpt-oss's experts read a prompt on tiles of 64 slots by 64 rows with

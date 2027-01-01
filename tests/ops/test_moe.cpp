@@ -4027,7 +4027,15 @@ int check_mx8_wide(const Case& base, std::uint32_t seed) {
     const ops::ScopedPrefillRoutes profile(true);
     int failures = 0;
     for (const std::int32_t t : {17, 70, 257, 1030}) {
-        const auto x = random_bf16(static_cast<std::size_t>(t) * c.hidden, seed + 31, -1.0, 1.0);
+        auto x = random_bf16(static_cast<std::size_t>(t) * c.hidden, seed + 31, -1.0, 1.0);
+        if (t == 17) {
+            // Alternate which lane owns a block's largest magnitude. The last
+            // block of a half-step bank can sit next to a padding block.
+            for (std::size_t i = 0; i < x.size(); i += 32) {
+                const std::size_t begin = i + ((i / 32) & 1) * 16;
+                std::fill_n(x.begin() + begin, 16, 0);
+            }
+        }
         const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
         set(false);
         const Run narrow = run_op(c, l, x, 0, t, residual);

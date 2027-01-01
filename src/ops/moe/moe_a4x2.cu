@@ -178,25 +178,43 @@ __global__ __launch_bounds__(256) void moe_mx8_wide_quantize_kernel(
     const __nv_bfloat16* __restrict__ x, int ldx, int k, int ld, int rows,
     std::uint8_t* __restrict__ codes, std::uint8_t* __restrict__ scales) {
     const int blocks = ld / 32;
+    // Two lanes own a block. Each loads 16 contiguous BF16 values and
+    // writes two words of each half of the interleaved code vector.
+    constexpr int count = 16;
+    const int lane      = threadIdx.x & 1;
     const std::int64_t task =
-        static_cast<std::int64_t>(blockIdx.x) * blockDim.x + static_cast<int>(threadIdx.x);
-    if (task >= static_cast<std::int64_t>(rows) * blocks) { return; }
-    const std::int64_t row = task / blocks;
-    const int block        = static_cast<int>(task - row * blocks);
-    unsigned words[8] = {}, e = 0;
+        (static_cast<std::int64_t>(blockIdx.x) * blockDim.x + static_cast<int>(threadIdx.x)) / 2;
+    if (task >= static_cast<std::int64_t>(rows) * blocks) return;
+    const auto row            = task / blocks;
+    const int block           = static_cast<int>(task - row * blocks);
+    unsigned words[count / 4] = {}, e = 0;
     if (block * 32 < k) {
-        float v[32];
-        generic::w4a8_load_block(x + row * ldx + block * 32, v);
+        float v[count];
         float most = 0.0F;
+        const auto* from =
+            reinterpret_cast<const uint4*>(x + row * ldx + block * 32 + lane * count);
 #    pragma unroll
-        for (int i = 0; i < 32; ++i) { most = fmaxf(most, fabsf(v[i])); }
+        for (int i = 0; i < count / 8; ++i) {
+            const auto v4         = load_vec<uint4>(from + i);
+            const unsigned bits[] = {v4.x, v4.y, v4.z, v4.w};
+#    pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const auto p         = bf16x2_bits_to_float2(bits[j]);
+                v[i * 8 + 2 * j]     = p.x;
+                v[i * 8 + 2 * j + 1] = p.y;
+                most                 = fmaxf(most, fmaxf(fabsf(p.x), fabsf(p.y)));
+            }
+        }
+        // The entire pair is live even at the last block of a padded row.
+        const unsigned mask = 3U << (threadIdx.x & 30);
+        most                = fmaxf(most, __shfl_xor_sync(mask, most, 1, 2));
         if (most > 0.0F) {
             // 2^e >= most / 448, e in [1, 253]: both it and its inverse are normal.
             const unsigned bits = __float_as_uint(most * (1.0F / 448.0F));
             e = max(1U, min(253U, (bits >> 23) + ((bits & 0x7fffffU) != 0 ? 1U : 0U)));
             const float inverse = __uint_as_float((254U - e) << 23);
 #    pragma unroll
-            for (int i = 0; i < 8; ++i) {
+            for (int i = 0; i < count / 4; ++i) {
                 const __nv_fp8x2_storage_t lo = __nv_cvt_float2_to_fp8x2(
                     make_float2(v[4 * i] * inverse, v[4 * i + 1] * inverse), __NV_SATFINITE,
                     __NV_E4M3);
@@ -207,10 +225,10 @@ __global__ __launch_bounds__(256) void moe_mx8_wide_quantize_kernel(
             }
         }
     }
-    auto* const to = reinterpret_cast<uint4*>(codes + row * ld + block * 32);
-    to[0]          = make_uint4(words[0], words[2], words[4], words[6]);
-    to[1]          = make_uint4(words[1], words[3], words[5], words[7]);
-    scales[task]   = static_cast<std::uint8_t>(e);
+    auto* const out = reinterpret_cast<unsigned*>(codes + task * 32);
+    store_vec(out + 2 * lane, make_uint2(words[0], words[2]));
+    store_vec(out + 4 + 2 * lane, make_uint2(words[1], words[3]));
+    if (lane == 0) scales[task] = static_cast<std::uint8_t>(e);
 }
 
 // ---- the experts -------------------------------------------------------------------------------
@@ -544,7 +562,7 @@ void launch_moe_mx8_wide_quantize([[maybe_unused]] const void* x, [[maybe_unused
                                   [[maybe_unused]] cudaStream_t stream) {
 #ifndef NINFERNO_WITHOUT_NVFP4
     if (rows <= 0) { return; }
-    const auto tasks = static_cast<std::int64_t>(rows) * (out.ld / 32);
+    const auto tasks = static_cast<std::int64_t>(rows) * (out.ld / 16);
     moe_mx8_wide_quantize_kernel<<<static_cast<unsigned>((tasks + 255) / 256), 256, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(x), ldx, k, out.ld, rows,
         reinterpret_cast<std::uint8_t*>(out.codes), reinterpret_cast<std::uint8_t*>(out.scales));
