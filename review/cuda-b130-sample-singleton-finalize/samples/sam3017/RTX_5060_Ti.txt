@@ -1,0 +1,8 @@
+RTX_5060_Ti sm_120a
+Cuda compilation tools, release 13.4, V13.4.59
+R regs=43 local=0 shared=16392
+C regs=43 local=0 shared=16392
+G regs=43 local=0 shared=16392
+MG regs=39 local=0 shared=16264
+M regs=39 local=0 shared=16264
+PASS checks=840 seed=69541 reps=9
