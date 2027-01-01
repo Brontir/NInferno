@@ -565,7 +565,7 @@ void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const G
     const auto with  = [&]<class C>() { launch<C>(stage, a, tokens, jobs, copy, scales, stream); };
     using Codec      = generic::WeightCodec;
     switch (codec) {
-// RTX 50 has faster tiles for these three (moe_wide_step).
+// By the generations of moe_wide_step.
 #    if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH < 90
     case Codec::Nvfp4:
         return a.w.k % generic::kWideStageK == 0 ? with.operator()<wide::Nvfp4<false>>()
@@ -575,6 +575,14 @@ void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const G
     case Codec::GgmlQ5K:
         return with.operator()<wide::Q45K<5>>();
 #    endif
+#    if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 90
+    case Codec::U4Zp:
+        return with.operator()<wide::U4Zp<128>>();
+    case Codec::U4ZpG64:
+        return with.operator()<wide::U4Zp<64>>();
+    case Codec::U4ZpG32:
+        return with.operator()<wide::U4Zp<32>>();
+#    endif
     case Codec::GgmlQ3K:
         return with.operator()<wide::Q3K>();
     case Codec::GgmlQ2K:
@@ -583,6 +591,10 @@ void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const G
         return frag ? with.operator()<Iq3XxsFrag>() : with.operator()<Iq3XxsPublished>();
     case Codec::GgmlIq3S:
         return with.operator()<wide::Iq3S>();
+    case Codec::GgmlIq1S:
+        return with.operator()<wide::Iq1S>();
+    case Codec::GgmlIq1M:
+        return with.operator()<wide::Iq1M>();
     case Codec::GgmlIq2Xxs:
         return with.operator()<wide::Iq2Xxs>();
     case Codec::GgmlIq2Xs:

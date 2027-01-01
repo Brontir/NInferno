@@ -3399,7 +3399,7 @@ int check_bank_refusals() {
 int check_prefill_columns() {
     if (filtering()) return 0;
     int failures = 0;
-    for (const QType q : {QType::GGML_IQ1_S, QType::BF16}) {
+    for (const QType q : {QType::GGML_TQ1_0, QType::BF16}) {
         ops::MoeWeights w;
         w.router        = stand_in_weight(QType::BF16, 256, 2048);
         w.gate_up       = stand_in_weight(q, 256 * 2 * 512, 2048);
@@ -3953,9 +3953,11 @@ int check_fp16() {
     using Q          = QType;
     const auto& d    = device_class();
     const bool older = d.major == 8 && (d.minor == 6 || d.minor == 9);
-    // RTX 50 takes the formats of two and three bits alone.
+    // Of four bits and more RTX 50 takes the published int4 alone, and RTX 30 and 40 the others.
     const auto takes = [&](Q q) {
-        return older || (d.major == 12 && q != Q::NVFP4 && q != Q::GGML_Q4_K && q != Q::GGML_Q5_K);
+        if (q == Q::NVFP4 || q == Q::GGML_Q4_K || q == Q::GGML_Q5_K) return older;
+        if (u4_zp_group(q) != 0) return d.major == 12;
+        return older || d.major == 12;
     };
     Case base;
     base.experts       = 12;
@@ -4014,6 +4016,9 @@ int check_fp16() {
     c                       = shaped(Q::GGML_IQ2_XS, Q::GGML_IQ2_XS, 512, 256, Act::SwiGlu);
     c.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
     run(c, "iq2xs interleaved");
+    run(shaped(Q::GGML_IQ1_S, Q::GGML_IQ1_M, 768, 256, Act::SwiGlu), "iq1s, iq1m");
+    run(shaped(Q::U4_G32_ZP_FP16, Q::U4_G128_ZP_FP16, 768, 512, Act::SwiGlu), "u4 g32, g128");
+    run(shaped(Q::U4_G64_ZP_FP16, Q::GGML_IQ2_S, 512, 256, Act::GeGluTanh), "u4 g64, iq2s");
     run(shaped(Q::GGML_IQ2_S, Q::GGML_IQ3_XXS, 768, 256, Act::GeGluTanh), "iq2s, iq3xxs");
     c.frag_experts = true;
     c.gate_up = Q::GGML_IQ3_XXS, c.down = Q::GGML_IQ2_S;
