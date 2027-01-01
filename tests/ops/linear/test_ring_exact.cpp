@@ -635,7 +635,7 @@ constexpr QType kFormats[] = {QType::GGML_Q4_K,    QType::GGML_Q5_K,    QType::G
                               QType::GGML_IQ4_NL,  QType::GGML_IQ3_XXS, QType::GGML_IQ3_S,
                               QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS,  QType::GGML_IQ2_S,
                               QType::GGML_IQ1_S,   QType::GGML_IQ1_M,   QType::GGML_Q4_0,
-                              QType::Q8_G32_FP16,  QType::NVFP4};
+                              QType::Q8_G32_FP16,  QType::NVFP4,        QType::Q4_G64_FP16};
 
 // The bytes themselves, held from one release to the next: every format's values of a fixed weight
 // and activation, as one number. Another number is another arithmetic, and other answers of
@@ -643,6 +643,8 @@ constexpr QType kFormats[] = {QType::GGML_Q4_K,    QType::GGML_Q5_K,    QType::G
 constexpr std::uint64_t kPromised = 0xD09FEDCAB21C7A4DU;
 // NVFP4's, and those of the formats before it.
 constexpr std::uint64_t kPromisedNvfp4 = 0x41E1DDB9E08EECA3U;
+// Q4_G64's, and those of the formats before it.
+constexpr std::uint64_t kPromisedQ4 = 0x35E0FD91527C0D5BU;
 
 void check_promise() {
     constexpr int kTokens = 4, kRows = 48, kWidth = 5 * kStage;
@@ -657,6 +659,7 @@ void check_promise() {
     };
     for (const QType q : kFormats) {
         if (q == QType::NVFP4) held(kPromised);
+        if (q == QType::Q4_G64_FP16) held(kPromisedNvfp4);
         Bits x(static_cast<std::size_t>(kTokens) * kWidth);
         for (std::uint16_t& v : x) {
             const unsigned exponent = 120U + rng() % 11U;
@@ -668,7 +671,7 @@ void check_promise() {
             digest = (digest ^ qw::detail::float_bits(v)) * 1099511628211U;
         }
     }
-    held(kPromisedNvfp4);
+    held(kPromisedQ4);
 }
 
 } // namespace

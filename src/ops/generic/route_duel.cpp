@@ -273,6 +273,14 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     if (const auto taken = std::ranges::find(ranked, menu.routes[0], &RelativeCandidate::route);
         taken != ranked.end())
         menu.lag = taken->score - first;
+    // The tile stands in every duel, however far back it scores: its score is that of the tile the
+    // fit's races timed, and the kernel has changed since on some boards and formats. A drafter's
+    // [1024,8192] in NVFP4 at one token takes 19 % less on it on an RTX 3060, and the ranking's
+    // list leaves it out (DECISIONS 484).
+    if (ask.tokens <= kRingContestedTokens) {
+        const auto tile = ring_of(problem, weight, ask.tokens);
+        if (tile && !followed(tile)) add(*tile);
+    }
     const auto& list = relative_candidates(ask, problem, weight).empty() ? kUnseen : kTrusted;
     ranked.resize(std::min(ranked.size(), list.routes));
     std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > list.span; });
@@ -280,6 +288,11 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     add(walk);
     std::erase_if(menu.routes, [&](Route r) { return round_keeps_matrix(ask, walk, r); });
     return menu;
+}
+
+bool tile_overtook(const DuelMenu& menu, const DuelResult& result) {
+    return !menu.routes.empty() && menu.routes[0].family != Family::RingMma && result.route &&
+           result.route->family == Family::RingMma;
 }
 
 std::optional<Route> rounds_tile(const Ask& ask, const Problem& problem, const Weight& weight) {
@@ -428,9 +441,10 @@ std::vector<std::size_t> duel_order(std::span<const DuelBid> bids,
     std::vector<std::size_t> order(bids.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     const auto saved = [&](std::size_t i) {
-        const double share =
-            bids[i].own ? kOwnGain
-                        : kGain * std::exp(-kGainRate * bids[i].gap) + kLagGain * bids[i].lag;
+        const double scored = kGain * std::exp(-kGainRate * bids[i].gap) + kLagGain * bids[i].lag;
+        const double share  = bids[i].own    ? kOwnGain
+                              : bids[i].tile ? std::max(kOwnGain, scored)
+                                             : scored;
         return bids[i].round_us * std::min(share, kMostGain);
     };
     const auto rate = [&](std::size_t i) { return saved(i) / std::max(bids[i].timing_us, 1.0); };
@@ -829,6 +843,12 @@ namespace {
 std::optional<Route> winner_of(const Ask& ask, const Problem& problem, const Weight& weight,
                                const std::optional<DuelResult>& duel) {
     if (!duel || !duel->route) return std::nullopt;
+    // The dispatch asks this at every launch, and a menu ranks every route of the call. To eight
+    // tokens the tile stands in each, so that one is found without.
+    if (ask.tokens <= kRingContestedTokens && duel->route->family == Family::RingMma &&
+        !followed(duel->route) && ring_of(problem, weight, ask.tokens) == duel->route &&
+        !round_keeps_matrix(ask, evidence_route(ask, problem, weight), *duel->route))
+        return duel->route;
     const auto menu = duel_menu(ask, problem, weight).routes;
     return std::ranges::find(menu, *duel->route) == menu.end() ? std::nullopt : duel->route;
 }

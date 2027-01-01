@@ -1,3 +1,4 @@
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/route_duel_run.h"
 
 #include "core/device.h"
@@ -14,6 +15,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -353,6 +355,7 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     std::vector<Group> groups;
     std::vector<DuelBid> bids;
     std::map<std::int32_t, double> rounds_us; // by width
+    std::set<QType> overtook;                 // the formats of a tile that did (tile_overtook)
     for (Group& g : groups_of(calls)) {
         rounds_us[g.width] += g.launches * call_us(g.call->problem, device_class());
         const ScopedRoundLanes lanes(g.lanes);
@@ -364,12 +367,23 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         if (const auto known = answering_duel(g.key())) {
             ++report.known;
             report.known_changed += g.moved_by(*known);
+            if (tile_overtook(g.menu, *known)) overtook.insert(g.call->problem.qtype);
         } else if (g.own() || g.menu.routes.size() > 1) { // another kernel to beat the call's
             bids.push_back(bid_of(g, device_class()));
             groups.push_back(std::move(g));
         }
     }
-    const auto order = duel_order(bids, rounds_us);
+    const auto worth = [&] {
+        for (std::size_t i = 0; i < bids.size(); ++i) {
+            const auto& routes = groups[i].menu.routes;
+            const auto tile    = [](Route r) { return r.family == Family::RingMma; };
+            bids[i].tile       = groups[i].width <= kRingContestedTokens && !routes.empty() &&
+                           overtook.contains(groups[i].call->problem.qtype) && !tile(routes[0]) &&
+                           std::ranges::any_of(routes, tile);
+        }
+        return duel_order(bids, rounds_us);
+    };
+    const auto order = worth();
     report.left      = static_cast<int>(groups.size() - order.size());
     if (order.empty()) {
         report.not_worth = report.left;
@@ -414,7 +428,23 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
     // The calls to time, the worthiest first; those dropped come back to the front.
     std::deque<const Group*> todo;
     for (const std::size_t i : order) todo.push_back(&groups[i]);
-    while (!todo.empty()) {
+    // Behind them, once, the calls that are worth a duel by what the first ones told of the tile.
+    bool told       = false;
+    const auto more = [&] {
+        if (!todo.empty() || told) return !todo.empty();
+        told = true;
+        for (const Held& h : duels) {
+            if (h.paced && h.duel.sound() && tile_overtook(h.group->menu, h.result()))
+                overtook.insert(h.group->call->problem.qtype);
+        }
+        for (const std::size_t i : worth()) {
+            if (std::ranges::find(order, i) != order.end()) continue;
+            todo.push_back(&groups[i]);
+            --report.left;
+        }
+        return !todo.empty();
+    };
+    while (more()) {
         const Group& g = *todo.front();
         todo.pop_front();
         if (report.busy || seconds() >= limits.seconds) {
