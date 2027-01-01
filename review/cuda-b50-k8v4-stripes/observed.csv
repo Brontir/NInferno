@@ -1,0 +1,8 @@
+device,model,spec,concurrency,kv,activations,prompt_set,max_context,when
+NVIDIA GeForce RTX 4060 Ti,Qwen/Qwen3.6-35B-A3B,plain,8,k8v4,fast,short_chat_20req,32768,2026-12-02T17:30:06Z
+NVIDIA GeForce RTX 4090,Qwen/Qwen3.8-27B,dflash2:7+head,4,k8v4,fast,short_chat_20req,32768,2026-12-07T20:33:33Z
+NVIDIA GeForce RTX 4090,Qwen/Qwen3.8-27B,dflash2 K=7,4,k8v4,fast,short_chat_20req,32768,2026-12-07T20:34:52Z
+NVIDIA GeForce RTX 5070 Ti,Qwen/Qwen3.8-27B,mtp K=3,4,k8v4,fast,short_chat_20req,32768,2026-12-07T20:41:03Z
+NVIDIA GeForce RTX 4070 Ti SUPER,Qwen/Qwen3.6-35B-A3B,dflash:3+head,8,k8v4,fast,short_chat_20req,32768,2026-12-07T20:27:04Z
+NVIDIA GeForce RTX 4070 Ti,Qwen/Qwen3.8-27B,dflash2:7,4,k8v4,fast,short_chat_20req,32768,2026-12-07T19:14:41Z
+NVIDIA GeForce RTX 4070 Ti,Qwen/Qwen3.8-27B,plain,4,k8v4,fast,short_chat_20req,32768,2026-12-07T19:41:42Z
