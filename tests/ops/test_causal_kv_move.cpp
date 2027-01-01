@@ -27,7 +27,7 @@ using namespace ninferno::test;
 namespace {
 
 constexpr int kPage = static_cast<int>(kPagedKVPageSize);
-constexpr int kRows = 4, kPagesPerRow = 3, kPages = kRows * kPagesPerRow + 1, kBatch = 3;
+constexpr int kRows = 4, kPagesPerRow = 3, kPages = kRows * kPagesPerRow + 1;
 
 template <class T>
 GuardedDeviceBuffer upload(const std::vector<T>& host) {
@@ -43,16 +43,19 @@ struct Plane {
 };
 
 int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t seed,
-             int head_dim = kD256KVCacheHeadDim) {
-    const std::string label =
-        "D" + std::to_string(head_dim) + ", storage " + std::to_string(static_cast<int>(storage)) +
-        ", " + std::to_string(layer_count) + " layers of " + std::to_string(heads) + " heads";
+             int head_dim = kD256KVCacheHeadDim, int batch = 3) {
+    const std::string label = "D" + std::to_string(head_dim) + ", storage " +
+                              std::to_string(static_cast<int>(storage)) + ", " +
+                              std::to_string(layer_count) + " layers of " + std::to_string(heads) +
+                              " heads, batch " + std::to_string(batch);
     std::mt19937 rng(seed);
     std::vector<int> physical(kPages);
     std::iota(physical.begin(), physical.end(), 0);
     std::shuffle(physical.begin(), physical.end(), rng);
     const std::vector<int> tables(physical.begin(), physical.begin() + kRows * kPagesPerRow);
-    const std::vector<int> bindings = {2, 0, 3};
+    std::vector<int> bindings(batch, 2);
+    bindings[1]        = 0;
+    bindings[2]        = 3;
     auto device_tables = upload(tables), device_rows = upload(bindings);
 
     const PagedKVStorageLayout layout = paged_kv_storage_layout(storage, head_dim);
@@ -83,23 +86,36 @@ int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t s
         view.storage       = storage;
         layers.push_back(view);
     }
-    GuardedDeviceBuffer device_from(kBatch * 4), device_to(kBatch * 4);
+    GuardedDeviceBuffer device_from(batch * 4), device_to(batch * 4);
     DeviceContext context;
     DecodeGraphDefinition definition;
     DecodeGraphExecutable graph;
     definition.capture(context.stream, [&] {
-        ops::causal_kv_move(layers, Tensor(device_rows.data(), DType::I32, {kBatch}),
-                            Tensor(device_from.data(), DType::I32, {kBatch}),
-                            Tensor(device_to.data(), DType::I32, {kBatch}), context.stream);
+        ops::causal_kv_move(layers, Tensor(device_rows.data(), DType::I32, {batch}),
+                            Tensor(device_from.data(), DType::I32, {batch}),
+                            Tensor(device_to.data(), DType::I32, {batch}), context.stream);
     });
     graph.instantiate(definition);
     int failures = 0;
     for (int pass = 0; pass < 3; ++pass) {
-        const std::vector<int> from = pass == 2   ? std::vector<int>{-1, -1, -1}
-                                      : pass == 0 ? std::vector<int>{139, -1, 66}
-                                                  : std::vector<int>{-1, 72, 130};
-        const std::vector<int> to =
-            pass == 0 ? std::vector<int>{127, -1, 63} : std::vector<int>{-1, 69, 129};
+        std::vector<int> from(batch, -1), to(batch, -1);
+        if (pass == 0) {
+            from[0] = 139;
+            to[0]   = 127;
+            from[2] = 66;
+            to[2]   = 63;
+            // Each later row uses the first row's binding. Its source is the
+            // previous destination, so reordering pages or rows breaks the result.
+            for (int b = 3; b < batch; ++b) {
+                from[b] = 127 + b - 3;
+                to[b]   = from[b] + 1;
+            }
+        } else if (pass == 1) {
+            from[1]         = 72;
+            to[1]           = 69;
+            from[batch - 1] = 130;
+            to[batch - 1]   = 129;
+        }
         device_from.copy_from_host(from.data(), device_from.bytes());
         device_to.copy_from_host(to.data(), device_to.bytes());
         graph.launch(context.stream);
@@ -107,7 +123,7 @@ int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t s
         for (std::size_t i = 0; i < planes.size(); ++i) {
             for (std::size_t p = 0; p < planes[i].size(); ++p) {
                 Plane& plane = planes[i][p];
-                for (int b = 0; b < kBatch; ++b) {
+                for (int b = 0; b < batch; ++b) {
                     if (from[b] < 0) { continue; }
                     const auto row_of = [&](int position, int head) {
                         const int page = tables[bindings[b] * kPagesPerRow + position / kPage];
@@ -178,11 +194,17 @@ int main() {
          {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256,
           KvCacheStorage::Nvfp4Group16, KvCacheStorage::Fp8KeyNvfp4Value}) {
         failures += run_case(storage, 3, 8, seed++);
-        failures += run_case(storage, 115, 1, seed++);
+        failures += run_case(storage, 115, 1, seed++, 256, 8);
+        failures += run_case(storage, 2, 3, seed++, 256, 4);
+        failures += run_case(storage, 2, 9, seed++, 256, 32);
     }
     failures += run_case(KvCacheStorage::Int8Group64, 2, 3, seed++, 128);
     failures += run_case(KvCacheStorage::BFloat16, 2, 3, seed++, 128);
     failures += run_case(KvCacheStorage::BFloat16, 2, 3, seed++, 96);
+    failures += run_case(KvCacheStorage::Int8Group64, 2, 3, seed++, 128, 5);
+    failures += run_case(KvCacheStorage::BFloat16, 2, 7, seed++, 128, 7);
+    failures += run_case(KvCacheStorage::BFloat16, 2, 3, seed++, 96, 8);
+    failures += run_case(KvCacheStorage::BFloat16, 2, 3, seed++, 256, 33);
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " causal_kv_move (" << failures
               << " failures)\n";
     return failures == 0 ? 0 : 1;
