@@ -3468,6 +3468,33 @@ int test_video_prepare(const Frontend& frontend) {
     return failures;
 }
 
+// A raw prompt's anchor: a little before the gap, whose markers need not be declared special.
+int test_raw_prompt_gap(const Frontend& frontend) {
+    constexpr ninferno::TokenId kPlainMarker = 248068, kSpecialMarker = 248045; // <think>, <|im_start|>
+    const auto frontier = [&](const std::vector<ninferno::TokenId>& prompt, std::uint32_t parts_at) {
+        const auto prepared = frontend.prepare_tokens(prompt, true, parts_at);
+        const auto& found   = FrontendTestAccess::inspect(prepared).context_cache.opportunities;
+        return found.empty() ? 0U : found.front().frontier;
+    };
+    int failures = 0;
+    for (const ninferno::TokenId marker : {kPlainMarker, kSpecialMarker}) {
+        std::vector<ninferno::TokenId> prompt{marker};
+        prompt.insert(prompt.end(), 100, fixture_byte_token('a'));
+        prompt.push_back(marker);
+        prompt.insert(prompt.end(), 40, fixture_byte_token('b'));
+        prompt.push_back(marker);
+        failures += check(frontier(prompt, ninferno::kPartsAtGap) == 101 - 16,
+                          "the anchor is not before the marker of the text after the gap");
+    }
+    const std::vector<ninferno::TokenId> plain(100, fixture_byte_token('a'));
+    failures += check(frontier(plain, ninferno::kPartsAtGap) == 84,
+                      "a prompt without markers goes on at its end");
+    failures += check(frontier(plain, 50) == 34, "a known place is taken");
+    failures += check(frontier(plain, ninferno::kPartsNowhere) == 0 && frontier(plain, 9) == 0,
+                      "an anchor that nothing asked for, or at the beginning");
+    return failures;
+}
+
 int test_cross_round_stop(const Frontend& frontend) {
     auto prompt = frontend.prepare_tokens({0});
     ninferno::StopPolicy stop;
@@ -4829,6 +4856,7 @@ int main() {
     failures += test_bounded_tokenizer_prefix();
     failures += test_overflow_check_only();
     failures += test_kept_runs();
+    failures += test_raw_prompt_gap(frontend);
     failures += test_context_capacity_guard();
     failures += test_copy_hints();
     failures += test_prompt_continuation();
