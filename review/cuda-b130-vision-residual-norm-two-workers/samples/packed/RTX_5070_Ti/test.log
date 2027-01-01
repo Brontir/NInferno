@@ -1,0 +1,84 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5070 Ti, 620.73.04, P5, 1350 MHz, 29.68, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+d=512 t=129 norm=0 stress=1 arms=6 equal
+d=514 t=128 norm=0 stress=1 arms=6 equal
+d=768 t=86 norm=0 stress=1 arms=6 equal
+d=1022 t=65 norm=0 stress=1 arms=6 equal
+d=1024 t=65 norm=0 stress=1 arms=6 equal
+d=1026 t=64 norm=0 stress=1 arms=6 equal
+d=1152 t=57 norm=0 stress=1 arms=6 equal
+d=1216 t=54 norm=0 stress=1 arms=6 equal
+d=1534 t=43 norm=0 stress=1 arms=6 equal
+d=1536 t=43 norm=0 stress=1 arms=6 equal
+d=768 t=9 norm=0 stress=0 arms=6 equal
+d=768 t=144 norm=0 stress=0 arms=6 equal
+d=768 t=576 norm=0 stress=0 arms=6 equal
+d=768 t=1296 norm=0 stress=0 arms=6 equal
+d=768 t=2304 norm=0 stress=0 arms=6 equal
+d=1024 t=9 norm=0 stress=0 arms=6 equal
+d=1024 t=144 norm=0 stress=0 arms=6 equal
+d=1024 t=576 norm=0 stress=0 arms=6 equal
+d=1024 t=1296 norm=0 stress=0 arms=6 equal
+d=1024 t=2304 norm=0 stress=0 arms=6 equal
+d=1152 t=9 norm=0 stress=0 arms=6 equal
+d=1152 t=144 norm=0 stress=0 arms=6 equal
+d=1152 t=576 norm=0 stress=0 arms=6 equal
+d=1152 t=1296 norm=0 stress=0 arms=6 equal
+d=1152 t=2304 norm=0 stress=0 arms=6 equal
+d=1280 t=9 norm=0 stress=0 arms=6 equal
+d=1280 t=144 norm=0 stress=0 arms=6 equal
+d=1280 t=576 norm=0 stress=0 arms=6 equal
+d=1280 t=1296 norm=0 stress=0 arms=6 equal
+d=1280 t=2304 norm=0 stress=0 arms=6 equal
+d=1536 t=9 norm=0 stress=0 arms=6 equal
+d=1536 t=144 norm=0 stress=0 arms=6 equal
+d=1536 t=576 norm=0 stress=0 arms=6 equal
+d=1536 t=1296 norm=0 stress=0 arms=6 equal
+d=1536 t=2304 norm=0 stress=0 arms=6 equal
+d=512 t=129 norm=1 stress=1 arms=6 equal
+d=514 t=128 norm=1 stress=1 arms=6 equal
+d=768 t=86 norm=1 stress=1 arms=6 equal
+d=1022 t=65 norm=1 stress=1 arms=6 equal
+d=1024 t=65 norm=1 stress=1 arms=6 equal
+d=1026 t=64 norm=1 stress=1 arms=6 equal
+d=1152 t=57 norm=1 stress=1 arms=6 equal
+d=1216 t=54 norm=1 stress=1 arms=6 equal
+d=1534 t=43 norm=1 stress=1 arms=6 equal
+d=1536 t=43 norm=1 stress=1 arms=6 equal
+d=768 t=9 norm=1 stress=0 arms=6 equal
+d=768 t=144 norm=1 stress=0 arms=6 equal
+d=768 t=576 norm=1 stress=0 arms=6 equal
+d=768 t=1296 norm=1 stress=0 arms=6 equal
+d=768 t=2304 norm=1 stress=0 arms=6 equal
+d=1024 t=9 norm=1 stress=0 arms=6 equal
+d=1024 t=144 norm=1 stress=0 arms=6 equal
+d=1024 t=576 norm=1 stress=0 arms=6 equal
+d=1024 t=1296 norm=1 stress=0 arms=6 equal
+d=1024 t=2304 norm=1 stress=0 arms=6 equal
+d=1152 t=9 norm=1 stress=0 arms=6 equal
+d=1152 t=144 norm=1 stress=0 arms=6 equal
+d=1152 t=576 norm=1 stress=0 arms=6 equal
+d=1152 t=1296 norm=1 stress=0 arms=6 equal
+d=1152 t=2304 norm=1 stress=0 arms=6 equal
+d=1280 t=9 norm=1 stress=0 arms=6 equal
+d=1280 t=144 norm=1 stress=0 arms=6 equal
+d=1280 t=576 norm=1 stress=0 arms=6 equal
+d=1280 t=1296 norm=1 stress=0 arms=6 equal
+d=1280 t=2304 norm=1 stress=0 arms=6 equal
+d=1536 t=9 norm=1 stress=0 arms=6 equal
+d=1536 t=144 norm=1 stress=0 arms=6 equal
+d=1536 t=576 norm=1 stress=0 arms=6 equal
+d=1536 t=1296 norm=1 stress=0 arms=6 equal
+d=1536 t=2304 norm=1 stress=0 arms=6 equal
+all fields equal
