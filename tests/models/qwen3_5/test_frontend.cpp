@@ -3475,7 +3475,7 @@ int test_raw_prompt_gap(const Frontend& frontend) {
     const auto frontier                        = [&](const std::vector<ninferno::TokenId>& prompt,
                               std::uint32_t parts_at) {
         const auto prepared = frontend.prepare_tokens(prompt, true, parts_at);
-        const auto& found   = FrontendTestAccess::inspect(prepared).context_cache.opportunities;
+        const auto& found   = FrontendFactory::inspect(prepared).context_cache.opportunities;
         return found.empty() ? 0U : found.front().frontier;
     };
     int failures = 0;
