@@ -829,8 +829,7 @@ std::string offload_reason(const StartPlan& whole, const StartPlan& offloaded) {
     } else if (!whole.holds_requests &&
                (offloaded.holds_requests || offloaded.rung.kv_pages > whole.rung.kv_pages)) {
         why = "the whole model leaves the requests too little context, " +
-              std::string(whole.at_least_memory ? "at most " : "") + tell(whole) +
-              "; now they have " + tell(offloaded);
+              std::string(whole.at_least_memory ? "at most " : "") + tell(whole);
     } else if (whole.at_least_memory) {
         return "";
     } else {
