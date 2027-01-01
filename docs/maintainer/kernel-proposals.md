@@ -8755,7 +8755,7 @@ untouched. Decision 388 has the served results.
   over stock and none lost. These are isolated Down measurements. The bandwidth
   input was forced to the threshold during timings and both sides of the guard
   were checked. Production reads cached device facts at submission time.
-- On our boards (decision 380): in the bench an RTX 3090 and 5070 Ti take 2 to 9 % less for
+- On our boards (decision 380): in the bench an RTX 3090 and 5070 Ti take 1 to 9 % less for
   the whole expert call with it, an RTX 4090 keeps the old kernel by the rule. Kept.
 
 ### Short R8 GateUp with two-scale IQ2 banks
