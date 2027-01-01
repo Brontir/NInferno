@@ -1,0 +1,371 @@
+verified gate.bin 130056192 926699d229d73a77453dd054b4f6a44063a547a46381ffaa28547e21ce266b8e
+verified up.bin 130056192 8c5a71e2487f7a96c882f836df3da1339b6235f3b05ef6f59d9723ac65416642
+ptxas info    : 33811 bytes gmem
+ptxas info    : Function properties for _ZN41_INTERNAL_77883f12_7_main_cu_e21a52fe_6118ninferno3ops6detail3moe8moe_situEffff
+    8 bytes stack frame, 8 bytes spill stores, 8 bytes spill loads
+ptxas info    : Compile time = 4.367 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi0ELb0ELb1ELb0ELi2EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi0ELb0ELb1ELb0ELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 130.913 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi0ELb0ELb1ELb1ELi2EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi0ELb0ELb1ELb1ELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 145.713 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi0ELb1ELb0ELb0ELi2EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi0ELb1ELb0ELb0ELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 107 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 133.636 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi0ELb1ELb0ELb1ELi2EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi0ELb1ELb0ELb1ELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 100 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 135.123 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS3_4BiasILc83EEELi8ELb0ELb0ELb0ELi1EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS3_4BiasILc83EEELi8ELb0ELb0ELb0ELi1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 101 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 50.856 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS3_4BiasILc83EEELi8ELb0ELb0ELb1ELi1EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS3_4BiasILc83EEELi8ELb0ELb0ELb1ELi1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 105 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 52.750 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi8ELb0ELb0ELb0ELi1EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi8ELb0ELb0ELb0ELi1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 51.780 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi8ELb0ELb0ELb1ELi1EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi8ELb0ELb0ELb1ELi1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 50.033 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi2ELb0ELb0ELb0ELi1EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi2ELb0ELb0ELb0ELi1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 105.671 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi2ELb0ELb0ELb1ELi1EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi2ELb0ELb0ELb1ELi1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 103 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 114.705 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS3_4BiasILc83EEELi2ELb0ELb0ELb0ELi2EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS3_4BiasILc83EEELi2ELb0ELb0ELb0ELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 93 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 102.256 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS3_4BiasILc83EEELi2ELb0ELb0ELb1ELi2EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS3_4BiasILc83EEELi2ELb0ELb0ELb1ELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 103.232 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi2ELb0ELb0ELb0ELi2EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi2ELb0ELb0ELb0ELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 95 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 101.518 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi2ELb0ELb0ELb1ELi2EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe7balanceINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi2ELb0ELb0ELb1ELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 93 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 101.216 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe14audit_operandsILc81EEEvPj' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe14audit_operandsILc81EEEvPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 360 bytes cmem[0]
+ptxas info    : Compile time = 7.668 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe14audit_operandsILc90EEEvPj' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe14audit_operandsILc90EEEvPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 360 bytes cmem[0]
+ptxas info    : Compile time = 7.267 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe14audit_operandsILc88EEEvPj' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe14audit_operandsILc88EEEvPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 360 bytes cmem[0]
+ptxas info    : Compile time = 7.332 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe14audit_operandsILc68EEEvPj' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe14audit_operandsILc68EEEvPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 360 bytes cmem[0]
+ptxas info    : Compile time = 7.528 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe14audit_operandsILc83EEEvPj' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe14audit_operandsILc83EEEvPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 360 bytes cmem[0]
+ptxas info    : Compile time = 5.852 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe11finish_planEPii' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe11finish_planEPii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 364 bytes cmem[0]
+ptxas info    : Compile time = 0.988 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc90EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc90EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 68.171 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc90EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc90EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 67.871 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc88EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc88EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 105 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 82.590 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc88EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc88EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 104 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 81.439 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc68EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc68EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 104 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 70.862 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc68EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc68EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 111 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 100.840 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc81EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc81EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 106 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 79.271 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc81EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc81EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 116 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 66.016 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc83EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc83EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 103 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 71.318 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc83EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_5probe4BiasILc83EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 102 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 78.711 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 108 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 69.043 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 107 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 76.021 ms
+device=NVIDIA GeForce RTX 4060 Ti sm=89 arms=SWKVFURGDXZQ samples=7
+gapped=1 pdl_capability=0
+Loaded 2 x 130056192 IQ3 tensor bytes, synthetic activation and routing
+PASS 2621440 pairs incl all sign/grid/side/position cases
+cases=16 checks=192 mismatches=0
+device=NVIDIA GeForce RTX 4060 Ti sm=89 arms=SWKVFURGDXZQ samples=7
+gapped=1 pdl_capability=0
+Loaded 2 x 130056192 IQ3 tensor bytes, synthetic activation and routing
+PASS 2621440 pairs incl all sign/grid/side/position cases
+cases=16 checks=192 mismatches=0
+device=NVIDIA GeForce RTX 4060 Ti sm=89 arms=SWKVFURGDXZQ samples=7
+gapped=0 pdl_capability=0
+Loaded 2 x 130056192 IQ3 tensor bytes, synthetic activation and routing
+fmt,h,f,t,hot,warm,active,jobs,nodes,arm,a_us,b_us,p50_ratio,wins,samples,base,skew,seed
+0,2304,1152,1,0,0,8,8,16,W,72.7360025,65.1839972,1.115686,7,7,A,0,63231
+0,2304,1152,1,0,0,8,8,16,D,72.6400018,68.5120001,1.062121,7,7,A,0,63231
+0,2304,1152,1,0,0,8,8,16,F,72.7680027,81.6960000,0.890717,0,7,A,0,63231
+0,2304,1152,1,0,0,8,8,16,V,72.6400018,64.6720007,1.122833,7,7,A,0,63231
+0,2304,1152,1,0,0,8,8,16,K,72.7640018,66.7520016,1.090387,7,7,A,0,63231
+0,2304,1152,1,0,0,8,8,16,R,71.8720034,69.1199973,1.042227,7,7,A,0,63231
+0,2304,1152,1,0,0,8,8,16,S,71.6480017,71.1999983,1.005885,7,7,A,0,63231
+0,2304,1152,1,0,0,8,8,16,Q,71.5200007,67.0079999,1.068899,7,7,A,0,63231
+0,2304,1152,1,0,0,8,8,16,Z,71.5200007,67.8400025,1.054373,7,7,A,0,63231
+0,2304,1152,1,0,0,8,8,16,U,71.5200007,81.5040022,0.877800,0,7,A,0,63231
+0,2304,1152,1,0,0,8,8,16,G,71.5520009,71.1039975,1.004944,7,7,A,0,63231
+0,2304,1152,1,0,0,8,8,16,X,71.6160014,67.9010004,1.054712,7,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,R,200.4992008,191.5904045,1.046499,7,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,Z,201.0112047,183.0911994,1.098509,7,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,G,201.1135936,185.4463995,1.085130,7,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,U,201.0112047,231.6287994,0.867146,0,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,F,200.2943993,225.3823996,0.888083,0,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,Q,201.1136055,181.1456025,1.109543,7,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,K,200.8064032,179.1999996,1.120137,7,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,S,201.0112047,199.7823954,1.006151,7,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,D,200.8960009,182.1695983,1.102077,7,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,V,201.0112047,176.9472003,1.136653,7,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,X,201.5232086,183.5007966,1.098379,7,7,A,0,63231
+0,2304,1152,3,0,0,23,23,5,W,201.1136055,177.5616050,1.134604,7,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,S,257.9199970,256.5759867,1.005220,7,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,K,260.6079876,232.3199958,1.121145,7,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,V,261.5039945,229.8879996,1.137211,7,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,G,260.8639896,244.0320030,1.068575,7,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,X,260.6060058,237.1200025,1.099274,7,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,R,260.7360035,248.4479994,1.050463,7,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,W,259.5840096,230.0799936,1.127940,7,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,Q,259.1360062,234.1120020,1.108120,7,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,F,258.1759989,292.9919958,0.881504,0,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,U,258.0479980,298.8799959,0.862489,0,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,D,258.4320009,234.7519994,1.101612,7,7,A,0,63231
+0,2304,1152,4,0,0,30,30,4,Z,258.4960014,235.9040007,1.094877,7,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,S,392.9600120,392.8746780,1.000000,3,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,Q,393.1306799,357.6239944,1.098165,7,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,U,393.2160139,454.8240105,0.863160,0,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,V,397.2266714,351.2320121,1.130952,7,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,Z,397.8240093,361.4720106,1.100323,7,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,X,397.3973393,361.2959981,1.099922,7,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,G,396.4586655,373.1546799,1.063888,7,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,D,396.2026636,359.0826591,1.103637,7,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,F,394.7519859,441.5146708,0.894472,0,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,K,394.9226538,353.8773259,1.117321,7,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,R,394.7519859,378.1946500,1.043118,7,7,A,0,63231
+0,2304,1152,8,0,0,46,46,2,W,395.7759937,351.4026801,1.126548,7,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,X,781.1071873,723.3536005,1.081116,7,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,U,778.4448147,897.1263885,0.868205,0,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,S,781.5167904,785.3056192,0.997110,0,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,D,785.2032185,715.3664112,1.098225,7,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,Q,785.8175993,726.0159969,1.081845,7,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,F,779.7760010,872.7551937,0.892998,0,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,R,784.1792107,754.1760206,1.039495,7,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,K,784.8959923,714.8544073,1.098983,7,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,V,785.4079962,701.4400005,1.119020,7,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,G,782.8384161,779.8752069,1.003298,7,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,Z,784.9984169,724.2751837,1.084264,7,7,A,0,63231
+0,2304,1152,16,0,0,92,92,1,W,786.6368055,712.1824026,1.106028,7,7,A,0,63231
+cases=5 checks=108 mismatches=0
+device=NVIDIA GeForce RTX 4060 Ti sm=89 arms=SWKVFURGDXZQ samples=7
+gapped=0 pdl_capability=0
+Loaded 2 x 130056192 IQ3 tensor bytes, synthetic activation and routing
+fmt,h,f,t,hot,warm,active,jobs,nodes,arm,a_us,b_us,p50_ratio,wins,samples,base,skew,seed
+0,2304,1152,1,0,0,8,8,16,W,72.7360025,65.1519969,1.116833,7,7,A,30,63231
+0,2304,1152,1,0,0,8,8,16,D,72.5440010,68.2559982,1.064667,7,7,A,30,63231
+0,2304,1152,1,0,0,8,8,16,F,71.6140009,79.9040012,0.895010,0,7,A,30,63231
+0,2304,1152,1,0,0,8,8,16,V,71.4240000,64.1919971,1.113139,7,7,A,30,63231
+0,2304,1152,1,0,0,8,8,16,K,71.6130026,66.1759973,1.080754,7,7,A,30,63231
+0,2304,1152,1,0,0,8,8,16,R,71.8079992,68.9599998,1.041783,7,7,A,30,63231
+0,2304,1152,1,0,0,8,8,16,S,71.7440024,71.3279992,1.006281,6,7,A,30,63231
+0,2304,1152,1,0,0,8,8,16,Q,71.6140009,67.0370013,1.067733,7,7,A,30,63231
+0,2304,1152,1,0,0,8,8,16,Z,71.6160014,67.9030009,1.053830,7,7,A,30,63231
+0,2304,1152,1,0,0,8,8,16,U,71.7120022,81.8880014,0.876899,0,7,A,30,63231
+0,2304,1152,1,0,0,8,8,16,G,71.6760010,71.0060000,1.007242,7,7,A,30,63231
+0,2304,1152,1,0,0,8,8,16,X,71.6160014,67.9039992,1.053223,7,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,R,167.2533353,159.1386696,1.053850,7,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,Z,167.8506633,152.9173354,1.096540,7,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,G,168.1919992,156.3200007,1.077791,7,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,U,167.5946712,192.7679976,0.869481,0,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,F,167.0826723,188.3306702,0.886673,0,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,Q,167.0826674,151.2106657,1.105025,7,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,K,168.0213312,149.4186670,1.122787,7,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,S,168.2693362,167.1653291,1.006119,7,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,D,167.2533353,152.1493345,1.099720,7,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,V,167.9306626,147.4533329,1.137173,7,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,X,168.4480011,153.0879984,1.099275,7,7,A,30,63231
+0,2304,1152,3,0,0,19,19,6,W,168.0213312,147.9680041,1.133645,7,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,S,184.4053368,183.4666729,1.004649,7,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,K,185.5146686,165.2906636,1.122417,7,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,V,186.2800022,162.8159980,1.144114,7,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,G,186.6240005,174.1653283,1.073493,7,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,X,186.4533424,169.2159971,1.101669,7,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,R,185.7706706,177.5759955,1.046176,7,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,W,185.7706706,163.1573339,1.137666,7,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,Q,186.2826745,167.5093373,1.112898,7,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,F,185.1733327,208.8106672,0.885726,0,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,U,184.2346589,213.2320007,0.864321,0,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,D,183.9786669,166.9973334,1.101686,7,7,A,30,63231
+0,2304,1152,4,0,0,21,21,6,Z,184.8319968,168.2773332,1.098377,7,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,S,229.8239991,228.6660001,1.003353,7,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,Q,229.9440056,207.6160014,1.109014,7,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,U,229.5680046,268.3520019,0.857620,0,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,V,230.1440015,204.0960044,1.130230,7,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,Z,231.6799983,210.4959935,1.099543,7,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,X,230.7199985,209.9840045,1.099421,7,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,G,231.1680019,213.7600034,1.083831,7,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,D,231.9279984,208.8960037,1.108629,7,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,F,231.0980037,262.5280023,0.880059,0,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,K,232.3199958,206.5919936,1.121409,7,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,R,232.6399982,222.0799997,1.047249,7,7,A,30,63231
+0,2304,1152,8,0,0,26,26,4,W,232.7639982,204.8639953,1.135011,7,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,X,276.7999917,254.2079985,1.087891,7,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,U,275.1999944,331.4560056,0.831982,0,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,S,274.1120011,270.0120062,1.016347,7,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,D,276.6080052,253.1199902,1.092794,7,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,Q,276.9239992,253.1839907,1.093323,7,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,F,275.0080079,319.7999895,0.857715,0,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,R,275.9039998,262.4000013,1.051401,7,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,K,277.2479951,252.0320117,1.099239,7,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,V,278.0160010,248.7040013,1.117571,7,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,G,277.1839947,266.2979960,1.040100,7,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,Z,277.2479951,254.9760044,1.085006,7,7,A,30,63231
+0,2304,1152,16,0,0,30,31,4,W,278.4640044,249.4699955,1.115611,7,7,A,30,63231
+cases=5 checks=120 mismatches=0
+device=NVIDIA GeForce RTX 4060 Ti sm=89 arms=SWKVFURGDXZQ samples=7
+gapped=0 pdl_capability=0
+Loaded 2 x 130056192 IQ3 tensor bytes, synthetic activation and routing
+fmt,h,f,t,hot,warm,active,jobs,nodes,arm,a_us,b_us,p50_ratio,wins,samples,base,skew,seed
+0,2304,1152,1,1,0,8,8,16,W,72.6720020,65.1839972,1.115366,7,7,A,0,63231
+0,2304,1152,1,1,0,8,8,16,D,72.7360025,68.3839992,1.064109,7,7,A,0,63231
+0,2304,1152,1,1,0,8,8,16,F,72.6400018,81.5040022,0.892041,0,7,A,0,63231
+0,2304,1152,1,1,0,8,8,16,V,72.6720020,64.6700002,1.124027,7,7,A,0,63231
+0,2304,1152,1,1,0,8,8,16,K,71.8060024,66.4319992,1.080553,7,7,A,0,63231
+0,2304,1152,1,1,0,8,8,16,R,71.8080029,68.9880028,1.041340,7,7,A,0,63231
+0,2304,1152,1,1,0,8,8,16,S,71.6789998,71.2319985,1.005837,7,7,A,0,63231
+0,2304,1152,1,1,0,8,8,16,Q,71.6480017,67.0040026,1.069790,7,7,A,0,63231
+0,2304,1152,1,1,0,8,8,16,Z,71.6460012,68.1269988,1.051654,7,7,A,0,63231
+0,2304,1152,1,1,0,8,8,16,U,71.5520009,81.5679990,0.879190,0,7,A,0,63231
+0,2304,1152,1,1,0,8,8,16,G,71.4560002,71.0659996,1.006270,7,7,A,0,63231
+0,2304,1152,1,1,0,8,8,16,X,71.6480017,67.9040030,1.054194,7,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,R,72.5440010,69.4399998,1.044168,7,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,Z,72.7360025,69.2479983,1.050355,7,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,G,72.7679990,72.4160001,1.004423,6,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,U,72.5120008,85.9490000,0.845897,0,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,F,72.3490007,83.6159997,0.865723,0,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,Q,72.5120008,67.9039992,1.067358,7,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,K,72.7680027,67.2639981,1.081827,7,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,S,72.9270019,72.4480003,1.006620,7,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,D,72.8320032,68.5440004,1.062588,7,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,V,72.7360025,64.8609996,1.121915,7,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,X,72.9900002,69.1519976,1.055053,7,7,A,0,63231
+0,2304,1152,3,1,0,8,8,16,W,72.9280002,65.5359998,1.113337,7,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,S,73.3119994,73.0559975,1.003504,7,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,K,73.3759999,68.7680021,1.069889,7,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,V,74.0159974,66.5279999,1.113353,7,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,G,74.1119981,74.8139992,0.990617,0,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,X,74.0159974,70.3330003,1.053327,7,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,R,73.8240033,70.9759966,1.040126,7,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,W,73.7920031,66.8800026,1.102822,7,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,Q,73.9200003,69.5360005,1.063076,7,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,F,73.4080002,87.0999992,0.841631,0,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,U,72.9280002,88.2560015,0.825172,0,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,D,72.8300028,68.7040016,1.059972,7,7,A,0,63231
+0,2304,1152,4,1,0,8,8,16,Z,73.0239972,69.5340000,1.050161,7,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,S,78.3360004,78.3009976,1.000820,6,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,Q,78.7519999,74.6240020,1.056175,7,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,U,78.6240026,100.8640006,0.779892,0,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,V,78.2399997,71.1350031,1.107472,7,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,Z,79.3600008,75.5520016,1.049618,7,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,X,79.0399984,75.2299987,1.050666,7,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,G,78.9749995,80.5760026,0.980135,0,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,D,78.8479969,74.5600015,1.057841,7,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,F,78.8479969,98.8480002,0.797477,0,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,K,78.4000009,73.8559999,1.065867,7,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,R,79.4210024,77.1819986,1.029410,7,7,A,0,63231
+0,2304,1152,8,1,0,8,8,16,W,79.7119997,72.5120008,1.098809,7,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,X,125.3760010,121.8560003,1.024802,7,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,U,125.7920042,181.4999953,0.693069,0,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,S,124.8320006,123.8400005,1.007494,7,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,D,128.7039965,125.6320029,1.024452,7,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,Q,128.3839941,125.5360022,1.022437,7,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,F,125.4080012,179.0399998,0.699888,0,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,R,127.1679997,125.2480000,1.018547,7,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,K,128.0640066,124.6400028,1.028844,7,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,V,127.9999986,121.9519973,1.049593,7,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,G,127.3600012,131.0710013,0.971163,0,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,Z,127.3280010,125.0559986,1.018157,7,7,A,0,63231
+0,2304,1152,16,1,0,8,16,16,W,128.0000061,122.3360002,1.046548,7,7,A,0,63231
+cases=5 checks=120 mismatches=0

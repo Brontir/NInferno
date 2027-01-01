@@ -1,0 +1,126 @@
+--- a/src/ops/moe/moe_step_tile.cuh
++++ b/src/ops/moe/moe_step_tile.cuh
+@@ -38,8 +38,9 @@
+     return k > 0 && k % unit == 0 && rows > 0 && rows % StepTile<W>::kRowsPerCta == 0;
+ }
+
+-template <class Decoder, int W, Stage S, bool Relocated, bool Paired>
+-__global__ __launch_bounds__(StepTile<W>::kThreads, 2) void step_tile_kernel(GemmArgs a) {
++template <class Decoder, int W, Stage S, bool Relocated, bool Paired, int Helpers = 0>
++__global__ __launch_bounds__(StepTile<W>::kThreads + 32 * Helpers,
++                             2) void step_tile_kernel(GemmArgs a) {
+     static_assert(S == Stage::GateUp || S == Stage::Up || S == Stage::Down || S == Stage::Half);
+     constexpr int kSets   = S == Stage::GateUp ? 2 : 1;
+     constexpr int kRun    = Decoder::kRun;
+@@ -68,41 +69,57 @@
+         __syncthreads();
+     }
+
+-    using Runs = typename Decoder::Run[kSets][1][2];
+-    float acc[kSets][1][1][4]{};
+-    const auto load = [&](Runs& dst, int k) {
+-#pragma unroll
+-        for (int s = 0; s < kSets; ++s) {
+-#pragma unroll
+-            for (int h = 0; h < 2; ++h) {
+-                const int row = row0 + (group + 8 * h) * a.row_step + s * a.up_offset;
+-                if constexpr (Relocated)
+-                    dst[s][0][h] = Decoder::load(w, row, k + kRun * quad);
+-                else
+-                    dst[s][0][h] = Decoder::load(a.w, row, k + kRun * quad);
++    static_assert(Helpers == 0 || (S == Stage::GateUp && !Paired && Helpers > 0 && Helpers <= W));
++    // Pitch 33 maps the four sets of eight rows to distinct shared banks.
++    __shared__ float part[W][kSets][4][33];
++    const auto accumulate = [&](auto projections, int owner, int side) {
++        constexpr int Sets = decltype(projections)::value;
++        using Runs         = typename Decoder::Run[Sets][1][2];
++        float acc[Sets][1][1][4]{};
++        const auto load = [&](Runs& dst, int k) {
++#pragma unroll
++            for (int s = 0; s < Sets; ++s) {
++#pragma unroll
++                for (int h = 0; h < 2; ++h) {
++                    const int row = row0 + (group + 8 * h) * a.row_step + (s + side) * a.up_offset;
++                    if constexpr (Relocated)
++                        dst[s][0][h] = Decoder::load(w, row, k + kRun * quad);
++                    else
++                        dst[s][0][h] = Decoder::load(a.w, row, k + kRun * quad);
++                }
++            }
++        };
++#pragma unroll 1
++        for (int k = kStep * owner; k < a.w.k; k += Paired ? 2 * kStride : kStride) {
++            Runs first;
++            [[maybe_unused]] Runs second;
++            load(first, k);
++            if constexpr (Paired) load(second, k + kStride);
++            generic::mma_step<Decoder, 1, kRun / 4, Sets, 1>(acc, first, xcol, k, quad, a.w.k);
++            if constexpr (Paired) {
++                generic::mma_step<Decoder, 1, kRun / 4, Sets, 1>(acc, second, xcol, k + kStride,
++                                                                 quad, a.w.k);
+             }
+         }
++
++#pragma unroll
++        for (int s = 0; s < Sets; ++s)
++#pragma unroll
++            for (int e = 0; e < 4; ++e) part[owner][s + side][e][lane] = acc[s][0][0][e];
+     };
+-#pragma unroll 1
+-    for (int k = kStep * warp; k < a.w.k; k += Paired ? 2 * kStride : kStride) {
+-        Runs first, second;
+-        load(first, k);
+-        if constexpr (Paired) load(second, k + kStride);
+-        generic::mma_step<Decoder, 1, kRun / 4, kSets, 1>(acc, first, xcol, k, quad, a.w.k);
+-        if constexpr (Paired) {
+-            generic::mma_step<Decoder, 1, kRun / 4, kSets, 1>(acc, second, xcol, k + kStride, quad,
+-                                                              a.w.k);
+-        }
++    if constexpr (Helpers == 0) {
++        accumulate(std::integral_constant<int, kSets>{}, warp, 0);
++    } else {
++        // The first Helpers K streams are the longest. Their Up projections
++        // run on extra warps, keeping the logical partials and reduction order.
++        if (warp < Helpers || warp >= W)
++            accumulate(std::integral_constant<int, 1>{}, warp % W, warp / W);
++        else
++            accumulate(std::integral_constant<int, 2>{}, warp, 0);
+     }
+
+     // One warp per pair of live columns. The lane now selects a row and
+     // column, so read the original MMA lane and element for that cell.
+-    // Pitch 33 maps the four sets of eight rows to distinct shared banks.
+-    __shared__ float part[W][kSets][4][33];
+-#pragma unroll
+-    for (int s = 0; s < kSets; ++s)
+-#pragma unroll
+-        for (int e = 0; e < 4; ++e) part[warp][s][e][lane] = acc[s][0][0][e];
+     __syncthreads();
+     const int row = lane & 15, c = 2 * warp + (lane >> 4);
+     if (c >= count) return;
+--- a/src/ops/moe/moe_gemm_ggml_iq3xxs_frag.cu
++++ b/src/ops/moe/moe_gemm_ggml_iq3xxs_frag.cu
+@@ -6,6 +6,24 @@
+
+ void launch_gemm_ggml_iq3xxs_frag(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
+                                   cudaStream_t stream) {
++    // Eighteen 128-value steps over eight warps make two streams of three
++    // steps and six of two. Split just the long pairs, reducing the peak
++    // from six projection steps per warp to four, with the same 36 in total.
++    using D               = Iq3Signs<generic::GgmlIq3XxsFragDecoder>;
++    constexpr int helpers = 2;
++    if (stage == Stage::GateUp && args.w.k == (2 * 8 + helpers) * kStepValues<D> &&
++        args.sub_tiles == 1 && build_features().mma_bf16_native &&
++        step_tile_fits<D, 8, false>(args.w.k, args.rows)) {
++        const auto t = schedule_info(schedule);
++        if (t.warps_m == 1 && t.warps_k == 8 && t.m_tiles == 1 && t.n_tiles == 1) {
++            CUDA_CHECK(pdl::launch(
++                {grid, dim3(32 * (8 + helpers)), 0, stream}, args.pdl != 0, false,
++                args.expert_codes ? step_tile_kernel<D, 8, Stage::GateUp, true, false, helpers>
++                                  : step_tile_kernel<D, 8, Stage::GateUp, false, false, helpers>,
++                args));
++            return;
++        }
++    }
+     launch_iq3xxs_moe<generic::GgmlIq3XxsFragDecoder>(stage, schedule, args, grid, stream);
+ }
