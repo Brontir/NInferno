@@ -828,6 +828,16 @@ int last_single_partial_contract() {
         failures += result.integrity_failures;
         failures += verify_exact("sample top-one last partial", result.tokens, {winner});
     }
+    // A second column must use its own scratch row base. Restore the
+    // last partial as the only winner and keep the high padding sentry.
+    column[513] = -1.0f;
+    auto both   = column;
+    both.insert(both.end(), column.begin(), column.end());
+    both[vocab + 1 + 513] = 4.0f;
+    const auto pair =
+        run_homogeneous_batch(both, vocab + 1, vocab, 2, config, 37, ops::kSamplePurposeDecode);
+    failures += pair.integrity_failures;
+    failures += verify_exact("sample top-one compact rows", pair.tokens, {vocab - 1, 513});
     return failures;
 }
 

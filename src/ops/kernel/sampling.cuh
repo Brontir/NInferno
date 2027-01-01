@@ -122,6 +122,9 @@ __launch_bounds__(kSamplerBlock) __global__
     const std::int64_t base = static_cast<std::int64_t>(col) * physical_rows;
     const int tile_start    = partial * kSamplerPartialTileItems;
     __shared__ __align__(16) std::uint32_t mask_stage[kSamplerPartialTileItems / 32];
+    // A one-candidate column has a single reader in the next launch.
+    // Pack the winners at its own row base. Other columns still use
+    // partial_stride full lists and never alias this prefix.
     if (!adjusted) {
         unsigned int raw_keys[kSamplerItemsPerThread];
 #pragma unroll
@@ -142,7 +145,7 @@ __launch_bounds__(kSamplerBlock) __global__
             const unsigned int best =
                 sampling_tile_max(max(raw_keys[0], raw_keys[1]), topk_storage.bf16);
             if (threadIdx.x == 0) {
-                const int off               = sampling_partial_offset(workspace, col, partial, 0);
+                const int off = sampling_partial_offset(workspace, col, 0, 0) + partial;
                 workspace.partial_keys[off] = sampling_expand_bf16_tile_sort_key(best, tile_start);
             }
             return;
@@ -165,7 +168,7 @@ __launch_bounds__(kSamplerBlock) __global__
         }
         best = sampling_tile_max(best, greedy_warp_keys);
         if (threadIdx.x == 0) {
-            const int off               = sampling_partial_offset(workspace, col, partial, 0);
+            const int off               = sampling_partial_offset(workspace, col, 0, 0) + partial;
             workspace.partial_keys[off] = best;
         }
         return;
@@ -210,7 +213,7 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void sampling_group_finalize_sa
         if (group != 0) { return; }
         unsigned long long best = 0ull;
         if (tid < partial_blocks) {
-            best = workspace.partial_keys[sampling_partial_offset(workspace, col, tid, 0)];
+            best = workspace.partial_keys[sampling_partial_offset(workspace, col, 0, 0) + tid];
         }
         best = sampling_block_max_key(best, greedy_warp_keys);
         if (tid == 0) {
