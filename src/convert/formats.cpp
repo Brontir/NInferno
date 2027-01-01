@@ -563,7 +563,8 @@ public:
         if (!kept_ && !not_kept_.empty()) { name += " (not kept: " + not_kept_ + ")"; }
         if (kept_ && rounded_) {
             name += " (" + std::to_string(rounded_) +
-                    " scales below binary16's normal range rounded: --round-tiny-scales)";
+                    " scales below binary16's normal range rounded" +
+                    (round_tiny_scales() ? ": --round-tiny-scales)" : ": no row moves by 1/4096)");
         }
         return name;
     }
@@ -664,8 +665,9 @@ private:
                 zeros += bits_ == 8 || bits_ == 3 ? z != neutral : (z + bias < 0 || z + bias > 127);
             }
         }
-        if (inexact && inexact == tiny && !zeros && round_tiny_scales()) {
-            rounded_ = inexact; // the user chose rounding them over decoding the matrix
+        if (inexact && inexact == tiny && !zeros &&
+            (round_tiny_scales() || rounding_moves_no_row())) {
+            rounded_ = inexact; // it does not show, or the user chose it over decoding the matrix
             inexact  = 0;
         }
         if (inexact || zeros) {
@@ -678,7 +680,8 @@ private:
                           static_cast<double>(smallest));
             not_kept_ = text;
             if (inexact && inexact == tiny && !zeros) {
-                not_kept_ += "; --round-tiny-scales keeps it with those scales rounded";
+                not_kept_ += "; they carry a share of the matrix, and --round-tiny-scales keeps it with "
+                             "them rounded";
             }
             return;
         }
@@ -692,6 +695,33 @@ private:
                     : target == 64 ? QType::U4_G64_ZP_FP16
                                    : QType::U4_G32_ZP_FP16;
         }
+    }
+
+    // Whether the matrix with its scales rounded to binary16 is the published one as far as a
+    // product can tell: no row moves by more than 2^-12 of the matrix's own row (the root mean
+    // square over its rows), less than rounding its weights to binary16 would do. Scales under
+    // binary16's normal range stand in rows that are next to nothing: outputs the training gave
+    // up. Read only for a matrix that has such scales.
+    bool rounding_moves_no_row() const {
+        constexpr double kMost = 1.0 / 4096;
+        double norm = 0.0, moved = 0.0; // squares: the matrix's, its most moved row's
+        std::vector<double> codes(groups_);
+        for (std::uint64_t r = 0; r < n_; ++r) {
+            std::fill(codes.begin(), codes.end(), 0.0);
+            for (std::uint64_t c = 0; c < k_; ++c) {
+                const auto g   = group_of(c);
+                const double q = code(r, c) - zero(r, g);
+                codes[g] += q * q;
+            }
+            double row = 0.0;
+            for (std::uint64_t g = 0; g < groups_; ++g) {
+                const double s = scale(r, g), off = f16_to_f32(f32_to_f16(scale(r, g))) - s;
+                norm += s * s * codes[g];
+                row += off * off * codes[g];
+            }
+            moved = std::max(moved, row);
+        }
+        return moved * static_cast<double>(n_) <= kMost * kMost * norm;
     }
 
     // order_: the columns sorted by g_idx (stable), when that makes every group `group_`

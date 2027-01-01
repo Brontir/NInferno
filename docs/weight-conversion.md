@@ -260,7 +260,7 @@ speculative backend.
 | Option | Default | Meaning |
 |---|---|---|
 | `--maintainer-quantize` | off | Allow recipes that quantize an unquantized checkpoint. |
-| `--round-tiny-scales` | off | Keep an integer matrix whose scales are below binary16's normal range (\|s\| < 2^-14) with those scales rounded to binary16. Changes those weights slightly. The report names the count. |
+| `--round-tiny-scales` | off | Keep an integer matrix whose scales are below binary16's normal range (\|s\| < 2^-14) with those scales rounded to binary16, whatever share of the matrix they carry (one where they carry none is kept without the flag, see below). Changes those weights slightly. The report names the count. |
 | `--vocab native\|q8` | `native`; `q8` for `dense_q8`, `dense_fp8`, `dense_nvfp4`, `moe_q8` | Token embedding and output head (dense and MoE recipes). See [Vocabulary](#vocabulary). |
 | `--drafter-quant q8\|q4\|nvfp4` | none | Quantize a drafter itself. See [Drafters](#drafters). |
 | `--layout auto\|published\|frag` | `auto` | Storage of GGUF routed-expert banks. See [Expert layout](#expert-bank-layout). |
@@ -331,8 +331,10 @@ prints the plan and exits with 0.
 ### Published integer quantization
 
 A published integer quantization (compressed-tensors, GPTQ, AWQ) is kept as published when every
-scale is exact in binary16. Scales below binary16's normal range (|s| < 2^-14, a few in some 3-bit
-checkpoints) are not exact; `--round-tiny-scales` handles them as described above.
+scale is exact in binary16. Scales below binary16's normal range (|s| < 2^-14) are not exact. They
+stand in rows that are next to nothing, as in Qwen3.8 27B AWQ. Where rounding them moves no row by
+more than 1/4096 of the matrix's own row, the matrix is kept with them rounded, and the log counts
+them. Otherwise `--round-tiny-scales` handles them as described above.
 
 ### GGUF input
 
