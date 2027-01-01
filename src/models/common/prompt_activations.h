@@ -38,7 +38,7 @@ inline constexpr PromptInt8Measurement kPromptInt8Measurements[] = {
     // Inkling 2 Mini NVFP4, the experts (decision 421).
     {"inkling2_text", QType::NVFP4, "RTX 5090", 0.00284, 0.00303, 0.20},
     // Nemotron 3.5 Lightning 30B NVFP4, the experts (decision 421).
-    {"nemotron_h", QType::NVFP4, "RTX 5090", 0.0, 0.0, 0.10},
+    {"nemotron_h", QType::NVFP4, "RTX 5090", 0.00253, 0.00269, 0.13},
 };
 
 // A unit of KL divergence in shares of a request's time, as the configuration choice weighs the
