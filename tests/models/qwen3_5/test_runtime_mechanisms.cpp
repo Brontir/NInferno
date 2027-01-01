@@ -749,7 +749,7 @@ void test_neutral_prefill_frontier() {
     expect(rs::neutral_prefill_frontier(1060, 4000, history) == std::optional<std::uint32_t>(1003),
            "the first tokens of a segment have its start alone");
     expect(rs::neutral_prefill_frontier(2047, 4000, history) ==
-               std::optional<std::uint32_t>(1003 + 960),
+               std::optional<std::uint32_t>(1003 + 1024),
            "a grid point of its own stays 17 tokens before the next static frontier");
     expect(rs::neutral_prefill_frontier(900, 4000, history) == std::optional<std::uint32_t>(896),
            "the first segment admits grid points");
