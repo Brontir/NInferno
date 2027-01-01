@@ -3833,10 +3833,10 @@ int check_prompt_a8(Case c, std::uint32_t seed) {
     int failures        = 0;
     for (const bool prompt : {true, false}) {
         const ops::ScopedPrefillRoutes profile(prompt);
-        const auto plan        = moe::select_plan(l.weights, c.config, kTokens, prompt);
+        const auto plan        = ops::detail::moe::select_plan(l.weights, c.config, kTokens, prompt);
         const std::string name = c.label + (prompt ? ", a prompt" : ", a round");
         if (plan.w4a8() != prompt || (!prompt && (plan.gate_up_r8 >= 0 || plan.down_r8 >= 0))) {
-            std::cerr << name << ": took " << moe::plan_name(plan) << '\n';
+            std::cerr << name << ": took " << ops::detail::moe::plan_name(plan) << '\n';
             ++failures;
             continue;
         }
