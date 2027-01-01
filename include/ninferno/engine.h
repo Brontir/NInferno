@@ -93,7 +93,7 @@ public:
     // kPartsAtGap: where the text before the cursor ends, read from the prompt's own markers).
     [[nodiscard]] PreparedPrompt prepare_tokens(std::vector<TokenId> token_ids,
                                                 bool allow_prefix_identity = true,
-                                                std::uint32_t parts_at = kPartsNowhere) const;
+                                                std::uint32_t parts_at     = kPartsNowhere) const;
 
     // Artifact-tokenizer raw-text encoding. No chat template or implicit special token is added.
     [[nodiscard]] std::vector<TokenId> tokenize_text(std::string_view text) const;

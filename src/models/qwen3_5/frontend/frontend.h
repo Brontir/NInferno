@@ -116,7 +116,7 @@ public:
     // `parts_at`: where a later prompt is expected to part from this one (see Engine).
     [[nodiscard]] PreparedPrompt prepare_tokens(std::vector<TokenId> token_ids,
                                                 bool allow_prefix_identity = true,
-                                                std::uint32_t parts_at = kPartsNowhere) const;
+                                                std::uint32_t parts_at     = kPartsNowhere) const;
     [[nodiscard]] std::vector<TokenId> tokenize_text(std::string_view text) const;
     // The token a document starts with when the tokenizer adds one, as transformers encodes a
     // text with its special tokens (add_bos_token, else the tokenizer class's default, else the

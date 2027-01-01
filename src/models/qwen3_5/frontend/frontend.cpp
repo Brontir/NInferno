@@ -1451,8 +1451,11 @@ PreparedPrompt Frontend::prepare_tokens(std::vector<TokenId> token_ids, bool all
     result.identity.reusable                  = allow_prefix_identity;
     result.context_cache.retention            = runtime::RetentionClass::RecentPrivate;
     result.context_cache.update_session_index = false;
-    if (parts_at == kPartsAtGap) { parts_at = text_before_gap(result.token_ids, *impl_->tokenizer); }
-    // A word typed on, or a few characters taken back, changes the tokens just before the place too.
+    if (parts_at == kPartsAtGap) {
+        parts_at = text_before_gap(result.token_ids, *impl_->tokenizer);
+    }
+    // A word typed on, or a few characters taken back, changes the tokens just before the place
+    // too.
     constexpr std::uint32_t kMargin = 16;
     if (parts_at > kMargin && parts_at <= result.token_ids.size()) {
         result.context_cache.opportunities.push_back(
