@@ -1,0 +1,188 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi12EEEvNS2_9MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi12EEEvNS2_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 432 bytes smem, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 32.911 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi12ELi4EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi12ELi4EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 1920 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 209.716 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi12ELi1EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi12ELi1EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 768 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 50.659 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi6EEEvNS2_9MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi6EEEvNS2_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 336 bytes smem, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 19.787 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi6ELi4EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi6ELi4EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 960 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 64.241 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi6ELi1EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi6ELi1EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 384 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 19.398 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi4EEEvNS2_9MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi4EEEvNS2_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 304 bytes smem, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 26.903 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi4ELi4EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi4ELi4EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 640 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 35.096 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi4ELi1EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi4ELi1EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers, 256 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 13.323 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi2EEEvNS2_9MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi2EEEvNS2_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 272 bytes smem, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 23.241 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi2ELi4EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi2ELi4EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 320 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 16.383 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi2ELi1EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi2ELi1EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 128 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 8.406 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_mix_token_kernelILi12ELi512EEEvNS2_9MixParamsEi' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_mix_token_kernelILi12ELi512EEEvNS2_9MixParamsEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 1200 bytes smem, 508 bytes cmem[0]
+ptxas info    : Compile time = 47.636 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_mix_token_kernelILi6ELi512EEEvNS2_9MixParamsEi' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_mix_token_kernelILi6ELi512EEEvNS2_9MixParamsEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 600 bytes smem, 508 bytes cmem[0]
+ptxas info    : Compile time = 50.356 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_pair_sums_kernelILi4EEEvNS2_9MixParamsES4_PfS5_' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_pair_sums_kernelILi4EEEvNS2_9MixParamsES4_PfS5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 960 bytes smem, 672 bytes cmem[0]
+ptxas info    : Compile time = 54.740 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_pair_sums_kernelILi1EEEvNS2_9MixParamsES4_PfS5_' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_pair_sums_kernelILi1EEEvNS2_9MixParamsES4_PfS5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 1 barriers, 576 bytes smem, 672 bytes cmem[0]
+ptxas info    : Compile time = 30.179 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_pair_out_kernelENS2_9MixParamsES3_PKfS5_' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops6dpatch39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_pair_out_kernelENS2_9MixParamsES3_PKfS5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 576 bytes smem, 672 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 58.663 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi3EEEvNS2_9MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi3EEEvNS2_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 288 bytes smem, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 37.988 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi3ELi4EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi3ELi4EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 480 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 36.181 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi3ELi1EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi3ELi1EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 1 barriers, 192 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 14.978 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi12EEEvNS2_9MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi12EEEvNS2_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 432 bytes smem, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 36.496 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi12ELi4EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi12ELi4EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 1920 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 179.050 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi12ELi1EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi12ELi1EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 768 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 44.026 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi6EEEvNS2_9MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi6EEEvNS2_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 336 bytes smem, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 19.212 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi6ELi4EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi6ELi4EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 960 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 56.739 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi6ELi1EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi6ELi1EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 384 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 19.111 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi4EEEvNS2_9MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi4EEEvNS2_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 304 bytes smem, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 25.935 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi4ELi4EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi4ELi4EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 640 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 33.504 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi4ELi1EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi4ELi1EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers, 256 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 13.668 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi2EEEvNS2_9MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1720depth_mix_out_kernelILi2EEEvNS2_9MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 272 bytes smem, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 22.443 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi2ELi4EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi2ELi4EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 320 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 17.192 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi2ELi1EEEvNS2_9MixParamsEPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1721depth_mix_sums_kernelILi2ELi1EEEvNS2_9MixParamsEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 128 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 8.029 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_mix_token_kernelILi12ELi512EEEvNS2_9MixParamsEi' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_mix_token_kernelILi12ELi512EEEvNS2_9MixParamsEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 1200 bytes smem, 508 bytes cmem[0]
+ptxas info    : Compile time = 49.110 ms
+ptxas info    : Compiling entry function '__nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_mix_token_kernelILi6ELi512EEEvNS2_9MixParamsEi' for 'sm_86'
+ptxas info    : Function properties for __nv_static_28__dcaa0c97_7_main_cu_ab8c2c17__ZN8ninferno3ops5dbase39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c1722depth_mix_token_kernelILi6ELi512EEEvNS2_9MixParamsEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 600 bytes smem, 508 bytes cmem[0]
+ptxas info    : Compile time = 48.613 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops5dbase25depth_mix_out_kernel_liveILi4ELb1EEEvNS1_39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c179MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops5dbase25depth_mix_out_kernel_liveILi4ELb1EEEvNS1_39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c179MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 35.267 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops5dbase25depth_mix_out_kernel_liveILi3ELb1EEEvNS1_39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c179MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops5dbase25depth_mix_out_kernel_liveILi3ELb1EEEvNS1_39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c179MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 24.356 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops5dbase25depth_mix_out_kernel_liveILi2ELb1EEEvNS1_39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c179MixParamsEPKf' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops5dbase25depth_mix_out_kernel_liveILi2ELb1EEEvNS1_39_GLOBAL__N__dcaa0c97_7_main_cu_ab8c2c179MixParamsEPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 512 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 22.383 ms
+GPU NVIDIA GeForce RTX 3090 sm 86 sms 82 samples 9 seed 66891
+PASS 205 cases, 1230 byte comparisons, 1937664 FP64 checks, maximum diff 0.003906291
