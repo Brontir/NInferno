@@ -616,6 +616,33 @@ int main() {
         expect(sp::load_label(sp::facts_load(p)) == "2:2,3:3,4:0",
                "a lead of one and a half does not (" + sp::load_label(sp::facts_load(p)) + ")");
     }
+    // Chats that think gain 2 at three drafts and 1.5 at two, the others 1.2 and 1.25. A load the
+    // start is not for takes the depth of those it serves worst, the one it is for the mix's.
+    {
+        sp::Profile p;
+        const auto deep = sp::SpecConfig::parse("mtp:3"), flat = sp::SpecConfig::parse("mtp:2");
+        for (auto [c, gain] : {std::pair<sp::Choice*, double>{&p.overall, 1.6},
+                               std::pair<sp::Choice*, double>{&p.thinking, 2.0},
+                               std::pair<sp::Choice*, double>{&p.non_thinking, 1.2}}) {
+            c->config      = deep;
+            c->tok_s       = gain;
+            c->plain_tok_s = 1.0;
+        }
+        for (const char* family : {"math", "code", "prose", "thinking"}) {
+            const bool thinks = std::string(family) == "thinking";
+            p.measurements.push_back({.family = family, .tokens = 100, .seconds = 1.0});
+            p.measurements.push_back({.config  = flat,
+                                      .family  = family,
+                                      .tokens  = 100,
+                                      .seconds = thinks ? 1 / 1.5 : 1 / 1.25});
+        }
+        p.joint_scale = {{deep.label(), {{2, 0.9}}}, {flat.label(), {{2, 0.9}}}};
+        expect(sp::load_label(sp::facts_load(p)) == "2:2,3:0",
+               "by the chats served worst (" + sp::load_label(sp::facts_load(p)) + ")");
+        p.start_streams = 2;
+        expect(sp::load_label(sp::facts_load(p)) == "2:3,3:0",
+               "by the mix at the load asked for (" + sp::load_label(sp::facts_load(p)) + ")");
+    }
     std::cout << "spec load: " << (failures == 0 ? "PASS" : "FAILED") << '\n';
     return failures == 0 ? 0 : 1;
 }
