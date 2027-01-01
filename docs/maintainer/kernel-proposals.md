@@ -5361,44 +5361,6 @@ relocated banks, split K or the price model.
   exact sigmoid cases. It crosses the dispatch boundary in both T and H.
   The SM120a object passed the PDL pre-wait load audit.
 
-## IQ4_XS Down, paired superblock on the single 8-slot 4 × 1 warp tile
-
-- Regime. Fast short MoE rounds on BF16 tensor builds. Even with R8 GateUp the
-  heuristic leaves Down on register MMA. At K=512 the IQ4_XS tile has four steps.
-  Sixteen of 40 trunk Down tensors qualify by format and shape in Qwen4 35B-A3B
-  UD-IQ3_XXS at revision e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda.
-- Law. Two adjacent steps read halves of the same block. Pairing them saves four
-  explicit metadata reads per lane per block. A double-word load per lane and
-  exchange within lane pairs supply the old word order. One packed selector feeds
-  both nibbles. No change to MMA order, storage, scale or activation. The sm_89
-  unlinked production TU with CUDA 13.4.59 has 64 to 40 static LDG, 294 to 260
-  PRMT, and 16 HMMA in both. The sm_120a compiler unrolls the paired loop further.
-- Frozen predictions in the kits. Initially 1.05–1.18× stock, with 20 % of time
-  in code conversion and 40 % of that removable. The two shared tables hurt warm
-  jobs. The geometry screen found Ada losses with the paired reads. The selector
-  screen led to a new hypothesis, frozen before the holdout. Reuse the existing
-  4.5 DRAM bytes per SM cycle latency boundary for simultaneous loads. Expect
-  1.08–1.25× in T3–4 and rotating cells on admitted devices. Require identical
-  bytes, at least 1.05× for T3–4 on two devices and no overall loss on an admitted
-  device. This is a transfer of an empirical threshold. It is not a new physical limit.
-- A/B. The pinned layer 8 tensor, generated activations and routing, 11 alternating
-  graph trials per cell, Linux nvcc 12.8.93. Geometric mean of paired T3–4 ratios
-  on RTX 3060, 3080, 3090, 5060 Ti and 5070 Ti was 1.273, 1.122, 1.207, 1.071,
-  1.125×. Rotating spread and uniform gave 1.300, 1.170, 1.240, 1.060, 1.106×.
-  Across those rotating cases X divided by the best of original A and the two
-  exploratory ablations R and U was 1.018, 1.014, 1.023, 1.000, 0.992×. The
-  3060 exceeded the prediction and the 5060 Ti fell short. Forcing the launch on
-  nominally refused 4090 and 5080 gave 0.963 and 1.077× at T3–4. This leaves an
-  opportunity on the 5080. Clocks and stall attribution are unmeasured.
-- Decision. Keep the paired direct variant only on complete tiles of one to three
-  blocks, with the original 32-bit loads for relocated banks. Four-byte-offset
-  relocation and aligned replay passed with the shipped header. In the follow-up
-  T3–4 gained 26.2, 20.5, 10.9 % on 3060, 3090 and 5070 Ti respectively. Across
-  the two confirmations 239 of 260 nominally admitted cells reached five percent
-  over stock and none lost. These are isolated Down measurements. The bandwidth
-  input was forced to the threshold during timings and both sides of the guard
-  were checked. Production reads cached device facts at submission time.
-
 ## Stream Q4_K and Q5_K Store as one 128-bit nibble request per lane
 
 Qwen4 35B-A3B's RTX 4060 Ti single-stream verify graph spends
@@ -6336,67 +6298,6 @@ This retains the selector's existing price for GGML preparation.
   192 generated tokens. Across the RTX 3090 and RTX 4060 Ti, the
   24 affected launches averaged 1.176× in 13 matched groups.
   The eight IQ2_S fragment and eight IQ2_XS gates remain unchanged.
-
-### Short R8 GateUp with two-scale IQ2 banks
-
-- **Regime.** The Qwen4 35B-A3B UD-IQ2_XS tensor table has
-  24 IQ2_XS and 16 IQ2_S pairs, H=2048 F=512 E=256 top eight.
-  Only eight IQ2_XS pairs remain in UD-IQ2_XXS. Mixed half banks
-  stay separate. This first test left the NT=8 cases alone.
-- **Counted law and prediction.** Two sets and four slots cost
-  40 butterfly shuffles per warp. BU's fold uses ten for a full
-  job and six for an occupied singleton. Each CTA reuses 512
-  or 1024 packed level words over 2048 lookups. A larger table
-  can reduce occupancy. Expect 1.04 to 1.18 times on spread jobs.
-  Compare fixed geometry, staging, the old AZ fixed butterfly,
-  pairing without a staged table, and the original and paired
-  production entries. Require exact bytes and at least 1.05
-  against the better of the original and AZ on two devices at
-  T=3,4, without a repeated-job regression.
-- **Confirmation.** After the first screen predicted 1.08 to
-  1.22 times the throughput on the two Ampere devices. Alternate
-  11 ABBA or BAAB graph timing samples on layer 0 and 24 weights
-  and generated activation codes and assignments. At T=3,4
-  the IQ2_XS, IQ2_S and fragment IQ2_S geometric mean ratios
-  against the shipped entry were 1.208, 1.199, 1.195 on 3060
-  and 1.188, 1.147, 1.144 on 3090. The weakest against AZ or
-  stock was 1.080 on these boards. On 5090 the same layouts
-  gave 1.059, 1.148, 1.117 against the shipped entry. The
-  5090 IQ2_XS gain fell to 1.014 against the stronger control.
-  Rows can gain little or regress in neighboring configurations.
-  This test kept T=1, non-GateUp stages and longer jobs
-  unchanged. The two-scale dot products and plans do not change.
-- **Native build follow-up.** With whole-program compilation on
-  SM120, the held two-scale specialization lost to the original
-  in 17/54 T3-4 cases across three devices. Changing the seed and
-  adding a smaller device gave 18/54 losses at T3-4 and two at
-  T2. Repeated experts can hide these losses on spread routes.
-  Keep the original short launches outside SM8x. This intentionally
-  gives up some gains on the larger SM120 device.
-
-### Eight-slot extension for IQ2_S fragments
-
-- **Regime.** The Qwen3.6 35B MTP UD-IQ3_XXS upload has IQ2_S
-  GateUp on 39 of 41 banks. A trace on 3090 attributed 15.5% of
-  a single chat round and 31% with four chats to the eight-slot
-  kernel. The four-slot result above does not cover it.
-- **Prediction.** Fold the four staged slots and the four tail slots
-  separately and reuse the table across the four row warps. At K=2048
-  this costs 13,312 bytes of shared memory instead of 9,216. Expect
-  1.10–1.23× on Ampere and 5080 with scattered experts through T32,
-  1.00–1.05× on Ada and 1.05–1.25× at T48–80. Compare against the
-  original, pairing with no shared grid and two register tails.
-- **Confirmation.** Qwen3.6 MTP block 16 and Qwen4 UD-IQ2_XS
-  block 24, generated activations, 13 alternating ABBA or BAAB
-  samples per cell. All 396 median comparisons against the original
-  on six GPUs improved and 352 gained at least 5%. Geometric means
-  were 1.138× on scattered experts, 1.248× on a 48-expert pool and
-  1.436× on repeated experts. Against the fastest of all four
-  controls the ratios fell to 1.030×, 1.007× and 0.935×. The
-  register tails can win with concentrated routing. This extension
-  reuses existing device code without a runtime choice of tail.
-  The host keeps the original lane and table bounds. Published
-  order, mixed banks and the short-job rule remain as before.
 
 ### BX. Reuse expert divisors and load the scale plane by row groups
 
@@ -8376,114 +8277,6 @@ also improved in every case. These are isolated kernel results.
   scalar dots read original GGUF codes for sampled values. The proof
   exercises the guarded kernel directly. Full-model performance and
   the linked public Op regression are pending.
-## Fit the serial Q8 Up grid on smaller devices
-
-- Regime. Exact BF16 MMA, Q8 HC Up, four streams at H2048 and rank 256.
-  The current short-tile dispatcher introduced in #2409 keeps stock Up
-  below 64 SMs at H2048 even when more than one CTA can reside on an SM. Keep
-  widths up to four and early launches outside this experiment.
-- Count. There are 512 warps of four channels at H2048. Four warps per
-  CTA give a grid of 128, eight give 64. One CTA per SM is a sufficient
-  condition, not the occupancy limit. A four-warp tile using 101 or
-  135 registers per thread can admit several CTAs on 65,536 registers.
-  The 8-column tile stages 8,704 activation bytes plus 768 bytes per
-  warp. The 16-column tile doubles that allocation. Two submitted
-  eight-warp blocks can also fit one SM for the shorter tile. Packet
-  loads remove repeated scale reads at both widths. More concurrent
-  work can still lose from tails, register pressure or repeated staging.
-- Screen existing kernels on widths 5–16, rotating and repeated weight
-  addresses. Compare 4, 8 and 16 warps with stock and extra MMA controls.
-  Predict 1.08–1.35× for a fitting packet over stock, with 4 warps the
-  better candidate at the high register count. No benefit presumed from
-  a 16-warp tile. A new dispatch must demonstrate at least 1.05× over
-  the fastest existing control per affected width band as a geometric
-  mean on two or more GPU classes in a fresh run, a positive paired
-  Down/Up result, and identical bytes. Record all losses and the
-  observed register, shared-memory and residency limits.
-
-The screen picked four warps when the eight-warp grid already exceeds
-the SM count. At that point the one-block-per-SM argument for eight
-warps no longer applies. Keep the four-warp grid of the fallback, so
-the change there is how Q8 is read and staged. Keep existing one-wave
-choices. Confirm the rule on fresh inputs and check H1536 through H4608
-as well as the unchanged boundary cases.
-
-The first confirmation beat the band targets but did not clear the
-per-width reversal check in decision 368. On the 60-SM device at 9–11
-columns with repeated weights the chain ratios were 0.963, 0.969 and
-0.994. The screen showed the same losses. Keep that failed result.
-For a separate confirmation, keep stock when less than half of the
-second eight-column packet is live on the newly covered grids only.
-Do not change existing single-block-per-SM choices. Retest all 12
-widths including the discarded ones with a fresh seed. Require the
-same floors for each retained band, and no repeated chain reversal
-on either cache regime in the newly selected widths.
-
-On fresh Qwen4 35B UD-IQ3_XXS tensor replays, the retained 5–8 and
-12–16 bands cleared 1.05× on each board. Equal-weight geometric means
-over both bands and cache regimes, relative to the fastest non-packet
-control per cell, were 1.483× on RTX 3060, 1.327× on RTX 3060 Ti,
-1.207× on RTX 4060 Ti and 1.228× on RTX 4070 Ti. The paired Down and
-Up graph improved 1.105–1.328× over stock. Six of 72 isolated cells
-missed five percent. None lost time in the final run. All 16 widths
-passed the paired graph byte and dispatch checks on all four boards.
-These are kernel and graph measurements with synthetic activations.
-
-- **Measured in the engine.** RTX 3060, `exact`, a whole mix, us: 32.8 to 29.0 at 8 columns, 45.9 to
-  41.2 at 16. Served with offloaded experts: +0.7 % at two chats, +0.4 % at four.
-- **Decision.** Kept at 5 to 8 and 12 to 16 columns: [382](decisions/382.md).
-
-## Pipeline the Q8 packets across a dependent hyper-connection mix
-
-- Regime. Exact Q8, four streams, rank 256, native BF16 tensor cores,
-  5–16 columns on the dependent path. The current kernel preloads and
-  decodes weights before the wait. The serial packet kernel blocks
-  before its first scale or code load, forfeiting that overlap.
-- Count. Each lane needs 2 rows × 8 blocks × 2 words = 32 code words
-  and two 16-byte scale vectors. Their addresses depend only on immutable
-  weights and hidden width. Issue both before waiting. Keep the 32 packed
-  words live instead of 64 expanded ones. Convert immediately before use
-  and share each group between both column tiles. This saves one shared
-  load for each pair of activation halves. The activation, residual and
-  normalization reads must still wait. Test whether the extra registers
-  cost more than the overlap buys.
-- Predict 1.08–1.25× over stock Up for 9–16 columns, 1.03–1.12× in
-  the paired chain. Less room expected at 5–8 columns. Screen four and
-  eight warps against stock and the unmodified packet with dependent
-  launch enabled in every arm. Require on a fresh run a geometric mean
-  of at least 1.05× over the shipping Up and a positive paired chain per
-  admitted band on two or more boards. Require byte identity, a scalar
-  check and an audit of every pre-wait read. Report all bands and losses.
-
-
-The first chain on RTX 5070 Ti and 5080 gained 12–13% at 9–16
-columns over stock, but isolated Up only gained 2–3% against the
-fastest alternate control on those widths. Do not select it there.
-At 5–8 columns eight warps gained 15–17% over the strongest isolated
-control and 14–19% in the pair over stock. Confirm the latter band
-on a fresh seed, including an eight-warp stock control in the chain.
-Select only when the eight-warp grid fits one block per SM and the
-four-warp grid does not. Keep the rest on their previous dispatch.
-
-On the wider 170-SM device at 5–8 columns, the eight-warp launch
-also improved isolated Up against the fastest prior control by 15%
-and the pair by 10% against the alternate eight-warp MMA tile. A
-four-warp packet was competitive on its own but lost this advantage
-in the chain. Retest eight warps wherever the eight-warp grid fits
-one CTA per SM, keeping the 5–8 band only. No changes to the serial
-width and occupancy policy. Check the revised decision in the product
-graph, the object-code pre-wait audit and an independent timing run.
-
-In the independent run (seed 658553) the fastest existing Up control
-per width and cache mode took 9.229, 4.594 and 3.737 us on RTX 5070 Ti,
-5080 and 5090. The proposed Up took 8.034, 3.911 and 3.225 us. The
-geometric means of the ratios were 1.149×, 1.175× and 1.159× at 5–8
-columns. The paired 83-mix graphs improved 1.054×, 1.105× and 1.111×
-over the faster of stock and eight-warp MMA. The original prediction
-at 9–16 did not survive the stronger baseline. All graph bytes and
-sampled oracles passed, including the 36-SM device kept on stock.
-The Linux pre-wait audit found no undeclared loads in 116 kernels.
-
 ### Superseded forecast for a W4A8 IQ2_S GateUp job
 
 - Original assumption. GateUp under fast on a wide prompt, IQ2_S in the fragment
@@ -8620,350 +8413,6 @@ The Linux pre-wait audit found no undeclared loads in 116 kernels.
   and board combinations sampled, 110 cleared 5 % against stock and 102 against the best
   control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
   4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.
-
-### IQ2_XS Down, complete 256-value blocks at the eight-slot register tile
-
-- Scope. At K=512 a native BF16 tensor build takes four 128-value steps. The streaming schedule uses four M warps and one K warp. An R8 GateUp can still feed A16 Down. Qwen4 35B-A3B UD-IQ2_XXS revision e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda has 24 matching Down tensors in its 40 trunk layers.
-- Mechanism. A 64-row CTA at K=512 reads 9,472 weight bytes. Issue both halves of a 256-value codebook block before decoding either. Extract the existing IQ3 short body to share the load and MMA order, retaining the IQ2_XS signed selector. Form (n + 0.5)/4 as (4 + n/4) − 3.875 with exact FP32 arithmetic for all 16 nibbles. Multiplying by a finite half is exact in FP32. The static sm_89 direct stream goes from 56 to 46 LDG and 100 to 92 PRMT with 16 HMMA in both. The compiler allocates 127–128 registers with zero spills under a four-CTA minimum on the measured boards.
-- Forecast. The pilot estimated 1.05–1.14× direct and 1.10–1.35× relocated at T3–4, targeting a third to half of 15–25% setup and parity cost. Compact selectors and extra lookahead had inconsistent gains. The layer-0 follow-up favored a common four-CTA bound W over asymmetric X on four boards. The fresh layer-12 forecast was 1.07–1.14× over the best of deployed A, generic O and a signed relocation transfer B. Require exact bytes, at least 1.05× on two boards, no overall board loss, W/X above one pooled, and W/X at least 0.97 on pooled T3–4 spread and relocation.
-- Outcome. Eleven alternating quartets per held-out cell, six boards from SM86 through SM120a. Real layer-12 geomeans vs current and vs the strongest A/O/B were 1.194/1.135 on 3060, 1.157/1.102 on 3090, 1.155/1.107 on 4080 SUPER, 1.128/1.093 on 4090, 1.147/1.107 on 5070 Ti and 1.143/1.099 on 5080. W/X pooled 1.0218 and rotating T3–4 pooled 1.0038. Relocated T3–4 alone favored X by about 3%. All 168 real W/A medians exceeded one, 149 exceeded 1.05 and 138 exceeded 1.05 over A/O/B. All 9,792 held-out byte comparisons passed. Generated K256 and K768 data is separate.
-- Decision. Use W only on native BF16, one subtile, one tile per warp, row step one, complete 64-row tiles, complete blocks at K=256/512/768 and consistent groups per row. Keep every other launch. The timing covers one device kernel with real weights and synthetic routing, excluding staging and host submission. No throughput projection from the static layer count.
-### Whole-row BF16 producer in the fused SIMT router
-
-**Regime and cost.** A generic short MoE call outside the invariant profile, with a BF16 router, up to 256 experts, top-k at most eight, T1–4, K2048 or K2304. Four warps compute expert rows while a separate CTA consumes the logits. At these K the producer prefetches up to twelve groups of 256 BF16 values, then walks two or three turns of four groups with a refill after each. It stages T × K × 2 bytes of x per producer CTA and waits at one barrier. The sum order is fixed by the 32 lanes and the K order.
-
-**Prediction and controls.** Frozen locally in the source archives before each launch and transcribed here after measurement. Consumer changes predicted 1.03–1.14× and missed. On three devices, removing reverse comparisons, using single-job publication and combining the two gave 0.985×, 1.005× and 0.990× respectively. Reading x directly with the old loop gave 0.871×. The second screen predicted 1.04–1.14× for a single complete turn with staging. A known eight or nine groups remove the register-window shifts and refill tests. Compiling one turn with independent weight and x loads also permits a direct read without a CTA barrier. Over 24 cells, staged, staged with asynchronous copies, and direct were 1.112×, 1.118× and 1.145× relative to stock. The direct path won overall, while the other two were stronger in some cells. The selection, probability reductions, job order, quantization and PDL rules stay as before.
-
-**Acceptance.** Hold out two new router matrices per model and another seed. Require identical output bytes, at least 1.05× on two devices and no repeated regression over 2%. Forecast 1.06–1.19× on the rotating native T3–4 calls. CUDA 12.8.93 captured graphs, 24 paired ABBA/BAAB samples per cell, median paired ratios, real Qwen4 35B-A3B and Inkling 2 Mini UD-IQ3_XXS matrices converted to BF16, generated inputs. RTX 3090, 4070 Ti, 4090, 5080, 5090. Native T3–4 rotating 1.140× geometric mean over 20 cells, range 1.071–1.203×. Native T1–4 rotating 1.125×, all 40 above 1.05×. Hot 39 of 40 above 1.05×, minimum 1.044×. In synthetic crossed expert counts four of 80 cells fell below one, minimum 0.996×. All five devices passed 1,280 bitwise comparisons each. The scoped standalone selector and planner and FP64 tests passed 7,296 cases apiece on 3090 and 5080.
-
-**Tradeoff.** The 16 new bodies add 741,888 B on sm89 and 826,496 B on sm120a to router instruction text, about 38% on the local CUDA 13.4.59 builds. The 48 fallback bodies retained identical encodings. Each new body fits within 61,056 B. The four-launch routed slice with real block-zero router, paired IQ3_XXS R8 GateUp, IQ3_S R8 Down and combine gained 2.0–3.0% on rotating T3–4 on 3090 and 4090. On 5090 the slice was nearly flat (1.0024× and 0.9999×). Shared branch values were supplied separately. No end-to-end speedup was measured.
-- **Measured in the engine.** `exact`, a whole mix at 5 to 8 columns: 17 to 22 % less time on an RTX
-  5090, 14 % on an RTX 5070 Ti. Served, Qwen4 35B UD-IQ3_XXS on the RTX 5090: +0.7 % at one chat,
-  +1.4 % at two.
-- **Decision.** Kept at 5 to 8 columns: [385](decisions/385.md).
-
-### Count the warps of the Q8 Up launch instead of hypothetical CTAs
-
-- **Regime.** Decision 367, 58d0d77c0, fast Q8 Combine, rank 256.
-  No early launch. The active tile is 4 warps for T1, 8 for T2,
-  16 for T3–4, then 4 for T5–8 where the reduction is separate.
-- **Counted law.** Every warp projects four channels. At H=2048
-  there are 512 warps, whether grouped as 128, 64 or 32 CTAs. A
-  limit of two four-warp CTAs per SM rejects every width below
-  64 SM. The observed 128, 128 and 125 registers per thread on
-  sm_89 fit 16 warps per SM. A 16-warp budget gives four, two
-  or one CTA per SM depending on the tile, moving the one-wave
-  boundary to 32 SM. Shared and thread requirements also fit.
-  This is a geometric bound, not a measured runtime calibration.
-  Validate actual occupancy on each tested build.
-- **Prediction before timing.** T1–2 and T5–8 gain 1.05–1.14×
-  on eligible smaller boards in isolated Up, with a 1.01–1.07×
-  gain in the chained mixes. T3–4 retain a 16-warp CTA and only
-  save the scale round trip. Expect 1.02–1.06×. Lower-SM GPUs
-  outside one wave can lose. As alternative controls test wider
-  tiles, separating the reduction, and the published CTA test
-  applied to the actual grid. No board names or model keys.
-- **Acceptance.** Graph capture of stock and experimental dispatch
-  including rejection and boundary cases, byte equality of all
-  outputs and independent scalar checks. Compare each structural
-  regime above with the fastest stock control. Require 1.05× on
-  isolated Up and positive chained gain on multiple eligible small
-  GPUs, and a fresh seed for any candidate. Report all losses,
-  including forced variants outside their proposed region. Keep
-  unverified regimes unchanged.
-
-### Split the short mix only when the smaller Up can fit more of the grid
-
-- **Regime.** Follow-up to the above screen. Keep every accepted
-  #2394 route. The remaining calls face 32 16-warp CTAs at H=2048
-  and SM counts under 64. Each folded CTA repeats a complete reduction
-  of 4 streams × 4 slices × 256 values for every token.
-- **Counted law.** One explicit reduction eliminates 31 of these
-  repeats at T3–4 and allows 128 CTAs of 4 warps. In this build
-  a standalone CTA uses 94 registers per thread, allocated as 96,
-  and 13,536 B shared. Five such CTAs fit under 65,536 registers
-  and 100 KiB, versus four for a 128-register folding kernel. The
-  28-SM screen had five resident and recovered 12% of the chained
-  time at T3–4 over the separate control. Use this five-CTA budget
-  as a geometric limit, preserving folded reduction where it fits
-  and wins. Exclude all dynamic short reductions.
-- **Prediction before confirming.** At H=2048 outside the existing
-  two-CTA limit, expect 1.15–1.28× in isolated Up on a partial second
-  wave, 1.05–1.15× with a full-width grid already in one wave, with
-  corresponding 1.04–1.12× in the mix. Include every explicit reduction
-  in both timings. Wider repeated weights can limit gains.
-- **Acceptance.** Same as the original entry. Keep unchanged regimes
-  as controls and include positive and negative width cases, additional
-  H=512…4096 shapes, and all larger H on which a board can change,
-  at all 8 T. Wider and narrower shapes use synthetic repetitions or
-  truncations of the per-stream tensors. A slowdown there rejects the
-  broad extension.
-
-**Outcome.** The four-CTA screen missed the largest gain. At 28 SMs
-the five-CTA variant removes a second wave. At 60 SMs, moving the
-reduction out at T3 cost 1.5% in isolated Up, so the one-wave extension
-is specific to the four-warp projection. On the fresh seed the changed
-H=2048 widths gave 1.038×–1.286× in Up against the best control
-and 1.007×–1.218× in the mix against #2409. 21/28 met the 5% Up
-target. The separate reduction for T2–4 was exercised on RTX 3060.
-See decision 383 for the measured limits.
-
-- **Measured in the engine.** RTX 3060, `fast`, a whole mix, us: 23.2 to 20.6 at one column, 26.1 to
-  21.6 at four, 25.6 to 23.3 at eight. Served with offloaded experts: +1.2 % at one chat, +0.4 % at
-  two.
-- **Decision.** Kept, for this entry and the one before it: [383](decisions/383.md).
-
-## One page per warp for short Qwen4 QSA scores
-
-- **Regime and law.** Qwen4 decode and verification, BF16 tensor cores, 1–8 rows and
-  more than 512 visible pools. See [QSA](qwen4-qsa.md) for the score traffic and #2222
-  for the two-stage tile. One 64-pool step needs only one 16 KiB stage for keys.
-  With 2 or 8 query rows the shared allocation falls from 34/40 to 18/24 KiB.
-  With 100 KiB per SM and 1 KiB reserved per CTA on sm_86, sm_89 and sm_120
-  (gpu_facts.json), the shared-memory limit goes from two CTAs to five or four.
-  One warp stages all sixteen pools of a page from one table lookup.
-- **Frozen before timing.** Expect 5–15% from one stage, a further 3–10% from page
-  ownership. Test 16/32/64 pools and direct fragment loads (10–25% if latency hides).
-  Require a 1.05× geometric mean of paired median speedups for each row class
-  (1–2 and 3–8) on at least two GPUs and exact score and selection bytes.
-  Leave the wide launch alone.
-- **Screens.** Direct fragments lost at long contexts. Contiguous query loads (2–8%
-  predicted), L2-only keys (up to 5%) and 128-pool tiles did not give a consistent
-  gain. The 64-pool page owner gained 4.45% at 3–8 rows on 4080 SUPER but lost
-  1.24% against the best existing tile. Compare to the fastest of R=2/8/16 per
-  sample from here on. Four rows at R=4 should save 5–15% over a padded R=8.
-  The screen favored splitting across rows up to two CTAs per SM.
-- **Confirmation rule.** Expect 5–15% for the resulting split policy, less on Ada.
-  Keep R=8's contraction for its new splits. On sm_120a the original R=2 and R=8
-  themselves differ on some scores. Compare the candidate with the dispatched
-  tile byte for byte including the scratch buffer at the dense boundary.
-  Giving splits that tile's exact score footprint should move class means by <3%.
-- **A/B.** 3489c3c43, CUDA 12.8.93, shuffled, mirrored CUDA Graph timings.
-  Median paired speedups over 11 trials, geometric means across W=1–2 and 3–8,
-  B=1/3/4, 13 key counts 2052–262144, synthetic queries and rotating paged keys.
-  Results below use the fastest old tile per trial including unshipped R=4/6.
-  Losses count both classes versus the old dispatched launch, out of 312.
-
-| RTX | W=1–2 | W=3–8 | Losses |
-| --- | ---: | ---: | ---: |
-| 3090 | 0.9946× | 1.0090× | 47 |
-| 5060 Ti | 1.0895× | 1.0810× | 0 |
-| 5070 Ti | 1.0997× | 1.0717× | 0 |
-| 5080 | 1.1083× | 1.0810× | 0 |
-| 5090 | 1.1248× | 1.0794× | 0 |
-| 3090 repeat | 1.0494× | 1.0518× | 13 |
-| 4070 Ti | 1.0231× | 1.0051× | 40 |
-| 4080 SUPER | 1.0251× | 1.0111× | 30 |
-| 5060 Ti repeat | 1.1057× | 1.1048× | 0 |
-| 5070 Ti repeat | 1.0944× | 1.0718× | 0 |
-
-The primary Blackwell runs passed even with the two extra controls. The Ada and
-Ampere runs missed the target in one or both classes. On the first 3090 the worst
-ratio versus dispatch was 0.865, with the unchanged wide control as low as 0.950.
-The repeat still lost 13 cases versus dispatch. No profiler trace to attribute
-the outliers. The scratch check passed on every final run, as did 498 public
-selection masks per run. The measured sm_120 build alone takes the
-short path. It drops a barrier, 16 KiB of shared keys and 18/42 registers per
-thread for R=2/8. Other builds keep their original code path. This performance
-restriction follows those misses and is separate from the frozen threshold.
-
-- **Measured in the engine.** Four rows, us a selection: at 64K keys 18.5 to 15.1 on an RTX 5070 Ti
-  and 14.2 to 12.4 on an RTX 5090, at 8K keys within a step of the clock. Served, one chat behind 58K
-  tokens on the RTX 5070 Ti: +0.4 %.
-- **Decision.** Kept on sm_120: [389](decisions/389.md).
-
-### Prepare the two steps of a short Q8 HC Down in separate banks
-
-- **Regime.** Decision 367 companion, fast Combine, Q8 Down and Up,
-  rank 256, one tile of 1–8 columns, four or eight warps taking a
-  half or quarter band and one 512-value K slice per CTA. Start with
-  the dependent T1 launcher and the smaller-CTA Up already enabled.
-- **Counted law.** A staging thread owns 16 channels. The two threads
-  which choose one scale are adjacent in a warp. Each of the two K
-  steps waits at a CTA barrier for the neighbor and for the shared
-  tile to retire, then waits again for codes. Use a register exchange
-  and a distinct code, scale and square bank per step, reducing the
-  four full-block barriers to two. Read the squares only after those
-  barriers, in the original order. A single-slice CTA can also stage
-  just 512 gamma values and four 512-value inject rows. Try reading
-  gamma as vectors from global memory to remove a further barrier.
-- **Ablations.** Test specializing the existing loop at two steps
-  and reducing its shared footprint on its own, then add the
-  register exchange and two banks, then direct gamma. Test both
-  band counts independently. Keep the existing Up, inject order,
-  accumulation, dependency waits and signals unchanged.
-- **Prediction before timing.** Expect 1.06–1.14× in Down, 1.02–1.06×
-  in the chained mix at one to four columns where two barriers on
-  128–256 threads are exposed. A narrower CTA already holds the
-  whole slice on dependent-launch GPUs. There the gain can narrow
-  to 1.00–1.05×. At five to eight columns expect less than 1.05×
-  if weight bandwidth dominates. A spill or a compiler-generated
-  shuffle helper call risks losing on a whole family.
-- **Acceptance.** Compare against current dispatch and independently
-  launched four- and eight-warp controls. Test byte parity of Down
-  partials and squares as well as the entire mix, graph edges, guards,
-  alternate seed and production dispatch. Require 1.05× Down vs
-  the fastest existing control with gains in the mix across boards.
-  Report adverse widths and any unsupported paths.
-
-### One warp prepares one complete activation slice for Q8 HC Down
-
-- **Regime.** The same fast short-call Combine with one 512-channel
-  slice per CTA and one tile of eight columns. Use the same partial
-  layout and mix launchers as the register-exchange screen.
-- **Counted law.** 32 lanes times 16 values cover a 512-value K slice.
-  Four or eight warps therefore stage one to four or five to eight
-  columns in one step. The current CTA prepares all eight slots twice
-  in two K steps even for one live column. Give each warp one slot.
-  Reduce its scales with a neighbor exchange. After a single CTA
-  barrier, all warps can perform both halves of the MMA sequence.
-  Assign squares to the first band only and add its 32 terms in the
-  same order. Keep the two separate inject groups and their rounding.
-- **Ablations.** Compare against the current launches at all three
-  band counts and the short fixed-loop control. Hold the entire slice
-  of Q8 codes before the wait or load in chunks. Test both direct
-  and shared gamma. No change in Up, reduction, dependency attributes
-  or trigger ordering.
-- **Prediction before timing.** Expect 1.10–1.22× isolated Down at
-  T1–4 with 4 warps and 1.05–1.12× at T5–8 with 8 warps. The widest
-  input can lose to 4 warps when DRAM dominates. Expect a smaller
-  1.02–1.08× gain in the whole mix. Use the same byte checks and
-  acceptance as the two-step screen, including the independent
-  best fixed control and a fresh seed.
-
-**Outcome.** The one-warp-per-activation screen missed its prediction.
-The two-step Down with direct gamma and eight warps won on SM8x.
-At T3–4 the final ratios against the best Down control were 1.051×
-to 1.115× on four boards and 1.015× to 1.016× on the RTX 4060 Ti.
-Full mix ratios ranged from 1.008× to 1.058×. Wider calls also
-improved through T8, with a smaller margin at seven and eight.
-SM120 lost time loading gamma directly. Leave dependent calls
-untouched. Decision 388 has the served results.
-
-- **Measured in the engine**, the two-step Down: RTX 4090, `fast`, a whole mix, 1 to 3 % less time at
-  one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
-- **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
-  [388](decisions/388.md).
-
-### QSA pooled-score selection by monotone radix spacing
-
-- Before measurements on 7764028b4. The Qwen4 index selector votes positive
-  scores into a 4096-bin shared histogram using the twelve most significant
-  non-sign bits. Scores from four rectified heads often land in a few
-  binades. On long rows many threads can update the same counter.
-- Test an integer remapping of the entire nonnegative, finite FP32 domain.
-  Reserve more of a 32-bit key for the normal half-precision binades and their
-  neighbors. For x the unsigned float bits, add seven times the distance
-  beyond the lower boundary, limited to the size of that range. Outer tails
-  retain unit spacing. The key stays in range and strictly increasing. Use
-  12/12/8 digits. No score, including a subnormal, is rounded to half.
-- Separately use warp integer reductions to skip two dependent shuffle scans
-  on warps away from a digit boundary. Test ranking the small boundary sets
-  directly and compare with the current 1, 2 and 16-register dispatch.
-- Predict 5 to 18 percent from shorter scans on short rows, 10 to 30 percent
-  for the redistributed votes on smooth scores from 8K pools up, and no
-  gain on a row of exact ties unless a separate tie shortcut is added.
-  Require all bitmap words to match both stock and a sorted CPU reference,
-  including zero scores, pending pools, equal boundary keys and padding.
-  Inspect slow cases separately. All launches compile without RDC as in
-  src/ops/qwen4_qsa/sources.cmake.
-
-### Second QSA selection screen
-
-- The stretched integer key was slower. Across 432 timings the hardware
-  reduction alone gained about 6 percent, especially on register
-  rows. Rows over 16384 pools sometimes lost two percent. Using only
-  the required four or eight register stripes saved 13 to 26 percent
-  on the newly covered sizes, and the 32-key compact cutoff was less
-  consistent. Do not select different variants by board.
-- Next combine the smaller register holding bound with hardware sums.
-  Test a register-only dispatch for rows which cannot stream, a boundary
-  from already loaded counts and shortened bitmap scans. Expect 10 to
-  25 percent over the current route up to 8192 pools. Check against
-  reducing registers alone. On larger rows try publishing the strict
-  winners of the first digit while gathering up to 1024 boundary items
-  in place of a third global read. Expect 10 percent on smooth streams.
-  Retain ordinary selection on any regime with repeatable losses.
-
-### Confirm register-sized QSA selection
-
-- The second screen favored two hardware reductions for warp totals and
-  resolving the winning bin from the same int2 or int4 already in registers.
-  The three boards gave 485 of 486 cells at least 5 percent over stock and
-  over the stronger of stock and register sizing alone through 16384 pools.
-  The compact streaming prototype lost on several tie patterns. Leave the
-  streaming kernel and pre-SM80 selection in place.
-- Expect 10 to 25 percent over the stronger of stock and the smaller held
-  sizes alone, with 5 to 15 percent when the score launch is included on
-  short rows. Require byte comparisons of every bitmap word against a CPU
-  rank oracle, and unchanged score storage. Include the score change of
-  #2422 on both sides and use generated paged keys and index queries.
-
-### Results for register-sized QSA selection
-
-- Five GPUs on #2422, nine paired rounds per case. For 350 generated
-  paged-score cases up to 16384 pools, selection gained 30.89 percent
-  over stock and 20.06 percent over the stronger of stock and stripe
-  sizing alone by geometric mean. All 350 cleared five percent against
-  that control. Scoring plus selection gained 13.91 percent over stock,
-  with 332 of 350 clearing five percent.
-- Adding the intermediate hardware sums to the controls left 8.71 percent
-  for the scored selector, with five losses up to 1.51 percent. Synthetic
-  cases had 21 losses out of 1260 against this stronger control, up to
-  3.29 percent. Keep the unmodified streaming route. The final runs passed
-  20400 bitmap comparisons. These are operator tests on generated data.
-### Qwen4 HC Up K-quant code expansion
-
-- Before any measurements, parent #2449 at 20db25429. On the exact
-  fused path for up to 16 columns the K formats expand every code to
-  FP32 then pack BF16 pairs. Instead form four codes at once with masks
-  on whole bytes. Interleave them with 0x43 and subtract 128 for Q4_K
-  and Q5_K, or 160 for Q6_K. All operands and results are exact BF16
-  integers. Preserve each MMA, scale, minimum and accumulator order.
-- This includes the Q4_K Up calls in decision 281. In the public
-  unsloth/Qwen4-35B-A3B-GGUF revision e1bd2361, the UD-IQ2_XXS and
-  UD-IQ2_XS trunks actually have Q8_0 Up, with Q4_K in the draft layer.
-  UD-IQ2_S and UD-IQ2_M have Q6_K Up for all 80 trunk calls. The fast
-  int8 form uses another kernel when it takes the weights.
-- Predict 5 to 18 percent on Q4_K and 10 to 30 percent on Q6_K at
-  H=2048, T=4 through 16. Test Q5_K too. Compare to the deployed tile
-  as well as a reduced residency floor that may spare register spills.
-  No model names in the dispatch. Require matching BF16 words, guards,
-  and separate checks of the expanded operands. Measure both rotating
-  and resident weights. If PDL is enabled, verify the whole mix before
-  adopting a different placement of work around the dependency wait.
-
-### Confirm the exact Q6_K HC Up tile
-
-- First screen at H=2048, T=1,2,4,6,8. A 64-register limit on SM8x
-  spilled Q6_K weights. Removing the eight-CTA launch bound and expanding
-  the packed Q6_K codes together gained 22 to 54 percent over the current
-  rotating bank on RTX 3090 and 4090, and at least 5 percent over the
-  better of the original and the uncapped tiles. Q4_K gained little
-  over changing the limit alone. Q5_K has no confirmed trunk in the
-  headers read here. Wider tiles had regressions. The initial 5080 screen
-  used RDC and is exploratory only. Use the full non-RDC build next.
-- Limit the proposal to Q6_K Up through eight tokens. Compare to the
-  parent kernel and uncapped four- and eight-warp alternatives. Predict
-  at least 12 percent over the parent and 5 over the best control on
-  SM8x for the single kernel. Check for 5 percent over the parent on
-  SM120a, where the bound is already relaxed. Include both real
-  projections, their Q8_0 down matrices and norms, and a dependent
-  Down plus Up benchmark with the deployment's launch attributes.
-
-### Keep the Q6_K change on the serial launch
-
-- Pinned UD-IQ2_S block 20, both real HC matrices and their norms,
-  generated input, T=1 through 8. On rotating weights the Q6_K Up
-  kernel gained 31.6, 22.0 and 28.1 percent on RTX 3090, 4070 Ti and
-  4090, by geometric mean. The two-kernel mix gained 13.2, 9.2 and
-  11.3 percent. Against the best unmodified expansion across launch
-  bounds and warp counts, Up gained 10.7, 9.5 and 6.8 percent. One
-  loss of 5.1 percent against eight warps on RTX 3090 at T=5.
-- On RTX 5080 the full non-RDC build lost 5.6 percent for Up and
-  2.6 percent for the pair. Keep the early PDL decode unchanged. A
-  second seed on RTX 3060, 3080 and 4070 Ti checks the serial choice.
-  Compare complete code sections on the parent and proposed builds.
 
 ### Pair IQ3_S sub-blocks for a 64-slot grouped W4A8 job
 
@@ -9268,3 +8717,259 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+## IQ4_XS Down, paired superblock on the single 8-slot 4 × 1 warp tile
+
+- Regime. Fast short MoE rounds on BF16 tensor builds. Even with R8 GateUp the
+  heuristic leaves Down on register MMA. At K=512 the IQ4_XS tile has four steps.
+  Sixteen of 40 trunk Down tensors qualify by format and shape in Qwen4 35B-A3B
+  UD-IQ3_XXS at revision e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda.
+- Law. Two adjacent steps read halves of the same block. Pairing them saves four
+  explicit metadata reads per lane per block. A double-word load per lane and
+  exchange within lane pairs supply the old word order. One packed selector feeds
+  both nibbles. No change to MMA order, storage, scale or activation. The sm_89
+  unlinked production TU with CUDA 13.4.59 has 64 to 40 static LDG, 294 to 260
+  PRMT, and 16 HMMA in both. The sm_120a compiler unrolls the paired loop further.
+- Frozen predictions in the kits. Initially 1.05–1.18× stock, with 20 % of time
+  in code conversion and 40 % of that removable. The two shared tables hurt warm
+  jobs. The geometry screen found Ada losses with the paired reads. The selector
+  screen led to a new hypothesis, frozen before the holdout. Reuse the existing
+  4.5 DRAM bytes per SM cycle latency boundary for simultaneous loads. Expect
+  1.08–1.25× in T3–4 and rotating cells on admitted devices. Require identical
+  bytes, at least 1.05× for T3–4 on two devices and no overall loss on an admitted
+  device. This is a transfer of an empirical threshold. It is not a new physical limit.
+- A/B. The pinned layer 8 tensor, generated activations and routing, 11 alternating
+  graph trials per cell, Linux nvcc 12.8.93. Geometric mean of paired T3–4 ratios
+  on RTX 3060, 3080, 3090, 5060 Ti and 5070 Ti was 1.273, 1.122, 1.207, 1.071,
+  1.125×. Rotating spread and uniform gave 1.300, 1.170, 1.240, 1.060, 1.106×.
+  Across those rotating cases X divided by the best of original A and the two
+  exploratory ablations R and U was 1.018, 1.014, 1.023, 1.000, 0.992×. The
+  3060 exceeded the prediction and the 5060 Ti fell short. Forcing the launch on
+  nominally refused 4090 and 5080 gave 0.963 and 1.077× at T3–4. This leaves an
+  opportunity on the 5080. Clocks and stall attribution are unmeasured.
+- Decision. Keep the paired direct variant only on complete tiles of one to three
+  blocks, with the original 32-bit loads for relocated banks. Four-byte-offset
+  relocation and aligned replay passed with the shipped header. In the follow-up
+  T3–4 gained 26.2, 20.5, 10.9 % on 3060, 3090 and 5070 Ti respectively. Across
+  the two confirmations 239 of 260 nominally admitted cells reached five percent
+  over stock and none lost. These are isolated Down measurements. The bandwidth
+  input was forced to the threshold during timings and both sides of the guard
+  were checked. Production reads cached device facts at submission time.
+- On our boards (decision 380): in the bench an RTX 3090 and 5070 Ti take 2 to 9 % less for
+  the whole expert call with it, an RTX 4090 keeps the old kernel by the rule. Kept.
+
+### Short R8 GateUp with two-scale IQ2 banks
+
+- **Regime.** The Qwen4 35B-A3B UD-IQ2_XS tensor table has
+  24 IQ2_XS and 16 IQ2_S pairs, H=2048 F=512 E=256 top eight.
+  Only eight IQ2_XS pairs remain in UD-IQ2_XXS. Mixed half banks
+  stay separate. This first test left the NT=8 cases alone.
+- **Counted law and prediction.** Two sets and four slots cost
+  40 butterfly shuffles per warp. BU's fold uses ten for a full
+  job and six for an occupied singleton. Each CTA reuses 512
+  or 1024 packed level words over 2048 lookups. A larger table
+  can reduce occupancy. Expect 1.04 to 1.18 times on spread jobs.
+  Compare fixed geometry, staging, the old AZ fixed butterfly,
+  pairing without a staged table, and the original and paired
+  production entries. Require exact bytes and at least 1.05
+  against the better of the original and AZ on two devices at
+  T=3,4, without a repeated-job regression.
+- **Confirmation.** After the first screen predicted 1.08 to
+  1.22 times the throughput on the two Ampere devices. Alternate
+  11 ABBA or BAAB graph timing samples on layer 0 and 24 weights
+  and generated activation codes and assignments. At T=3,4
+  the IQ2_XS, IQ2_S and fragment IQ2_S geometric mean ratios
+  against the shipped entry were 1.208, 1.199, 1.195 on 3060
+  and 1.188, 1.147, 1.144 on 3090. The weakest against AZ or
+  stock was 1.080 on these boards. On 5090 the same layouts
+  gave 1.059, 1.148, 1.117 against the shipped entry. The
+  5090 IQ2_XS gain fell to 1.014 against the stronger control.
+  Rows can gain little or regress in neighboring configurations.
+  This test kept T=1, non-GateUp stages and longer jobs
+  unchanged. The two-scale dot products and plans do not change.
+- **Native build follow-up.** With whole-program compilation on
+  SM120, the held two-scale specialization lost to the original
+  in 17/54 T3-4 cases across three devices. Changing the seed and
+  adding a smaller device gave 18/54 losses at T3-4 and two at
+  T2. Repeated experts can hide these losses on spread routes.
+  Keep the original short launches outside SM8x. This intentionally
+  gives up some gains on the larger SM120 device.
+
+### Eight-slot extension for IQ2_S fragments
+
+- **Regime.** The Qwen3.6 35B MTP UD-IQ3_XXS upload has IQ2_S
+  GateUp on 39 of 41 banks. A trace on 3090 attributed 15.5% of
+  a single chat round and 31% with four chats to the eight-slot
+  kernel. The four-slot result above does not cover it.
+- **Prediction.** Fold the four staged slots and the four tail slots
+  separately and reuse the table across the four row warps. At K=2048
+  this costs 13,312 bytes of shared memory instead of 9,216. Expect
+  1.10–1.23× on Ampere and 5080 with scattered experts through T32,
+  1.00–1.05× on Ada and 1.05–1.25× at T48–80. Compare against the
+  original, pairing with no shared grid and two register tails.
+- **Confirmation.** Qwen3.6 MTP block 16 and Qwen4 UD-IQ2_XS
+  block 24, generated activations, 13 alternating ABBA or BAAB
+  samples per cell. All 396 median comparisons against the original
+  on six GPUs improved and 352 gained at least 5%. Geometric means
+  were 1.138× on scattered experts, 1.248× on a 48-expert pool and
+  1.436× on repeated experts. Against the fastest of all four
+  controls the ratios fell to 1.030×, 1.007× and 0.935×. The
+  register tails can win with concentrated routing. This extension
+  reuses existing device code without a runtime choice of tail.
+  The host keeps the original lane and table bounds. Published
+  order, mixed banks and the short-job rule remain as before.
+- On our boards (decision 393): kept on RTX 30 and 40 at two to four rows and with eight slots;
+  the whole expert call takes 8 to 17 % less on an RTX 3090 and 3 to 8 % less on an RTX 4090,
+  with decisions 401 and 404 in it. Not on RTX 50 at two to four rows.
+
+### IQ2_XS Down, complete 256-value blocks at the eight-slot register tile
+
+- Scope. At K=512 a native BF16 tensor build takes four 128-value steps. The streaming schedule uses four M warps and one K warp. An R8 GateUp can still feed A16 Down. Qwen4 35B-A3B UD-IQ2_XXS revision e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda has 24 matching Down tensors in its 40 trunk layers.
+- Mechanism. A 64-row CTA at K=512 reads 9,472 weight bytes. Issue both halves of a 256-value codebook block before decoding either. Extract the existing IQ3 short body to share the load and MMA order, retaining the IQ2_XS signed selector. Form (n + 0.5)/4 as (4 + n/4) − 3.875 with exact FP32 arithmetic for all 16 nibbles. Multiplying by a finite half is exact in FP32. The static sm_89 direct stream goes from 56 to 46 LDG and 100 to 92 PRMT with 16 HMMA in both. The compiler allocates 127–128 registers with zero spills under a four-CTA minimum on the measured boards.
+- Forecast. The pilot estimated 1.05–1.14× direct and 1.10–1.35× relocated at T3–4, targeting a third to half of 15–25% setup and parity cost. Compact selectors and extra lookahead had inconsistent gains. The layer-0 follow-up favored a common four-CTA bound W over asymmetric X on four boards. The fresh layer-12 forecast was 1.07–1.14× over the best of deployed A, generic O and a signed relocation transfer B. Require exact bytes, at least 1.05× on two boards, no overall board loss, W/X above one pooled, and W/X at least 0.97 on pooled T3–4 spread and relocation.
+- Outcome. Eleven alternating quartets per held-out cell, six boards from SM86 through SM120a. Real layer-12 geomeans vs current and vs the strongest A/O/B were 1.194/1.135 on 3060, 1.157/1.102 on 3090, 1.155/1.107 on 4080 SUPER, 1.128/1.093 on 4090, 1.147/1.107 on 5070 Ti and 1.143/1.099 on 5080. W/X pooled 1.0218 and rotating T3–4 pooled 1.0038. Relocated T3–4 alone favored X by about 3%. All 168 real W/A medians exceeded one, 149 exceeded 1.05 and 138 exceeded 1.05 over A/O/B. All 9,792 held-out byte comparisons passed. Generated K256 and K768 data is separate.
+- Decision. Use W only on native BF16, one subtile, one tile per warp, row step one, complete 64-row tiles, complete blocks at K=256/512/768 and consistent groups per row. Keep every other launch. The timing covers one device kernel with real weights and synthetic routing, excluding staging and host submission. No throughput projection from the static layer count.
+- On our boards (decision 401): the whole expert call takes 3 to 5 % less on an RTX 5070 Ti and
+  5090. Kept on every board with BF16 tensor cores.
+
+### Whole-row BF16 producer in the fused SIMT router
+
+**Regime and cost.** A generic short MoE call outside the invariant profile, with a BF16 router, up to 256 experts, top-k at most eight, T1–4, K2048 or K2304. Four warps compute expert rows while a separate CTA consumes the logits. At these K the producer prefetches up to twelve groups of 256 BF16 values, then walks two or three turns of four groups with a refill after each. It stages T × K × 2 bytes of x per producer CTA and waits at one barrier. The sum order is fixed by the 32 lanes and the K order.
+
+**Prediction and controls.** Frozen locally in the source archives before each launch and transcribed here after measurement. Consumer changes predicted 1.03–1.14× and missed. On three devices, removing reverse comparisons, using single-job publication and combining the two gave 0.985×, 1.005× and 0.990× respectively. Reading x directly with the old loop gave 0.871×. The second screen predicted 1.04–1.14× for a single complete turn with staging. A known eight or nine groups remove the register-window shifts and refill tests. Compiling one turn with independent weight and x loads also permits a direct read without a CTA barrier. Over 24 cells, staged, staged with asynchronous copies, and direct were 1.112×, 1.118× and 1.145× relative to stock. The direct path won overall, while the other two were stronger in some cells. The selection, probability reductions, job order, quantization and PDL rules stay as before.
+
+**Acceptance.** Hold out two new router matrices per model and another seed. Require identical output bytes, at least 1.05× on two devices and no repeated regression over 2%. Forecast 1.06–1.19× on the rotating native T3–4 calls. CUDA 12.8.93 captured graphs, 24 paired ABBA/BAAB samples per cell, median paired ratios, real Qwen4 35B-A3B and Inkling 2 Mini UD-IQ3_XXS matrices converted to BF16, generated inputs. RTX 3090, 4070 Ti, 4090, 5080, 5090. Native T3–4 rotating 1.140× geometric mean over 20 cells, range 1.071–1.203×. Native T1–4 rotating 1.125×, all 40 above 1.05×. Hot 39 of 40 above 1.05×, minimum 1.044×. In synthetic crossed expert counts four of 80 cells fell below one, minimum 0.996×. All five devices passed 1,280 bitwise comparisons each. The scoped standalone selector and planner and FP64 tests passed 7,296 cases apiece on 3090 and 5080.
+
+**Tradeoff.** The 16 new bodies add 741,888 B on sm89 and 826,496 B on sm120a to router instruction text, about 38% on the local CUDA 13.4.59 builds. The 48 fallback bodies retained identical encodings. Each new body fits within 61,056 B. The four-launch routed slice with real block-zero router, paired IQ3_XXS R8 GateUp, IQ3_S R8 Down and combine gained 2.0–3.0% on rotating T3–4 on 3090 and 4090. On 5090 the slice was nearly flat (1.0024× and 0.9999×). Shared branch values were supplied separately. No end-to-end speedup was measured.
+- **Measured in the engine.** `exact`, a whole mix at 5 to 8 columns: 17 to 22 % less time on an RTX
+  5090, 14 % on an RTX 5070 Ti. Served, Qwen4 35B UD-IQ3_XXS on the RTX 5090: +0.7 % at one chat,
+  +1.4 % at two.
+- **Decision.** Kept at 5 to 8 columns: [385](decisions/385.md).
+- On our boards (decision 404): 1 to 2 us less a call on an RTX 3090 and 4090. On an RTX 5090 one
+  to three tokens gain nothing, four lose, and two served chats lost 0.6 %. Kept on RTX 30 and 40.
+
+### QSA pooled-score selection by monotone radix spacing
+
+- Before measurements on 7764028b4. The Qwen4 index selector votes positive
+  scores into a 4096-bin shared histogram using the twelve most significant
+  non-sign bits. Scores from four rectified heads often land in a few
+  binades. On long rows many threads can update the same counter.
+- Test an integer remapping of the entire nonnegative, finite FP32 domain.
+  Reserve more of a 32-bit key for the normal half-precision binades and their
+  neighbors. For x the unsigned float bits, add seven times the distance
+  beyond the lower boundary, limited to the size of that range. Outer tails
+  retain unit spacing. The key stays in range and strictly increasing. Use
+  12/12/8 digits. No score, including a subnormal, is rounded to half.
+- Separately use warp integer reductions to skip two dependent shuffle scans
+  on warps away from a digit boundary. Test ranking the small boundary sets
+  directly and compare with the current 1, 2 and 16-register dispatch.
+- Predict 5 to 18 percent from shorter scans on short rows, 10 to 30 percent
+  for the redistributed votes on smooth scores from 8K pools up, and no
+  gain on a row of exact ties unless a separate tie shortcut is added.
+  Require all bitmap words to match both stock and a sorted CPU reference,
+  including zero scores, pending pools, equal boundary keys and padding.
+  Inspect slow cases separately. All launches compile without RDC as in
+  src/ops/qwen4_qsa/sources.cmake.
+
+### Second QSA selection screen
+
+- The stretched integer key was slower. Across 432 timings the hardware
+  reduction alone gained about 6 percent, especially on register
+  rows. Rows over 16384 pools sometimes lost two percent. Using only
+  the required four or eight register stripes saved 13 to 26 percent
+  on the newly covered sizes, and the 32-key compact cutoff was less
+  consistent. Do not select different variants by board.
+- Next combine the smaller register holding bound with hardware sums.
+  Test a register-only dispatch for rows which cannot stream, a boundary
+  from already loaded counts and shortened bitmap scans. Expect 10 to
+  25 percent over the current route up to 8192 pools. Check against
+  reducing registers alone. On larger rows try publishing the strict
+  winners of the first digit while gathering up to 1024 boundary items
+  in place of a third global read. Expect 10 percent on smooth streams.
+  Retain ordinary selection on any regime with repeatable losses.
+
+### Confirm register-sized QSA selection
+
+- The second screen favored two hardware reductions for warp totals and
+  resolving the winning bin from the same int2 or int4 already in registers.
+  The three boards gave 485 of 486 cells at least 5 percent over stock and
+  over the stronger of stock and register sizing alone through 16384 pools.
+  The compact streaming prototype lost on several tie patterns. Leave the
+  streaming kernel and pre-SM80 selection in place.
+- Expect 10 to 25 percent over the stronger of stock and the smaller held
+  sizes alone, with 5 to 15 percent when the score launch is included on
+  short rows. Require byte comparisons of every bitmap word against a CPU
+  rank oracle, and unchanged score storage. Include the score change of
+  #2422 on both sides and use generated paged keys and index queries.
+
+### Results for register-sized QSA selection
+
+- Five GPUs on #2422, nine paired rounds per case. For 350 generated
+  paged-score cases up to 16384 pools, selection gained 30.89 percent
+  over stock and 20.06 percent over the stronger of stock and stripe
+  sizing alone by geometric mean. All 350 cleared five percent against
+  that control. Scoring plus selection gained 13.91 percent over stock,
+  with 332 of 350 clearing five percent.
+- Adding the intermediate hardware sums to the controls left 8.71 percent
+  for the scored selector, with five losses up to 1.51 percent. Synthetic
+  cases had 21 losses out of 1260 against this stronger control, up to
+  3.29 percent. Keep the unmodified streaming route. The final runs passed
+  20400 bitmap comparisons. These are operator tests on generated data.
+- On our boards (decision 405): up to 2 us less a call from 8K to 64K keys on an RTX 3090, 4090,
+  5070 Ti and 5090; +1.2 % served behind 24K tokens on an RTX 5070 Ti with the other short
+  rounds. Kept.
+
+### Qwen4 HC Up K-quant code expansion
+
+- Before any measurements, parent #2449 at 20db25429. On the exact
+  fused path for up to 16 columns the K formats expand every code to
+  FP32 then pack BF16 pairs. Instead form four codes at once with masks
+  on whole bytes. Interleave them with 0x43 and subtract 128 for Q4_K
+  and Q5_K, or 160 for Q6_K. All operands and results are exact BF16
+  integers. Preserve each MMA, scale, minimum and accumulator order.
+- This includes the Q4_K Up calls in decision 281. In the public
+  unsloth/Qwen4-35B-A3B-GGUF revision e1bd2361, the UD-IQ2_XXS and
+  UD-IQ2_XS trunks actually have Q8_0 Up, with Q4_K in the draft layer.
+  UD-IQ2_S and UD-IQ2_M have Q6_K Up for all 80 trunk calls. The fast
+  int8 form uses another kernel when it takes the weights.
+- Predict 5 to 18 percent on Q4_K and 10 to 30 percent on Q6_K at
+  H=2048, T=4 through 16. Test Q5_K too. Compare to the deployed tile
+  as well as a reduced residency floor that may spare register spills.
+  No model names in the dispatch. Require matching BF16 words, guards,
+  and separate checks of the expanded operands. Measure both rotating
+  and resident weights. If PDL is enabled, verify the whole mix before
+  adopting a different placement of work around the dependency wait.
+
+### Confirm the exact Q6_K HC Up tile
+
+- First screen at H=2048, T=1,2,4,6,8. A 64-register limit on SM8x
+  spilled Q6_K weights. Removing the eight-CTA launch bound and expanding
+  the packed Q6_K codes together gained 22 to 54 percent over the current
+  rotating bank on RTX 3090 and 4090, and at least 5 percent over the
+  better of the original and the uncapped tiles. Q4_K gained little
+  over changing the limit alone. Q5_K has no confirmed trunk in the
+  headers read here. Wider tiles had regressions. The initial 5080 screen
+  used RDC and is exploratory only. Use the full non-RDC build next.
+- Limit the proposal to Q6_K Up through eight tokens. Compare to the
+  parent kernel and uncapped four- and eight-warp alternatives. Predict
+  at least 12 percent over the parent and 5 over the best control on
+  SM8x for the single kernel. Check for 5 percent over the parent on
+  SM120a, where the bound is already relaxed. Include both real
+  projections, their Q8_0 down matrices and norms, and a dependent
+  Down plus Up benchmark with the deployment's launch attributes.
+
+### Keep the Q6_K change on the serial launch
+
+- Pinned UD-IQ2_S block 20, both real HC matrices and their norms,
+  generated input, T=1 through 8. On rotating weights the Q6_K Up
+  kernel gained 31.6, 22.0 and 28.1 percent on RTX 3090, 4070 Ti and
+  4090, by geometric mean. The two-kernel mix gained 13.2, 9.2 and
+  11.3 percent. Against the best unmodified expansion across launch
+  bounds and warp counts, Up gained 10.7, 9.5 and 6.8 percent. One
+  loss of 5.1 percent against eight warps on RTX 3090 at T=5.
+- On RTX 5080 the full non-RDC build lost 5.6 percent for Up and
+  2.6 percent for the pair. Keep the early PDL decode unchanged. A
+  second seed on RTX 3060, 3080 and 4070 Ti checks the serial choice.
+  Compare complete code sections on the parent and proposed builds.
+- On our boards (decision 407): +3.5 % with one chat and +3.1 % with two, `exact`, Qwen4 35B
+  UD-IQ2_M on an RTX 3090. Kept on RTX 30 and 40.
