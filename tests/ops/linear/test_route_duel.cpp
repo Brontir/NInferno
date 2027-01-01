@@ -291,6 +291,10 @@ void check_order() {
     const std::array sure{DuelBid{.round_us = 100, .timing_us = 100, .gap = 6},
                           DuelBid{.round_us = 100, .timing_us = 100, .gap = 0}};
     check(duel_order(sure, rounds(200)) == Routes{1}, "a clear lead is not timed again");
+    const std::array wrong{DuelBid{.round_us = 100, .timing_us = 100, .gap = 6},
+                           DuelBid{.round_us = 100, .timing_us = 100, .gap = 6, .tile = true}};
+    check(duel_order(wrong, rounds(1000)) == Routes{1},
+          "a ring tile the scores are wrong about is timed however clear they are");
 }
 
 void check_width() {
@@ -502,6 +506,25 @@ void check_calls(const std::filesystem::path& directory) {
     check(walked.evidence.source != "relative" && longer.routes.size() > 2 &&
               longer.routes.front() == walked.route && longer.lag >= 0,
           "a board the fit is not carried to duels the walk's route against the ranking's first");
+}
+
+// The tile stands in every duel to eight tokens: a drafter's matrix of Gemma 4 12B NVFP4, which the
+// ranking's list leaves the tile out of, is 19 % shorter on it (DECISIONS 484). Where it won from a
+// route the scores had before it, they are wrong about it, and its other calls are worth a duel.
+void check_tile_listed() {
+    const Route ring{Family::RingMma, 0}, other{Family::RegisterMma, 0};
+    const DuelMenu behind{{other, ring}}, before{{ring, other}};
+    check(tile_overtook(behind, {ring, {}}) && !tile_overtook(behind, {other, {}}) &&
+              !tile_overtook(behind, {std::nullopt, {}}) && !tile_overtook(before, {ring, {}}),
+          "the tile overtakes a route that had the call");
+    if (NINFERNO_BUILD_ARCH != 86) return; // the rule gives the tile such a call from sm_89 on
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const Problem drafter{QType::NVFP4, ops::LinearPolicy::A16Only, 1024, 8192, Epilogue::Store};
+    const auto board  = board_class({.pci_device_id = 0x2504, .major = 8, .minor = 6, .sms = 28});
+    const auto routes = duel_menu_query(board, drafter, 1, 1, false, 0).routes;
+    const auto tile   = [](Route r) { return r.family == Family::RingMma; };
+    check(!routes.empty() && !tile(routes.front()) && std::ranges::any_of(routes, tile),
+          "the ring tile stands in the duel, however far back it scores");
 }
 
 // The ring tile is one of the ranking's routes: a duel times it where the ranking puts it near its
@@ -984,6 +1007,7 @@ int main(int argc, char** argv) {
     check_calls(directory);
     std::filesystem::remove_all(directory);
     check_ring(directory);
+    check_tile_listed();
     std::filesystem::remove_all(directory);
     check_rounds(directory);
     std::filesystem::remove_all(directory);
