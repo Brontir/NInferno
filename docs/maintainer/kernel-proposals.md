@@ -10042,3 +10042,15 @@ On our boards (decision 430): kept on RTX 30. Gemma 4 26B UD-IQ3_XXS in `fast` o
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## Three columns of the vector kernel bounded to 72 registers on Volta (454)
+
+- **Seen.** `ggml_vec`, the runtime-K plain instance, sm_70: 35.6 us a kernel at three columns and 30.0
+  at four, in a trace of Qwen4 35B UD-IQ3_XXS on a Quadro GV100. nvcc 12.8 gives three columns 80 to 128
+  registers, three to six CTAs an SM, so the larger matrices fill the board twice.
+- **Idea.** The twin that four columns have: bounded to seven CTAs, 66 to 72 registers, no stack, the same
+  bytes.
+- **Prediction.** About 30 us a kernel, 2 % of a step of Qwen4.
+- **Measured.** Qwen4 gains @@Q4@@, under a third of that, and the entry was first written as refuted. The
+  dense models gain more, for the vector kernel is most of their step: Qwen3.5 9B @@9B@@, Gemma 4 12B
+  @@G@@. Qwen3.5 4B loses 0.8 %. Decision 454.
