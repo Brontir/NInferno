@@ -1064,12 +1064,13 @@ std::optional<VecLaunch> vec_launch(const Card& c, QType q, Epilogue ep, double 
     const int groups =
         static_cast<int>(std::ceil(n / (kVecWarps * (ep == Epilogue::SwiGlu ? 1.0 : 2.0))));
     int slots = vec_occ(c, r->f) * static_cast<int>(c.sms);
-    if (T == 4 && ep != Epilogue::SwiGlu && r->ks == 0) {
-        const auto tw = vec_row(c, q, ep, k, T, true, inst);
+    if (ep != Epilogue::SwiGlu && r->ks == 0) {
+        const auto tw = vec_row(c, q, ep, k, T, true, inst); // 4 columns; on Volta 3 as well
         if (tw && tw->f.local_bytes == 0 && tw->f.stack_bytes == 0) {
             const int ts = std::min(vec_occ(c, tw->f), kVecTwinBlocks) * static_cast<int>(c.sms);
             if (std::ceil(static_cast<double>(groups) / ts) <
-                std::ceil(static_cast<double>(groups) / slots)) {
+                    std::ceil(static_cast<double>(groups) / slots) &&
+                (T == 4 || groups <= ts)) {
                 r     = tw;
                 slots = ts;
             }
