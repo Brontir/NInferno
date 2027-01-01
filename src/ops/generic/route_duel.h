@@ -47,7 +47,8 @@ inline constexpr std::string_view kOwnKernel = "own";
 // the ranking's first ones and the evidence walk's. `gap`: the score of the ranking's second route
 // over its first; `lag`: that of `routes[0]` over it, where the walk's route serves. The winner has
 // to beat `routes[0]`, or the own kernel of the weight's shape where that one runs the call
-// (DuelCall::own). Without another kernel to beat it there is nothing to time.
+// (DuelCall::own). Without another kernel to beat it there is nothing to time. To eight tokens the
+// ring tile is one of them wherever it can run the call, however far back it scores.
 struct DuelMenu {
     std::vector<Route> routes;
     float gap = 0;
@@ -179,6 +180,7 @@ struct DuelBid {
     float gap        = 0;     // DuelMenu::gap
     float lag        = 0;     // DuelMenu::lag
     bool own           = false; // DuelCall::own: no score says where the call's own kernel lies
+    bool tile          = false; // the scores are wrong about its ring tile (tile_overtook)
 };
 
 // The calls worth a duel, in the order the budget is spent in: the most time expected back for a
@@ -203,6 +205,11 @@ struct DuelResult {
     std::optional<Route> route;
     std::vector<std::pair<std::string, double>> times_us; // by route_name, or "own"
 };
+
+// Whether the ring tile won the duel of `menu` from a route that the scores had before it. They are
+// then wrong about the tile of that format on this board: of an older kernel, or of none. A start
+// that sees it times the tile's other calls of the format too (DECISIONS 484).
+[[nodiscard]] bool tile_overtook(const DuelMenu& menu, const DuelResult& result);
 
 // What a start tells of the calling thread's device.
 struct DuelSetup {
