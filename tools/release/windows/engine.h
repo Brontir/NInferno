@@ -3,10 +3,10 @@
 // What NInferno-Setup.exe installs and runs, apart from its window: the GPU check, the release
 // manifest, the engine, the Start menu, and the entry in Windows' installed apps.
 //
-// The engine is the native Windows build for the GPU's architecture when the release has one
-// (ninferno-windows-x86_64-sm<arch>.zip, unpacked under the program's folder), else the Linux build
-// in NInferno's own WSL 2 distribution ("NInferno", not the user's Ubuntu: no Linux account,
-// nothing from the Store).
+// The engine is the native Windows build when the release has one (ninferno-windows-x86_64.zip,
+// every GPU architecture in it, unpacked under the program's folder), else the Linux build in
+// NInferno's own WSL 2 distribution ("NInferno", not the user's Ubuntu: no Linux account, nothing
+// from the Store).
 //
 // Layout (per user, no administrator rights except to turn WSL on):
 //   %LOCALAPPDATA%\Programs\NInferno\NInferno.exe   this program: launcher, updater, uninstaller

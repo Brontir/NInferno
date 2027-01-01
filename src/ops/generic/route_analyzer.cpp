@@ -78,6 +78,11 @@ constexpr int kR8StaticSmem   = 48 * 1024;           // arch_limits.h kStaticSha
 constexpr int kVecWarps       = 4;                   // ggml_vec.cu kVecWarps
 constexpr int kVecTwinBlocks  = 7;                   // ggml_vec.cu kVecBoundedBlocks
 constexpr int kVecKs[]        = {5120, 6144, 17408}; // ggml_vec.cu vec_launch_k
+// Of Qwen4's mix on Volta (mix_ns, DECISIONS 400): the reads of shared memory, fitted; and the
+// clock the Quadro GV100 of the times ran them at, 1,447 MHz by nvidia-smi, beside the 1,627 of its
+// facts.
+constexpr double kMixStaged   = 1.52;
+constexpr double kMixClock    = 1447.0 / 1627.0;
 constexpr int kVoltaCtaRows   = 32;                  // generic_volta_hmma.cuh kCtaRows
 
 // The narrow-load facts per architecture (probe narrow.cu, #1183): a warp load's issue cap at
@@ -1422,8 +1427,10 @@ constexpr double kRingClock = 1.1;
 // level, for 9.4.
 constexpr double kRingBesideMma = 11.9;
 
+// Passes that go in one launch (ring_passes_together), `most_passes` of T tokens at most, bring the
+// weight from the DRAM once and start once: `launched` is how many did.
 double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, double rows, int k,
-                       int T, double bytes, int schedule) {
+                       int T, double bytes, int schedule, int most_passes, int& launched) {
     namespace g              = detail::generic;
     const g::RingCodec shape = g::ring_codec(codec);
     const g::RingWork work   = g::ring_work(codec);
@@ -1431,7 +1438,11 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
         g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, T), k, c.cc);
     const g::RingBoard board{static_cast<int>(c.sms), static_cast<int>(c.smem_sm), c.bpc, c.banks,
                              c.cc};
-    const g::RingGrid grid = g::ring_grid(shape, work, tile, static_cast<int>(rows), k, board);
+    g::RingGrid grid = g::ring_grid(shape, work, tile, static_cast<int>(rows), k, board);
+    const g::RingTogether together = g::ring_passes_together(
+        grid, g::ring_most_ctas(shape, work, tile, board, grid.tiles), most_passes);
+    launched               = together.passes;
+    grid.ctas              = together.ctas / launched; // the shares of the weight
     const double eights    = tile.columns / 8.0;
     const double products  = g::ring_products(work);
     const double narrow    = std::min(*c.imma_n, *c.imma_w / 2);
@@ -1439,7 +1450,11 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
         eights * (products * (work.group == 32 ? *c.imma_w : narrow) + shape.mins / 8.0 * c.hmma);
     const double beside    = s.queue_law && c.cc >= 100 ? kRingBesideMma / *c.imma_w : 1.0;
     const double share     = std::ceil(static_cast<double>(grid.tiles) * grid.steps / grid.ctas);
-    const g::RingLoad load = g::ring_load(grid, grid.ctas, static_cast<int>(c.sms));
+    g::RingLoad load       = g::ring_load(grid, grid.ctas, static_cast<int>(c.sms));
+    if (launched > 1) {
+        load.on_an_sm = static_cast<int>(std::ceil(together.ctas / c.sms));
+        load.units    = static_cast<int>(share) * load.on_an_sm;
+    }
     const bool direct      = g::ring_direct(tile, c.cc) &&
                         (tile.planes == 2 || g::ring_hides_quantizer(shape, work, tile, board));
     const double instructions =
@@ -1449,19 +1464,21 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const double alone = s.queue_law ? (instructions + work.decode + mma) / load.on_an_sm : 0.0;
     const double sm    = load.units * std::max(fed, alone) / clock;
     const double read = bytes / (c.bus * c.ceil);
-    const int parts   = grid.ctas * tile.columns * tile.rows / 4;
+    // The memory of the CTAs' sums, which the tiles of a long call's passes set back themselves.
+    const int parts = launched > 1 ? 0 : together.ctas * tile.columns * tile.rows / 4;
     // The quantizer's launch and the tile's behind it, each at the mode's: a graph's node is half a
     // stream's launch.
     const double behind = s.launch == LaunchMode::Graph ? c.node : second_kernel(c);
     const double quantizer =
-        direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, T, parts)) + behind;
-    const double launch = launch_ns(c, s, grid.ctas);
+        direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, launched * T, parts)) + behind;
+    const double launch = launch_ns(c, s, together.ctas);
     const double gather = tile.planes == 2 ? std::min(load.others, 1) * tile.rows * tile.columns *
                                                  4.0 / (c.l2bpc * c.clk)
                                            : load.others * g::ring_part_clocks(tile) / c.clk;
     const double both   = std::sqrt(std::hypot(sm * sm, read * read));
     if (g_terms != nullptr) {
-        note("ctas", grid.ctas);
+        note("ctas", together.ctas);
+        note("passes", launched);
         note("launch (tile)", launch);
         note("launch (quantizer)", quantizer);
         note("DRAM latency L0", c.l0);
@@ -1471,7 +1488,8 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     return launch + quantizer + c.l0 + gather + (2 * sm + read + (share - 1) * both) / share;
 }
 
-// A call of any width: the passes of the schedule's widest tile, then the rest.
+// A call of any width: the passes of the schedule's widest tile, then the rest. The features of the
+// fitted order (ScheduleEvidence) are those of the races it was fitted to, a launch a pass.
 std::optional<double> price_ring(const Card& c, const Settings& s, const Call& call, double bits,
                                  int schedule) {
     namespace g      = detail::generic;
@@ -1484,9 +1502,18 @@ std::optional<double> price_ring(const Card& c, const Settings& s, const Call& c
     const double rows  = gated ? std::ceil(call.n / 8.0) * 16.0 : call.n;
     const double bytes = call.n * (gated ? 2.0 : 1.0) * call.k * bits / 8.0;
     double ns = 0;
-    for (int left = std::max(call.tokens, 1), pass = 0; left > 0; left -= pass) {
-        pass = g::ring_next_pass(schedule, left);
-        ns += price_ring_pass(c, s, *codec, rows, call.k, pass, bytes, schedule);
+    for (int left = std::max(call.tokens, 1), passes = 0, pass = 0; left > 0;
+         left -= passes * pass) {
+        pass            = g::ring_next_pass(schedule, left);
+        const auto tile = g::ring_schedule_tile(g::ring_codec(*codec), schedule,
+                                                g::ring_columns(schedule, pass), call.k, c.cc);
+        const int most =
+            call.kernels == KernelView::ScheduleEvidence
+                ? 1
+                : g::ring_batch_passes(
+                      schedule, left, g::ring_pass_bytes(g::ring_codec(*codec), tile, call.k, c.cc),
+                      static_cast<std::size_t>(c.l2));
+        ns += price_ring_pass(c, s, *codec, rows, call.k, pass, bytes, schedule, most, passes);
     }
     return ns;
 }
@@ -1935,6 +1962,68 @@ std::optional<Card> card_of(const DeviceClass& device) {
         card->l2    = static_cast<double>(device.l2_bytes);
     }
     return card;
+}
+
+// A launch takes the CTAs its SMs hold in rounds: as many as the kernel's registers and shared
+// memory leave room for. A round lasts as long as the fullest SM needs to issue its CTAs'
+// instructions, a clock each on one of four partitions, or one CTA's own chain of stalls, and then
+// what its reads of the activations take: every row of the weights reads the CTA's slice of every
+// column out of shared memory, kMixStaged times 128 bytes a clock. The weights come over the bus.
+// The time of one mix over one to eight columns in five pairs of formats: 5 % rms, 6 % with a pair
+// or a width left out of the fit (DECISIONS 400).
+std::optional<double> mix_ns(const Card& c, MixSide side, QType qtype, std::int32_t n,
+                             std::int32_t k, std::int32_t tokens, const Settings& s) {
+    // The mix's own form at up to eight columns of a round, linear() for both sides above
+    // (qwen4_hc.cu qwen4_hc_form); the kernels take a down of 256 + 4 rows and an up of 256
+    // columns.
+    constexpr int kFusedColumns = 8, kRank = 256, kStreams = 4;
+    const bool down = side == MixSide::Down;
+    if (c.arch != "70" || tokens < 1 || tokens > kFusedColumns ||
+        (down ? n != kRank + kStreams || k < 1 || k % 512 != 0
+              : k != kRank || n < 1 || n % 32 != 0)) {
+        return std::nullopt;
+    }
+    const auto codec = codec_of(qtype);
+    if (!codec) { return std::nullopt; }
+    // As hc::Fmt counts them.
+    constexpr std::array kFormats{WeightCodec::Q8, WeightCodec::Bf16, WeightCodec::GgmlQ4K,
+                                  WeightCodec::GgmlQ5K, WeightCodec::GgmlQ6K};
+    const auto fmt       = std::find(kFormats.begin(), kFormats.end(), *codec) - kFormats.begin();
+    const FormatRow* row = format_row(qtype);
+    if (fmt == std::ssize(kFormats) || row == nullptr) { return std::nullopt; }
+    // qwen4_hc.cu: a down CTA has 20 rows by a slice of 512 of K, an up CTA 8 channels of the four
+    // streams by the 256 of K, both 8 warps.
+    constexpr int kWarps = 8, kDownRows = 20, kDownSlice = 512, kUpRows = 8 * kStreams;
+    const int columns = static_cast<int>(std::bit_ceil(static_cast<unsigned>(tokens)));
+    const auto r      = section_row(c, "vmix",
+                                    std::string(down ? "down " : "up ") + std::to_string(fmt) + ' ' +
+                                        std::to_string(columns));
+    if (!r) { return std::nullopt; }
+    const double ctas =
+        down ? std::ceil(double(n) / kDownRows) * (k / kDownSlice) : double(n) / kUpRows;
+    const double occ =
+        occupancy(c, kWarps, r->registers, static_cast<double>(r->static_shared_bytes));
+    const double instructions =
+        loop_i(*r, &LoopCounts::total) + sched(*r, &StaticSchedule::outside_total);
+    const double stalls =
+        sched(*r, &StaticSchedule::stall_sum) + sched(*r, &StaticSchedule::outside_stall);
+    const double launch = launch_ns(c, s, ctas);
+    const double bytes  = double(n) * k * row->bits / 8.0 / c.bus;
+    // The clocks a CTA reads its activations for, FP32.
+    const double staged =
+        kMixStaged * (down ? kDownRows * kDownSlice : kUpRows * kRank) * columns * 4.0 / 128.0;
+    double rounds = 0;
+    for (double left = ctas; left > 0; left -= occ * c.sms) {
+        const double held = std::ceil(std::min(left, occ * c.sms) / c.sms);
+        rounds += (std::max(held * kWarps * instructions / kPartitions, stalls) + held * staged) /
+                  (kMixClock * c.clk);
+    }
+    note("launch", launch);
+    note("ctas", ctas);
+    note("ctas an SM", occ);
+    note("rounds", rounds);
+    note("weights over the bus", bytes);
+    return launch + rounds + bytes;
 }
 
 std::optional<double> price_ns(const Card& card, const Call& call, std::string_view route,

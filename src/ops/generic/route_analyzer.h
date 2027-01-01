@@ -200,6 +200,17 @@ struct Call {
                                              std::string_view route, const Settings& s = {},
                                              bool finite_launch = false);
 
+// The two matrices of Qwen4's hyper-connection mix, which the engine never runs as calls of their
+// own: down [low rank + streams, streams x H] and up [streams x H, low rank].
+enum class MixSide { Down, Up };
+
+// The ns of the kernel that runs one side of the mix over `tokens` columns on a board without a
+// BF16 MMA (qwen4_hc/qwen4_hc.cu down_kernel, up_kernel). nullopt on the other boards, whose tiles
+// it does not count, for a shape those kernels do not take, and where the snapshot has no row.
+[[nodiscard]] std::optional<double> mix_ns(const Card& card, MixSide side, QType qtype,
+                                           std::int32_t n, std::int32_t k, std::int32_t tokens,
+                                           const Settings& s = {});
+
 // The CTAs of a register-MMA route's launch an SM holds at once: what its registers and its shared
 // memory leave room for. nullopt for another family, or where the kernel has no facts row.
 [[nodiscard]] std::optional<double> resident_ctas(const Card& card, const Call& call,
