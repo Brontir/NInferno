@@ -226,20 +226,6 @@ bool wide_prefill(std::int32_t tokens, std::int32_t window, bool fp8) {
     return (!fp8 || kFp8Hardware) && tokens >= kWidePrefillMinTokens;
 }
 
-// Whether a call of `tokens` tokens that the tall tile takes has it at 256 rows. The bytes are
-// those of 128 rows, so a prompt's cut may change it, where both heights fold the same key tiles
-// for a row: in a layer without a window (the tiles of one begin with the block of rows) whose
-// 256 rows are no more tokens than a tile has keys (kSpanBlock in kernel.cuh).
-bool gemma4_taller(std::int32_t tokens, int group, std::int32_t window) {
-    if (window != 0 || group < 1 || (group & (group - 1)) != 0 ||
-        16 * kGemma4TallerWarpRows / group > kGemma4TallKeys) {
-        return false;
-    }
-    const Gemma4PrefillSlices slices = g_prefill_slices.load(std::memory_order_relaxed);
-    if (slices != Gemma4PrefillSlices::Auto) { return slices == Gemma4PrefillSlices::Wide; }
-    return tokens >= kGemma4TallerTokens;
-}
-
 // The decode key tile of a geometry, at its widest decode CTA.
 template <class Geo, int Arch = kGemma4BuildArch>
 inline constexpr int kGeoDecodeBc =
@@ -405,12 +391,13 @@ void launch_attention(const Gemma4AttentionArgs& args, dim3 grid, cudaStream_t s
             }
         }
         constexpr bool Tall = WR >= kGemma4TallWarpRows;
-        if constexpr (!Partial && !Chain &&
+        if constexpr (!Partial && (!Chain || Tall) &&
                       (Tall ? kGemma4Fp16Full<Geo, kGemma4BuildArch>
                             : kGemma4Fp16Sliding<Geo, kGemma4BuildArch> &&
                                   Bc == PrefillConfig<Geo::D>::Bc)) {
             if (Tall || !invariant_routes_active()) {
-                const Gemma4AttentionKernel sums = gemma4_fp16_prompt_kernel<Geo, WR, Bc, Fp8>();
+                const Gemma4AttentionKernel sums =
+                    gemma4_fp16_prompt_kernel<Geo, WR, Bc, Fp8, Chain>();
                 static ::ninferno::PerDevice<bool> raised;
                 ::ninferno::allow_dynamic_smem(raised, sums, Tile::SmemBytes);
                 sums<<<grid, Tile::Threads, Tile::SmemBytes, stream>>>(args);
@@ -700,6 +687,73 @@ ChainPlan chain_plan(std::int32_t group, std::int32_t kv_heads, std::int32_t win
     return plan;
 }
 
+// How a prompt call takes the tall tile (fp16_prompt.h): of 128 rows, of 256, or of 256 with its
+// CTAs' work in spans (chain_plan). The bytes are the same where both heights fold the same key
+// tiles for a row: in a layer without a window (the tiles of one begin with the block of rows)
+// whose 256 rows are no more tokens than a tile has keys (kSpanBlock in kernel.cuh). Elsewhere a
+// prompt's cut would show in its bytes, and it stays at 128.
+enum class TallCall : std::uint8_t { Rows128, Rows256, Chained };
+
+template <class Geo, int Arch = kGemma4BuildArch>
+constexpr bool kTallerBytes =
+    Geo::Parts == 1 && Geo::Pow2 && gemma4_taller_tile(Arch) && kGemma4Fp16Full<Geo, Arch>;
+
+bool taller_same_bytes(std::int32_t group, std::int32_t window) {
+    return window == 0 && group > 0 && (group & (group - 1)) == 0 &&
+           16 * kGemma4TallerWarpRows / group <= kGemma4TallKeys;
+}
+
+// The chained tall call's workspace: none where no call of the board takes it.
+template <class Geo, int Arch = kGemma4BuildArch>
+ChainPlan taller_chain_plan(std::int32_t group, std::int32_t kv_heads, std::int32_t window,
+                            bool block, std::int32_t tokens) {
+    if constexpr (!kTallerBytes<Geo, Arch> || !gemma4_taller_chain(Arch)) {
+        return {};
+    } else {
+        using Tile = Gemma4Tile<Geo, kGemma4TallerWarpRows, kGemma4TallKeys, false, Arch>;
+        if (!taller_same_bytes(group, window) || block || tokens <= kGemma4DecodeMaxTokens ||
+            !chain_enabled() ||
+            (g_prefill_chain.load(std::memory_order_relaxed) != Gemma4PrefillChain::On &&
+             !chain_measured_fast())) {
+            return {};
+        }
+        ChainPlan plan;
+        plan.blocks              = div_up(tokens, Tile::Br / group) + 1;
+        const std::int64_t units = static_cast<std::int64_t>(plan.blocks) * kv_heads;
+        plan.flags               = round_up<std::size_t>(sizeof(std::int32_t) * (1 + units), 256);
+        plan.bytes = plan.flags + static_cast<std::size_t>(units) * (Geo::Slice / 8 + 1) *
+                                      Tile::Threads * sizeof(float4);
+        return plan;
+    }
+}
+
+// CTAs of one kernel have equal work once the keys are long, and one an SM keeps its tensor cores
+// busy: a plain launch takes as many rounds as its fullest SM has CTAs, a chained one the mean.
+// RTX 5090 (170 SMs), gpt-oss after 24,576 tokens, us: 512 tokens, 256 CTAs of 128 rows or 128 of
+// 256, 1,235 and 1,066; 768, 384 and 192, 1,825 and 2,151.
+TallCall tall_call(std::int32_t group, std::int32_t kv_heads, std::int32_t window,
+                   std::int32_t tokens, bool can_chain) {
+    if (!taller_same_bytes(group, window)) { return TallCall::Rows128; }
+    const Gemma4PrefillSlices slices = g_prefill_slices.load(std::memory_order_relaxed);
+    const Gemma4PrefillChain chain   = g_prefill_chain.load(std::memory_order_relaxed);
+    if (can_chain && chain == Gemma4PrefillChain::On) { return TallCall::Chained; }
+    if (slices != Gemma4PrefillSlices::Auto) {
+        return slices == Gemma4PrefillSlices::Wide ? TallCall::Rows256 : TallCall::Rows128;
+    }
+    const std::int64_t sms = std::max(device_class().sms, 1);
+    const auto ctas        = [&](int warp_rows) {
+        return static_cast<std::int64_t>(div_up(tokens, 16 * warp_rows / group)) * kv_heads;
+    };
+    const double low  = static_cast<double>(div_up(ctas(kGemma4TallWarpRows), sms));
+    const double time = gemma4_taller_time(kGemma4BuildArch);
+    const double tall = time * static_cast<double>(div_up(ctas(kGemma4TallerWarpRows), sms));
+    // A span's prologue, and the last spans' uneven end.
+    const double mean = static_cast<double>(ctas(kGemma4TallerWarpRows)) / static_cast<double>(sms);
+    const double spans = can_chain ? time * std::max(1.0, mean * 1.03 + 0.1) : tall + low;
+    if (spans < std::min(low, tall)) { return TallCall::Chained; }
+    return tall < low ? TallCall::Rows256 : TallCall::Rows128;
+}
+
 } // namespace
 
 std::size_t gemma4_attention_chain_bytes(std::int32_t head_dim, std::int32_t q_heads,
@@ -709,12 +763,16 @@ std::size_t gemma4_attention_chain_bytes(std::int32_t head_dim, std::int32_t q_h
     // its release build's tile fits, never this build's.
     std::size_t bytes = 0;
     with_tile_arch([&]<int Arch>(std::string_view) {
-        with_prefill_tile<Arch>(head_dim, q_heads, kv_heads, window, tokens, fp8,
-                                [&]<class Geo, class TileGeo, int WR, bool Bf16Only>() {
-                                    bytes = chain_plan<Geo, TileGeo, WR, Bf16Only, Arch>(
-                                                q_heads / kv_heads, kv_heads, window, block, tokens)
-                                                .bytes;
-                                });
+        with_prefill_tile<Arch>(
+            head_dim, q_heads, kv_heads, window, tokens, fp8,
+            [&]<class Geo, class TileGeo, int WR, bool Bf16Only>() {
+                const std::int32_t group = q_heads / kv_heads;
+                bytes                    = std::max(
+                    chain_plan<Geo, TileGeo, WR, Bf16Only, Arch>(group, kv_heads, window, block,
+                                                                                    tokens)
+                        .bytes,
+                    taller_chain_plan<Geo, Arch>(group, kv_heads, window, block, tokens).bytes);
+            });
     });
     return bytes;
 }
@@ -728,8 +786,9 @@ bool gemma4_attention_prefill_wide(std::int32_t head_dim, std::int32_t q_heads,
                           wide = !std::is_same_v<Geo, TileGeo> ||
                                  (Geo::Parts == 1 && gemma4_taller_tile(kGemma4BuildArch) &&
                                   kGemma4Fp16Full<Geo, kGemma4BuildArch> &&
-                                  gemma4_tall_window(window) && !invariant_routes_active() &&
-                                  gemma4_taller(tokens, q_heads / kv_heads, window));
+                                  !invariant_routes_active() &&
+                                  tall_call(q_heads / kv_heads, kv_heads, window, tokens, false) ==
+                                      TallCall::Rows256);
                       });
     return wide;
 }
@@ -753,6 +812,47 @@ std::size_t gemma4_attention_chain_bound(std::int32_t head_dim, std::int32_t q_h
     }
     return bytes;
 }
+
+namespace {
+
+// The chained calls of a batch: a persistent grid of the `resident` CTAs the board holds; spans
+// wanted: sixteen units per CTA.
+template <class TileGeo, int WR, int Bc, bool Bf16Only>
+void launch_chained(const Gemma4AttentionArgs& args, std::int32_t batch, const ChainPlan& plan,
+                    void* chain, int resident, cudaStream_t stream) {
+    for (std::int32_t b = 0; b < batch; ++b) {
+        Gemma4AttentionArgs row = gemma4_batch_row_args(args, b, TileGeo::D);
+        auto* base              = static_cast<unsigned char*>(chain);
+        row.chain_ticket        = reinterpret_cast<std::int32_t*>(base);
+        row.chain_flags         = row.chain_ticket + 1;
+        row.chain_state         = reinterpret_cast<float4*>(base + plan.flags);
+        row.chain_blocks        = plan.blocks;
+        row.chain_spans         = std::max<std::int32_t>(
+            1, div_up<std::int32_t>(16 * resident, plan.blocks * args.kv_heads));
+        CUDA_CHECK(cudaMemsetAsync(chain, 0, plan.flags, stream));
+        launch_attention<TileGeo, WR, Bc, false, Bf16Only, true>(
+            row, dim3(static_cast<unsigned>(resident)), stream);
+    }
+}
+
+// The CTAs of the chained tall kernel the board holds.
+template <class Geo>
+int taller_resident(bool fp8) {
+    const auto of = [&]<bool Fp8>() {
+        using Tile = Gemma4Tile<Geo, kGemma4TallerWarpRows, kGemma4TallKeys, Fp8>;
+        const Gemma4AttentionKernel kernel =
+            gemma4_fp16_prompt_kernel<Geo, kGemma4TallerWarpRows, kGemma4TallKeys, Fp8, true>();
+        static ::ninferno::PerDevice<int> held;
+        return held.get([&](int) {
+            return kernel_resident_ctas_per_sm(reinterpret_cast<const void*>(kernel), Tile::Threads,
+                                               Tile::SmemBytes);
+        });
+    };
+    return (fp8 ? of.template operator()<true>() : of.template operator()<false>()) *
+           device_class().sms;
+}
+
+} // namespace
 
 void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::int32_t batch,
                                      void* chain, std::size_t chain_capacity, cudaStream_t stream) {
@@ -784,10 +884,25 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
                           (kGemma4VoltaHmma || kGemma4Fp16Full<Geo, kGemma4BuildArch>)) {
                 if (gemma4_tall_window(args.window) &&
                     (kGemma4VoltaHmma || !invariant_routes_active())) {
-                    if constexpr (gemma4_taller_tile(kGemma4BuildArch)) {
-                        if (gemma4_taller(args.tokens, group, args.window)) {
+                    if constexpr (kTallerBytes<Geo>) {
+                        const ChainPlan plan = taller_chain_plan<Geo>(
+                            group, args.kv_heads, args.window, args.block != 0, args.tokens);
+                        const bool can_chain =
+                            chain != nullptr && plan.bytes > 0 && plan.bytes <= chain_capacity;
+                        switch (
+                            tall_call(group, args.kv_heads, args.window, args.tokens, can_chain)) {
+                        case TallCall::Chained:
+                            if constexpr (gemma4_taller_chain(kGemma4BuildArch)) {
+                                launch_chained<Geo, kGemma4TallerWarpRows, kGemma4TallKeys,
+                                               Bf16Only>(args, batch, plan, chain,
+                                                         taller_resident<Geo>(fp8), stream);
+                            }
+                            return;
+                        case TallCall::Rows256:
                             full.template operator()<kGemma4TallerWarpRows, kGemma4TallKeys>();
                             return;
+                        case TallCall::Rows128:
+                            break;
                         }
                     }
                     full.template operator()<kGemma4TallWarpRows, kGemma4TallKeys>();
@@ -808,21 +923,8 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
                     throw std::logic_error(
                         "gemma4_attention: chain plan disagrees with the launch");
                 }
-                // A persistent grid of the resident CTAs; spans wanted: sixteen units per CTA.
-                const int resident = chain_resident<TileGeo, WR, Bc>();
-                for (std::int32_t b = 0; b < batch; ++b) {
-                    Gemma4AttentionArgs row = gemma4_batch_row_args(args, b, Geo::D);
-                    auto* base              = static_cast<unsigned char*>(chain);
-                    row.chain_ticket        = reinterpret_cast<std::int32_t*>(base);
-                    row.chain_flags         = row.chain_ticket + 1;
-                    row.chain_state         = reinterpret_cast<float4*>(base + plan.flags);
-                    row.chain_blocks        = blocks;
-                    row.chain_spans         = std::max<std::int32_t>(
-                        1, div_up<std::int32_t>(16 * resident, blocks * args.kv_heads));
-                    CUDA_CHECK(cudaMemsetAsync(chain, 0, plan.flags, stream));
-                    launch_attention<TileGeo, WR, Bc, false, Bf16Only, true>(
-                        row, dim3(static_cast<unsigned>(resident)), stream);
-                }
+                launch_chained<TileGeo, WR, Bc, Bf16Only>(
+                    args, batch, plan, chain, chain_resident<TileGeo, WR, Bc>(), stream);
                 return;
             }
             const dim3 grid(static_cast<unsigned>(blocks), static_cast<unsigned>(args.kv_heads),

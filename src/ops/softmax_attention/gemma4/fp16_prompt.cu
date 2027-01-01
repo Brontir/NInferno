@@ -10,11 +10,11 @@
 
 namespace ninferno::ops::detail {
 
-template <class Geo, int WR, int Bc, bool Fp8>
+template <class Geo, int WR, int Bc, bool Fp8, bool Chain>
 Gemma4AttentionKernel gemma4_fp16_prompt_kernel() {
     static_assert(WR >= kGemma4TallWarpRows ? kGemma4Fp16Full<Geo, kGemma4BuildArch>
                                             : kGemma4Fp16Sliding<Geo, kGemma4BuildArch>);
-    return gemma4_attention_fp16_kernel<Geo, WR, Bc, false, Fp8>;
+    return gemma4_attention_fp16_kernel<Geo, WR, Bc, false, Fp8, Chain>;
 }
 
 // Every group of with_group (launch.cu) at PrefillConfig's tile, a sliding layer's, and at the
@@ -42,7 +42,17 @@ NINFERNO_INSTANCES(128, kGemma4TallerWarpRows, kGemma4TallKeys)
 #if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 89
 NINFERNO_INSTANCES(64, kGemma4TallerWarpRows, kGemma4TallKeys)
 #endif
-#undef NINFERNO_INSTANCES
 #undef NINFERNO_INSTANCE
+#if NINFERNO_BUILD_ARCH >= 120 // gemma4_taller_chain
+#    define NINFERNO_INSTANCE(D, G, WR, Bc)                                                        \
+        template Gemma4AttentionKernel                                                             \
+        gemma4_fp16_prompt_kernel<Gemma4Geometry<D, G>, WR, Bc, false, true>();                    \
+        template Gemma4AttentionKernel                                                             \
+        gemma4_fp16_prompt_kernel<Gemma4Geometry<D, G>, WR, Bc, true, true>();
+NINFERNO_INSTANCES(128, kGemma4TallerWarpRows, kGemma4TallKeys)
+NINFERNO_INSTANCES(64, kGemma4TallerWarpRows, kGemma4TallKeys)
+#    undef NINFERNO_INSTANCE
+#endif
+#undef NINFERNO_INSTANCES
 
 } // namespace ninferno::ops::detail

@@ -393,6 +393,16 @@ int run(const Geometry& g, const Call& call) {
                                 at % Hq, i % D, narrow[i], wide[i]);
                 }
             }
+            if (half) { // and the wide one's work in spans
+                ops::detail::gemma4_attention_set_prefill_chain(
+                    ops::detail::Gemma4PrefillChain::On);
+                const auto spans = under(Gemma4PrefillSlices::Wide);
+                ops::detail::gemma4_attention_set_prefill_chain(
+                    ops::detail::Gemma4PrefillChain::Auto);
+                for (std::size_t i = 0; i < narrow.size(); ++i) {
+                    slices_differ += narrow[i] != spans[i];
+                }
+            }
             slices_note = " (wide tile ran)";
         }
     }

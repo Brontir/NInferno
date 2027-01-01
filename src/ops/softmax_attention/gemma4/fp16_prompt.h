@@ -10,7 +10,7 @@ namespace ninferno::ops::detail {
 inline constexpr int kGemma4TallWarpRows = 8;
 // Twice as many again for a call long enough to fill them (gemma4_taller): the same bytes.
 inline constexpr int kGemma4TallerWarpRows = 16;
-inline constexpr int kGemma4TallKeys     = 64;
+inline constexpr int kGemma4TallKeys       = 64;
 
 // Whether a layer's window is wide enough for it, as Glimmer's of 2048 keys is: its 128 rows see
 // 127 keys more between them than one does. gpt-oss's of 128 keys is not.
@@ -31,15 +31,20 @@ constexpr bool gemma4_fp16_sums(int arch, int head_dim, bool tall) {
 // Builds with the tile of 256 rows (DECISIONS 434).
 constexpr bool gemma4_taller_tile(int arch) { return arch >= 75; }
 
-// From how many tokens a call takes it.
-inline constexpr int kGemma4TallerTokens = 512;
+// Builds that also have it chained (kernel.cuh, Chain): where the chained kernel runs at the plain
+// one's speed (attention_chain_measured), RTX 50.
+constexpr bool gemma4_taller_chain(int arch) { return arch >= 120; }
+
+// A CTA of 256 rows in the time of one of 128 over the same keys: RTX 40 1.66 (4070 Ti SUPER),
+// RTX 50 1.73 to 1.79 (5090, 5070 Ti), gpt-oss's heads after 24,576 tokens.
+constexpr double gemma4_taller_time(int arch) { return arch >= 120 ? 1.77 : 1.66; }
 
 template <class Geo, int Arch>
 inline constexpr bool kGemma4Fp16Full = gemma4_fp16_sums(Arch, Geo::D, true);
 template <class Geo, int Arch>
 inline constexpr bool kGemma4Fp16Sliding = gemma4_fp16_sums(Arch, Geo::D, false);
 
-template <class Geo, int WR, int Bc, bool Fp8>
+template <class Geo, int WR, int Bc, bool Fp8, bool Chain = false>
 [[nodiscard]] Gemma4AttentionKernel gemma4_fp16_prompt_kernel();
 
 } // namespace ninferno::ops::detail

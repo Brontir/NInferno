@@ -1211,7 +1211,8 @@ int main() {
         }
 
         std::printf("chained prefill of the full layers (plain vs chained: bytes)\n");
-        for (const Geometry* geometry : {&kFull26, &kFull31, &kFull12, &kGroup6D512}) {
+        for (const Geometry* geometry : {&kFull26, &kFull31, &kFull12, &kGroup6D512, &kOssFull,
+                                         &kDraftFull26, &kDraftFull31}) {
             // One span (short keys), several, a call off the row grid, both prefill tiles.
             failures += run_chain_invariance({geometry, 300, 0, 0, 0, 0, 1.0F, -1, seed++});
             failures += run_chain_invariance({geometry, 1100, 2560, 0, 0, 0, 1.0F, -1, seed++});
