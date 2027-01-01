@@ -4008,6 +4008,17 @@ int run_unwritten_poison_cases() {
                 }
                 failures += run_unwritten_poison_case(geometry, storage, c);
             }
+            // A prompt's call: all of its columns live, and its last key inside a key tile (1 and
+            // 63 of 64 keys, or a part), from an empty cache, within a page and across one.
+            for (const int width : {17, 65, 127, 300, 513})
+                for (const int context : {0, 61, 2045})
+                    failures += run_unwritten_poison_case(
+                        geometry, storage,
+                        {width,
+                         {context},
+                         {width},
+                         {width - 1},
+                         static_cast<std::uint32_t>(4300 + 17 * width + context)});
         }
     }
     return failures;
