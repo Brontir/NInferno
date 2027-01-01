@@ -135,8 +135,8 @@ void project(const Tensor& x_matrix, const SegmentedProjectionWeights& w,
         return released;
     };
     while (i < w.slices.size()) {
-        std::size_t j        = i + 1;
-        std::int32_t rows    = w.slices[i].rows;
+        std::size_t j     = i + 1;
+        std::int32_t rows = w.slices[i].rows;
         while (j < w.slices.size() && same_parent(w.slices[j - 1], w.slices[j])) {
             rows += w.slices[j].rows;
             ++j;

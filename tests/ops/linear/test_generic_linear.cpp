@@ -2751,7 +2751,7 @@ int check_nvfp4_a8_routes() {
             // the plan none (linear, linear_add) or its projected gate/up plane (linear_swiglu past
             // 16 columns).
             const bool on_wide = generic::wide_refusal(0, w) == generic::ScheduleRefusal::None;
-            const generic::Epilogue epilogue = gated(o.op)     ? generic::Epilogue::SwiGlu
+            const generic::Epilogue epilogue = gated(o.op)       ? generic::Epilogue::SwiGlu
                                                : o.op == Op::Add ? generic::Epilogue::AddResidual
                                                                  : generic::Epilogue::Store;
             const std::size_t planes =
