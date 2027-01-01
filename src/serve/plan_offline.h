@@ -48,6 +48,11 @@ struct OfflinePlan {
 // The same for a start the card's memory refused, planned at the free memory now: "" where the
 // offload is not on offer, or the model or the card cannot be read.
 [[nodiscard]] std::string offload_advice(ServeOptions options);
+// The rule keeps a whole model by an estimate of its plan, and the engine has the last word on the
+// card's memory. Where the engine refuses, what a start that was not given --expert-offload takes
+// instead (DECISIONS 469): `asked`, as it was before the choice of its axes, is set to the offload,
+// and offload_advice's words of what that holds are returned. "": the refusal stands.
+[[nodiscard]] std::string offload_instead(ServeOptions& asked);
 
 // --plan --no-load. Throws std::runtime_error when the model cannot be read (no listing offline,
 // no header) or the device cannot be (no GPU and no --plan-device). `weight_bytes`: a safetensors
