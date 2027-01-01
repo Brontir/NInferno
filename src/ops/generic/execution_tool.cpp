@@ -498,8 +498,10 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
     const g::Problem problem{c.qtype, query.policy, c.n, c.k, c.epilogue};
     if (relative) {
         out["relative_fit"] = g::relative_fit_status();
-        // False where the fit ranks by races of earlier kernels (a refit is due).
-        out["relative_fit_raced"] = g::relative_fit_raced();
+        // False where the fit ranks by races of earlier kernels, and then whether the change was
+        // reviewed (relative_fit_aged.txt); where it was not, a refit is due.
+        out["relative_fit_raced"]    = g::relative_fit_raced();
+        out["relative_fit_reviewed"] = g::relative_fit_reviewed();
         // The widest call of this weight format the fit's races hold, 0 for a format outside it.
         out["fit_tokens"] = g::relative_fit_tokens(c.qtype);
         // The board as the trees read it, whether the races hold it, and whether another
@@ -536,6 +538,7 @@ Json analyze(const Json& row, const ra::Settings& settings, const std::optional<
         out["fit_source_sha256"]  = g::relative_source_digest();
         out["fit_kernel_sha256"]  = g::relative_kernel_digest();
         out["fit_feature_sha256"] = g::relative_feature_digest();
+        out["fit_ring_sha256"]    = g::relative_ring_digest();
         out["fit_arch"]           = NINFERNO_BUILD_ARCH;
         auto& menu = out["fit_candidates"] = Json::array();
         // The ones among them the inputs do not describe: raced for a later fit, and no part of
