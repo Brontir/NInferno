@@ -822,9 +822,10 @@ int clipped_chunk_case() {
     for (auto* values : {&in.q, &in.k, &in.g, &in.beta, &in.state}) {
         std::fill(values->begin(), values->end(), 0.0F);
     }
-    // The output is the state by the query by 1/sqrt(128): a query of sqrt(128) reads the state back.
+    // The output is the state by the query by 1/sqrt(128): a query of sqrt(128) reads the state
+    // back.
     const float scale = 1.0F / std::sqrt(static_cast<float>(kStateDim));
-    in.k[0] = in.beta[0]  = 1.0F;
+    in.k[0] = in.beta[0] = 1.0F;
     in.q[16 * kStateDim] = 1.0F / scale;
     std::fill(in.v.begin(), in.v.end(), 0.0F);
     for (int i = 0; i < kStateDim; ++i) { in.v[i] = i & 1 ? -131072.0F : 131072.0F; }
