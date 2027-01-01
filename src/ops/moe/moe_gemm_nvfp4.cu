@@ -1,5 +1,5 @@
 // Generic MoE grouped GEMM, nvfp4 weights: every compiled schedule and stage.
-#include "ops/moe/moe_gemm.cuh"
+#include "ops/moe/moe_step_tile.cuh"
 
 namespace ninferno::ops::detail::moe {
 
@@ -57,6 +57,12 @@ void launch_gemm_nvfp4(Stage stage, int schedule, const GemmArgs& args, dim3 gri
                                moe_gemm_kernel<Nvfp4DownShift, Schedule, Stage::Down>, args));
         return;
     }
+#endif
+#if NINFERNO_BUILD_ARCH < 120
+    // On an RTX 5090 it is 2 to 7 % slower than the general kernel from four columns on.
+    if (launch_step_tile<StepDecoder<generic::Nvfp4Decoder>, kStepGateUp | kStepUp | kStepDown>(
+            stage, schedule, args, grid, stream))
+        return;
 #endif
     launch_moe<generic::Nvfp4Decoder>(stage, schedule, args, grid, stream);
 }

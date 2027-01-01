@@ -508,12 +508,19 @@ Engines with CUDA Graphs pace their decode rounds (rows without constrained deco
     remaining steps discarded.
   - Applies to Gemma 4 and dense-decoder models. Models with recurrent state (Qwen 3.5/3.6,
     Nemotron-H) and speculative engines (MTP, DFlash) run one step (one verify) per round.
-- **Wait mode.** A quiet host spins on the end of each round. When rounds lag (wall time exceeds
-  GPU time by more than 2 ms, twice within a second), until five seconds after the last lag, the
-  host waits by spinning, or by blocking (a blocking-sync CUDA event) where that decodes faster.
-  The wait follows timings, but it cannot change a round's output or the next round's batch.
-  - It tries both for a second each (at least 8 rounds, at most 3 seconds). It spins first when the
-    first lag begins, and tries the kept wait first afterwards.
+- **Wait mode.** A quiet host spins on the end of each round. The wait follows timings, but it
+  cannot change a round's output or the next round's batch.
+  - **Every core busy.** Other programs that use every core also take turns on the core of the
+    thread that spins, and the next round waits for it. Linux says how long the thread was ready
+    without a core: above 2 % of a quarter of a second it sleeps until the GPU is done (a
+    blocking-sync CUDA event), in every model and for prompts too. It spins again after two seconds
+    below 0.2 %. This is not done under a CPU quota, on Windows, or with a `--decode-wait` or
+    `--cuda-sync` other than the default.
+  - **Rounds that lag for another reason.** When rounds lag (wall time exceeds GPU time by more than
+    2 ms, twice within a second), until five seconds after the last lag, the host waits by spinning,
+    or by blocking where that decodes faster. It tries both for a second each (at least 8 rounds, at
+    most 3 seconds). It spins first when the first lag begins, and tries the kept wait first
+    afterwards.
   - It blocks for the next 30 seconds only if it ran at least 3 % more steps per second while
     blocking (a speculative round counts as one step, however many drafts are accepted).
   - It tries again at once if the kept wait's rate halves or grows by half (the load changed).
@@ -531,7 +538,7 @@ per round admits and retires requests between steps.
 | Option | Values | Default | Meaning |
 |---|---|---|---|
 | `--decode-steps` | `auto`, or integer `1..32` | `auto`: 16 under a CPU quota below min(4, cores) CPUs, else 1 | `N` runs N steps in every round that can; `1` disables run-ahead. An engine that cannot run ahead says so once at startup and runs one step per round. |
-| `--decode-wait` | `auto`, `spin`, `block` | `auto` | `auto` chooses as above while rounds lag. `spin` never blocks (the CUDA synchronization schedule alone). `block` blocks in every round. |
+| `--decode-wait` | `auto`, `spin`, `block` | `auto` | `auto` chooses as above. `spin` never blocks (the CUDA synchronization schedule alone). `block` blocks in every round. |
 
 Both are `ninferno` and `ninferno-serve` options (`EngineOptions::pacing`); other values are
 refused. `ninferno spec-tune` waits as a quiet host does (`--decode-wait spin`) unless its own
