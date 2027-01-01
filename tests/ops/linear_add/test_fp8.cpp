@@ -3,7 +3,6 @@
 #include "core/device.h"
 
 #include "ops/generic/generic_gemm.h"
-#include "ops/linear/fp8/fp8_policy.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
 #include "ops/workspace_query.h"
@@ -157,10 +156,7 @@ int run_shape(QType qtype, std::int32_t n, std::int32_t k, std::int32_t first_a8
         const std::string label = "FP8 linear_add [" + std::to_string(n) + "," + std::to_string(k) +
                                   "] " + (a8 ? "A8" : "A16") +
                                   " T=" + std::to_string(invocation.tokens);
-        // Without kernels of its own the shape is the generic path's, whose query covers a prompt's
-        // tile too.
-        const bool covers_tile = !ops::detail::fp8_shape_kernels(qtype) &&
-                                 test::query_covers_prefill_tiles(qtype, invocation.tokens);
+        const bool covers_tile = test::fp8_query_covers_tiles(qtype, invocation.tokens);
         if (workspace.used() != 0 ||
             !test::workspace_query_holds(workspace.peak_used(), capacity, covers_tile)) {
             std::cerr << label << ": workspace query/execution high-water mismatch\n";
