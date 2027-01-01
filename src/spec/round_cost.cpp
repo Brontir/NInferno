@@ -218,23 +218,17 @@ LinearPriceNs& linear_price() {
     return price;
 }
 
-// The matrices as the kernels of a step of `rows` rows take them, of a pass with `recurrent`
-// columns: the two of each recurrent layer's control as one where one kernel has both
-// (kControlRows), in the formats it reads. They are told by their rows, one a head, each head
-// kStateRow columns.
-std::vector<LinearGroup> launched(std::vector<LinearGroup> groups, double recurrent,
-                                  std::int32_t rows, ActivationMode activations) {
+// Whether `g`, of a pass with `recurrent` columns, holds the two matrices of each recurrent layer's
+// control, and one kernel runs both over `rows` rows (kControlRows), in the formats it reads. They
+// are told by their rows: one a head, each head kStateRow columns.
+bool one_control(const LinearGroup& g, double recurrent, std::int32_t rows,
+                 ActivationMode activations) {
     if (recurrent <= 0 || rows > kControlRows || activations == ActivationMode::Exact) {
-        return groups;
+        return false;
     }
-    for (LinearGroup& g : groups) {
-        const auto format = format_of_facts(g.format);
-        if (format != QType::BF16 && format != QType::Q8_G32_FP16) { continue; }
-        if (g.count % 2 != 0 || double(g.n) * g.count * kStateRow != 2 * recurrent) { continue; }
-        g.n *= 2;
-        g.count /= 2;
-    }
-    return groups;
+    const auto format = format_of_facts(g.format);
+    return (format == QType::BF16 || format == QType::Q8_G32_FP16) && g.count % 2 == 0 &&
+           double(g.n) * g.count * kStateRow == 2 * recurrent;
 }
 
 // Matrices a pass runs one after another, on one board: seconds by rows, each width asked once.
@@ -252,7 +246,11 @@ public:
         double& at = seconds_[static_cast<std::size_t>(rows - 1)];
         if (at < 0) {
             double ns = 0;
-            for (const LinearGroup& g : launched(groups_, recurrent_, rows, card_.activations)) {
+            for (LinearGroup g : groups_) {
+                if (one_control(g, recurrent_, rows, card_.activations)) {
+                    g.n *= 2;
+                    g.count /= 2;
+                }
                 const double call = linear_price()(card_, g, rows);
                 if (!(call > 0)) {
                     ns = 0;
@@ -461,12 +459,13 @@ struct StepPrices::Impl {
         return {.seconds = all, .work = std::clamp((more - few) * read / double(below), 0.0, all)};
     }
 
-    // The launches of a pass's matrices over `rows` rows, its routed experts' apart.
+    // The launches of a pass's matrices over `rows` rows, its routed experts' apart. What kLaunches
+    // counts beside a matrix, the one kernel of a control has in itself: the norm and the gates.
     [[nodiscard]] double launches(const PassFacts& pass, std::int32_t rows) const {
         double count = 0;
-        for (const LinearGroup& g :
-             launched(pass.linears, pass.recurrent, rows, card.activations)) {
-            count += g.expert ? 0 : g.count;
+        for (const LinearGroup& g : pass.linears) {
+            if (g.expert || one_control(g, pass.recurrent, rows, card.activations)) { continue; }
+            count += g.count;
         }
         return count;
     }

@@ -133,7 +133,7 @@ int main() {
         expect(!prices.plain(0) && prices.plain(64) && !prices.plain(65),
                "priced to the widest token column");
     }
-    // The control of a recurrent layer, two matrices of a row a head: one launch of both up to
+    // The control of a recurrent layer, two matrices of a row a head: one kernel has both up to
     // kControlRows rows, two past them, and two at any width in the exact mode.
     {
         sp::RoundFacts hybrid = facts;
@@ -151,9 +151,10 @@ int main() {
         sp::LinearGroup both = control;
         both.n *= 2;
         both.count /= 2;
-        expect(near(narrow.first, ms(both, 32)) && near(narrow.second, 3) &&
+        expect(near(narrow.first, ms(both, 32)) && narrow.second == 0 &&
                    std::ranges::count(asked, Asked{"gguf:F32", 8, 200, 32}) == 1,
-               "a recurrent layer's control: both matrices in one launch to 32 rows");
+               "a recurrent layer's control: both matrices in one launch to 32 rows, and no small "
+               "kernels beside them");
         expect(near(wide.first, ms(control, 33)) && near(wide.second, 6), "two launches past them");
         sp::CardRates exact = card;
         exact.activations   = ninferno::ActivationMode::Exact;
