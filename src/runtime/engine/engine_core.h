@@ -2242,6 +2242,11 @@ private:
             }
         }
 
+        [[nodiscard]] bool dictates(std::size_t row) const noexcept override {
+            const structured::RequestConstraint* state = constraint(row);
+            return state != nullptr && state->dictates();
+        }
+
         [[nodiscard]] std::size_t dictate(std::size_t row, std::span<const TokenId> drafts,
                                           std::span<TokenId> chain) noexcept override {
             structured::RequestConstraint* state = constraint(row);

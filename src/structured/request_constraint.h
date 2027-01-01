@@ -104,13 +104,16 @@ public:
     void fill_round(std::span<const TokenId> drafts, std::uint32_t* masks, std::size_t stride_words,
                     std::uint32_t* progress = nullptr) noexcept;
 
+    // Whether dictate() may add to the next round's drafts: in the constrained text, with a
+    // tokenizer, and not for a client's free grammar, whose time has no bound.
+    [[nodiscard]] bool dictates() const noexcept;
+
     // A round's drafts with what the grammar dictates in them. The chain follows `drafts` as long
     // as the grammar admits them; where it dictates other text (a property's name the drafter does
     // not know) or the drafts end, it goes on with the dictated text and, where the grammar would
     // take any whitespace and punctuation, with what this answer wrote in the same place before
     // (joint). Writes the chain to `chain`, as far as it has room, and returns its length; 0 where
-    // the grammar adds nothing to `drafts`, before the constrained text, and for a client's free
-    // grammar, whose time has no bound. A wrong guess costs a draft: the target draws every token
+    // the grammar adds nothing to `drafts`, and where dictates() is false. A wrong guess costs a draft: the target draws every token
     // under its mask.
     [[nodiscard]] std::size_t dictate(std::span<const TokenId> drafts,
                                       std::span<TokenId> chain) noexcept;

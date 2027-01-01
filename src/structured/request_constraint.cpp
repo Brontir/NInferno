@@ -593,13 +593,14 @@ std::string RequestConstraint::dictated_text(std::string text, std::string force
     return out;
 }
 
+bool RequestConstraint::dictates() const noexcept {
+    return view_.vocabulary->encode && !violated_ && gate_.mode == ConstraintGate::Mode::Open &&
+           !declares_free_grammar(*compiled_);
+}
+
 std::size_t RequestConstraint::dictate(std::span<const TokenId> drafts,
                                        std::span<TokenId> chain) noexcept {
-    const auto& encode = view_.vocabulary->encode;
-    if (!encode || violated_ || gate_.mode != ConstraintGate::Mode::Open ||
-        declares_free_grammar(*compiled_)) {
-        return 0;
-    }
+    if (!dictates()) { return 0; }
     const auto started  = std::chrono::steady_clock::now();
     std::uint32_t steps = 0;
     std::size_t count   = 0;
@@ -633,7 +634,7 @@ std::size_t RequestConstraint::dictate(std::span<const TokenId> drafts,
             const std::string ahead =
                 dictated_text(text, std::move(forced), (chain.size() - count) * kDraftBytes);
             if (!ahead.empty()) {
-                for (const TokenId token : encode(ahead)) {
+                for (const TokenId token : view_.vocabulary->encode(ahead)) {
                     if (!take(token)) { break; }
                     dictated = true;
                 }

@@ -722,6 +722,7 @@ ProgramImpl::decode_raw(std::span<const std::uint32_t> lanes,
         return publish_step(lanes.size(), speculative, plain, ordinary_steps, timing.finish());
     } catch (...) {
         masks.release(); // a launched sampler may be waiting for it
+        if (dflash_host_egress != nullptr) { release_dictated_drafts(); }
         timing.begin_wait();
         try {
             device.synchronize();
@@ -769,11 +770,33 @@ void ProgramImpl::fill_dflash_draft_masks(const LaunchRows& part, runtime::Maske
     }
     std::atomic_thread_fence(std::memory_order_acquire);
     const std::uint32_t k = window_chain(launch_windows[launch_window_index]);
-    for (std::size_t i = 0; i < part.size; ++i) {
+    const auto verified   = [&](std::size_t i) {
         const auto extent = static_cast<std::size_t>(dflash_host_ingress->proposal_extents[i]);
-        masks.fill(part.rows[i],
-                   std::span<const TokenId>(dflash_host_egress->drafts.data() + i * k, extent));
+        const TokenId* chain = dflash_host_ingress->dictates[i] != 0
+                                     ? dflash_host_egress->dictated.data()
+                                     : dflash_host_egress->drafts.data();
+        return std::span<const TokenId>(chain + i * k, extent);
+    };
+    // The round waits for the chains of the rows whose grammar may dictate. Past what it says the
+    // drafts stay: a drafter of blocks places each of its own.
+    bool dictates = false;
+    for (std::size_t i = 0; i < part.size; ++i) {
+        if (dflash_host_ingress->dictates[i] == 0) { continue; }
+        dictates              = true;
+        const TokenId* drafts = dflash_host_egress->drafts.data() + i * k;
+        TokenId* const chain  = dflash_host_egress->dictated.data() + i * k;
+        const std::size_t extent = verified(i).size();
+        const std::size_t length =
+            masks.dictate(part.rows[i], {drafts, extent}, {chain, extent});
+        std::copy(drafts + length, drafts + k, chain + length);
     }
+    if (dictates) { release_dictated_drafts(); }
+    for (std::size_t i = 0; i < part.size; ++i) { masks.fill(part.rows[i], verified(i)); }
+}
+
+void ProgramImpl::release_dictated_drafts() noexcept {
+    std::atomic_ref<std::uint32_t>(dflash_host_egress->dictated_epoch)
+        .store(dflash_round_epoch, std::memory_order_release);
 }
 
 std::uint32_t ProgramImpl::launch_depth(std::uint32_t lane, std::uint32_t bound) const {
@@ -1486,6 +1509,8 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         dflash_host_ingress->target_valid_columns[row]   = static_cast<std::int32_t>(extent + 1U);
         dflash_host_ingress->draft_room[row]             = static_cast<std::int32_t>(room);
         dflash_host_ingress->whole_chains[row]           = chooses_columns(row, extent) ? 0 : 1;
+        dflash_host_ingress->dictates[row] =
+            dflash_masks_follow_drafts && extent != 0 && masks.dictates(part.rows[row]) ? 1 : 0;
         const CopyDrafts copy                            = request.copy_drafts();
         const std::uint32_t copied            = std::min(request.copy_count, window.drafts);
         dflash_host_ingress->copy_counts[row] = static_cast<std::int32_t>(copied);

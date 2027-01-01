@@ -961,6 +961,22 @@ BlockRounds::round(program::DFlashBatchContext& state, std::int32_t batch_size, 
         }
 
         if (!state.alone) { propose(state, b, k, envelopes); }
+        // The drafts reach the host now, stamped with the round's epoch, so the host computes a
+        // constrained row's verify masks along them while the target verifies
+        // (fill_dflash_draft_masks waits for the stamp), and first hands back the chain its grammar
+        // makes of them. No such row goes with a copy alone.
+        if (!state.alone) {
+            ops::copy_to_pinned_host(state.host_egress.drafts.data(), drafts.data, drafts.bytes(),
+                                     s);
+            ops::copy_to_pinned_host(&state.host_egress.drafts_epoch,
+                                     static_cast<const unsigned char*>(frame.ingress.data) +
+                                         offsetof(qwen3_5::DFlashDecodeIngress, round_epoch),
+                                     sizeof(std::uint32_t), s);
+            ops::speculative_take_dictated_drafts(
+                drafts, frame.dictates.slice(0, 0, b), frame.round_epoch,
+                state.host_egress.dictated.data(), &state.host_egress.dictated_epoch,
+                frame.sampling, s);
+        }
         const ops::SpeculativeSideDrafts sides{.valid_columns =
                                                    frame.verified_columns.slice(0, 0, b),
                                                .places       = frame.verify_places.slice(1, 0, b),
@@ -995,17 +1011,6 @@ BlockRounds::round(program::DFlashBatchContext& state, std::int32_t batch_size, 
         } else {
             ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
                                                    verify_positions, s);
-        }
-        // The drafts reach the host now, stamped with the round's epoch, so the host computes a
-        // constrained row's verify masks along them while the target verifies
-        // (fill_dflash_draft_masks waits for the stamp). No such row goes with a copy alone.
-        if (!state.alone) {
-            ops::copy_to_pinned_host(state.host_egress.drafts.data(), drafts.data, drafts.bytes(),
-                                     s);
-            ops::copy_to_pinned_host(&state.host_egress.drafts_epoch,
-                                     static_cast<const unsigned char*>(frame.ingress.data) +
-                                         offsetof(qwen3_5::DFlashDecodeIngress, round_epoch),
-                                     sizeof(std::uint32_t), s);
         }
         DecodeGraphDefinition::seam(s);
 

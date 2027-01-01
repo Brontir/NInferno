@@ -804,6 +804,21 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                             state_destinations, dflash_rows, envelopes.append);
 
         if (!state.alone) { propose_batch_impl(state, frame, batch_size, k, envelopes); }
+        // The drafts reach the host now, stamped with the round's epoch, so the host computes a
+        // constrained row's verify masks along them while the target verifies, and first hands
+        // back the chain its grammar makes of them (no such row goes with a copy alone).
+        if (!state.alone) {
+            ops::copy_to_pinned_host(state.host_egress.drafts.data(), drafts.data, drafts.bytes(),
+                                     state.execution.device.stream);
+            ops::copy_to_pinned_host(&state.host_egress.drafts_epoch,
+                                     static_cast<const unsigned char*>(frame.ingress.data) +
+                                         offsetof(qwen3_5::DFlashDecodeIngress, round_epoch),
+                                     sizeof(std::uint32_t), state.execution.device.stream);
+            ops::speculative_take_dictated_drafts(
+                drafts, frame.dictates.slice(0, 0, batch_size), frame.round_epoch,
+                state.host_egress.dictated.data(), &state.host_egress.dictated_epoch,
+                frame.sampling, state.execution.device.stream);
+        }
         const ops::SpeculativeSideDrafts sides{
             .valid_columns = frame.verified_columns.slice(0, 0, batch_size),
             .places        = frame.verify_places.slice(1, 0, batch_size),
@@ -839,17 +854,6 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         } else {
             ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
                                                    target_positions, state.execution.device.stream);
-        }
-        // The drafts reach the host now, stamped with the round's epoch, so the host computes a
-        // constrained row's verify masks along them while the target verifies (no such row goes
-        // with a copy alone).
-        if (!state.alone) {
-            ops::copy_to_pinned_host(state.host_egress.drafts.data(), drafts.data, drafts.bytes(),
-                                     state.execution.device.stream);
-            ops::copy_to_pinned_host(&state.host_egress.drafts_epoch,
-                                     static_cast<const unsigned char*>(frame.ingress.data) +
-                                         offsetof(qwen3_5::DFlashDecodeIngress, round_epoch),
-                                     sizeof(std::uint32_t), state.execution.device.stream);
         }
         DecodeGraphDefinition::seam(state.execution.device.stream);
 

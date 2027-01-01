@@ -133,6 +133,9 @@ public:
     virtual void fill(std::size_t row, std::span<const TokenId> drafts, std::uint32_t* masks,
                       std::size_t stride_words, std::uint32_t* progress) noexcept = 0;
 
+    // Whether dictate() may add to the drafts of the row's next round.
+    [[nodiscard]] virtual bool dictates(std::size_t) const noexcept { return false; }
+
     // A constrained row's drafts with what its constraint dictates in them, written to `chain`; the
     // chain's length, 0 where the constraint adds nothing (structured::RequestConstraint::dictate).
     [[nodiscard]] virtual std::size_t dictate(std::size_t, std::span<const TokenId>,

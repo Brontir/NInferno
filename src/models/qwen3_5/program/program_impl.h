@@ -1700,6 +1700,8 @@ private:
     void fill_launch_masks(const LaunchRows& part, bool mtp_drafts, runtime::MaskedUnit& masks);
     // Waits for the round's DFlash drafts on the host, then masks each constrained row over them.
     void fill_dflash_draft_masks(const LaunchRows& part, runtime::MaskedUnit& masks);
+    // Lets the round in flight take its rows' DFlashDecodeEgress::dictated.
+    void release_dictated_drafts() noexcept;
     // This round's constrained DFlash rows draft, and the epoch its drafts carry.
     bool dflash_masks_follow_drafts  = false;
     std::uint32_t dflash_round_epoch = 0;

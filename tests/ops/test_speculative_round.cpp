@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +34,48 @@ std::vector<T> read(const GuardedDeviceBuffer& buffer, std::size_t count) {
 
 DeviceBuffer device_config(const ops::SamplingConfig& config) {
     return to_device(std::vector<ops::SamplingConfig>{config});
+}
+
+// Rows that wait for the host take its tokens once it has released the call, others keep theirs.
+int dictated_drafts_case(int k, int batch) {
+    std::vector<std::int32_t> drafts(k * batch), dictates(batch);
+    for (std::size_t i = 0; i < drafts.size(); ++i) { drafts[i] = 1000 + static_cast<int>(i); }
+    for (int b = 0; b < batch; ++b) { dictates[b] = (b + 1) % 2; }
+    void* pinned = nullptr;
+    CUDA_CHECK(cudaMallocHost(&pinned, (drafts.size() + 1) * sizeof(std::int32_t)));
+    auto* const host    = static_cast<std::int32_t*>(pinned);
+    auto* const release = reinterpret_cast<std::uint32_t*>(host + drafts.size());
+    *release            = 6;
+    std::vector<ops::SamplingConfig> configs(batch);
+    DeviceBuffer d_mask = to_device(std::vector<std::uint32_t>(8, ~0U));
+    DeviceBuffer d_fault = to_device(std::vector<std::uint32_t>(1, 0U));
+    for (auto& config : configs) {
+        config.token_mask       = static_cast<const std::uint32_t*>(d_mask.p);
+        config.token_mask_fault = static_cast<std::uint32_t*>(d_fault.p);
+    }
+    DeviceBuffer d_drafts = to_device(drafts), d_dictates = to_device(dictates);
+    DeviceBuffer d_epoch = to_device(std::vector<std::int32_t>{7}), d_configs = to_device(configs);
+    Tensor d(d_drafts.p, DType::I32, {k, batch}), w(d_dictates.p, DType::I32, {batch});
+    Tensor e(d_epoch.p, DType::I32, {1});
+    DeviceContext context;
+    cuda_synchronize();
+    ops::speculative_take_dictated_drafts(d, w, e, host, release,
+                                          static_cast<const ops::SamplingConfig*>(d_configs.p),
+                                          context.stream);
+    // The call waits: the tokens are written after its launch.
+    for (std::size_t i = 0; i < drafts.size(); ++i) { host[i] = 5000 + static_cast<int>(i); }
+    std::atomic_ref<std::uint32_t>(*release).store(7, std::memory_order_release);
+    context.synchronize();
+    std::vector<std::int32_t> expected = drafts;
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        if (dictates[i / static_cast<std::size_t>(k)] != 0) { expected[i] = host[i]; }
+    }
+    int failures = verify_exact("dictated drafts", from_device<std::int32_t>(d_drafts, drafts.size()),
+                                expected);
+    failures += verify_exact("dictated drafts: no fault", from_device<std::uint32_t>(d_fault, 1),
+                             std::vector<std::uint32_t>{0U});
+    CUDA_CHECK(cudaFreeHost(pinned));
+    return failures;
 }
 
 int prepare_verify_case(int k, int batch) {
@@ -1401,6 +1444,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     int failures = transforms_conformance();
+    for (const int k : {3, 15, 40}) { failures += dictated_drafts_case(k, 1) + dictated_drafts_case(k, 8); }
     if (argc == 2) {
         std::cout << (failures == 0 ? "PASS" : "FAIL") << " speculative transforms\n";
         return failures == 0 ? 0 : 1;
