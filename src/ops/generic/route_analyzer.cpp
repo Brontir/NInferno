@@ -1047,7 +1047,8 @@ std::optional<VecLaunch> vec_launch(const Card& c, QType q, Epilogue ep, double 
         if (tw && tw->f.local_bytes == 0 && tw->f.stack_bytes == 0) {
             const int ts = std::min(vec_occ(c, tw->f), kVecTwinBlocks) * static_cast<int>(c.sms);
             if (std::ceil(static_cast<double>(groups) / ts) <
-                std::ceil(static_cast<double>(groups) / slots)) {
+                    std::ceil(static_cast<double>(groups) / slots) &&
+                (T == 4 || groups <= ts)) {
                 r     = tw;
                 slots = ts;
             }

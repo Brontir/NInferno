@@ -218,7 +218,8 @@ unsigned check_instances() {
         Device d              = make(p, true);
         const unsigned groups = unsigned((p.rows + 7) / 8);
         const auto rounds     = [&](unsigned n) { return (groups + n - 1) / n; };
-        const bool want_twin  = !twin_spills && rounds(twin_slots) < rounds(plain_slots);
+        const bool want_twin  = !twin_spills && rounds(twin_slots) < rounds(plain_slots) &&
+                               (columns == 4 || rounds(twin_slots) == 1);
         const LaunchShape got = describe(p, d, VecInstance::Auto);
         const LaunchShape ref = describe(p, d, want_twin ? VecInstance::Twin : VecInstance::Plain);
         std::printf(

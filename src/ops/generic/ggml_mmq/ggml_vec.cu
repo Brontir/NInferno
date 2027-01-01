@@ -41,7 +41,7 @@ constexpr int kVecWarps = 4;
 // The other instances have no twin: a bound makes the compiler spend more registers on every
 // instance it is given to (110 for 3 columns), and the unrolled-K and gated ones spill under 72.
 // On Volta it is the other way round for 3 columns: unbounded they take 80 to 128 registers, 3 to 6
-// CTAs an SM, and bounded 72 at most without a spill (426). That twin is in its builds alone.
+// CTAs an SM, and bounded 72 at most without a spill (454). That twin is in its builds alone.
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 75
 constexpr bool kVecTwinOf3 = true;
 #else
@@ -1308,10 +1308,11 @@ void vec_launch_ks(const VecArgs& args, cudaStream_t stream) {
     if constexpr (kVecHasBoundedTwin(T, KS, Gated)) {
         const int twin_slots = vec_slots<type, T, KS, Gated, true>();
         const auto rounds    = [&](int n) { return (groups + n - 1) / n; };
-        // Conservative on purpose: see kVecHasBoundedTwin.
-        const bool take = g_vec_instance == VecInstance::Twin ||
-                          (g_vec_instance == VecInstance::Auto && twin_slots > 0 &&
-                           rounds(twin_slots) < rounds(slots));
+        // Conservative on purpose: see kVecHasBoundedTwin. At 3 columns only where every group runs
+        // at once: from three rounds to two a decode step of Qwen3.5 4B lost more (454).
+        const bool saves = rounds(twin_slots) < rounds(slots) && (T == 4 || groups <= twin_slots);
+        const bool take  = g_vec_instance == VecInstance::Twin ||
+                          (g_vec_instance == VecInstance::Auto && twin_slots > 0 && saves);
         if (take) {
             // Forced onto a twin that spilled: its grid is the plain one's.
             return vec_launch_grid<type, T, KS, Gated, true>(
