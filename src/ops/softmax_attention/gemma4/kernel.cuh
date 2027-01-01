@@ -835,18 +835,20 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             for (int i = 0; i < RingIters; ++i) {
                 const int chunk = tid + i * Threads;
                 const int row   = chunk / RingChunks;
+                uint4& to       = ring_rows[value_plane][i];
+                to              = make_uint4(0, 0, 0, 0);
+                if constexpr (Fp8) { ring_scales[value_plane][i] = 0.0f; }
                 // A chunk past the tile's rows is none of the valid ones.
-                const bool live = row < valid_rows && row >= dead_rows;
-                ring_rows[value_plane][i] =
-                    live ? __ldcg(reinterpret_cast<const uint4*>(row_at(ring, own, row, D) +
-                                                                 chunk % RingChunks * RingValues))
-                         : make_uint4(0, 0, 0, 0);
-                if constexpr (Fp8) {
-                    ring_scales[value_plane][i] =
-                        live ? __ldcg(row_at(value_plane ? args.v_scale : args.k_scale,
-                                             value_plane ? args.call_v_scale : args.call_k_scale,
-                                             row, 1))
-                             : 0.0f;
+                if (row < valid_rows && row >= dead_rows) {
+                    to = __ldcg(reinterpret_cast<const uint4*>(row_at(ring, own, row, D) +
+                                                               (chunk - row * RingChunks) *
+                                                                   RingValues));
+                    if constexpr (Fp8) {
+                        ring_scales[value_plane][i] =
+                            __ldcg(row_at(value_plane ? args.v_scale : args.k_scale,
+                                          value_plane ? args.call_v_scale : args.call_k_scale, row,
+                                          1));
+                    }
                 }
             }
         } else if constexpr (!Fp8) {
@@ -934,9 +936,9 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
             for (int i = 0; i < RingIters; ++i) {
                 const int chunk = tid + i * Threads;
-                if (Bc * RingChunks % Threads != 0 && chunk >= Bc * RingChunks) { break; }
+                if (chunk >= Bc * RingChunks) { break; }
                 const int row = chunk / RingChunks;
-                const int col = chunk % RingChunks;
+                const int col = chunk - row * RingChunks;
                 const uint4 v = ring_rows[value_plane][i];
                 if constexpr (Fp8) {
                     const float scale = ring_scales[value_plane][i];
@@ -1021,7 +1023,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                             static_cast<unsigned>(wc * Geo::Slice * 2);
     const int v_hi         = (lane >> 4) & 1;
     const float scale_log2 = args.scale_log2;
-    unsigned tile_at       = 0; // Ring: where the tile in hand lies in shared memory
+    [[maybe_unused]] unsigned tile_at = 0; // Ring: where the tile in hand lies in shared memory
 
     float acc[PVN][4];
 #pragma unroll
@@ -1103,7 +1105,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             return;
         }
 #endif
-        const unsigned base = k_lane + tile_at;
+        const unsigned base = Ring ? k_lane + tile_at : k_lane;
         // FP8: the K codes stay codes in shared memory. One ldmatrix.x4 reads, as 8x8 b16
         // matrices, keys (n-tiles 2*nt2, 2*nt2+1) x (k-steps ks, ks+1); a lane's word of each is
         // four codes of key gid, widened in registers exactly as the shared-memory widening did
@@ -1389,7 +1391,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             return;
         }
 #endif
-        const unsigned base = v_lane + tile_at;
+        const unsigned base = Ring ? v_lane + tile_at : v_lane;
         if constexpr (VDirect) {
             // FP8: V stays codes in shared memory. One ldmatrix.x4.trans reads, as 8x8 b16
             // matrices of (key, dim pair), keys (lo 8, hi 8) of the step x dim chunks (c, c+1); a
