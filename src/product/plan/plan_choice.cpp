@@ -764,7 +764,8 @@ StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
     if (const runtime::DryRunRung* const chosen = plan.chosen()) {
         out.fits           = true;
         out.rung           = chosen->rung;
-        out.holds_requests = runtime::request_need(plan.axes).held_by(chosen->rung);
+        out.holds_requests =
+            runtime::request_need(plan.axes, runtime::kWholeModelLaneTokens).held_by(chosen->rung);
     }
     if (plan.expert_cache_mib) {
         const std::uint64_t routed =

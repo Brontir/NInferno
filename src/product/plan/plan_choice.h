@@ -85,7 +85,7 @@ struct StartPlan {
     bool fits = false;
     runtime::PlanRung rung;
     std::uint32_t concurrency = 1;
-    bool holds_requests       = false; // what they need (runtime::request_need)
+    bool holds_requests       = false; // kWholeModelLaneTokens each (request_need)
     // Under the expert offload: the routed experts it pins in system RAM, 0 where the host cannot
     // pin every one of them, and whether its cache holds them all (the whole model on the card).
     std::uint64_t pinned_expert_bytes = 0;

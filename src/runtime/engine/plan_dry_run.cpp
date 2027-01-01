@@ -1643,13 +1643,13 @@ bool plan_width_holds(const DryRunPlan& wide, std::uint32_t chunk, const DryRunP
            at->rung.cached_states >= own->rung.cached_states;
 }
 
-RequestNeed request_need(const PlanAxes& axes) noexcept {
+RequestNeed request_need(const PlanAxes& axes, std::uint32_t lane_tokens) noexcept {
     const std::uint32_t context = axes.context_ceiling != 0
                                       ? std::min(kExpertOffloadContext, axes.context_ceiling)
                                       : kExpertOffloadContext;
-    return {context, static_cast<std::uint64_t>(
-                         plan_context_pages(std::min(context, kExpertOffloadLaneTokens))) *
-                         std::max(1U, axes.concurrency)};
+    return {context,
+            static_cast<std::uint64_t>(plan_context_pages(std::min(context, lane_tokens))) *
+                std::max(1U, axes.concurrency)};
 }
 
 DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& device,

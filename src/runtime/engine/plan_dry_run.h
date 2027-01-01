@@ -892,14 +892,17 @@ struct DryRunPlan {
 };
 
 // What the requests of a server need of its KV where the routed experts may lie in system RAM: the
-// cache of an automatic offload leaves it free, and a start that cannot hold it beside the whole
-// model takes the offload. One request of `context` tokens (the asked ceiling, at most
-// kExpertOffloadContext), and a pool of kExpertOffloadLaneTokens for each request at once: the
-// longest request of the mix the pool rule weighs a drafter by. With one full context for four
+// cache of an automatic offload leaves it free. One request of `context` tokens (the asked ceiling,
+// at most kExpertOffloadContext), and a pool of kExpertOffloadLaneTokens for each request at once:
+// the longest request of the mix the pool rule weighs a drafter by. With one full context for four
 // lanes that rule dropped the MTP head of Qwen3.6 35B on an RTX 5070 Ti, whose KV of 16,384 tokens
 // takes a hundredth of the card.
 inline constexpr std::uint32_t kExpertOffloadContext    = 32768;
 inline constexpr std::uint32_t kExpertOffloadLaneTokens = 16384;
+// Of a whole model on the card less is asked before its experts leave it (DECISIONS 469): a chat of
+// this many tokens for each request. Four chats of 6,600 tokens did not wait for each other in a
+// pool of 48K, and did for 1.3 to 2.7 s in one of 8K.
+inline constexpr std::uint32_t kWholeModelLaneTokens = 8192;
 
 struct RequestNeed {
     std::uint32_t context  = 0;
@@ -910,7 +913,8 @@ struct RequestNeed {
     }
 };
 
-[[nodiscard]] RequestNeed request_need(const PlanAxes& axes) noexcept;
+[[nodiscard]] RequestNeed
+request_need(const PlanAxes& axes, std::uint32_t lane_tokens = kExpertOffloadLaneTokens) noexcept;
 
 // Whether `wide`, the plan at a wider prefill `chunk`, serves that chunk with the context, the pool
 // and the cached states of `plan`: from memory that nothing else would take.
