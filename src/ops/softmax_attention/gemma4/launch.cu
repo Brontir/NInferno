@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstdint>
 #include <exception>
@@ -687,38 +688,45 @@ ChainPlan chain_plan(std::int32_t group, std::int32_t kv_heads, std::int32_t win
     return plan;
 }
 
-// How a prompt call takes the tall tile (fp16_prompt.h): of 128 rows, of 256, or of 256 with its
-// CTAs' work in spans (chain_plan). The bytes are the same where both heights fold the same key
-// tiles for a row: in a layer without a window (the tiles of one begin with the block of rows)
-// whose 256 rows are no more tokens than a tile has keys (kSpanBlock in kernel.cuh). Elsewhere a
-// prompt's cut would show in its bytes, and it stays at 128.
+// How a prompt call takes the tall tile (fp16_prompt.h): of 128 rows, of 256, or with its CTAs'
+// work in spans (chain_plan), of kTallChainWR rows of warps. The bytes are the same where the tiles
+// fold the same keys for a row: in a layer without a window (the tiles of one begin with the block
+// of rows) whose block is no more tokens than a tile has keys (kSpanBlock in kernel.cuh).
+// Elsewhere a prompt's cut would show in its bytes, and the call is a plain one of 128.
 enum class TallCall : std::uint8_t { Rows128, Rows256, Chained };
+
+template <class Geo>
+constexpr int kTallChainWR = Geo::D == 64 ? kGemma4TallerWarpRows : kGemma4TallWarpRows;
 
 template <class Geo, int Arch = kGemma4BuildArch>
 constexpr bool kTallerBytes =
     Geo::Parts == 1 && Geo::Pow2 && gemma4_taller_tile(Arch, Geo::D) && kGemma4Fp16Full<Geo, Arch>;
 
-bool taller_same_bytes(std::int32_t group, std::int32_t window) {
+template <class Geo, int Arch = kGemma4BuildArch>
+constexpr bool kTallChain =
+    Geo::Parts == 1 && Geo::Pow2 && gemma4_tall_chain(Arch) && kGemma4Fp16Full<Geo, Arch>;
+
+bool tall_same_bytes(std::int32_t group, std::int32_t window, int warp_rows) {
     return window == 0 && group > 0 && (group & (group - 1)) == 0 &&
-           16 * kGemma4TallerWarpRows / group <= kGemma4TallKeys;
+           16 * warp_rows / group <= kGemma4TallKeys;
 }
 
 // The chained tall call's workspace: none where no call of the board takes it.
 template <class Geo, int Arch = kGemma4BuildArch>
-ChainPlan taller_chain_plan(std::int32_t group, std::int32_t kv_heads, std::int32_t window,
-                            bool block, std::int32_t tokens) {
-    if constexpr (!kTallerBytes<Geo, Arch> || !gemma4_taller_chain(Arch)) {
+ChainPlan tall_chain_plan(std::int32_t group, std::int32_t kv_heads, std::int32_t window,
+                          bool block, std::int32_t tokens) {
+    if constexpr (!kTallChain<Geo, Arch>) {
         return {};
     } else {
-        using Tile = Gemma4Tile<Geo, kGemma4TallerWarpRows, kGemma4TallKeys, false, Arch>;
-        if (!taller_same_bytes(group, window) || block || tokens <= kGemma4DecodeMaxTokens ||
-            !chain_enabled() ||
+        using Tile = Gemma4Tile<Geo, kTallChainWR<Geo>, kGemma4TallKeys, false, Arch>;
+        if (!tall_same_bytes(group, window, kTallChainWR<Geo>) || block ||
+            tokens <= kGemma4DecodeMaxTokens || !chain_enabled() ||
             (g_prefill_chain.load(std::memory_order_relaxed) != Gemma4PrefillChain::On &&
              !chain_measured_fast())) {
             return {};
         }
         ChainPlan plan;
-        plan.blocks              = div_up(tokens, Tile::Br / group) + 1;
+        plan.blocks              = div_up(tokens * group, Tile::Br) + 1;
         const std::int64_t units = static_cast<std::int64_t>(plan.blocks) * kv_heads;
         plan.flags               = round_up<std::size_t>(sizeof(std::int32_t) * (1 + units), 256);
         plan.bytes = plan.flags + static_cast<std::size_t>(units) * (Geo::Slice / 8 + 1) *
@@ -731,27 +739,31 @@ ChainPlan taller_chain_plan(std::int32_t group, std::int32_t kv_heads, std::int3
 // busy: a plain launch takes as many rounds as its fullest SM has CTAs, a chained one the mean.
 // RTX 5090 (170 SMs), gpt-oss after 24,576 tokens, us: 512 tokens, 256 CTAs of 128 rows or 128 of
 // 256, 1,235 and 1,066; 768, 384 and 192, 1,825 and 2,151.
+template <class Geo>
 TallCall tall_call(std::int32_t group, std::int32_t kv_heads, std::int32_t window,
                    std::int32_t tokens, bool can_chain) {
-    if (!taller_same_bytes(group, window)) { return TallCall::Rows128; }
+    const bool taller = kTallerBytes<Geo> && tall_same_bytes(group, window, kGemma4TallerWarpRows);
     const Gemma4PrefillSlices slices = g_prefill_slices.load(std::memory_order_relaxed);
     const Gemma4PrefillChain chain   = g_prefill_chain.load(std::memory_order_relaxed);
     if (can_chain && chain == Gemma4PrefillChain::On) { return TallCall::Chained; }
     if (slices != Gemma4PrefillSlices::Auto) {
-        return slices == Gemma4PrefillSlices::Wide ? TallCall::Rows256 : TallCall::Rows128;
+        return slices == Gemma4PrefillSlices::Wide && taller ? TallCall::Rows256
+                                                             : TallCall::Rows128;
     }
-    const std::int64_t sms = std::max(device_class().sms, 1);
-    const auto ctas        = [&](int warp_rows) {
-        return static_cast<std::int64_t>(div_up(tokens, 16 * warp_rows / group)) * kv_heads;
+    const double sms  = std::max(device_class().sms, 1);
+    const auto rounds = [&](int warp_rows) {
+        return static_cast<double>(div_up(tokens * group, 16 * warp_rows)) * kv_heads / sms;
     };
-    const double low  = static_cast<double>(div_up(ctas(kGemma4TallWarpRows), sms));
     const double time = gemma4_taller_time(kGemma4BuildArch);
-    const double tall = time * static_cast<double>(div_up(ctas(kGemma4TallerWarpRows), sms));
+    const double low  = std::ceil(rounds(kGemma4TallWarpRows));
+    const double tall = taller ? time * std::ceil(rounds(kGemma4TallerWarpRows)) : low;
     // In spans a CTA's work takes 1.14 to 1.19 times as long: an SM has one at a time, whose
     // prologue hides behind no other's products.
-    const double mean = static_cast<double>(ctas(kGemma4TallerWarpRows)) / static_cast<double>(sms);
-    const double spans = can_chain ? time * std::max(1.0, mean) * 1.19 : tall + low;
-    if (spans < std::min(low, tall)) { return TallCall::Chained; }
+    if (can_chain && 1.19 * std::max(1.0, rounds(kTallChainWR<Geo>)) *
+                             (kTallChainWR<Geo> > kGemma4TallWarpRows ? time : 1.0) <
+                         std::min(low, tall)) {
+        return TallCall::Chained;
+    }
     return tall < low ? TallCall::Rows256 : TallCall::Rows128;
 }
 
@@ -772,7 +784,7 @@ std::size_t gemma4_attention_chain_bytes(std::int32_t head_dim, std::int32_t q_h
                     chain_plan<Geo, TileGeo, WR, Bf16Only, Arch>(group, kv_heads, window, block,
                                                                                     tokens)
                         .bytes,
-                    taller_chain_plan<Geo, Arch>(group, kv_heads, window, block, tokens).bytes);
+                    tall_chain_plan<Geo, Arch>(group, kv_heads, window, block, tokens).bytes);
             });
     });
     return bytes;
@@ -788,7 +800,8 @@ bool gemma4_attention_prefill_wide(std::int32_t head_dim, std::int32_t q_heads,
                                  (Geo::Parts == 1 && gemma4_taller_tile(kGemma4BuildArch, Geo::D) &&
                                   kGemma4Fp16Full<Geo, kGemma4BuildArch> &&
                                   !invariant_routes_active() &&
-                                  tall_call(q_heads / kv_heads, kv_heads, window, tokens, false) ==
+                                  tall_call<Geo>(q_heads / kv_heads, kv_heads, window, tokens,
+                                                 false) ==
                                       TallCall::Rows256);
                       });
     return wide;
@@ -838,11 +851,11 @@ void launch_chained(const Gemma4AttentionArgs& args, std::int32_t batch, const C
 
 // The CTAs of the chained tall kernel the board holds.
 template <class Geo>
-int taller_resident(bool fp8) {
+int tall_resident(bool fp8) {
     const auto of = [&]<bool Fp8>() {
-        using Tile = Gemma4Tile<Geo, kGemma4TallerWarpRows, kGemma4TallKeys, Fp8>;
+        using Tile = Gemma4Tile<Geo, kTallChainWR<Geo>, kGemma4TallKeys, Fp8>;
         const Gemma4AttentionKernel kernel =
-            gemma4_fp16_prompt_kernel<Geo, kGemma4TallerWarpRows, kGemma4TallKeys, Fp8, true>();
+            gemma4_fp16_prompt_kernel<Geo, kTallChainWR<Geo>, kGemma4TallKeys, Fp8, true>();
         static ::ninferno::PerDevice<int> held;
         return held.get([&](int) {
             return kernel_resident_ctas_per_sm(reinterpret_cast<const void*>(kernel), Tile::Threads,
@@ -885,25 +898,22 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
                           (kGemma4VoltaHmma || kGemma4Fp16Full<Geo, kGemma4BuildArch>)) {
                 if (gemma4_tall_window(args.window) &&
                     (kGemma4VoltaHmma || !invariant_routes_active())) {
-                    if constexpr (kTallerBytes<Geo>) {
-                        const ChainPlan plan = taller_chain_plan<Geo>(
-                            group, args.kv_heads, args.window, args.block != 0, args.tokens);
-                        const bool can_chain =
-                            chain != nullptr && plan.bytes > 0 && plan.bytes <= chain_capacity;
-                        switch (
-                            tall_call(group, args.kv_heads, args.window, args.tokens, can_chain)) {
-                        case TallCall::Chained:
-                            if constexpr (gemma4_taller_chain(kGemma4BuildArch)) {
-                                launch_chained<Geo, kGemma4TallerWarpRows, kGemma4TallKeys,
-                                               Bf16Only>(args, batch, plan, chain,
-                                                         taller_resident<Geo>(fp8), stream);
-                            }
+                    const ChainPlan plan = tall_chain_plan<Geo>(
+                        group, args.kv_heads, args.window, args.block != 0, args.tokens);
+                    const TallCall call = tall_call<Geo>(
+                        group, args.kv_heads, args.window, args.tokens,
+                        chain != nullptr && plan.bytes > 0 && plan.bytes <= chain_capacity);
+                    if constexpr (kTallChain<Geo>) {
+                        if (call == TallCall::Chained) {
+                            launch_chained<Geo, kTallChainWR<Geo>, kGemma4TallKeys, Bf16Only>(
+                                args, batch, plan, chain, tall_resident<Geo>(fp8), stream);
                             return;
-                        case TallCall::Rows256:
+                        }
+                    }
+                    if constexpr (kTallerBytes<Geo>) {
+                        if (call == TallCall::Rows256) {
                             full.template operator()<kGemma4TallerWarpRows, kGemma4TallKeys>();
                             return;
-                        case TallCall::Rows128:
-                            break;
                         }
                     }
                     full.template operator()<kGemma4TallWarpRows, kGemma4TallKeys>();

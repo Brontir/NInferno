@@ -35,9 +35,10 @@ constexpr bool gemma4_taller_tile(int arch, int head_dim) {
     return head_dim == 64 && (arch == 75 || arch >= 89);
 }
 
-// Builds that also have it chained (kernel.cuh, Chain): where the chained kernel runs at the plain
-// one's speed (attention_chain_measured), RTX 50.
-constexpr bool gemma4_taller_chain(int arch) { return arch >= 120; }
+// Builds that have the tall tile chained too (kernel.cuh, Chain), of 256 rows for heads of 64 and of
+// 128 for heads of 128: where the chained kernel runs at the plain one's speed
+// (attention_chain_measured), RTX 50.
+constexpr bool gemma4_tall_chain(int arch) { return arch >= 120; }
 
 // A CTA of 256 rows in the time of one of 128 over the same keys: RTX 2080 Ti 1.70, RTX 40 1.66 to
 // 1.68 (4060 Ti, 4070 Ti SUPER, 4090), RTX 50 1.73 to 1.79 (5090, 5070 Ti), gpt-oss's heads after

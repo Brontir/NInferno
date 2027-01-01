@@ -42,12 +42,13 @@ NINFERNO_INSTANCES(64, 4, 32)
 NINFERNO_INSTANCES(64, kGemma4TallerWarpRows, kGemma4TallKeys)
 #endif
 #undef NINFERNO_INSTANCE
-#if NINFERNO_BUILD_ARCH >= 120 // gemma4_taller_chain
+#if NINFERNO_BUILD_ARCH >= 120 // gemma4_tall_chain
 #    define NINFERNO_INSTANCE(D, G, WR, Bc)                                                        \
         template Gemma4AttentionKernel                                                             \
         gemma4_fp16_prompt_kernel<Gemma4Geometry<D, G>, WR, Bc, false, true>();                    \
         template Gemma4AttentionKernel                                                             \
         gemma4_fp16_prompt_kernel<Gemma4Geometry<D, G>, WR, Bc, true, true>();
+NINFERNO_INSTANCES(128, kGemma4TallWarpRows, kGemma4TallKeys)
 NINFERNO_INSTANCES(64, kGemma4TallerWarpRows, kGemma4TallKeys)
 #    undef NINFERNO_INSTANCE
 #endif
