@@ -4325,6 +4325,17 @@ int main(int argc, char** argv) {
                 pair.epilogue              = ops::MoeEpilogue::Store;
                 failures +=
                     check_gate_pair(pair, 673U + static_cast<std::uint32_t>(layout), layout == 2);
+                if (layout == 2) {
+                    // The single-wave activation stage needs two complete K rounds.
+                    // Check both sides of that boundary and the interleaved entry.
+                    pair.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+                    pair.expert_bias           = false;
+                    for (int hidden : {1792, 2048, 2304}) {
+                        pair.hidden = hidden;
+                        pair.label  = "IQ2 two-scale gate pair fragment K" + std::to_string(hidden);
+                        failures += check_gate_pair(pair, 676U + hidden, true);
+                    }
+                }
             }
             if (!ops::detail::kNativeNvfp4) {
                 for (bool split : {false, true}) {
