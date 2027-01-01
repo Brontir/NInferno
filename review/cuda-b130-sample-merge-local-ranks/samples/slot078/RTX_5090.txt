@@ -1,0 +1,7 @@
+RTX_5090 sm_120a
+Cuda compilation tools, release 13.4, V13.4.59
+M regs=55 local=0 shared=16008
+MP regs=55 local=0 shared=16008
+MD regs=54 local=0 shared=16008
+MB regs=55 local=0 shared=16008
+PASS checks=768 seed=86539 reps=11

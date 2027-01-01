@@ -1,0 +1,7 @@
+RTX_4090 sm_89
+Cuda compilation tools, release 12.8, V12.8.93
+distribution checks=133056 mismatched lanes=0
+M regs=40 local=0 shared=16008
+MP regs=40 local=0 shared=16008
+MCF regs=40 local=0 shared=16520
+PASS checks=576 seed=87961 reps=11

@@ -1,0 +1,7 @@
+RTX_5070_Ti sm_120a
+Cuda compilation tools, release 13.4, V13.4.59
+distribution checks=133056 mismatched lanes=0
+M regs=55 local=0 shared=16008
+MP regs=55 local=0 shared=16008
+MCF regs=54 local=0 shared=16520
+PASS checks=576 seed=87961 reps=11

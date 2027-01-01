@@ -1,0 +1,8 @@
+RTX_3090 sm_86
+Cuda compilation tools, release 12.8, V12.8.93
+M regs=40 local=0 shared=16008
+MP regs=40 local=0 shared=16008
+MS regs=40 local=0 shared=16008
+MC regs=40 local=0 shared=16520
+MCS regs=40 local=0 shared=16520
+PASS checks=960 seed=87761 reps=9

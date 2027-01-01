@@ -1,0 +1,861 @@
+[
+  {
+    "run": "compact064",
+    "gpu": "RTX_2080_Ti",
+    "kit": "sam1025",
+    "arch": "75",
+    "seed": 85559,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MW",
+      "MN",
+      "MK"
+    ],
+    "pass": "PASS checks=584 seed=85559 reps=9"
+  },
+  {
+    "run": "compact064",
+    "gpu": "RTX_3090",
+    "kit": "sam1025",
+    "arch": "86",
+    "seed": 85559,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MW",
+      "MN",
+      "MK"
+    ],
+    "pass": "PASS checks=584 seed=85559 reps=9"
+  },
+  {
+    "run": "compact064",
+    "gpu": "RTX_4070_Ti",
+    "kit": "sam1025",
+    "arch": "89",
+    "seed": 85559,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MW",
+      "MN",
+      "MK"
+    ],
+    "pass": "PASS checks=584 seed=85559 reps=9"
+  },
+  {
+    "run": "compact064",
+    "gpu": "RTX_4090",
+    "kit": "sam1025",
+    "arch": "89",
+    "seed": 85559,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MW",
+      "MN",
+      "MK"
+    ],
+    "pass": "PASS checks=584 seed=85559 reps=9"
+  },
+  {
+    "run": "compact064",
+    "gpu": "RTX_5080",
+    "kit": "sam1025",
+    "arch": "120a",
+    "seed": 85559,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MW",
+      "MN",
+      "MK"
+    ],
+    "pass": "PASS checks=584 seed=85559 reps=9"
+  },
+  {
+    "run": "rank067",
+    "gpu": "RTX_4070_Ti",
+    "kit": "sam1028",
+    "arch": "89",
+    "seed": 85683,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MN",
+      "MF",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=730 seed=85683 reps=9"
+  },
+  {
+    "run": "rank067",
+    "gpu": "RTX_4090",
+    "kit": "sam1028",
+    "arch": "89",
+    "seed": 85683,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MN",
+      "MF",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=730 seed=85683 reps=9"
+  },
+  {
+    "run": "rank067",
+    "gpu": "RTX_5060_Ti",
+    "kit": "sam1028",
+    "arch": "120a",
+    "seed": 85683,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MN",
+      "MF",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=730 seed=85683 reps=9"
+  },
+  {
+    "run": "rank067",
+    "gpu": "RTX_5080",
+    "kit": "sam1028",
+    "arch": "120a",
+    "seed": 85683,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MN",
+      "MF",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=730 seed=85683 reps=9"
+  },
+  {
+    "run": "slot072",
+    "gpu": "RTX_2080_Ti",
+    "kit": "sam1029",
+    "arch": "75",
+    "seed": 86539,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MP",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=768 seed=86539 reps=11"
+  },
+  {
+    "run": "slot072",
+    "gpu": "RTX_3090",
+    "kit": "sam1029",
+    "arch": "86",
+    "seed": 86539,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MP",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=768 seed=86539 reps=11"
+  },
+  {
+    "run": "slot072",
+    "gpu": "RTX_4090",
+    "kit": "sam1029",
+    "arch": "89",
+    "seed": 86539,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MP",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=768 seed=86539 reps=11"
+  },
+  {
+    "run": "slot072",
+    "gpu": "RTX_5070_Ti",
+    "kit": "sam1029",
+    "arch": "120a",
+    "seed": 86539,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MP",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=768 seed=86539 reps=11"
+  },
+  {
+    "run": "slot072",
+    "gpu": "RTX_5080",
+    "kit": "sam1029",
+    "arch": "120a",
+    "seed": 86539,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MP",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=768 seed=86539 reps=11"
+  },
+  {
+    "run": "slot078",
+    "gpu": "RTX_3060",
+    "kit": "sam1029",
+    "arch": "86",
+    "seed": 86539,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MP",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=768 seed=86539 reps=11"
+  },
+  {
+    "run": "slot078",
+    "gpu": "RTX_3080",
+    "kit": "sam1029",
+    "arch": "86",
+    "seed": 86539,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MP",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=768 seed=86539 reps=11"
+  },
+  {
+    "run": "slot078",
+    "gpu": "RTX_4060_Ti",
+    "kit": "sam1029",
+    "arch": "89",
+    "seed": 86539,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MP",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=768 seed=86539 reps=11"
+  },
+  {
+    "run": "slot078",
+    "gpu": "RTX_4080S",
+    "kit": "sam1029",
+    "arch": "89",
+    "seed": 86539,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MP",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=768 seed=86539 reps=11"
+  },
+  {
+    "run": "slot078",
+    "gpu": "RTX_5060_Ti",
+    "kit": "sam1029",
+    "arch": "120a",
+    "seed": 86539,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MP",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=768 seed=86539 reps=11"
+  },
+  {
+    "run": "slot078",
+    "gpu": "RTX_5090",
+    "kit": "sam1029",
+    "arch": "120a",
+    "seed": 86539,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 480,
+    "arms": [
+      "MP",
+      "MD",
+      "MB"
+    ],
+    "pass": "PASS checks=768 seed=86539 reps=11"
+  },
+  {
+    "run": "cache081",
+    "gpu": "RTX_3090",
+    "kit": "sam1032",
+    "arch": "86",
+    "seed": 87761,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MP",
+      "MS",
+      "MC",
+      "MCS"
+    ],
+    "pass": "PASS checks=960 seed=87761 reps=9"
+  },
+  {
+    "run": "cache081",
+    "gpu": "RTX_5060_Ti",
+    "kit": "sam1032",
+    "arch": "120a",
+    "seed": 87761,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MP",
+      "MS",
+      "MC",
+      "MCS"
+    ],
+    "pass": "PASS checks=960 seed=87761 reps=9"
+  },
+  {
+    "run": "cache081",
+    "gpu": "RTX_5070_Ti",
+    "kit": "sam1032",
+    "arch": "120a",
+    "seed": 87761,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MP",
+      "MS",
+      "MC",
+      "MCS"
+    ],
+    "pass": "PASS checks=960 seed=87761 reps=9"
+  },
+  {
+    "run": "cache081",
+    "gpu": "RTX_5080",
+    "kit": "sam1032",
+    "arch": "120a",
+    "seed": 87761,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MP",
+      "MS",
+      "MC",
+      "MCS"
+    ],
+    "pass": "PASS checks=960 seed=87761 reps=9"
+  },
+  {
+    "run": "cache082",
+    "gpu": "RTX_3060",
+    "kit": "sam1032",
+    "arch": "86",
+    "seed": 87761,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MP",
+      "MS",
+      "MC",
+      "MCS"
+    ],
+    "pass": "PASS checks=960 seed=87761 reps=9"
+  },
+  {
+    "run": "cache082",
+    "gpu": "RTX_3080",
+    "kit": "sam1032",
+    "arch": "86",
+    "seed": 87761,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MP",
+      "MS",
+      "MC",
+      "MCS"
+    ],
+    "pass": "PASS checks=960 seed=87761 reps=9"
+  },
+  {
+    "run": "cache082",
+    "gpu": "RTX_4060_Ti",
+    "kit": "sam1032",
+    "arch": "89",
+    "seed": 87761,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MP",
+      "MS",
+      "MC",
+      "MCS"
+    ],
+    "pass": "PASS checks=960 seed=87761 reps=9"
+  },
+  {
+    "run": "cache082",
+    "gpu": "RTX_4080S",
+    "kit": "sam1032",
+    "arch": "89",
+    "seed": 87761,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "MP",
+      "MS",
+      "MC",
+      "MCS"
+    ],
+    "pass": "PASS checks=960 seed=87761 reps=9"
+  },
+  {
+    "run": "winner086",
+    "gpu": "RTX_3060",
+    "kit": "sam1036",
+    "arch": "86",
+    "seed": 87961,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 320,
+    "arms": [
+      "MP",
+      "MCF"
+    ],
+    "pass": "PASS checks=576 seed=87961 reps=11"
+  },
+  {
+    "run": "winner086",
+    "gpu": "RTX_3090",
+    "kit": "sam1036",
+    "arch": "86",
+    "seed": 87961,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 320,
+    "arms": [
+      "MP",
+      "MCF"
+    ],
+    "pass": "PASS checks=576 seed=87961 reps=11"
+  },
+  {
+    "run": "winner086",
+    "gpu": "RTX_4060_Ti",
+    "kit": "sam1036",
+    "arch": "89",
+    "seed": 87961,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 320,
+    "arms": [
+      "MP",
+      "MCF"
+    ],
+    "pass": "PASS checks=576 seed=87961 reps=11"
+  },
+  {
+    "run": "winner086",
+    "gpu": "RTX_4090",
+    "kit": "sam1036",
+    "arch": "89",
+    "seed": 87961,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 320,
+    "arms": [
+      "MP",
+      "MCF"
+    ],
+    "pass": "PASS checks=576 seed=87961 reps=11"
+  },
+  {
+    "run": "winner086",
+    "gpu": "RTX_5070_Ti",
+    "kit": "sam1036",
+    "arch": "120a",
+    "seed": 87961,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 320,
+    "arms": [
+      "MP",
+      "MCF"
+    ],
+    "pass": "PASS checks=576 seed=87961 reps=11"
+  },
+  {
+    "run": "winner086",
+    "gpu": "RTX_5080",
+    "kit": "sam1036",
+    "arch": "120a",
+    "seed": 87961,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 320,
+    "arms": [
+      "MP",
+      "MCF"
+    ],
+    "pass": "PASS checks=576 seed=87961 reps=11"
+  },
+  {
+    "run": "winner087",
+    "gpu": "RTX_3080",
+    "kit": "sam1036",
+    "arch": "86",
+    "seed": 87961,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 320,
+    "arms": [
+      "MP",
+      "MCF"
+    ],
+    "pass": "PASS checks=576 seed=87961 reps=11"
+  },
+  {
+    "run": "winner087",
+    "gpu": "RTX_4070_Ti",
+    "kit": "sam1036",
+    "arch": "89",
+    "seed": 87961,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 320,
+    "arms": [
+      "MP",
+      "MCF"
+    ],
+    "pass": "PASS checks=576 seed=87961 reps=11"
+  },
+  {
+    "run": "winner087",
+    "gpu": "RTX_4080S",
+    "kit": "sam1036",
+    "arch": "89",
+    "seed": 87961,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 320,
+    "arms": [
+      "MP",
+      "MCF"
+    ],
+    "pass": "PASS checks=576 seed=87961 reps=11"
+  },
+  {
+    "run": "winner087",
+    "gpu": "RTX_5060_Ti",
+    "kit": "sam1036",
+    "arch": "120a",
+    "seed": 87961,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 320,
+    "arms": [
+      "MP",
+      "MCF"
+    ],
+    "pass": "PASS checks=576 seed=87961 reps=11"
+  },
+  {
+    "run": "winner087",
+    "gpu": "RTX_5090",
+    "kit": "sam1036",
+    "arch": "120a",
+    "seed": 87961,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 320,
+    "arms": [
+      "MP",
+      "MCF"
+    ],
+    "pass": "PASS checks=576 seed=87961 reps=11"
+  }
+]
