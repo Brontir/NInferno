@@ -6,6 +6,19 @@
 
 namespace ninferno::ops::detail::moe {
 
+// The joined kernel owns its shared memory. Carry the selected table with the
+// run so mma_step can use the same decoder without instantiating table().
+template <class Decoder>
+struct MixedStepDecoder : Decoder {
+    struct Run : Decoder::Run {
+        const unsigned* lookup;
+    };
+
+    __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
+        Decoder::pair_from(r, j, lo, hi, r.lookup);
+    }
+};
+
 template <class Gate, class Up, bool Relocated>
 __global__ __launch_bounds__(256, 2) void mixed_step_kernel(GemmArgs a, GemmArgs b) {
     static_assert(Gate::kRun == 32 && Up::kRun == 32);
@@ -28,38 +41,49 @@ __global__ __launch_bounds__(256, 2) void mixed_step_kernel(GemmArgs a, GemmArgs
         const int src = a.packed_token[col0 + group];
         xcol[0] = static_cast<const __nv_bfloat16*>(a.x) + static_cast<std::int64_t>(src) * a.ldx;
     }
-    Gate::stage();
-    Up::stage();
+
+    // Keep tables and reduction scratch in one kernel-local allocation. With
+    // RDC, nvlink can charge separate static decoder tables to every instance.
+    struct Storage {
+        alignas(8) unsigned gate[Gate::kTableWords];
+        alignas(8) unsigned up[Up::kTableWords];
+        float part[8][2][4][33];
+    };
+
+    static_assert(sizeof(Storage) <= 48 * 1024);
+    __shared__ Storage storage;
+    Gate::stage_into(storage.gate);
+    Up::stage_into(storage.up);
     __syncthreads();
 
     float gate[1][1][1][4]{}, up[1][1][1][4]{};
 #pragma unroll 1
     for (int k = kStep * warp; k < a.w.k; k += kStep * 8) {
-        typename Gate::Run g[1][1][2];
-        typename Up::Run u[1][1][2];
-        const auto load = [&]<class D>(auto& runs, const auto& src) {
+        typename MixedStepDecoder<Gate>::Run g[1][1][2];
+        typename MixedStepDecoder<Up>::Run u[1][1][2];
+        const auto load = [&]<class D>(auto& runs, const auto& src, const unsigned* lookup) {
 #pragma unroll
             for (int h = 0; h < 2; ++h)
-                runs[0][0][h] = D::load(src, row0 + group + 8 * h, k + quad * D::kRun);
+                runs[0][0][h] = {D::load(src, row0 + group + 8 * h, k + quad * D::kRun), lookup};
         };
         if constexpr (Relocated)
-            load.template operator()<Gate>(g, wa);
+            load.template operator()<Gate>(g, wa, storage.gate);
         else
-            load.template operator()<Gate>(g, a.w);
+            load.template operator()<Gate>(g, a.w, storage.gate);
         unsigned act[1][16]{};
         generic::load_act<Gate, 1, 8>(act, xcol, k, quad);
-        generic::mma_step<Gate, 1, 8, 1, 1, false, true>(gate, g, xcol, k, quad, a.w.k, nullptr,
-                                                         act[0]);
+        generic::mma_step<MixedStepDecoder<Gate>, 1, 8, 1, 1, false, true>(gate, g, xcol, k, quad,
+                                                                           a.w.k, nullptr, act[0]);
         if constexpr (Relocated)
-            load.template operator()<Up>(u, wb);
+            load.template operator()<Up>(u, wb, storage.up);
         else
-            load.template operator()<Up>(u, b.w);
-        generic::mma_step<Up, 1, 8, 1, 1, false, true>(up, u, xcol, k, quad, b.w.k, nullptr,
-                                                       act[0]);
+            load.template operator()<Up>(u, b.w, storage.up);
+        generic::mma_step<MixedStepDecoder<Up>, 1, 8, 1, 1, false, true>(up, u, xcol, k, quad,
+                                                                         b.w.k, nullptr, act[0]);
     }
 
     // Same pitch, lane map and order as step_tile_kernel, including the first partial.
-    __shared__ float part[8][2][4][33];
+    auto& part = storage.part;
 #pragma unroll
     for (int e = 0; e < 4; ++e) {
         part[warp][0][e][lane] = gate[0][0][0][e];
@@ -81,7 +105,7 @@ __global__ __launch_bounds__(256, 2) void mixed_step_kernel(GemmArgs a, GemmArgs
     const float u = dot(1) + moe_bias(b, r);
     // Keep decision 313's BF16 rounding, including clamping the Up separately.
     __nv_bfloat16 rounded{};
-    rounded        = moe_half(a, g, &rounded);
+    rounded                                      = moe_half(a, g, &rounded);
     const auto dst = static_cast<std::int64_t>(col0 + c) * a.ldo + local + row;
     static_cast<__nv_bfloat16*>(a.out_bf16)[dst] = moe_half(b, u, &rounded);
 }

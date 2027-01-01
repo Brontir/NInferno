@@ -34,6 +34,13 @@ struct Iq2Signs : Base {
     }
 
     __device__ static __forceinline__ void stage() {
+        if constexpr (Base::kF16)
+            stage_into(Base::table());
+        else
+            stage_into(table());
+    }
+
+    __device__ static __forceinline__ void stage_into(unsigned* dst) {
         const unsigned tid = threadIdx.x;
         if constexpr (Base::kF16) {
             // FP16 requires more than eight distinct operand bytes. Keep its
@@ -43,14 +50,14 @@ struct Iq2Signs : Base {
 #pragma unroll
             for (int i = 0; i < kWords / Threads; ++i) grid[i] = src[tid + i * Threads];
 #pragma unroll
-            for (int i = 0; i < kWords / Threads; ++i) Base::table()[tid + i * Threads] = grid[i];
+            for (int i = 0; i < kWords / Threads; ++i) dst[tid + i * Threads] = grid[i];
         } else {
             const auto* src = kParity ? kIq2xsLevels : kIq2sLevels;
             constexpr int N = kWords / (2 * Threads);
             unsigned levels[N];
 #pragma unroll
             for (int i = 0; i < N; ++i) levels[i] = src[tid + i * Threads];
-            auto* pairs = reinterpret_cast<uint2*>(table());
+            auto* pairs = reinterpret_cast<uint2*>(dst);
             if constexpr (kParity) {
                 // The sign table has 128 entries.
                 if (Threads == 128 || tid < 128) {
@@ -69,23 +76,27 @@ struct Iq2Signs : Base {
     }
 
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
-        if constexpr (Base::kF16) {
+        if constexpr (Base::kF16)
             Base::pair(r, j, lo, hi);
+        else
+            pair_from(r, j, lo, hi, table());
+    }
+
+    __device__ static __forceinline__ void pair_from(const Run& r, int j, unsigned& lo,
+                                                     unsigned& hi, const unsigned* src) {
+        const unsigned side = threadIdx.x & 1U;
+        unsigned sel;
+        if constexpr (kParity) {
+            const unsigned e = (generic::uint4_word(r.q, j >> 1) >> (16 * (j & 1))) & 0xffffU;
+            sel              = src[2 * (e & 511U) + side] | src[1024 + 2 * (e >> 9) + side];
         } else {
-            const unsigned side = threadIdx.x & 1U;
-            unsigned sel;
-            if constexpr (kParity) {
-                const unsigned e = (generic::uint4_word(r.q, j >> 1) >> (16 * (j & 1))) & 0xffffU;
-                sel = table()[2 * (e & 511U) + side] | table()[1024 + 2 * (e >> 9) + side];
-            } else {
-                const unsigned idx = (((j < 4 ? r.idx.x : r.idx.y) >> (8 * (j & 3))) & 0xffU) |
-                                     (((r.qh >> (4 * j)) & 3U) << 8);
-                const unsigned sg = ((j < 4 ? r.sg.x : r.sg.y) >> (8 * (j & 3))) & 0xffU;
-                sel               = table()[2 * idx + side] | signs((sg >> (4 * side)) & 15U);
-            }
-            lo = __byte_perm(0x002cc800U, 0xc2c14241U, sel);
-            hi = __byte_perm(0x002cc800U, 0xc2c14241U, sel >> 16);
+            const unsigned idx = (((j < 4 ? r.idx.x : r.idx.y) >> (8 * (j & 3))) & 0xffU) |
+                                 (((r.qh >> (4 * j)) & 3U) << 8);
+            const unsigned sg = ((j < 4 ? r.sg.x : r.sg.y) >> (8 * (j & 3))) & 0xffU;
+            sel               = src[2 * idx + side] | signs((sg >> (4 * side)) & 15U);
         }
+        lo = __byte_perm(0x002cc800U, 0xc2c14241U, sel);
+        hi = __byte_perm(0x002cc800U, 0xc2c14241U, sel >> 16);
     }
 };
 

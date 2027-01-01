@@ -44,7 +44,9 @@ struct Iq1Gate : Base {
         return words;
     }
 
-    __device__ static __forceinline__ void stage() {
+    __device__ static __forceinline__ void stage() { stage_into(table()); }
+
+    __device__ static __forceinline__ void stage_into(unsigned* dst) {
         unsigned grid[kEntries / kThreads];
 #pragma unroll
         for (int i = 0; i < kEntries / kThreads; ++i)
@@ -55,15 +57,20 @@ struct Iq1Gate : Base {
             if constexpr (kPaired) {
                 // IQ1_M changes delta every eight values. Stage both halves
                 // together so neighboring lanes read different shared banks.
-                reinterpret_cast<uint2*>(table())[index] =
+                reinterpret_cast<uint2*>(dst)[index] =
                     make_uint2(selectors(grid[i]), selectors(grid[i] >> 16));
             } else {
-                table()[index] = grid[i];
+                dst[index] = grid[i];
             }
         }
     }
 
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
+        pair_from(r, j, lo, hi, table());
+    }
+
+    __device__ static __forceinline__ void pair_from(const Run& r, int j, unsigned& lo,
+                                                     unsigned& hi, const unsigned* src) {
         const unsigned low  = ((j < 4 ? r.idx.x : r.idx.y) >> (8 * (j & 3))) & 255U;
         const unsigned side = threadIdx.x & 1U;
         unsigned idx;
@@ -80,9 +87,9 @@ struct Iq1Gate : Base {
         }
         unsigned sel;
         if constexpr (kPaired) {
-            sel = table()[2 * idx + side];
+            sel = src[2 * idx + side];
         } else {
-            sel = selectors(table()[idx] >> (16U * side));
+            sel = selectors(src[idx] >> (16U * side));
         }
         // 0x40, 0x23, 0x51 select BF60/3E00/3F90 or BF90/BE00/3F60.
         const unsigned variable = minus ? 0x00be6090U : 0x003e9060U;
