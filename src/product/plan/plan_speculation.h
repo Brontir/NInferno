@@ -313,6 +313,15 @@ struct PlannedSpeculation {
 [[nodiscard]] ProposalHead planned_proposal_head(const runtime::PlanModelFacts& model,
                                                  const SpeculativeOptions& speculative) noexcept;
 
+// The separate drafter of a start that serves `speculative`, in the model's facts: its weights and
+// state are uploaded beside the target (an artifact of its own: Gemma 4's assistant, gpt-oss's
+// DFlash). One named by the options, or, before a conversion names its path (an explicit --spec
+// with --with-drafters), one the drafter plan takes from its own repository for this backend
+// (attached, or embedded as a component). None: `m` stays as it is.
+void attach_drafter(runtime::PlanModelFacts& m, const SpeculationSubject* subject,
+                    const SpeculativeOptions& speculative, std::uint64_t drafter_bytes,
+                    const std::optional<models::DrafterStateShape>& drafter_state);
+
 // Runs the start's order over the dry run: `options` the Engine options the server builds with no
 // speculation chosen yet (its --spec settings in options.speculative for an explicit --spec),
 // `facts` the target's (the drafter's weights are added for a separate drafter when known:

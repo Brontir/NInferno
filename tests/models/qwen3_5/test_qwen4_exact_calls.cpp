@@ -541,8 +541,7 @@ void conversations(const fs::path& artifact) {
 }
 
 // A client closes the connection when the engine has read four of a prompt's two dozen calls, and
-// sends the prompt again. With MTP every other client asks for log-probabilities, and those
-// requests do not draft.
+// sends the prompt again.
 void closed_prompts(const fs::path& artifact) {
     constexpr std::uint32_t kPrompts = 8, kRead = 512;
     Model random;
@@ -557,7 +556,6 @@ void closed_prompts(const fs::path& artifact) {
             const auto computed = [&] { return engine.runtime_stats().computed_prefill_tokens; };
             const auto read     = computed() + kRead;
             ninferno::RequestOptions request = greedy(/*reuse=*/true);
-            if (i % 2 == 0) { request.execution.sampling.logprobs.reset(); }
             {
                 const ninferno::GenerationHandle closed =
                     engine.submit(engine.prepare_tokens(tokens), request);
@@ -578,8 +576,7 @@ void closed_prompts(const fs::path& artifact) {
                                     " go on from what was read");
         check(same == kPrompts, std::to_string(same) + " of 8 answers" + what +
                                     " as a cold run's, log-probabilities included");
-        check(drafted == (draft > 0 ? kPrompts / 2 : 0),
-              std::to_string(drafted) + " of them drafted");
+        check(drafted == (draft > 0 ? kPrompts : 0), std::to_string(drafted) + " of them drafted");
     }
 }
 
@@ -597,7 +594,6 @@ void ended_turns(const fs::path& artifact) {
         const TokenId word               = kWord + i % 2;
         const auto prompt                = random_tokens(random, 300 + 350 * i);
         ninferno::RequestOptions request = greedy(/*reuse=*/true);
-        request.execution.sampling.logprobs.reset(); // such a request does not draft
         for (TokenId token = 0; token < kVocab; ++token) {
             if (token != word) {
                 request.execution.sampling.logit_bias.push_back({.token = token, .bias = -100.0F});

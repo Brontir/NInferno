@@ -156,6 +156,11 @@ struct TokenLogprobs {
 void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
                     const SamplingConfig* configs, TokenLogprobs* out, cudaStream_t stream);
 
+// The same for columns of one request, each with its own token: `alternatives` (0 or more) is the
+// request's SamplingConfig::logprobs.
+void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
+                    std::int32_t alternatives, TokenLogprobs* out, cudaStream_t stream);
+
 // Adds every id in the contiguous non-empty I32 token_ids vector to the contiguous I32
 // [token_domain] committed count array. IDs must be in [0,token_domain).
 void increment_token_counts(const Tensor& token_ids, Tensor& token_counts, cudaStream_t stream);

@@ -81,8 +81,10 @@ void sample(const Tensor& logits, Tensor& out, std::int32_t token_domain,
     }
 }
 
-void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
-                    const SamplingConfig* configs, TokenLogprobs* out, cudaStream_t stream) {
+namespace {
+
+void check_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
+                    const TokenLogprobs* out) {
     if (logits.dtype != DType::BF16 || logits.ne[2] != 1 || logits.ne[3] != 1 ||
         logits.ne[0] <= 0 || logits.ne[1] <= 0 || !logits.is_contiguous() ||
         logits.data == nullptr) {
@@ -99,10 +101,26 @@ void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t to
         throw std::invalid_argument(
             "token_logprobs: token_domain must be in [1, min(logits.ne[0], 2^20)]");
     }
-    if (configs == nullptr || out == nullptr) {
-        throw std::invalid_argument("token_logprobs: configs and out are required");
+    if (out == nullptr) { throw std::invalid_argument("token_logprobs: out is required"); }
+}
+
+} // namespace
+
+void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
+                    const SamplingConfig* configs, TokenLogprobs* out, cudaStream_t stream) {
+    check_logprobs(logits, sampled, token_domain, out);
+    if (configs == nullptr) { throw std::invalid_argument("token_logprobs: configs are required"); }
+    detail::token_logprobs_launch(logits, sampled, token_domain, configs, -1, out, stream);
+}
+
+void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
+                    std::int32_t alternatives, TokenLogprobs* out, cudaStream_t stream) {
+    check_logprobs(logits, sampled, token_domain, out);
+    if (alternatives < 0) {
+        throw std::invalid_argument("token_logprobs: alternatives must not be negative");
     }
-    detail::token_logprobs_launch(logits, sampled, token_domain, configs, out, stream);
+    detail::token_logprobs_launch(logits, sampled, token_domain, nullptr, alternatives, out,
+                                  stream);
 }
 
 void increment_token_counts(const Tensor& token_ids, Tensor& token_counts, cudaStream_t stream) {
