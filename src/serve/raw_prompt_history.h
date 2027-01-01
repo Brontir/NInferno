@@ -13,11 +13,12 @@ namespace ninferno::serve {
 
 // The last raw prompts (POST /v1/completions), to tell where the next one will part from this one.
 //
-// A chat's prompt says by its messages where a later one goes on from. An editor's does not: it sends
-// the file around the cursor at every pause, and each request differs from the one before by what was
-// typed since, somewhere in the middle. So the place up to which two requests in a row agree is kept as
-// an anchor, and the next keystrokes read the file from there and not from its beginning. That holds for
-// any markup of a gap, and for any client that sends a long text again with another end.
+// A chat's prompt says by its messages where a later one goes on from. An editor's does not: it
+// sends the file around the cursor at every pause, and each request differs from the one before by
+// what was typed since, somewhere in the middle. So the place up to which two requests in a row
+// agree is kept as an anchor, and the next keystrokes read the file from there and not from its
+// beginning. That holds for any markup of a gap, and for any client that sends a long text again
+// with another end.
 class RawPromptHistory {
 public:
     // The prompts kept: one for each of the files and chats that take turns.
