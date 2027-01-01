@@ -13,6 +13,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -209,8 +210,19 @@ private:
 } // namespace
 
 struct TableRowReader::Impl {
+    // A part of the table's bytes: [begin, end) of them from `offset` of its file on, and the
+    // number its first page has among the pages of all parts.
+    struct Part {
+        std::unique_ptr<InputFile> file;
+        std::uint64_t begin, end, offset, first_page;
+
+        [[nodiscard]] std::uint64_t page_of(std::uint64_t at) const {
+            return first_page + (offset + at - begin) / kPage - offset / kPage;
+        }
+    };
+
     TableRowsLayout layout;
-    InputFile file;
+    std::vector<Part> parts;
     std::uint64_t row_bytes = 0; // a row's bytes over every plane: one cache slot
     std::uint64_t capacity  = 0;
     std::vector<std::byte> slab;          // capacity x row_bytes, the planes of a row in order
@@ -232,8 +244,24 @@ struct TableRowReader::Impl {
     TableRowsStats stats;
 
     Impl(TableRowsLayout l, std::uint64_t cache_rows, std::uint32_t io_threads)
-        : layout(std::move(l)), file(layout.path), capacity(cache_rows), map(cache_rows),
+        : layout(std::move(l)), capacity(cache_rows), map(cache_rows),
           pool(std::max<std::uint32_t>(io_threads, 1)) {
+        if (layout.parts.empty()) {
+            auto file               = std::make_unique<InputFile>(layout.path);
+            const std::uint64_t end = file->bytes();
+            parts.push_back({std::move(file), 0, end, 0, 0});
+        }
+        std::uint64_t begin = 0, page = 0;
+        for (const TableRowsPart& p : layout.parts) {
+            auto file = std::make_unique<InputFile>(p.path);
+            if (p.bytes == 0 || p.offset > file->bytes() || p.bytes > file->bytes() - p.offset) {
+                throw std::invalid_argument(p.path.string() +
+                                            ": the table's part runs past the end of the file");
+            }
+            parts.push_back({std::move(file), begin, begin + p.bytes, p.offset, page});
+            begin += p.bytes;
+            page = parts.back().page_of(begin - 1) + 1;
+        }
         if (layout.rows == 0 ||
             layout.rows > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
             throw std::invalid_argument(layout.path.string() + ": table row count out of range");
@@ -247,7 +275,7 @@ struct TableRowReader::Impl {
                                             ": a table row's plane must be 1..4096 bytes");
             }
             const std::uint64_t end = plane.offset + layout.rows * plane.row_bytes;
-            if (end < plane.offset || end > file.bytes()) {
+            if (end < plane.offset || end > parts.back().end) {
                 throw std::invalid_argument(layout.path.string() +
                                             ": the table's rows run past the end of the file");
             }
@@ -260,9 +288,24 @@ struct TableRowReader::Impl {
         slot_row.assign(capacity, -1);
         referenced.assign(capacity, 0);
         // The first direct read opens the direct descriptor; do it here, on one thread.
-        std::byte* page = pages_buffer.reserve(1);
-        (void)file.read_direct((layout.planes[0].offset / kPage) * kPage,
-                               std::span<std::byte>(page, kPage));
+        std::byte* buffer = pages_buffer.reserve(1);
+        for (const Part& part : parts) {
+            (void)part.file->read_direct(part.offset / kPage * kPage,
+                                         std::span<std::byte>(buffer, kPage));
+        }
+    }
+
+    // fn(part, at, count) for the stretch of each part that [at, at + bytes) goes through.
+    template <class Fn>
+    void over_parts(std::uint64_t at, std::uint32_t bytes, Fn&& fn) const {
+        auto part = std::upper_bound(parts.begin(), parts.end(), at,
+                                     [](std::uint64_t x, const Part& p) { return x < p.end; });
+        for (std::uint64_t left = bytes; left != 0; ++part) {
+            const std::uint64_t count = std::min(left, part->end - at);
+            fn(*part, at, count);
+            at += count;
+            left -= count;
+        }
     }
 
     // A cached row's bytes to every plane's destination (row index i).
@@ -299,27 +342,33 @@ struct TableRowReader::Impl {
         }
     }
 
-    // The pages holding `bytes` bytes at `at` (one, or two across a page boundary).
+    // The pages holding `bytes` bytes at `at` (one, or two across a page boundary, a part).
     void add_pages(std::uint64_t at, std::uint32_t bytes) {
-        const std::uint64_t first = at / kPage;
-        const std::uint64_t last  = (at + bytes - 1) / kPage;
-        pages.push_back(first);
-        if (last != first) { pages.push_back(last); }
+        over_parts(at, bytes, [&](const Part& part, std::uint64_t from, std::uint64_t count) {
+            const std::uint64_t first = part.page_of(from);
+            const std::uint64_t last  = part.page_of(from + count - 1);
+            pages.push_back(first);
+            if (last != first) { pages.push_back(last); }
+        });
     }
 
     void copy_out(const std::byte* buffer, std::uint64_t at, std::uint32_t bytes,
                   std::byte* to) const {
-        std::uint32_t copied = 0;
-        while (copied < bytes) {
-            const std::uint64_t byte = at + copied;
-            const auto p             = static_cast<std::size_t>(
-                std::lower_bound(pages.begin(), pages.end(), byte / kPage) - pages.begin());
-            const auto within = static_cast<std::size_t>(byte % kPage);
-            const auto take =
-                static_cast<std::uint32_t>(std::min<std::uint64_t>(bytes - copied, kPage - within));
-            std::memcpy(to + copied, buffer + p * kPage + within, take);
-            copied += take;
-        }
+        over_parts(at, bytes, [&](const Part& part, std::uint64_t from, std::uint64_t count) {
+            while (count != 0) {
+                const auto p = static_cast<std::size_t>(
+                    std::lower_bound(pages.begin(), pages.end(), part.page_of(from)) -
+                    pages.begin());
+                const auto within =
+                    static_cast<std::size_t>((part.offset + from - part.begin) % kPage);
+                const auto take =
+                    static_cast<std::size_t>(std::min<std::uint64_t>(count, kPage - within));
+                std::memcpy(to, buffer + p * kPage + within, take);
+                to += take;
+                from += take;
+                count -= take;
+            }
+        });
     }
 
     void gather(std::span<const std::int32_t> rows, std::span<std::byte* const> planes) {
@@ -357,12 +406,19 @@ struct TableRowReader::Impl {
         const auto start  = std::chrono::steady_clock::now();
         pool.run(pages.size(), [&](std::size_t p) {
             const std::span<std::byte> page(buffer + p * kPage, kPage);
-            const std::uint64_t at   = pages[p] * kPage;
+            const auto after =
+                std::upper_bound(parts.begin(), parts.end(), pages[p],
+                                 [](std::uint64_t x, const Part& q) { return x < q.first_page; });
+            const Part& part         = *std::prev(after);
+            const InputFile& file    = *part.file;
+            const std::uint64_t at   = (part.offset / kPage + pages[p] - part.first_page) * kPage;
             const std::size_t got    = file.read_direct(at, page);
             const std::uint64_t need = std::min<std::uint64_t>(kPage, file.bytes() - at);
             if (got < need) {
-                throw std::runtime_error(layout.path.string() + ": short table read at byte " +
-                                         std::to_string(at));
+                const auto i = static_cast<std::size_t>(&part - parts.data());
+                throw std::runtime_error(
+                    (layout.parts.empty() ? layout.path : layout.parts[i].path).string() +
+                    ": short table read at byte " + std::to_string(at));
             }
         });
         stats.read_seconds +=
@@ -400,23 +456,19 @@ TableRowsLayout table_rows_layout(const Reader& reader, const ParameterReference
     std::vector<Plane> planes{{0, g.code_bytes_per_row}};
     if (g.high_bytes_per_row != 0) { planes.push_back({g.high_offset, g.high_bytes_per_row}); }
     if (g.scale_bytes_per_row != 0) { planes.push_back({g.scale_offset, g.scale_bytes_per_row}); }
-    const std::uint64_t base = object_offset(reader.directory().object(handle));
+    const auto& object = reader.directory().object(handle);
     TableRowsLayout out;
     out.rows = g.shape[0];
-    std::optional<std::size_t> file;
     for (const Plane& plane : planes) {
         if (plane.row_bytes == 0 || plane.row_bytes > kPage) {
             throw ArtifactError(reference.name + ": a table row's plane must be 1..4096 bytes");
         }
-        const auto segments = reader.segments(base + plane.offset, out.rows * plane.row_bytes);
-        if (segments.size() != 1 || (file && *file != segments[0].file_index)) {
-            throw ArtifactError(reference.name + ": the table spans more than one file");
-        }
-        file = segments[0].file_index;
-        out.planes.push_back(
-            {segments[0].file_offset, static_cast<std::uint32_t>(plane.row_bytes)});
+        out.planes.push_back({plane.offset, static_cast<std::uint32_t>(plane.row_bytes)});
     }
-    out.path = reader.file_path(*file);
+    for (const ReadSegment& s : reader.segments(object_offset(object), object_bytes(object))) {
+        out.parts.push_back({reader.file_path(s.file_index), s.file_offset, s.bytes});
+    }
+    out.path = out.parts.front().path;
     return out;
 }
 
