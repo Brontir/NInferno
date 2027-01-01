@@ -40,8 +40,15 @@ constexpr int kVecWarps = 4;
 // (route-tune), and no model here explains both, so only the case with a counted saving is taken.
 // The other instances have no twin: a bound makes the compiler spend more registers on every
 // instance it is given to (110 for 3 columns), and the unrolled-K and gated ones spill under 72.
+// On Volta it is the other way round for 3 columns: unbounded they take 80 to 128 registers, 3 to 6
+// CTAs an SM, and bounded 72 at most without a spill (426). That twin is in its builds alone.
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 75
+constexpr bool kVecTwinOf3 = true;
+#else
+constexpr bool kVecTwinOf3 = false;
+#endif
 constexpr bool kVecHasBoundedTwin(int columns, int ks, bool gated) {
-    return columns == 4 && ks == 0 && !gated;
+    return (columns == 4 || (columns == 3 && kVecTwinOf3)) && ks == 0 && !gated;
 }
 
 constexpr int kVecBoundedBlocks = 7;

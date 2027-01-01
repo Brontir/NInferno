@@ -1,8 +1,9 @@
 // The 4-column runtime-K plain instance of ggml's vector kernel has a twin bounded to the registers
-// of 3 columns (ggml_vec.cu). Two properties: the twin's bytes equal the plain instance's at shapes
-// below and above the plain instance's slot count (a bound moves registers, never the sums), and
-// the launch's choice is the documented one: the twin when it does not spill and saves a round of
-// row groups, the plain instance otherwise, read from the launch's own description.
+// of 3 columns (ggml_vec.cu); on Volta the one of 3 columns has such a twin too. Two properties:
+// the twin's bytes equal the plain instance's at shapes below and above the plain instance's slot
+// count (a bound moves registers, never the sums), and the launch's choice is the documented one:
+// the twin when it does not spill and saves a round of row groups, the plain instance otherwise,
+// read from the launch's own description.
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
 
 #include "core/device_class.h"
@@ -43,7 +44,7 @@ void cuda(cudaError_t e, const char* what) {
     }
 }
 
-constexpr int kColumns   = 4;
+int columns              = 4; // of the launches under test; on Volta 3 have a twin as well
 constexpr int kQ4KBlock  = 144;
 constexpr int kBlockVals = 256;
 
@@ -62,10 +63,10 @@ Device make(const Problem& p, bool describe_only) {
     Device d;
     const int bpr            = p.k / kBlockVals;
     const std::size_t wbytes = std::size_t(p.rows) * bpr * kQ4KBlock;
-    const std::size_t abytes = vec_activation_bytes(p.k, kColumns);
+    const std::size_t abytes = vec_activation_bytes(p.k, columns);
     cuda(cudaMalloc(&d.weight, describe_only ? 16 : wbytes), "weight");
     cuda(cudaMalloc(&d.activation, abytes), "activation");
-    cuda(cudaMalloc(reinterpret_cast<void**>(&d.out), sizeof(float) * kColumns * p.rows), "out");
+    cuda(cudaMalloc(reinterpret_cast<void**>(&d.out), sizeof(float) * columns * p.rows), "out");
     if (describe_only) return d;
     std::mt19937 rng(7);
     std::vector<std::uint8_t> w(wbytes);
@@ -77,7 +78,7 @@ Device make(const Problem& p, bool describe_only) {
         w[blk * kQ4KBlock + 3] = 0x28;
     }
     cuda(cudaMemcpy(d.weight, w.data(), wbytes, cudaMemcpyHostToDevice), "weight copy");
-    std::vector<std::uint16_t> x(std::size_t(kColumns) * p.k);
+    std::vector<std::uint16_t> x(std::size_t(columns) * p.k);
     std::normal_distribution<float> dist(0.0f, 1.0f);
     for (auto& v : x) {
         const float f = dist(rng);
@@ -88,7 +89,7 @@ Device make(const Problem& p, bool describe_only) {
     void* xd = nullptr;
     cuda(cudaMalloc(&xd, x.size() * 2), "x");
     cuda(cudaMemcpy(xd, x.data(), x.size() * 2, cudaMemcpyHostToDevice), "x copy");
-    vec_quantize_activation(static_cast<const __nv_bfloat16*>(xd), p.k, p.k, kColumns, d.activation,
+    vec_quantize_activation(static_cast<const __nv_bfloat16*>(xd), p.k, p.k, columns, d.activation,
                             nullptr);
     cuda(cudaDeviceSynchronize(), "quantize");
     cudaFree(xd);
@@ -108,18 +109,17 @@ void product(const Problem& p, const Device& d) {
     o.epilogue = VecOut::Epilogue::StoreF32;
     o.f32      = d.out;
     o.f32_ld   = p.rows;
-    vec_product(Type::Q4_K, w, w, p.k / kBlockVals, p.rows, p.k, d.activation, kColumns, o,
-                nullptr);
+    vec_product(Type::Q4_K, w, w, p.k / kBlockVals, p.rows, p.k, d.activation, columns, o, nullptr);
 }
 
 std::vector<float> run(const Problem& p, Device& d, VecInstance which) {
-    cuda(cudaMemset(d.out, 0xFF, sizeof(float) * kColumns * p.rows), "clear");
+    cuda(cudaMemset(d.out, 0xFF, sizeof(float) * columns * p.rows), "clear");
     {
         ScopedVecInstance force(which);
         product(p, d);
     }
     cuda(cudaDeviceSynchronize(), "product");
-    std::vector<float> r(std::size_t(kColumns) * p.rows);
+    std::vector<float> r(std::size_t(columns) * p.rows);
     cuda(cudaMemcpy(r.data(), d.out, r.size() * 4, cudaMemcpyDeviceToHost), "read");
     return r;
 }
@@ -165,14 +165,9 @@ double time_us(const Problem& p, const Device& d, VecInstance which) {
     return t[t.size() / 2];
 }
 
-} // namespace
-
-int main() {
-    int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0 || !vec_supported(Type::Q4_K)) {
-        std::cout << "no CUDA device: skipped\n";
-        return 0;
-    }
+// The bytes and the choice of both instances at `columns`; the twin's slots.
+unsigned check_instances() {
+    std::printf("%d columns\n", columns);
     // Bytes: the two instances at shapes below, at and above the plain slot count of an 82-SM board
     // (480 groups: 410 plain slots) and a 128-SM one (1024 groups: 640 plain slots).
     for (const Problem p : {Problem{3840, 15360}, Problem{4096, 3840}, Problem{8192, 4096}}) {
@@ -236,6 +231,23 @@ int main() {
         if (want_twin) expect(got.local_bytes == 0, "a twin taken has no local memory");
         free_all(d);
     }
+    return twin_slots;
+}
+
+} // namespace
+
+int main() {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0 || !vec_supported(Type::Q4_K)) {
+        std::cout << "no CUDA device: skipped\n";
+        return 0;
+    }
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 75
+    columns = 3;
+    check_instances();
+    columns = 4;
+#endif
+    const unsigned twin_slots = check_instances();
     // A substituted board (#1033) is described from its instance's committed facts, as its slots
     // are priced: registers, local and static shared memory of the vec row (Q4_K, T 4, the
     // runtime K, ungated; plain and bounded twin), never this build's kernel on the host GPU.
