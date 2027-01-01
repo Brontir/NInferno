@@ -8717,3 +8717,51 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+### The wide tile prepares both tokens at once
+
+- Prediction before timing, 8d9426ed3. A wide prefill's preparation
+  reads two BF16 tokens serially, each with a barrier of the CTA,
+  then each thread writes four 16-byte chunks of their FP16 at a
+  position a unit step apart from the next thread. Adjacent columns
+  are in separate instructions. Reduce both peaks together and have
+  four adjacent lanes fill one aligned 64-byte run. Permute the
+  16-byte chunks of the kept inputs and the steps so neither the
+  writes to shared memory nor the transposed reads alias the banks.
+  Keep both tokens' powers, the layout and the four spare steps,
+  zero all the unit's padding (228), keep the L1 split and PDL
+  contract of 176. The six orders and the re-read of long K all count.
+- Expect 8 to 25 % at 2K to 8K hidden dimensions. Compare the
+  one-barrier change and the paired warp groups independently of
+  the new stores. Require whole output, scale, guard and flag checks
+  including special-value inputs, independent host conversion of
+  bounded values and a complete projection comparison on real
+  weights before asking to change the engine. A high isolated gain
+  with slower wide projections is insufficient.
+- After screening, test the stores alone with both peak reductions
+  left untouched. Grouping the stores gave most of the gain. Expect
+  10 to 30 % in activation preparation across all six orders.
+  Compare stock, the stores alone, pairing them with the one-barrier
+  reduction, and the shared memory permutation. Check whether real
+  projections with rotating weights retain any of the benefit.
+- **Observed on the final source.** Median paired gains against the sole
+  preparation in `WideMma`, 114 shapes and orders per GPU. The projections
+  include preparation, the real wide tile and its collector where needed,
+  36 cells per GPU on nine Q4_K or Q5_K GGUF banks.
+
+| GPU | Prep gain | ≥5% | Worst prep | Projection gain | Faster | Worst projection |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3090 | +31.75% | 113/114 | +2.35% | +1.62% | 36/36 | +0.52% |
+| RTX 4060 Ti | +98.75% | 108/114 | -2.58% | +2.09% | 36/36 | +0.40% |
+| RTX 4090 | +74.48% | 97/114 | -2.74% | +2.90% | 36/36 | +0.76% |
+| RTX 5090 | +32.41% | 60/114 | +0.00% | +2.01% | 36/36 | +0.17% |
+
+The two tokens now take one barrier. The original sums, unit padding,
+workspace and L1 split stand. Retain the grouped stores without the
+shared-memory permutation, whose worst preparation cell was -15.97%.
+At K17408 T1024 isolated preparation lost 2.05 to 2.58% across all
+six orders on RTX 4060 Ti. The Q4_K Down projection of that size still
+gained 0.89% on that board. The other three losses were on RTX 4090,
+at most 0.086 us in the median. All six orders agreed bytewise on each
+board. The ordinary prefill profile reaches this tile. The
+invariant profile bypasses it. No model throughput was measured.

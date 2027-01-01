@@ -1680,6 +1680,27 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
             marks.begin() + prepared) {
             throw std::runtime_error("wide left tokens of its units unprepared");
         }
+        // A step has 16 values per token. For the last, partial unit check all four
+        // chunks, including a token paired with one outside the call.
+        const auto step = generic::wide_step_bytes(grid.columns) / 2;
+        for (int token = count; token < grid.column_units * grid.columns; ++token) {
+            const int c = token % grid.columns;
+            const auto begin_padding =
+                prepared - grid.columns * k + c / 16 * 256 + c % 8 * 32 + (c & 8) / 2;
+            for (auto at = begin_padding; at < prepared; at += step) {
+                for (int j = 0; j < 4; ++j) {
+                    const auto value = marks.begin() + at + 8 * j;
+                    if (!std::all_of(value, value + 4, [](std::uint16_t v) { return v == 0; })) {
+                        throw std::runtime_error("wide padding is not positive zero");
+                    }
+                }
+            }
+        }
+        // The extra four steps are available to loads only.
+        if (!std::all_of(marks.begin() + prepared, marks.begin() + prepared + 4 * step,
+                         [](std::uint16_t v) { return v == 0xffffU; })) {
+            throw std::runtime_error("wide wrote into the lookahead steps");
+        }
         if (!std::all_of(marks.end() - 128, marks.end(),
                          [](std::uint16_t v) { return v == 0xffffU; })) {
             throw std::runtime_error("wide wrote past its workspace");
