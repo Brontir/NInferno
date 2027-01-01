@@ -4398,6 +4398,7 @@ int main(int argc, char** argv) {
                     Case short_down = c;
                     short_down.label += " short down";
                     failures += check_iq3_block(short_down, 5741U);
+                    short_down.experts = 8; // the device cache wants more experts than slots
                     failures += check_relocation(short_down, 5743U, {1, 3, 4, 8, 17},
                                                  "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
                 }
