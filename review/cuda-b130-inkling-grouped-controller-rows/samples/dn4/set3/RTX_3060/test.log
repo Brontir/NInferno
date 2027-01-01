@@ -1,0 +1,98 @@
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic3old11down_tripleILi16EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic3old11down_tripleILi16EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 57.570 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic3old11down_tripleILi8EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic3old11down_tripleILi8EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 15.902 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic7stripesILi16ELi8ELb1ELb1ELb0EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic7stripesILi16ELi8ELb1ELb1ELb0EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 20.107 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic7stripesILi16ELi8ELb0ELb0ELb0EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic7stripesILi16ELi8ELb0ELb0ELb0EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 19.565 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10full_fixedILi16EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10full_fixedILi16EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 106 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 25.841 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic7stripesILi8ELi8ELb1ELb1ELb0EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic7stripesILi8ELi8ELb1ELb1ELb0EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 28.044 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic7stripesILi8ELi8ELb0ELb0ELb0EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic7stripesILi8ELi8ELb0ELb0ELb0EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 9.004 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10full_fixedILi8EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10full_fixedILi8EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 33.755 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10update_ffnILi4EEEvNS2_13ControlUpdateE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10update_ffnILi4EEEvNS2_13ControlUpdateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 14.568 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10update_ffnILi2EEEvNS2_13ControlUpdateE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10update_ffnILi2EEEvNS2_13ControlUpdateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 13.810 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10update_ffnILi1EEEvNS2_13ControlUpdateE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10update_ffnILi1EEEvNS2_13ControlUpdateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 13.064 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10expand_sixILi4EEEvNS2_13ControlExpandE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10expand_sixILi4EEEvNS2_13ControlExpandE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 456 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 6.119 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10expand_sixILi2EEEvNS2_13ControlExpandE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10expand_sixILi2EEEvNS2_13ControlExpandE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 456 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 5.631 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10expand_sixILi1EEEvNS2_13ControlExpandE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10expand_sixILi1EEEvNS2_13ControlExpandE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers, 456 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 5.311 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11down_tripleILi16ELb0EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11down_tripleILi16ELb0EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 14.849 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11down_tripleILi8ELb0EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11down_tripleILi8ELb0EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 11.852 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11down_tripleILi16ELb1EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11down_tripleILi16ELb1EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 15.808 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11down_tripleILi8ELb1EEEvNS2_11ControlDownE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11down_tripleILi8ELb1EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 440 bytes cmem[0]
+ptxas info    : Compile time = 28.489 ms
+PASS route guard symbols and bytes 18 cases
+PASS checks=136
