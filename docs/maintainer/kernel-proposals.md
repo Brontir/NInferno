@@ -63,6 +63,55 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Let the Inkling 2 prompt warps walk bias, scores and values without meeting
+
+Before measuring at 67c01e161 (#2493 and #2510). A CTA on a wide
+Inkling 2 Mini prefill meets four times over 64 keys, including
+conversion of both BF16 cache rows where they land. Read a pair
+directly and write it once as halves in alternate buffers. The
+warps can then score and use the current pair with one meeting at
+the turn. A full-width distance strip beside both pairs needs
+100 KiB. Try two half strips or omit the columns which the grouped
+rows cannot address. Try reading either one or two steps ahead.
+Predict a gain of 8 to 20% on global attention with 16K keys,
+0 to 10% on the sliding window, for prompt chunks up to 4096.
+Large register and shared memory footprints are the risks.
+
+Compare complete D128 calls against #2493 at 24/8, including both
+available 64- and 128-row schedules. The rounded products, ordered
+FP32 recurrence, bias, sink, mask and output must agree bytewise
+before timing. Use the actual 1024x16 FP32 biases from sliding
+layer zero and global layer 17 of Mini. Report the 40 sliding
+and 8 global visits separately and together. Use a simple split
+only if it wins in practice, with no board or model lookup.
+
+Result. Keep two half strips and the extra register read on the
+existing eight-warp launch. Shared storage rises by 16 KiB to
+84 KiB (88 KiB for one query head per KV head). Converting at the
+register-to-shared write removes a second pass over both planes.
+The four-warp launch and the invariant reference keep their work.
+
+The first final-source series used RTX 4070 Ti, 4080 SUPER, 5070 Ti
+and 5080, 11 shuffled turns and sliding bias 14 held out from the
+pilot. Across 72 cells at ratios 1 through 4, every median paired
+speedup over the faster current shape exceeded 5%, median +15.29%.
+For Mini, global attention gained 6.88 to 16.04% and sliding gained
+16.58 to 23.03%, more than expected. On the 5080, 4096 global
+queries after 28672 keys took 14649 then 13702 us at the low end.
+On the 4070 Ti, 4096 sliding queries from empty took 799 then
+649 us at the high end. On the 4080 SUPER the 64-row control won
+the sliding baseline for 1024 queries after 5001, 231 to 199 us.
+Times are medians. Speedups use paired ratios.
+
+A separate forward then reverse order with both controls gained
+7.51 to 23.94% in 24 Mini cells at 4096 queries on RTX 3090,
+4060 Ti, 4080 SUPER and 5080. All measured kernels matched the
+original output bytes. The timings cover a complete attention
+call with generated Q/K/V and public FP32 distance weights.
+The 48-visit estimate excludes cache construction and the rest of
+the model. The relative cost of global attention grows with prior
+length, so the sliding gain alone would overstate the benefit.
+
 ### Stage an adjacent KV pair before reducing the current pair in Inkling 2 attention
 
 - **Regime.** D128 grouped decode, three Q heads per KV head. Inkling 2
@@ -3856,6 +3905,33 @@ excluded. Ten deterministic answer checks matched. The independent
 round ratios range from 0.9995x to 1.0032x. The gain is local to
 the merge and there are losses on some small isolated calls.
 
+### Let the DSA index scorer reuse its query tile as a second key buffer
+
+Before measuring at 19b8d7187. In the 64-row query panels H4/H8,
+four warps share a key page of 64 rows. In a long call, each CTA
+reloads eight such pages while reading the same 16 x 128 query
+fragment eight times. The stock code waits for the page and loads
+its scalar words in pairs. Keep the 32 query words per lane across
+pages. That frees the 64 x 136 BF16 query tile for staging alternate
+key pages while the other one is being scored. Compare matrix loads,
+two-buffer copies and the composition against the shipped scorer.
+
+A page causes 16 KiB of traffic per CTA and 64 x 64 x 128 dot
+products. Expect 10 to 30% faster scoring at T256 and T4096 and
+5 to 15% for score and exact top-k together. Require identical FP32
+scores and chosen indices. Do not change the order of the dot or
+head reductions, predicates, dispatch or the selector itself.
+
+Results on RTX 3090, 4060 Ti, 4080 Super, 5070 Ti and 5080. With
+the same score words and output sets, the scorer alone gained 6.22 to
+49.68% over 40 cases. The medians were +12.91% for four index heads
+and +34.94% for eight. Including stock selection the median gain was
+11.07% over 75 calls. The two measured losses were on the first 3090
+at T4096 with 65536 and 121000 keys, -3.66% and -0.82%. Repeating on
+a different 3090 gave +16.73% and +15.92%. Both series are retained.
+This uses more registers per lane, with no change to shared storage
+or global scratch. Small single- and two-panel tiles keep their code.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
@@ -3941,6 +4017,37 @@ overlap disables early reads. The combined object passed the SM90, SM100a and SM
 Full Gemma 4 graph groups using the new route reached 7/8 ≥1.05× (1.0490–1.1216×). 42
 unchanged D256 and D512 groups span 0.9914–1.1662×. All 6 prompt hashes and non-time counters
 agreed across four starts each. Decode step ratios span 0.9961–1.0014×.
+
+### Overlap adjacent sparse K and V tiles on the default NemoChonk prompt path
+
+Before measuring at 67c01e161. For 16 queries of dimension 256 per
+column with top 2048, the current BF16 kernel makes all four warps
+wait for 32 selected positions, their cache slots and both 16 KiB
+planes before scoring. The position vector is reused by each warp.
+Give each warp exactly the eight key rows it scores and the value
+columns it owns. Then it can issue the next K while using the current
+P and V, fetch V while scoring K, and synchronize only its own copies.
+Keep both exchanges of scores and softmax outputs between warps.
+
+Expect 10 to 30 percent faster complete sparse attention calls with
+32 to 64 tiles of selected keys. Gains should shrink with single
+tiles and high split counts. Compare stock, slot read ahead alone,
+a split gather and warp-owned planes over ring and paged storage.
+Require the same output bytes, partials and unchanged partitioning.
+No additional workspace. The default BF16 path is the priority.
+
+Measured the full sparse attention call, including the split merge. All
+75 cases on RTX 3090, 4070 Ti, 4080 Super, 5070 Ti and 5080 matched the
+stock output and used partials byte for byte. Of these, 73 cleared +5%
+and the median was +20.55%. The two smaller gains were +1.49% at T8
+after 65536 on 3090 and +1.22% at T4096 after 116904 on 4070 Ti.
+
+A separate run used the actual index scorer and selector with generated
+tensors at the default shape. For T4096 after 28672, sparse attention
+took 38 to 45% of that chain. The whole chain gained 6.84 to 10.77%
+on four cards. At 121000 keys selection dominates and the chain gained
+only 0.32 to 3.19%. No model throughput estimate follows from these runs.
+Keep the coded path and the synchronous fallback unchanged.
 
 ### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
@@ -4192,6 +4299,36 @@ Exact A/B and padding checks passed, including 360 edge cases per GPU. All compi
 and standalone controls in the benchmark matched production SASS on SM75/89/120a. PDL reads
 only immutable weights before the wait. Only the matching unclustered BF16 RegisterMma route
 uses this fusion.
+
+### Let one warp publish longer runs of selected DSA positions
+
+Before measuring at 19b8d7187. In a 4096-token Mistral 5 chunk
+ending at 121K keys, scoring and exact top-k together took about
+80 percent of the measured selection and sparse attention sequence.
+The single-block selector currently assigns one thread per score
+and performs three CTA barriers per 1024 positions. Give each warp
+a contiguous segment. Each lane keeps its greater and equal flags
+in two words. One exchange of the warp totals gives the offset of
+every segment. Emit keys in position order with ballots within each
+segment. Also test pooling equal high digits before shared atomics.
+
+Expect 15 to 35% faster selection of long rows, 5 to 15% for the
+combined call with scoring. Compare stock, two segment widths,
+pooled high digits and both together. Keep the 128 MiB scratch,
+all scores and output order. Retain the short resident and split
+paths. Require exact index and count bytes for real launch shapes,
+ties crossing segment boundaries, ragged tails and near-empty rows.
+
+Averaging identical high digits before each shared atomic was slower.
+Eight stripes per warp already helped. Thirty-two let the block scan
+the boundary counts just once per 32768 positions and did best. Across
+RTX 3090, 4070 Ti, 4080 Super, 5070 Ti and 5080 the selector alone
+gained 13.33 to 54.84%, +23.61% at the median over 30 calls. Counts
+and indices were identical. The full dsa_select sequence, including
+the scorer and every partial scratch tile, gained 7.55% at the median
+over 65 calls. At T4096 with 121000 visible keys it gained 7.55 to
+11.77%. The smallest gain was 1.68% at T4096 with 240000 keys on
+4070 Ti. The split path and short resident path stay as they were.
 
 ### AL. Top 16 of a logit column for DFlash2's candidate selector (#1617, PR #1625): built before its entry
 - **Regime.** The DFlash2 round of a dense-family target (Muse Glimmer 1.5).
@@ -9227,6 +9364,38 @@ untouched. Decision 388 has the served results.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
 
+## Let the tallest prompt CTA read one contiguous page per tile
+
+Before the trial at 67c01e161. For the 256-row launches,
+tall_same_bytes requires a full layer and a power-of-two group.
+There are at most 64 queries per block. The binding requires
+full layers to cover max_visible_keys, and forbids call_rows.
+So a tile starts at 64 times its index. Either its key slots
+equal their absolute positions, or all are on one page. Remove
+the division and second backing-store logic from this hot loop.
+Test separately that only the last tile of the CTA needs a
+mask for live rows, since the absolute query block divides and
+aligns within a tile. Expect 5 to 15 percent faster calls for
+the 128 to 256 query reuse, especially on 512-thread CTAs near
+the register limit, at D64 G8 with BF16 and one-byte caches.
+Retain existing scheduling and require byte equality against
+both stock widths. Include direct, paged, padded and block calls.
+
+Results at D64, including attention sinks. The two initial attempts
+to divide code expansion between more threads and to keep packed
+half scores across the maximum both missed. Resolving each page and
+addressing it directly helped for plain BF16. Eliminating the repeated
+mask vote as well helped for plain byte KV and for chained BF16. Keep
+the original code for chained byte KV, where both changes lost time.
+
+Across RTX 2080 Ti, 3070, 3090, 4070 Ti, 4080 Super, 5070 Ti and
+5080 the changed AUTO choices for G8 gained 9.78% at the median
+over the fastest of 128, 256 and, where available, chained 256 rows.
+77 of 84 cleared 5%. The other seven were BF16 on 2080 Ti, +2.88
+to +4.02%. G4 and G16 gained 10.96 and 6.69% at the median.
+Same output bytes, same schedule and workspace. This only changes
+the FP16-sum prompt route. It does not change invariant routes.
+
 ## gpt-oss's prompt attention on 256 rows a CTA, and calls that fill every round of the board
 
 - Gap-map regime and counted law. The full layers of gpt-oss take 43 % of a 24K prompt on an RTX 5070 Ti.
@@ -9772,6 +9941,23 @@ invariant profile bypasses it. No model throughput was measured.
 - On our boards (decision 407): +3.5 % with one chat and +3.1 % with two, `exact`, Qwen4 35B
   UD-IQ2_M on an RTX 3090. Kept on RTX 30 and 40.
 
+## Decode a pair of E2M1 residuals at a time in the two-row expert quantizer
+
+- **Regime.** The activation stage of decision 421, both projections of an NVFP4
+  expert on the four-bit tensor cores. The pilot covers K2304 and K1152 of Inkling 2
+  and K2688 of Nemotron.
+- **Law.** Six trials of sixteen subtractions apiece. Each scalar lookup costs a
+  permute, a conversion and a sign adjustment. Decode a byte with the existing paired
+  conversion and widen to two floats for the same two residual FMAs. The scale,
+  error accumulation and earlier winner on a tie stay in FP32 or their original format.
+- **Prediction.** 12 to 30 % higher throughput on RTX 5070 Ti and 5080. Register
+  pressure and the conversion pipe could limit it. Separately share the maximum
+  between either scale of a trial.
+- **Measured.** 168/168 calls at least 5 % faster across RTX 5060 Ti, 5070 Ti and
+  5080, 1.261 times the throughput by geometric mean. At K2304 and 4096 rows,
+  46.57 to 34.43 us on the 5080. Sharing just the maximum was flat. These times
+  are for the quantizer alone. The code, scale and row factor buffers match by byte.
+
 ## NVFP4 experts of a prompt on the FP4 cores, the activation in two rows
 
 - Gap-map regime and counted law. Experts that the publisher marked W4A16 (Inkling 2 Mini, Nemotron 3.5
@@ -10025,6 +10211,22 @@ Bytes: every sum adds the same products in the same order; `test_moe_frag` compa
 On our boards (decision 444): kept. Prompts of Inkling 2 Mini UD-IQ3_XXS gain 6 to 8 % on an RTX 3090,
 an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 
+## Retain short BF16 rows through the reduction for two FP8 terms
+
+- **Regime.** The quantizer of decision 441 before row-scaled FP8 projections on
+  the two-term route. In particular K2688 and K4096 of Nemotron 3.5.
+- **Law.** The second read of a row after the block barrier costs one more 64-bit
+  load for every four elements. Four such values per thread cover up to 4096 inputs.
+  Keep them in registers. Larger rows still stream. Use the existing warp reduction
+  for nonnegative magnitudes at both levels.
+- **Prediction.** 10 to 30 % more quantizer throughput at 256 tokens and above,
+  little for short calls. Compare each change alone and an eight-load bound.
+- **Measured.** On RTX 5060 Ti, 5070 Ti and 5080, 1.425 times at K2688 and 1.143
+  at K4096 across two runs, with 25/25 and 20/25 cases over 5 %. The short calls
+  also improved. The low point was 0.952 times at K4096 and 4096 tokens. With
+  the Store projection included those two widths saw under 1 % on average.
+  The larger bound cost more at K2688. Keep the four-load limit.
+
 ## Two E4M3 terms for a 16-bit activation (441)
 
 - **Seen.** A prompt's row-scaled FP8 matrices of Nemotron 3.5 30B NVFP4 run on the register MMA
@@ -10055,6 +10257,311 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## A prompt's experts in FP16 (447)
+
+- **Seen.** The experts are 63 % of a prompt of Inkling 2 Mini UD-Q4_K_M on an RTX 3090 and 59 % on a
+  4090. Its NVFP4 banks run on the 16-bit register MMA, those of Q4_K and Q5_K on int8.
+- **Idea.** The dense wide tile's arithmetic on the grouped jobs: FP16 products and sums of weights
+  below a power of two a row and activations below one a token, 256 values of K summed apart. The
+  activation is prepared once a token, and a job gathers its tokens from that copy.
+- **Prediction.** 30 to 45 % less a call than today's kernels, 11 to 15 % more prompt tokens a second.
+- **Traps.** The file compiles without RDC: with it ptxas spills around every warp barrier. The
+  activation loops over its outputs: spelt out, they overflowed the instruction cache and cost 15 %.
+  An NVFP4 row's factor is found once: its division saves every register of the loop around it.
+  A wide call pays 5 % for a load that helps a short one.
+- **Measured.** At 2,048 and 4,096 tokens 25 to 41 % less a call in NVFP4, 31 % in Q4_K's gate and up
+  and 8 to 14 % in its Down. Prompts of Inkling 2 Mini and Qwen3.6 11 to 21 % faster. Decision 447.
+
+## Three columns of the vector kernel bounded to 72 registers on Volta (454)
+
+- **Seen.** `ggml_vec`, the runtime-K plain instance, sm_70: 35.6 us a kernel at three columns and 30.0
+  at four, in a trace of Qwen4 35B UD-IQ3_XXS on a Quadro GV100. nvcc 12.8 gives three columns 80 to 128
+  registers, three to six CTAs an SM, so the larger matrices fill the board twice.
+- **Idea.** The twin that four columns have: bounded to seven CTAs, 66 to 72 registers, no stack, the same
+  bytes.
+- **Prediction.** About 30 us a kernel, 2 % of a step of Qwen4.
+- **Measured.** Qwen4 gains 0.2 to 0.5 %, a quarter of that at most. The dense models gain more, for the
+  vector kernel is most of their step: Qwen3.5 9B 3.7 %, Gemma 4 12B 1.1 %. Qwen3.5 4B loses 0.8 %.
+  Decision 454.
+
+## Read the Mamba2 prompt scan's B in both directions from one plane
+
+- **Regime.** Decision 443, BF16 tensor-core scan, N128 P64. The
+  23 Mamba layers of Nemotron 3.5 Lightning 30B use H64 G8.
+- **Law.** The state update needs B transposed. Writing an 8 KiB
+  transposed copy takes 16 shared stores per thread. For a fixed token
+  the even rows have a stride of 32 bank words. The swizzle selects
+  just four banks for 32 addresses. The odd rows have the same cost.
+  Read the original B with ldmatrix.x2.trans instead.
+- **Prediction.** 12–30 % faster at 256–4096 tokens. Require 5 % on
+  two cards and exact Y and state bytes. A separate X layout may add
+  0–10 %.
+- **Measured.** RTX 3090, RTX 4070 Ti, RTX 4080S, RTX 5070 Ti, RTX 5080, long rows at H64 G8 B1,
+  geometric means of paired speedups 1.185× cold,
+  1.207× warm. Across 180 cases including other shapes,
+  1 fell below parity with a 0.974× minimum. Reserving the old
+  shared allocation in the pilot gave 1.201× against 1.201×
+  with the smaller one. The gain is from the removed stores. These
+  are kernel measurements.
+
+## Stage the scaled X and mix planes separately in the Mamba2 scan
+
+- **Regime.** On top of #2523, chunked BF16 MMA with P64 N128,
+  T≥32 and ordinary prompt routes. Nemotron 3.5 Lightning 30B
+  runs H64 G8 with FP32 state.
+- **Counted law.** Spend 8 KiB to separate H from scaled inputs
+  and another 128 bytes for warp zero's 32 decay factors. This
+  cuts a block barrier. Pair the two BF16 stores to each mix and
+  scaled X plane, transposing mix on read. Expect 5–10 % for the
+  barrier alone, then 3–6 % more for the X pairs if store issue
+  limits throughput. Keep the 44 MMA instructions and rounding.
+- **Measured.** The barrier alone gave at most 3.1 % in the
+  first long screen. Pairing scaled X added about 1.5–3.4 % to
+  separation with shared decay and paired mix. Against #2523 the
+  combined T4096 cold gains were 11.0 %, 8.0 %, 5.6 % and 5.2 %
+  on RTX 3090, 4070 Ti, 5070 Ti and 5080. Of 160 cold and warm
+  comparisons, 85 reached 1.05× and 7 fell below parity, all at
+  T33 or T64. Minimum 0.960×. Byte comparisons included all
+  three state types. Times are for the scan alone.
+
+## Read four state entries per shared load in the token-ordered Mamba2 scan
+
+- **Regime.** Decision 443 leaves invariant prompts on the token-order
+  scan. N128, e.g. the 23 Mamba layers of Nemotron 3.5 Lightning 30B.
+  Include General after checking the partial tiles.
+- **Law.** In eight tokens each warp issues 256 shared B and C loads
+  for 384 FP32 arithmetic instructions. Lay out four successive
+  per-lane entries contiguously. This is a permutation of the 32
+  producer banks. Each consumer needs 64 vector loads. The FMA and
+  reduction order and shared allocation stay the same.
+- **Prediction.** 8–20 % faster at 256–4096 tokens if shared issue
+  limits the loop. Compare packed BF16, paired FP32 and two-wide
+  vectors. Require byte agreement and 5 % on two cards.
+- **Measured.** RTX 3090, RTX 4070 Ti, RTX 4080S, H64 G8 B1, 256 tokens or more,
+  geometric means of paired speedups 1.515× cold,
+  1.526× warm. Of 174 timed cases 0 fell below
+  parity. The minimum was 1.000×. These are isolated scan calls.
+  The default tensor-core prompt path keeps its existing code.
+
+### Read short static Inkling 2 filters as a single group
+
+- **Regime and cost.** WFI03 left T1–7 on one iteration per token.
+  In-place stores separate the next token's reads from the preceding
+  loads. With one group of four or seven columns there are no such
+  intervening stores. At C=1024 for each of K and V or C=2304 for a
+  single filter, 128 threads expose 16 or 18 CTAs per sequence (8 or
+  9 before). No new reduction or alignment assumption.
+- **Prediction before timing.** Expect 5–20% over the paired and
+  residual paths at T3–4, 0–10% for T1. Require byte-exact results,
+  ≥1.05× on multiple boards and investigate repeated losses over 3%.
+- **Revision after screening.** Four-column read-ahead hurt dynamic
+  K/V, especially on Blackwell. One static group with no continuation
+  was faster at T5–7 than extending the normal eight-column loop.
+  A separate T1 body lost at B8 on a second 4080 S run. Keep dynamic,
+  T1 and T≥8 on their old launchers.
+- **Measured.** Production dispatch against 67c01e161, CUDA graph
+  ABBA/BAAB, nine paired samples per cell, FP32 filters from Inkling
+  2 Mini UD-IQ3_XXS blocks 12 and 17 and generated BF16 inputs.
+  Geometric means of cell medians for B=1,4,8 and five static calls.
+  On RTX 3090, 4060 Ti, 4080 S and 5080, T3–4 gained 26.6%, 16.3%,
+  19.0% and 26.7%. T2–7 ranged from 1.029× to above 1.4×, with
+  356/360 cells above 1.05×. Unchanged T1 averaged 0.998–1.001×,
+  minimum 0.956×. All final 996 byte checks passed, including complete
+  BF16 state and untouched regions. Isolated kernels only.
+
+## Keep the private DeltaNet residual and Delta in warp registers
+
+- **Regime.** Existing private DV32 and DV64 prompt recurrence
+  after #2486. Qwen4 and Qwen3.6 35B-A3B have 16/32 heads,
+  the 27B geometry has 16/48. Keep all six schedules.
+- **Counted law.** Each warp owns a complete 16 by 8 solve. Its
+  four FP32 values per lane can become TF32 B columns with two
+  shuffles per pair. Repeat for Delta and use transpose_values
+  for the state update. Removes eight shared stores and twelve
+  shared reads per lane per tile, plus warp waits. Expect 5–12 %
+  if the extra dependencies cost less than the round trip. Test
+  both transformations separately and reserve the old bytes too.
+- **Measured.** Across Q16 H32 T≥256 FP16 prompts, the geometric
+  means against the fastest equivalent launch were 1.067×, 1.048×,
+  1.060×, 1.048× and 1.054× on RTX 3090, 4060 Ti, 4080S, 5070 Ti
+  and 5080. H48 was nearly flat on Blackwell. Of both geometries'
+  100 comparisons 56 reached 1.05× and one fell below parity.
+  The minimum over 374 selected private launches of all state
+  types was 0.961×. Changing the shared reservation alone explains
+  little. These measurements cover the recurrence only.
+
+## BF16 on the wide prompt tile (448)
+
+- **Seen.** A prompt's BF16 matrices add their products to FP32, half the FP16 rate: 23 % of a prompt of
+  the published gpt-oss 20B on an RTX 5090, and nearly all of an unquantized model's.
+- **Idea.** The matrix in a power of two of its largest value fits FP16; the wide tile multiplies it.
+- **Prediction.** 640 to 270-300 us for 4,096 tokens of `[4096,2880]` on the RTX 5090, if L2 gives the
+  weights fast enough.
+- **Measured.** 602 to 687 us at first: 1.5 TB/s of weights from L2. With four lanes to one line of the
+  cache 384 us, and half the time on RTX 3090 and 4060 Ti. Decision 448.
+
+## FP8 on the wide prompt tile (449)
+
+- **Seen.** With BF16 on the tile, FP8 is the last format of a prompt whose products add to FP32 on RTX
+  30 and 40: 4.2 ms for `[4096,4096]` at 4,096 tokens on an RTX 4060 Ti, 1.9 in Q8_0.
+- **Idea.** An E4M3 code is an FP16 one place down, over 256; one product brings in its multiplier.
+- **Prediction.** The time of Q8_0 on the same tile, 1.9 ms.
+- **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
+  Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
+  to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+## Dense NVFP4 matrices of 16-bit activations as two FP4 rows (455)
+
+- **Seen.** 30 % of a 32,000-token prompt of Glimmer 1.5 NVFP4 on an RTX 5090 is the wide FP16 tile, over
+  NVFP4 matrices that their family reads with more than four bits.
+- **Idea.** Decision 421's activation of two NVFP4 rows on the dense W4A4 tile, at twice the tokens.
+- **Prediction.** From the W4A4 tile at double the width: 40 to 48 % less a call from 1,024 tokens on, and 15 %
+  more tokens a second of a Glimmer prompt.
+- **Measured.** 40 to 48 % at 1,024 and 4,096 tokens on an RTX 5070 Ti, +15 to +16 % of Glimmer's prompts
+  on an RTX 5090 at the same divergence. 256 rows are slower, so matrices below 1,024 keep the FP16 tile.
+  Decision 455.
+
+## The stored INT8 values in the prompt attention's product
+
+- **Seen.** 36 % of a 37,000-token prompt of Qwen3.5 9B NVFP4 on an RTX 5070 Ti is the prompt attention, and
+  its value product widens every INT8 code to FP16.
+- **Idea.** The value scale belongs to the key: put it in the weight, and multiply u8 weights, in steps of the
+  row's largest in a tile, by the s8 codes.
+- **Prediction.** Half the tensor time of the value product and no decoding: 10 to 20 % of a call.
+- **Measured.** A call after 8,192 keys and more +7 to +11 % on an RTX 5070 Ti and +12 to +20 % on RTX 40.
+- **Dropped.** Eight bits of a weight are too few. On 391,536 tokens of Qwen3.5 9B NVFP4 the divergence from
+  `exact` rises from 0.00147 to 0.00176 and its median by 22 %, where `fast` may lose a tenth. Carrying each
+  key's rounding to the next would cost about half of the gain. And a prompt of up to 24,000 tokens on an RTX
+  4060 Ti read no faster: there the attention is a small part of it.
+- **Dropped beside it.** Skipping tiles whose keys weigh nothing: 0.02 % of a warp's tiles are below 2^-12 of
+  the row's largest. Two warps of a scheduler half a tile apart: 3 to 4 % slower.
+
+## Read the Mamba2 prompt scan's B in both directions from one plane
+
+- **Regime.** Decision 443, BF16 tensor-core scan, N128 P64. The
+  23 Mamba layers of Nemotron 3.5 Lightning 30B use H64 G8.
+- **Law.** The state update needs B transposed. Writing an 8 KiB
+  transposed copy takes 16 shared stores per thread. For a fixed token
+  the even rows have a stride of 32 bank words. The swizzle selects
+  just four banks for 32 addresses. The odd rows have the same cost.
+  Read the original B with ldmatrix.x2.trans instead.
+- **Prediction.** 12–30 % faster at 256–4096 tokens. Require 5 % on
+  two cards and exact Y and state bytes. A separate X layout may add
+  0–10 %.
+- **Measured.** RTX 3090, RTX 4070 Ti, RTX 4080S, RTX 5070 Ti, RTX 5080, long rows at H64 G8 B1,
+  geometric means of paired speedups 1.185× cold,
+  1.207× warm. Across 180 cases including other shapes,
+  1 fell below parity with a 0.974× minimum. Reserving the old
+  shared allocation in the pilot gave 1.201× against 1.201×
+  with the smaller one. The gain is from the removed stores. These
+  are kernel measurements.
+
+## Stage the scaled X and mix planes separately in the Mamba2 scan
+
+- **Regime.** On top of #2523, chunked BF16 MMA with P64 N128,
+  T≥32 and ordinary prompt routes. Nemotron 3.5 Lightning 30B
+  runs H64 G8 with FP32 state.
+- **Counted law.** Spend 8 KiB to separate H from scaled inputs
+  and another 128 bytes for warp zero's 32 decay factors. This
+  cuts a block barrier. Pair the two BF16 stores to each mix and
+  scaled X plane, transposing mix on read. Expect 5–10 % for the
+  barrier alone, then 3–6 % more for the X pairs if store issue
+  limits throughput. Keep the 44 MMA instructions and rounding.
+- **Measured.** The barrier alone gave at most 3.1 % in the
+  first long screen. Pairing scaled X added about 1.5–3.4 % to
+  separation with shared decay and paired mix. Against #2523 the
+  combined T4096 cold gains were 11.0 %, 8.0 %, 5.6 % and 5.2 %
+  on RTX 3090, 4070 Ti, 5070 Ti and 5080. Of 160 cold and warm
+  comparisons, 85 reached 1.05× and 7 fell below parity, all at
+  T33 or T64. Minimum 0.960×. Byte comparisons included all
+  three state types. Times are for the scan alone.
+
+## Read four state entries per shared load in the token-ordered Mamba2 scan
+
+- **Regime.** Decision 443 leaves invariant prompts on the token-order
+  scan. N128, e.g. the 23 Mamba layers of Nemotron 3.5 Lightning 30B.
+  Include General after checking the partial tiles.
+- **Law.** In eight tokens each warp issues 256 shared B and C loads
+  for 384 FP32 arithmetic instructions. Lay out four successive
+  per-lane entries contiguously. This is a permutation of the 32
+  producer banks. Each consumer needs 64 vector loads. The FMA and
+  reduction order and shared allocation stay the same.
+- **Prediction.** 8–20 % faster at 256–4096 tokens if shared issue
+  limits the loop. Compare packed BF16, paired FP32 and two-wide
+  vectors. Require byte agreement and 5 % on two cards.
+- **Measured.** RTX 3090, RTX 4070 Ti, RTX 4080S, H64 G8 B1, 256 tokens or more,
+  geometric means of paired speedups 1.515× cold,
+  1.526× warm. Of 174 timed cases 0 fell below
+  parity. The minimum was 1.000×. These are isolated scan calls.
+  The default tensor-core prompt path keeps its existing code.
+
+### Read short static Inkling 2 filters as a single group
+
+- **Regime and cost.** WFI03 left T1–7 on one iteration per token.
+  In-place stores separate the next token's reads from the preceding
+  loads. With one group of four or seven columns there are no such
+  intervening stores. At C=1024 for each of K and V or C=2304 for a
+  single filter, 128 threads expose 16 or 18 CTAs per sequence (8 or
+  9 before). No new reduction or alignment assumption.
+- **Prediction before timing.** Expect 5–20% over the paired and
+  residual paths at T3–4, 0–10% for T1. Require byte-exact results,
+  ≥1.05× on multiple boards and investigate repeated losses over 3%.
+- **Revision after screening.** Four-column read-ahead hurt dynamic
+  K/V, especially on Blackwell. One static group with no continuation
+  was faster at T5–7 than extending the normal eight-column loop.
+  A separate T1 body lost at B8 on a second 4080 S run. Keep dynamic,
+  T1 and T≥8 on their old launchers.
+- **Measured.** Production dispatch against 67c01e161, CUDA graph
+  ABBA/BAAB, nine paired samples per cell, FP32 filters from Inkling
+  2 Mini UD-IQ3_XXS blocks 12 and 17 and generated BF16 inputs.
+  Geometric means of cell medians for B=1,4,8 and five static calls.
+  On RTX 3090, 4060 Ti, 4080 S and 5080, T3–4 gained 26.6%, 16.3%,
+  19.0% and 26.7%. T2–7 ranged from 1.029× to above 1.4×, with
+  356/360 cells above 1.05×. Unchanged T1 averaged 0.998–1.001×,
+  minimum 0.956×. All final 996 byte checks passed, including complete
+  BF16 state and untouched regions. Isolated kernels only.
+
+## Keep the private DeltaNet residual and Delta in warp registers
+
+- **Regime.** Existing private DV32 and DV64 prompt recurrence
+  after #2486. Qwen4 and Qwen3.6 35B-A3B have 16/32 heads,
+  the 27B geometry has 16/48. Keep all six schedules.
+- **Counted law.** Each warp owns a complete 16 by 8 solve. Its
+  four FP32 values per lane can become TF32 B columns with two
+  shuffles per pair. Repeat for Delta and use transpose_values
+  for the state update. Removes eight shared stores and twelve
+  shared reads per lane per tile, plus warp waits. Expect 5–12 %
+  if the extra dependencies cost less than the round trip. Test
+  both transformations separately and reserve the old bytes too.
+- **Measured.** Across Q16 H32 T≥256 FP16 prompts, the geometric
+  means against the fastest equivalent launch were 1.067×, 1.048×,
+  1.060×, 1.048× and 1.054× on RTX 3090, 4060 Ti, 4080S, 5070 Ti
+  and 5080. H48 was nearly flat on Blackwell. Of both geometries'
+  100 comparisons 56 reached 1.05× and one fell below parity.
+  The minimum over 374 selected private launches of all state
+  types was 0.961×. Changing the shared reservation alone explains
+  little. These measurements cover the recurrence only.
+
+## BF16 on the wide prompt tile (448)
+
+- **Seen.** A prompt's BF16 matrices add their products to FP32, half the FP16 rate: 23 % of a prompt of
+  the published gpt-oss 20B on an RTX 5090, and nearly all of an unquantized model's.
+- **Idea.** The matrix in a power of two of its largest value fits FP16; the wide tile multiplies it.
+- **Prediction.** 640 to 270-300 us for 4,096 tokens of `[4096,2880]` on the RTX 5090, if L2 gives the
+  weights fast enough.
+- **Measured.** 602 to 687 us at first: 1.5 TB/s of weights from L2. With four lanes to one line of the
+  cache 384 us, and half the time on RTX 3090 and 4060 Ti. Decision 448.
+
+## FP8 on the wide prompt tile (449)
+
+- **Seen.** With BF16 on the tile, FP8 is the last format of a prompt whose products add to FP32 on RTX
+  30 and 40: 4.2 ms for `[4096,4096]` at 4,096 tokens on an RTX 4060 Ti, 1.9 in Q8_0.
+- **Idea.** An E4M3 code is an FP16 one place down, over 256; one product brings in its multiplier.
+- **Prediction.** The time of Q8_0 on the same tile, 1.9 ms.
+- **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
+  Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
+  to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
 
 ## Visit both halves of an IQ2_S prompt superblock together
 

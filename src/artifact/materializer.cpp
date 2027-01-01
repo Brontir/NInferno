@@ -9,6 +9,7 @@
 #include "core/debug_poison.h"
 #include "core/startup.h"
 #include "core/units.h"
+#include "core/weight_peak.h"
 
 #include "ninferno/types.h"
 
@@ -230,14 +231,22 @@ void require_mapped_host_fits(std::uint64_t mapped_bytes, std::size_t mapped_obj
         "call at a time), and routed experts stay on the GPU without --expert-offload.");
 }
 
-// The Device objects' bytes, from the artifact's files through a few pinned slots.
+// The bound of a BF16 matrix on the device (WeightParent::peak), to be found once it is there.
+struct Peak {
+    const std::byte* values = nullptr;
+    std::uint64_t count     = 0;
+    float* out              = nullptr;
+};
+
+// The Device objects' bytes, from the artifact's files through a few pinned slots, and the bounds
+// of the BF16 matrices among them.
 class DeviceUpload {
 public:
     // The slots are made here, by the caller's thread: nothing else of the upload takes memory of
     // the device. `total`: the bytes of all `ranges`.
     DeviceUpload(const Reader& reader, const DeviceContext& device,
                  std::unique_ptr<StartupPhaseScope> phase, const StartupObserver& observer,
-                 std::vector<CopyRange> ranges, std::uint64_t total);
+                 std::vector<CopyRange> ranges, std::uint64_t total, std::vector<Peak> peaks);
     ~DeviceUpload();
 
     DeviceUpload(const DeviceUpload&)            = delete;
@@ -259,7 +268,8 @@ private:
     std::unique_ptr<StartupPhaseScope> phase_;
     std::vector<CopyRange> ranges_;
     std::vector<ReadSpan> spans_;
-    std::uint64_t total_    = 0;
+    std::uint64_t total_ = 0;
+    std::vector<Peak> peaks_;
     std::size_t slot_bytes_ = 0;
     std::vector<std::unique_ptr<Slot>> slots_;
     std::uint64_t read_ = 0;
@@ -272,9 +282,9 @@ private:
 DeviceUpload::DeviceUpload(const Reader& reader, const DeviceContext& device,
                            std::unique_ptr<StartupPhaseScope> phase,
                            const StartupObserver& observer, std::vector<CopyRange> ranges,
-                           std::uint64_t total)
+                           std::uint64_t total, std::vector<Peak> peaks)
     : reader_(reader), device_(device), phase_(std::move(phase)), ranges_(std::move(ranges)),
-      total_(total) {
+      total_(total), peaks_(std::move(peaks)) {
     std::sort(ranges_.begin(), ranges_.end(), [](const auto& a, const auto& b) {
         return std::tie(a.file, a.begin) < std::tie(b.file, b.begin);
     });
@@ -622,6 +632,14 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
     }
     std::vector<CopyRange> ranges;
     std::uint64_t widened = 0;
+    std::vector<Peak> peaks;
+    const auto matrices = std::count_if(
+        plan.device_objects.begin(), plan.device_objects.end(),
+        [&](const auto& placement) { return weight_has_peak(reader.geometry(placement.object)); });
+    if (matrices > 0) {
+        out.peaks_ =
+            std::make_unique<DeviceArena>(static_cast<std::size_t>(matrices) * sizeof(float));
+    }
     // `bytes` of an object in the file from `begin` on, to `destination`.
     const auto send = [&](ObjectHandle handle, std::uint64_t begin, std::uint64_t bytes,
                           std::byte* destination) {
@@ -655,6 +673,11 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
         object.device =
             WeightParent{geometry, static_cast<const std::byte*>(storage.data), divisor};
         auto* const base = static_cast<std::byte*>(storage.data);
+        if (weight_has_peak(geometry)) {
+            auto* const peak = static_cast<float*>(out.peaks_->base()) + peaks.size();
+            peaks.push_back({base, geometry.elements, peak});
+            object.device->peak = peak;
+        }
         if (placement.joined.empty()) {
             for (const auto& plane : placed_planes(reader, placement)) {
                 send(placement.object, plane.source, plane.bytes, base + plane.destination);
@@ -685,7 +708,7 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
         return out;
     }
     out.upload_ = std::make_unique<DeviceUpload>(reader, device, std::move(phase), observer,
-                                                 std::move(ranges), total);
+                                                 std::move(ranges), total, std::move(peaks));
     out.stats_.h2d_bytes = total + widened;
     out.stats_.peak_staging_bytes = out.upload_->staging_bytes();
     if (upload == Upload::Beside) {
@@ -740,6 +763,9 @@ void DeviceUpload::run() {
         }
     }
     for (const auto& slot : slots_) { slot->wait(); }
+    for (const Peak& peak : peaks_) {
+        launch_weight_peak(peak.values, peak.count, peak.out, device_.transfer_stream);
+    }
     completion.finish();
     if (copied != total_ || next_range != ranges_.size()) {
         throw ArtifactError("incomplete device upload");

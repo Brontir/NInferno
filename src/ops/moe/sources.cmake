@@ -66,3 +66,7 @@ ninferno_target_sources(ninferno_ops PRIVATE
 # device calls. Keep the existing RDC link groups and the dense kernels intact.
 ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/moe_shared_gate.cu")
+
+# As the dense wide tile (generic/sources.cmake): with RDC ptxas spills its loop.
+ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/moe_wide.cu")

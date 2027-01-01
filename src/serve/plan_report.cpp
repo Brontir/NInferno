@@ -132,7 +132,8 @@ Json plan_summary_json(const ninferno::PlanSummary& plan, bool ladder) {
              {"reserve_limited_context", plan.reserve_limited_context},
              {"reserve_limited_kv_tokens", plan.reserve_limited_kv_tokens},
              {"advice", plan.advice},
-             {"route_verdicts", plan.route_verdicts}};
+             {"route_verdicts", plan.route_verdicts},
+             {"kernel_ranking", plan.kernel_ranking}};
     if (ladder) {
         Json rungs = Json::array();
         for (const ninferno::PlanRungSummary& rung : plan.ladder) {
@@ -183,6 +184,9 @@ std::string render_plan_text(const ServePlan& served, std::uint32_t max_concurre
         for (const std::string& advice : plan.advice) { out << "  - " << advice << "\n"; }
         for (const std::string& verdict : plan.route_verdicts) {
             out << "round tiles: " << verdict << "\n";
+        }
+        if (!plan.kernel_ranking.empty()) {
+            out << "kernel ranking: " << plan.kernel_ranking << "\n";
         }
     };
     std::ostringstream out;

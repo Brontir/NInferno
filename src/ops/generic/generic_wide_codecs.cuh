@@ -929,6 +929,7 @@ struct Iq2S : RunScales<Iq2S, 2048> {
 // Short: of rows that end inside a superblock, as ShortRows.
 template <bool Short>
 struct Nvfp4 : NoTable {
+    using AsShort                     = Nvfp4<true>;
     static constexpr WideOrder kOrder = WideOrder::Straight;
     static constexpr PlaneBytes kPlanes{128, 0, 16};
     static constexpr bool kShort       = Short;
@@ -1018,5 +1019,157 @@ struct Nvfp4 : NoTable {
         out[1]                 = bits_of(__hmul2(half2_of(__byte_perm(high, 0U, 0x3424U)), scale));
     }
 };
+
+// BF16 values, 512 bytes a superblock (codes), and one FP32, the largest magnitude of the matrix
+// (scales). In the unit it gives, an FP16 holds a value's eight significant bits down to 2^-19 of
+// the largest. Numbers of a superblock and Short as in Nvfp4.
+template <bool Short>
+struct Bf16 : NoTable {
+    using AsShort                     = Bf16<true>;
+    static constexpr WideOrder kOrder = WideOrder::Lines;
+    static constexpr PlaneBytes kPlanes{512, 0, 0};
+    static constexpr bool kShort       = Short;
+    static constexpr bool kRowNumbers  = true;
+    static constexpr unsigned kNumbers = 4096;
+    static constexpr unsigned kTail    = 0x80000000U;
+
+    struct Head {
+        float peak;
+    };
+
+    struct Scales {
+        float by;
+    };
+
+    struct Run {
+        uint4 first, second;
+    };
+
+    template <class Args>
+    __device__ __forceinline__ static const std::uint8_t* codes_at(const Args& a, unsigned block) {
+        const unsigned number = block & ~kTail;
+        return a.codes +
+               static_cast<std::size_t>(number / kNumbers) * static_cast<unsigned>(a.k * 2) +
+               number % kNumbers * (Short ? kPlanes.codes / 4 : kPlanes.codes);
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Head head(const Args& a, int /*c*/, unsigned /*block*/) {
+        return {*reinterpret_cast<const float*>(a.scales)};
+    }
+
+    __device__ __forceinline__ static float largest(const Head& h) { return h.peak / 64.0F; }
+
+    __device__ __forceinline__ static Scales scales(int /*c*/, const Head& /*h*/, float by) {
+        return {by};
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
+        const bool has = !Short || (block & kTail) == 0U || u < a.k / kWideQuarterK % 4;
+        const auto* from =
+            reinterpret_cast<const uint4*>(codes_at(a, block) + (has ? u : 0) * 128 + 32 * c);
+        Run r{from[0], from[1]};
+        if (!has) r.first = r.second = make_uint4(0U, 0U, 0U, 0U);
+        return r;
+    }
+
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int /*u*/,
+                                                   int step, unsigned (&out)[2]) {
+        const uint4& v      = step < 2 ? r.first : r.second;
+        const unsigned w[2] = {(step & 1) != 0 ? v.z : v.x, (step & 1) != 0 ? v.w : v.y};
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            out[i] = two_halves(__uint_as_float(w[i] << 16) * s.by,
+                                __uint_as_float(w[i] & 0xffff0000U) * s.by);
+        }
+    }
+};
+
+// FP8 (E4M3): 256 codes a superblock (codes) and FP32 or BF16 multipliers (scales), one a row or
+// one a block of 128 rows by 128 values (Of). A code's seven low bits, a place down in an FP16's
+// high byte, are its value over 256, the subnormal ones too. Numbers of a superblock and Short as
+// in Nvfp4.
+enum class Fp8Scale : std::uint8_t { RowBf16, RowF32, Block128 };
+
+template <Fp8Scale Of, bool Short>
+struct Fp8 : NoTable {
+    static constexpr WideOrder kOrder = WideOrder::Straight;
+    static constexpr PlaneBytes kPlanes{256, 0, 0};
+    static constexpr bool kShort       = Short;
+    static constexpr bool kRowNumbers  = true;
+    static constexpr unsigned kNumbers = 4096;
+    static constexpr unsigned kTail    = 0x80000000U;
+
+    using AsShort = Fp8<Of, true>;
+    using Head    = float2; // of values 0 .. 127 and 128 .. 255
+    using Run     = uint4;
+
+    struct Scales {
+        unsigned twice;
+    };
+
+    template <class Args>
+    __device__ __forceinline__ static const std::uint8_t* codes_at(const Args& a, unsigned block) {
+        const unsigned number = block & ~kTail;
+        return a.codes + static_cast<std::size_t>(number / kNumbers) * static_cast<unsigned>(a.k) +
+               number % kNumbers * (Short ? kPlanes.codes / 4 : kPlanes.codes);
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Head head(const Args& a, int /*c*/, unsigned block) {
+        const unsigned number = block & ~kTail, row = number / kNumbers;
+        if constexpr (Of == Fp8Scale::Block128) {
+            const int column         = static_cast<int>(number % kNumbers);
+            const int at             = Short ? column / 2 : 2 * column;
+            const auto* const scales = reinterpret_cast<const float*>(a.scales) +
+                                       static_cast<std::int64_t>(row >> 7) * a.scale_tiles;
+            return make_float2(scales[at], scales[min(at + 1, a.scale_tiles - 1)]);
+        } else {
+            const float scale =
+                Of == Fp8Scale::RowF32
+                    ? reinterpret_cast<const float*>(a.scales)[row]
+                    : __uint_as_float(static_cast<unsigned>(
+                                          reinterpret_cast<const std::uint16_t*>(a.scales)[row])
+                                      << 16);
+            return make_float2(scale, scale);
+        }
+    }
+
+    // A weight is at most 448 scales.
+    __device__ __forceinline__ static float largest(const Head& h) {
+        return 7.0F * fmaxf(fabsf(h.x), fabsf(h.y));
+    }
+
+    __device__ __forceinline__ static Scales scales(int c, const Head& h, float by) {
+        const float scale = (c > 1 ? h.y : h.x) * (256.0F * by);
+        return {two_halves(scale, scale)};
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
+        const bool has = !Short || (block & kTail) == 0U || c < a.k / kWideQuarterK % 4;
+        const Run r =
+            *reinterpret_cast<const uint4*>(codes_at(a, block) + (has ? c : 0) * 64 + 16 * u);
+        return has ? r : make_uint4(0U, 0U, 0U, 0U);
+    }
+
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int /*u*/,
+                                                   int step, unsigned (&out)[2]) {
+        const unsigned w = step == 0 ? r.x : step == 1 ? r.y : step == 2 ? r.z : r.w;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const unsigned high = __byte_perm(w, 0U, i == 0 ? 0x1404U : 0x3424U);
+            const unsigned half = ((high >> 1) & 0x3f803f80U) | (high & 0x80008000U);
+            out[i]              = bits_of(__hmul2(half2_of(half), half2_of(s.twice)));
+        }
+    }
+};
+
+using Fp8RowBf16  = Fp8<Fp8Scale::RowBf16, false>;
+using Fp8RowF32   = Fp8<Fp8Scale::RowF32, false>;
+using Fp8Block128 = Fp8<Fp8Scale::Block128, false>;
 
 } // namespace ninferno::ops::detail::generic::wide

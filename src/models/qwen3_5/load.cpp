@@ -207,17 +207,12 @@ std::unique_ptr<DescribedModel> describe_model(const artifact::Directory& direct
     // (#892 item 6), so --plan no longer sizes the workspace by the start's forms for an artifact
     // the start refuses: it takes the formula and its basis names the refusal.
     const auto plan = std::move(binder).finish(artifact::UnusedBindings::RefuseInLoadedComponents);
-    // One parent an object, as materialize gives each object its device parent: its geometry, an
-    // address never read (distinct a parent; the forms compare parents, not addresses), and for
-    // NVFP4 a positive weight divisor in place of the payload's (the forms read whether it is
-    // there, not its value).
+    // One parent an object, as materialize gives each object its device parent (the forms compare
+    // parents, not addresses).
     out->parents_.resize(directory.objects.size());
     for (std::size_t i = 0; i < directory.objects.size(); ++i) {
         if (!std::holds_alternative<artifact::TensorObject>(directory.objects[i])) { continue; }
-        const auto& geometry = reader.geometry(artifact::ObjectHandle{i});
-        out->parents_[i]     = WeightParent{
-            geometry, reinterpret_cast<const std::byte*>((std::uintptr_t{i} + 1) << 32),
-            geometry.format == QType::NVFP4 ? 1.0F : 0.0F};
+        out->parents_[i] = described_weight_parent(reader.geometry(artifact::ObjectHandle{i}), i);
     }
 
     // Joined rows lie in the parent of the first of their objects.
