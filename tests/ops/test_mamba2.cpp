@@ -647,6 +647,16 @@ int main() {
         failures += check_fold(geometries[0], 1, 16, seed += 10);
         failures += check_fold(geometries[0], 3, 8, seed += 10);
         failures += check_fold(geometries[2], 3, 10, seed += 10);
+        // The token-order scan of a prompt in the exact profile. check_case also
+        // checks its state and BF16 output byte for byte against single steps.
+        {
+            const ops::ScopedInvariantRoutes invariant(true);
+            const ops::ScopedPrefillRoutes prefill(true);
+            const ops::Mamba2Geometry g{8, 64, 2, 128, 0.001F, 0.1F};
+            for (const int tokens : {7, 8, 16, 24, 33, 64}) {
+                failures += check_case(Case{g, 3, tokens}, 7021U + tokens);
+            }
+        }
         failures += check_bf16_state(geometries[0], 1, 64, true, seed += 10);
         failures += check_bf16_state(geometries[0], 1, 8, true, seed += 10);
         failures += check_bf16_state(geometries[0], 3, 40, false, seed += 10);

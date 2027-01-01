@@ -10042,3 +10042,22 @@ On our boards (decision 430): kept on RTX 30. Gemma 4 26B UD-IQ3_XXS in `fast` o
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## Read four state entries per shared load in the token-ordered Mamba2 scan
+
+- **Regime.** Decision 443 leaves invariant prompts on the token-order
+  scan. N128, e.g. the 23 Mamba layers of Nemotron 3.5 Lightning 30B.
+  Include General after checking the partial tiles.
+- **Law.** In eight tokens each warp issues 256 shared B and C loads
+  for 384 FP32 arithmetic instructions. Lay out four successive
+  per-lane entries contiguously. This is a permutation of the 32
+  producer banks. Each consumer needs 64 vector loads. The FMA and
+  reduction order and shared allocation stay the same.
+- **Prediction.** 8–20 % faster at 256–4096 tokens if shared issue
+  limits the loop. Compare packed BF16, paired FP32 and two-wide
+  vectors. Require byte agreement and 5 % on two cards.
+- **Measured.** RTX 3090, RTX 4070 Ti, RTX 4080S, H64 G8 B1, 256 tokens or more,
+  geometric means of paired speedups 1.515× cold,
+  1.526× warm. Of 174 timed cases 0 fell below
+  parity. The minimum was 1.000×. These are isolated scan calls.
+  The default tensor-core prompt path keeps its existing code.

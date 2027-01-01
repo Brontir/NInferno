@@ -229,11 +229,13 @@ __global__ void scan_kernel(ScanArgs a) {
     constexpr bool FoldOnly = Path == ScanPath::Replay;
     constexpr bool Single   = Path == ScanPath::SingleTile;
     constexpr bool Full     = Single || Path == ScanPath::FullTiles;
+    // EPT=16 means N=128 and eight lanes per channel. A fold never reads C.
+    constexpr bool Vector = !FoldOnly && EPT == 16;
     // The gated norm after it may launch now (a programmatic dependent): it loads its gain under
     // this grid's tail and waits before it reads y or z.
     if (threadIdx.x == 0) pdl::trigger_dependents();
     StateT* const states = static_cast<StateT*>(a.states);
-    extern __shared__ float shared[];
+    extern __shared__ __align__(16) float shared[];
     const int state               = (FoldOnly || Full) ? 128 : a.state;
     const int tile                = Full ? kScanTile : a.tile;
     const int threads             = Full ? 256 : static_cast<int>(blockDim.x);
@@ -311,8 +313,11 @@ __global__ void scan_kernel(ScanArgs a) {
         for (int u = 0; u < kScanStaged; ++u) {
             const int i = t + u * threads;
             if (i < n * state) {
-                bs[i] = bf(staged_b[u]);
-                if constexpr (!FoldOnly) cs[i] = bf(staged_c[u]);
+                // Transpose each 4 by 8 stripe. The warp still writes one word per
+                // bank. Four successive entries of a consumer are now adjacent.
+                const int at = Vector ? (i & ~31) + (i & 7) * 4 + ((i >> 3) & 3) : i;
+                bs[at]       = bf(staged_b[u]);
+                if constexpr (!FoldOnly) cs[at] = bf(staged_c[u]);
             }
         }
         if (t < n * rows) xs[t] = bf(staged_x);
@@ -341,10 +346,27 @@ __global__ void scan_kernel(ScanArgs a) {
                 const float dx = dt * xs[j * rows + pr];
                 const float* bj = bs + j * state;
                 const float* cj = FoldOnly ? nullptr : cs + j * state;
+                if constexpr (Vector) {
+                    const auto step = [&](int e, float b, float c) {
+                        r[e]   = fmaf(r[e], decay, dx * b);
+                        acc[j] = fmaf(r[e], c, acc[j]);
+                    };
 #pragma unroll
-                for (int e = 0; e < EPT; ++e) {
-                    r[e]   = fmaf(r[e], decay, dx * bj[q + e * tpp]);
-                    if constexpr (!FoldOnly) acc[j] = fmaf(r[e], cj[q + e * tpp], acc[j]);
+                    for (int e = 0; e < EPT; e += 4) {
+                        const int at    = e * 8 + q * 4;
+                        const float4 b4 = *reinterpret_cast<const float4*>(bj + at);
+                        const float4 c4 = *reinterpret_cast<const float4*>(cj + at);
+                        step(e, b4.x, c4.x);
+                        step(e + 1, b4.y, c4.y);
+                        step(e + 2, b4.z, c4.z);
+                        step(e + 3, b4.w, c4.w);
+                    }
+                } else {
+#pragma unroll
+                    for (int e = 0; e < EPT; ++e) {
+                        r[e] = fmaf(r[e], decay, dx * bj[q + e * tpp]);
+                        if constexpr (!FoldOnly) acc[j] = fmaf(r[e], cj[q + e * tpp], acc[j]);
+                    }
                 }
             }
         }
