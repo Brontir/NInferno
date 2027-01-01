@@ -64,6 +64,38 @@ Entries A-F and M come from the candidates table of #619 (section 4), G from #84
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
 ### Mixed IQ2 experts on the eight-slot exact tile
+### Compact parity on eight-slot IQ2_XXS Down
+
+- **Regime.** Exact register MMA, native BF16. K512, single eight-slot subtile,
+  unit row step and complete rows. W4×1 keeps the ordinary K order and W1×4
+  the invariant split. At T1–32 the first screen used Qwen4 35B-A3B UD-IQ1_S
+  blk.8. Of the 40 trunk banks, 32 use this Down encoding.
+- **Count.** 8,448 unique weight bytes per W4×1 CTA. Four steps, two
+  rows per lane, eight groups and 128 threads give 8,192 signed lookups.
+  W1×4 has 2,048 lookups. Each CTA precomputes the 128 parity patterns
+  once and reads a single 256-word level table. Expand one half on use.
+  Apply the sign with the two byte permutations that produce BF16.
+- **Frozen estimate.** 1.15–1.40× over the existing decoder, 1.04–1.09× over
+  simple transfers from #2445 and #2471. Require byte equality and 1.05×
+  on multiple devices. Confirmation predicted at least 1.20× and 1.08×
+  on rotating direct W4×1 and W1×4 after the screen. Keep the planner.
+- **A/B.** Against d95532225, alternating ABBA/BAAB graph replay. Screen
+  on RTX 3070, 3090, 4090, 5080 with seven quartets gave 1.419×
+  and 1.130×. The first route exceeded the forecast and the
+  second missed it. The split CTA amortizes its table over fewer groups.
+  No Nsight Compute counter attribution. Held-out UD-IQ1_M blk.6,
+  eleven quartets per case, 3090, 4060 Ti, 4090, 5080
+  at T1–64. Rotating direct gave 1.396× and 1.127×.
+  Including hot and relocated jobs gave 1.366× and 1.114×. Against the
+  strongest transferred control per case the ratios were 1.033×
+  and 1.047×. Against the faster of both old reduction orders
+  W4×1 gave 1.302×. No output mismatches in 14,512
+  comparisons. These are isolated kernel timings with real weights and
+  generated BF16 inputs and top-8 assignments.
+- **Decision.** Proposed for both existing eight-slot orders. R8, prefill,
+  other codecs and uncovered shapes keep their implementation.
+
+### IQ2_S paired index bytes for exact expert steps
 
 **Regime.** Decision 313 splits mixed experts into two A16 launches. At K2048, T1–32,
 schedule 0, each half still uses the generic path after decision 377. Pinned Qwen4 35B-A3B
