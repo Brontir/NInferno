@@ -129,7 +129,7 @@ request mix, the geometric mean of the short and the long request weighted 20 : 
 one wins; where one is much faster, it wins. Ties: the longer own context, then the listing's order.
 
 A server of several streams runs every load up to them, so `T` with a drafter is plain decode's over the mean of what the drafter saves at
-one, two, four ... and the asked streams, each load weighing the same in ln (`server_loads`, the loads `load_price` ranks the drafters over).
+one, two, four ... and the asked streams, the asked ones for half of ln and the others for the other half (`server_loads`, `load_weight`, 390; `load_price` ranks the drafters so).
 A drafter that its load table turns plain at the asked streams is worth what it saves below them. One that answers the mix sooner than plain
 decode's best is served over whatever KV codec it has room for: each request's own context comes first, then speculation, then the codec's
 error. Within the speed estimate's resolution (below) the more accurate one still wins, plain decode's too.
@@ -326,12 +326,14 @@ choice, that choice stands (#1330: one unmeasured DFlash2 no longer keeps a meas
 being weighed). A faster drafter the asked context leaves out is listed with its gain. `--spec` pins
 the axis. The axis's default (what stands where the worth does not decide it) is the drafter whose price
 over the server's loads is highest (`product::load_price`: the pool rule's price at 1, 2, 4, ...
-and C streams with every request held, each option at its own served table, over the whole mix;
+and C streams, C for half of it (390), with every request held, each option at its own served table, over the whole mix;
 DECISIONS 117, 334, #1412), where every option is priced at every load. Under `--expert-offload` each
 option's price has the misses of the expert cache a start with that drafter has (`product::offload_price`,
 DECISIONS 341). Where the worth decides the axis, it decides plain decode against
 drafting (its memory priced), and among the drafters that beat plain decode by worth the load price
-decides (`why_code` `lower_over_loads` for the others). On Auto's steps the context each leaves is
+decides (`why_code` `lower_over_loads` for the others). None is served that is priced more than 1 %
+slower at the C streams asked for than another one or than plain decode, whatever it wins below them
+(`spec::first_over_loads`, 390; `slower_as_asked`). On Auto's steps the context each leaves is
 weighed too ("The price of context" below). The profile's own stays where an option is
 not priced and where none is strictly faster.
 
@@ -374,6 +376,7 @@ own context, decode and prefill speed, KLD, worth, and why it lost:
 | `unmeasured` | a drafter's gain is not measured on this card: the speculation profile's choice stands |
 | `lower_over_loads` | it beats plain decode by worth, and another drafter that does prices higher over the loads the server runs (1, 2, 4, ... and C streams, DECISIONS 117) |
 | `less_context` | it gains more than the chosen drafter, and not enough for the context its start leaves the requests or for the rougher KV codec it needs (DECISIONS 295) |
+| `slower_as_asked` | it gains more than the chosen drafter over the loads, and is priced more than 1 % slower at the streams asked for (DECISIONS 390) |
 | `coupled` | a ring or state value: it follows the KV codec and the activations |
 
 A caller re-runs `choose` with another task (context, streams, request shape) to show what an input
