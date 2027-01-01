@@ -1716,18 +1716,19 @@ private:
     }
 
     // Whether the round that is due waits for copies of a few milliseconds: those of the state a
-    // joining prompt goes on from, or those that keep the state of a request whose prompt is read
-    // and which would miss the round.
-    [[nodiscard]] bool round_waits_for_copies() const noexcept {
+    // joining prompt goes on from, or those that keep a state of a request which would miss the
+    // round, in the middle of its prompt (`prompt_joins`) or at its end.
+    [[nodiscard]] bool round_waits_for_copies(bool prompt_joins) const noexcept {
         if (scheduler_.concurrent_prefill() || !round_waits_since_) { return false; }
         if (materializing_ && prompt_joins_round(materializing_->summary.prompt_tokens -
                                                  materializing_->summary.reusable_prompt_tokens)) {
             return true;
         }
         return round_waited_ns() <= kBesideChunkNs &&
-               std::any_of(slots_.begin(), slots_.end(), [](const auto& request) {
+               std::any_of(slots_.begin(), slots_.end(), [&](const auto& request) {
                    return request && request->capture_pending &&
-                          request->post_capture_state == EngineRequestState::DecodeReady;
+                          (request->post_capture_state == EngineRequestState::DecodeReady ||
+                           prompt_joins);
                });
     }
 
@@ -2896,7 +2897,7 @@ private:
                 }
                 const ExecutionAction action =
                     !membership.empty() && !previous_unit_was_decode && !prefill_runnable &&
-                            round_waits_for_copies()
+                            round_waits_for_copies(prompt_joins)
                         ? ExecutionAction::Wait
                         : scheduler_.choose_execution(
                               !membership.empty(), prefill_runnable, previous_unit_was_decode,
