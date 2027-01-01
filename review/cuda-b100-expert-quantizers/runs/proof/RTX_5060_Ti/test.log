@@ -1,0 +1,241 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5060 Ti, 595.91.07, P0, 2805 MHz, 43, 180.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+main.cu(35): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kThreads" was declared but never referenced
+  constexpr int kWarpsM = 4, kWarpsN = 4, kThreads = kWarpsM * kWarpsN * 32;
+                                          ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+main.cu(36): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kMmaM" was declared but never referenced
+  constexpr int kMmaM = kSlots / kWarpsM / 16, kMmaN = kTileRows / kWarpsN / 8;
+                ^
+
+main.cu(36): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kMmaN" was declared but never referenced
+  constexpr int kMmaM = kSlots / kWarpsM / 16, kMmaN = kTileRows / kWarpsN / 8;
+                                               ^
+
+main.cu(39): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kStages" was declared but never referenced
+  constexpr int kStages = 2;
+                ^
+
+main.cu(41): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kPieces" was declared but never referenced
+  constexpr int kPieces = kCodeBytes / 16;
+                ^
+
+main.cu(42): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kScaleSteps" was declared but never referenced
+  constexpr int kScaleSteps = 2;
+                ^
+
+main.cu(254): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kThreads" was declared but never referenced
+  constexpr int kWarpsM = 4, kWarpsN = 4, kThreads = kWarpsM * kWarpsN * 32;
+                                          ^
+
+main.cu(255): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kMmaM" was declared but never referenced
+  constexpr int kMmaM = kSlots / kWarpsM / 16, kMmaN = kTileRows / kWarpsN / 8;
+                ^
+
+main.cu(255): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kMmaN" was declared but never referenced
+  constexpr int kMmaM = kSlots / kWarpsM / 16, kMmaN = kTileRows / kWarpsN / 8;
+                                               ^
+
+main.cu(258): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kStages" was declared but never referenced
+  constexpr int kStages = 2;
+                ^
+
+main.cu(260): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kPieces" was declared but never referenced
+  constexpr int kPieces = kCodeBytes / 16;
+                ^
+
+main.cu(261): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kScaleSteps" was declared but never referenced
+  constexpr int kScaleSteps = 2;
+                ^
+
+main.cu(35): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kThreads" was declared but never referenced
+  constexpr int kWarpsM = 4, kWarpsN = 4, kThreads = kWarpsM * kWarpsN * 32;
+                                          ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+main.cu(36): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kMmaM" was declared but never referenced
+  constexpr int kMmaM = kSlots / kWarpsM / 16, kMmaN = kTileRows / kWarpsN / 8;
+                ^
+
+main.cu(36): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kMmaN" was declared but never referenced
+  constexpr int kMmaM = kSlots / kWarpsM / 16, kMmaN = kTileRows / kWarpsN / 8;
+                                               ^
+
+main.cu(39): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kStages" was declared but never referenced
+  constexpr int kStages = 2;
+                ^
+
+main.cu(41): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kPieces" was declared but never referenced
+  constexpr int kPieces = kCodeBytes / 16;
+                ^
+
+main.cu(42): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::stock::kScaleSteps" was declared but never referenced
+  constexpr int kScaleSteps = 2;
+                ^
+
+main.cu(254): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kThreads" was declared but never referenced
+  constexpr int kWarpsM = 4, kWarpsN = 4, kThreads = kWarpsM * kWarpsN * 32;
+                                          ^
+
+main.cu(255): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kMmaM" was declared but never referenced
+  constexpr int kMmaM = kSlots / kWarpsM / 16, kMmaN = kTileRows / kWarpsN / 8;
+                ^
+
+main.cu(255): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kMmaN" was declared but never referenced
+  constexpr int kMmaM = kSlots / kWarpsM / 16, kMmaN = kTileRows / kWarpsN / 8;
+                                               ^
+
+main.cu(258): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kStages" was declared but never referenced
+  constexpr int kStages = 2;
+                ^
+
+main.cu(260): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kPieces" was declared but never referenced
+  constexpr int kPieces = kCodeBytes / 16;
+                ^
+
+main.cu(261): warning #177-D: variable "ninferno::ops::detail::moe::<unnamed>::live::kScaleSteps" was declared but never referenced
+  constexpr int kScaleSteps = 2;
+                ^
+
+ptxas info    : 33809 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__8e1b8622_7_main_cu_d6c5df324live28moe_mx8_wide_quantize_kernelEPK13__nv_bfloat16iiiiPhS8_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__8e1b8622_7_main_cu_d6c5df324live28moe_mx8_wide_quantize_kernelEPK13__nv_bfloat16iiiiPhS8_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers
+ptxas info    : Compile time = 16.144 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__8e1b8622_7_main_cu_d6c5df324live24moe_a4x2_quantize_kernelEPK13__nv_bfloat16iiiPhS8_Pf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__8e1b8622_7_main_cu_d6c5df324live24moe_a4x2_quantize_kernelEPK13__nv_bfloat16iiiPhS8_Pf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 43.148 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__8e1b8622_7_main_cu_d6c5df325stock28moe_mx8_wide_quantize_kernelEPK13__nv_bfloat16iiiiPhS8_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__8e1b8622_7_main_cu_d6c5df325stock28moe_mx8_wide_quantize_kernelEPK13__nv_bfloat16iiiiPhS8_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 51 registers, used 0 barriers
+ptxas info    : Compile time = 15.571 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__8e1b8622_7_main_cu_d6c5df325stock24moe_a4x2_quantize_kernelEPK13__nv_bfloat16iiiPhS8_Pf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__8e1b8622_7_main_cu_d6c5df325stock24moe_a4x2_quantize_kernelEPK13__nv_bfloat16iiiPhS8_Pf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 54.434 ms
+ptxas info    : Compiling entry function '_Z5scrubPji' for 'sm_120a'
+ptxas info    : Function properties for _Z5scrubPji
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 0 barriers
+ptxas info    : Compile time = 4.332 ms
+K448 T17 mx=0 exact
+K448 T65 mx=0 exact
+K448 T128 mx=0 exact
+K448 T513 mx=0 exact
+K448 T1024 mx=0 exact
+K448 T2048 mx=0 exact
+K448 T4096 mx=0 exact
+K448 T8192 mx=0 exact
+K704 T17 mx=0 exact
+K704 T65 mx=0 exact
+K704 T128 mx=0 exact
+K704 T513 mx=0 exact
+K704 T1024 mx=0 exact
+K704 T2048 mx=0 exact
+K704 T4096 mx=0 exact
+K704 T8192 mx=0 exact
+K1152 T17 mx=0 exact
+K1152 T65 mx=0 exact
+K1152 T128 mx=0 exact
+K1152 T513 mx=0 exact
+K1152 T1024 mx=0 exact
+K1152 T2048 mx=0 exact
+K1152 T4096 mx=0 exact
+K1152 T8192 mx=0 exact
+K2304 T17 mx=0 exact
+K2304 T65 mx=0 exact
+K2304 T128 mx=0 exact
+K2304 T513 mx=0 exact
+K2304 T1024 mx=0 exact
+K2304 T2048 mx=0 exact
+K2304 T4096 mx=0 exact
+K2304 T8192 mx=0 exact
+K2688 T17 mx=0 exact
+K2688 T65 mx=0 exact
+K2688 T128 mx=0 exact
+K2688 T513 mx=0 exact
+K2688 T1024 mx=0 exact
+K2688 T2048 mx=0 exact
+K2688 T4096 mx=0 exact
+K2688 T8192 mx=0 exact
+K4096 T17 mx=0 exact
+K4096 T65 mx=0 exact
+K4096 T128 mx=0 exact
+K4096 T513 mx=0 exact
+K4096 T1024 mx=0 exact
+K4096 T2048 mx=0 exact
+K4096 T4096 mx=0 exact
+K4096 T8192 mx=0 exact
+K4224 T17 mx=0 exact
+K4224 T65 mx=0 exact
+K4224 T128 mx=0 exact
+K4224 T513 mx=0 exact
+K4224 T1024 mx=0 exact
+K4224 T2048 mx=0 exact
+K4224 T4096 mx=0 exact
+K4224 T8192 mx=0 exact
+K448 T17 mx=1 exact
+K448 T65 mx=1 exact
+K448 T1536 mx=1 exact
+K448 T2048 mx=1 exact
+K448 T3072 mx=1 exact
+K448 T4096 mx=1 exact
+K448 T6144 mx=1 exact
+K448 T8192 mx=1 exact
+K448 T16384 mx=1 exact
+K704 T17 mx=1 exact
+K704 T65 mx=1 exact
+K704 T1536 mx=1 exact
+K704 T2048 mx=1 exact
+K704 T3072 mx=1 exact
+K704 T4096 mx=1 exact
+K704 T6144 mx=1 exact
+K704 T8192 mx=1 exact
+K704 T16384 mx=1 exact
+K2880 T17 mx=1 exact
+K2880 T65 mx=1 exact
+K2880 T1536 mx=1 exact
+K2880 T2048 mx=1 exact
+K2880 T3072 mx=1 exact
+K2880 T4096 mx=1 exact
+K2880 T6144 mx=1 exact
+K2880 T8192 mx=1 exact
+K2880 T16384 mx=1 exact
+K2048 T17 mx=1 exact
+K2048 T65 mx=1 exact
+K2048 T1536 mx=1 exact
+K2048 T2048 mx=1 exact
+K2048 T3072 mx=1 exact
+K2048 T4096 mx=1 exact
+K2048 T6144 mx=1 exact
+K2048 T8192 mx=1 exact
+K2048 T16384 mx=1 exact
+K4096 T17 mx=1 exact
+K4096 T65 mx=1 exact
+K4096 T1536 mx=1 exact
+K4096 T2048 mx=1 exact
+K4096 T3072 mx=1 exact
+K4096 T4096 mx=1 exact
+K4096 T6144 mx=1 exact
+K4096 T8192 mx=1 exact
+K4096 T16384 mx=1 exact
+PASS
