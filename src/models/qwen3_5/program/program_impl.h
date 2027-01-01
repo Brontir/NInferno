@@ -588,6 +588,10 @@ struct RequestControl {
     std::uint32_t copy_count    = 0;
     std::uint32_t copy_match    = 0;
     std::uint32_t copied_drafts = 0;
+    // `copy` is the row's whole chain, its drafter's with what its constraint dictates
+    // (runtime::MaskedUnit::dictate) from place dictated_from on.
+    bool dictated               = false;
+    std::uint32_t dictated_from = 0;
     CopyRecord copies;
     // Where its text copies from, and what its prompt says of that.
     CopyFinder copy_finder;
@@ -1700,6 +1704,8 @@ private:
     void fill_launch_masks(const LaunchRows& part, bool mtp_drafts, runtime::MaskedUnit& masks);
     // Waits for the round's DFlash drafts on the host, then masks each constrained row over them.
     void fill_dflash_draft_masks(const LaunchRows& part, runtime::MaskedUnit& masks);
+    // Lets the round in flight take its rows' DFlashDecodeEgress::dictated.
+    void release_dictated_drafts() noexcept;
     // This round's constrained DFlash rows draft, and the epoch its drafts carry.
     bool dflash_masks_follow_drafts  = false;
     std::uint32_t dflash_round_epoch = 0;
@@ -1710,6 +1716,11 @@ private:
     // Appends the features of the rows that have more than `width` of them, each by a launch of its
     // own, and waits for it.
     void append_past(const LaunchRows& part, std::uint32_t width);
+    // A constrained MTP row's chain of `drafts` drafts at most, its drafter's and its copy's with
+    // what the constraint dictates: the row's copy from here on (RequestControl::dictated), where
+    // the constraint adds anything.
+    void dictate_chain(std::uint32_t lane, std::size_t unit_row, const runtime::MaskedUnit& masks,
+                       std::uint32_t drafts);
     // Looks up the copy each row of a speculative launch in `window` may verify
     // (RequestControl::copy) and says which window the launch takes for them: that one or a copy
     // window.

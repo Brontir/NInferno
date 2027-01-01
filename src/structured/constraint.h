@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
 
 namespace ninferno::structured {
@@ -86,6 +87,9 @@ public:
     void rollback(std::uint32_t steps);
     // Writes mask_words() words: the tokens admitted next. Padding words are zero.
     void fill_mask(std::uint32_t* words);
+    // The bytes the grammar leaves no choice about, from here to where it has one: the rest of a
+    // property's name, never whitespace it would take or leave. Not after a stop token.
+    [[nodiscard]] std::string forced_text();
     // The grammar accepted a stop token.
     [[nodiscard]] bool terminated() const;
     // The text accepted so far is a complete sentence of the grammar.

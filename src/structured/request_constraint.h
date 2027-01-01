@@ -33,6 +33,13 @@ private:
     bool open_           = true;
 };
 
+// A chain of drafts with what a grammar dictates in them (RequestConstraint::dictate): its length,
+// and its first token that the grammar wrote; the ones before it are the drafts'.
+struct DictatedChain {
+    std::size_t length = 0;
+    std::size_t from   = 0;
+};
+
 // Where a constrained output stands relative to its constrained text.
 struct ConstraintGate {
     enum class Mode : std::uint8_t {
@@ -104,6 +111,20 @@ public:
     void fill_round(std::span<const TokenId> drafts, std::uint32_t* masks, std::size_t stride_words,
                     std::uint32_t* progress = nullptr) noexcept;
 
+    // Whether dictate() may add to the next round's drafts: in the constrained text, with a
+    // tokenizer, and not for a client's free grammar, whose time has no bound.
+    [[nodiscard]] bool dictates() const noexcept;
+
+    // A round's drafts with what the grammar dictates in them. The chain follows `drafts` as long
+    // as the grammar admits them; where it dictates other text (a property's name the drafter does
+    // not know) or the drafts end, it goes on with the dictated text and, where the grammar would
+    // take any whitespace and punctuation, with what this answer wrote in the same place before
+    // (joint). Writes the chain to `chain`, as far as it has room. Empty where the grammar adds
+    // nothing to `drafts`, and where dictates() is false. A wrong guess costs a draft: the target
+    // draws every token under its mask.
+    [[nodiscard]] DictatedChain dictate(std::span<const TokenId> drafts,
+                                        std::span<TokenId> chain) noexcept;
+
     // Advances with tokens the Engine committed to the sequence (model-sampled or injected).
     void commit(std::span<const TokenId> tokens) noexcept;
 
@@ -158,6 +179,13 @@ private:
     // on into text the answer admits (it starts in `next`, the Gap or the grammar).
     void admit_header(std::uint32_t* row, std::string_view held, ConstraintGate::Mode next) const;
     [[nodiscard]] bool is_stop(TokenId token) const noexcept;
+    // What the answer wrote after an earlier place that ends as `text` does, where the grammar
+    // admits it here: the whitespace and punctuation up to the next word. "" inside a string.
+    // `dictated`: the end of `text` is not the answer's but of this chain.
+    [[nodiscard]] std::string joint(std::string_view text, bool dictated);
+    // The dictated bytes from here on, joints among them, and `forced` first.
+    [[nodiscard]] std::string dictated_text(std::string text, std::string forced,
+                                            std::size_t bytes);
     // The grammar restarts after a reasoning section the model opened.
     void reopen(Track& track);
     void violate(std::string reason) noexcept;
@@ -175,6 +203,8 @@ private:
     bool reads_header_ = false;
     bool violated_ = false;
     std::string violation_;
+    // The end of the constrained text committed so far, for joint().
+    std::string written_;
     std::uint64_t masked_positions_ = 0;
     std::uint64_t mask_host_ns_     = 0;
 };

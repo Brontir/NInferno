@@ -147,6 +147,25 @@ void speculative_prepare_verify_ids(const Tensor& anchors, const Tensor& drafts,
                                                   stream);
 }
 
+void speculative_take_dictated_drafts(Tensor& drafts, const Tensor& dictates, const Tensor& epoch,
+                                      const std::int32_t* host_drafts,
+                                      const std::uint32_t* host_release,
+                                      const SamplingConfig* configs, cudaStream_t stream) {
+    constexpr const char* op = "speculative_take_dictated_drafts";
+    const std::int32_t k     = drafts.ne[0];
+    const std::int32_t batch = drafts.ne[1];
+    if (k < 1 || batch < 1 || host_drafts == nullptr || host_release == nullptr ||
+        configs == nullptr) {
+        throw std::invalid_argument(
+            "speculative_take_dictated_drafts: positive K and B, and the host's buffers expected");
+    }
+    require_matrix(drafts, DType::I32, k, batch, op, "drafts");
+    require_vector(dictates, DType::I32, batch, op, "dictates");
+    require_vector(epoch, DType::I32, 1, op, "epoch");
+    detail::speculative_take_dictated_drafts_launch(drafts, dictates, epoch, host_drafts,
+                                                    host_release, configs, stream);
+}
+
 void speculative_accept_greedy_drafts(const Tensor& target_tokens, const Tensor& logits,
                                       const Tensor& drafts, const Tensor& current_extents,
                                       Tensor& lengths, Tensor& anchors, Tensor& licensed_tokens,

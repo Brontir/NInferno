@@ -63,6 +63,36 @@ void speculative_prepare_verify_ids(const Tensor& anchors, const Tensor& drafts,
                                     const Tensor& current_extents, Tensor& verify_ids,
                                     cudaStream_t stream);
 
+/**
+ * Op: speculative_take_dictated_drafts
+ *
+ * The drafts a drafter made on the device, replaced by what the host made of them: a constrained
+ * row's drafts with the text its grammar dictates.
+ *
+ * Math / indexing:
+ *   Row b with dictates[b] != 0: drafts[j,b] = host_drafts[b * K + j] for 0<=j<K, once the host has
+ *   released the call: *host_release, a counter, has reached epoch[0]. Another row keeps its
+ *   drafts, and a call without such a row waits for nothing.
+ *
+ * Logical shapes:
+ *   drafts is contiguous I32 [K,B] with K>=1 and B>=1, dictates I32 [B], epoch I32 [1];
+ *   host_drafts (B * K tokens) and host_release lie in pinned host memory. The host writes the
+ *   tokens first and stores the counter with release order. configs holds B rows in device memory.
+ *
+ * Bounded wait:
+ *   As the samplers wait for a token mask (SamplingConfig::token_mask_release), with the row's
+ *   token_mask_progress and token_mask_fault: past the bound the row's fault flag is raised and its
+ *   drafts stay. Such a row has to have a token mask, whose release may not be awaited before this
+ *   call in stream order.
+ *
+ * Workspace:
+ *   None.
+ */
+void speculative_take_dictated_drafts(Tensor& drafts, const Tensor& dictates, const Tensor& epoch,
+                                      const std::int32_t* host_drafts,
+                                      const std::uint32_t* host_release,
+                                      const SamplingConfig* configs, cudaStream_t stream);
+
 // The side drafts of a verify: columns past a row's chain that hold another token for a place of
 // the chain. Such a column was computed over the chain up to its parent, the column before that
 // place, and itself (gemma4_attention's `places`), so where the chain breaks right after its parent
