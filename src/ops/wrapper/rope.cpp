@@ -173,7 +173,7 @@ void rope_scaled(const Tensor& positions, int rotary_dim, const Tensor& inverse_
         throw std::invalid_argument("rope_scaled: q/k data must be non-null");
     }
     detail::rope_scaled_launch(positions, rotary_dim, inverse_frequencies, attention_scale, &q, &k,
-                               execution.stream);
+                               execution);
 }
 
 void rope_scaled(const Tensor& positions, int rotary_dim, const Tensor& inverse_frequencies,
@@ -188,7 +188,7 @@ void rope_scaled(const Tensor& positions, int rotary_dim, const Tensor& inverse_
     require_positions_storage(positions);
     if (x.data == nullptr) { throw std::invalid_argument("rope_scaled: tensor data must be non-null"); }
     detail::rope_scaled_launch(positions, rotary_dim, inverse_frequencies, attention_scale, &x,
-                               nullptr, execution.stream);
+                               nullptr, execution);
 }
 
 bool try_vision_bias_rope(const Tensor& positions, const Tensor& bias, int head_dim, Tensor& packed,

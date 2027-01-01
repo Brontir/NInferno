@@ -603,6 +603,37 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
     }
 }
 
+// A chain gives a closed-form source for every plane. Keep 128 channels
+// together so every read of the old window precedes the in-place writes.
+__global__ void ple_chain_commit_kernel(float* state, std::int64_t slot_stride,
+                                        const std::int32_t* slots, const float* normalized,
+                                        int channels, const std::int32_t* /*parents*/,
+                                        const std::int32_t* tips, int T, const std::int32_t* tokens,
+                                        std::int32_t* history, int entries) {
+    static_assert(kQwen4PleConvHistory == 9);
+    const int b   = blockIdx.y;
+    const int tip = tips[b];
+    if (tip < 0) return;
+    const int slot     = slots ? slots[b] : b;
+    const int distance = threadIdx.x / 32;
+    const int c        = (blockIdx.x * 32 + threadIdx.x % 32) * 4;
+    float* st          = state + slot * slot_stride + c;
+    const float* end   = normalized + (std::int64_t(b) * T + tip) * channels + c;
+    const float4 next =
+        tip >= distance
+            ? *reinterpret_cast<const float4*>(end - std::int64_t(distance) * channels)
+            : *reinterpret_cast<const float4*>(st + std::int64_t(9 + tip - distance) * channels);
+    __syncthreads();
+    *reinterpret_cast<float4*>(st + std::int64_t(8 - distance) * channels) = next;
+    if (history && blockIdx.x == 0 && threadIdx.x == 0) {
+        static_assert(kQwen4PleMaxNgram == 3);
+        auto* h   = history + std::int64_t(slot) * entries;
+        auto* tok = tokens + std::int64_t(b) * T;
+        if (entries == 2) h[1] = tip ? tok[tip - 1] : h[0];
+        h[0] = tok[tip];
+    }
+}
+
 __global__ void ple_commit_kernel(float* state, std::int64_t slot_stride, const std::int32_t* slots,
                                   const float* normalized, int channels,
                                   const std::int32_t* parents, const std::int32_t* tips, int T,
@@ -837,10 +868,22 @@ void qwen4_ple_commit(const Qwen4PleConvState& state, const Tensor& normalized,
     need(history == nullptr ||
              (tokens != nullptr && history_entries >= 1 && history_entries < kQwen4PleMaxNgram),
          op, "a token history needs tokens and 1..ngram-1 entries");
-    const dim3 grid(unsigned(channels / 256), unsigned(B));
-    ple_commit_kernel<<<grid, 256, 0, stream>>>(
-        state.data, state.slot_stride, state.slots, static_cast<const float*>(normalized.data),
-        int(channels), parents, tips, T, tokens, history, history_entries);
+    const auto addresses = reinterpret_cast<std::uintptr_t>(state.data) |
+                           reinterpret_cast<std::uintptr_t>(normalized.data);
+    // Bound the extra blocks to small launches. Larger windows already
+    // saturate the copy path with one thread per channel.
+    if (!parents && channels * B <= 256 * 128 && state.slot_stride % 4 == 0 &&
+        addresses % 16 == 0) {
+        const dim3 grid(unsigned(channels / 128), unsigned(B));
+        ple_chain_commit_kernel<<<grid, 9 * 32, 0, stream>>>(
+            state.data, state.slot_stride, state.slots, static_cast<const float*>(normalized.data),
+            int(channels), parents, tips, T, tokens, history, history_entries);
+    } else {
+        const dim3 grid(unsigned(channels / 256), unsigned(B));
+        ple_commit_kernel<<<grid, 256, 0, stream>>>(
+            state.data, state.slot_stride, state.slots, static_cast<const float*>(normalized.data),
+            int(channels), parents, tips, T, tokens, history, history_entries);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
