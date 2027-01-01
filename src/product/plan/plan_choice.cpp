@@ -789,7 +789,7 @@ std::optional<StartPlan> start_at_least_memory(const PlanSourceFacts& facts,
             return runtime::plan_kv_bytes_per_token(facts.model, kv);
         };
         for (const KvOption& kv : kv_options(facts, inputs.device.compute_capability)) {
-            if (kv.allowed && bytes(kv.codec) < bytes(*o.kv_cache)) { o.kv_cache = kv.codec; }
+            if (kv.allowed && bytes(kv.codec) < bytes(o.kv_cache)) { o.kv_cache = kv.codec; }
         }
     }
     if (!pins.ring) { o.sliding_kv_cache = o.kv_cache; }
