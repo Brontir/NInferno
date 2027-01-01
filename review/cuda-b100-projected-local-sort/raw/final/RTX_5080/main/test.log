@@ -1,0 +1,71 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.91.07, P8, 180 MHz, 34, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+main.cu(129): warning #177-D: variable "kLinearTopKMergeFanIn" was declared but never referenced
+  constexpr int kLinearTopK=16, kLinearTopKMergeFanIn=32;
+                                ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+PASS 16 8
+PASS 1023 8
+PASS 1024 8
+PASS 1025 8
+PASS 4096 1
+PASS 4096 8
+PASS 4096 16
+PASS 4096 32
+PASS 4096 64
+PASS 4096 128
+PASS 8191 1
+PASS 8191 8
+PASS 8191 16
+PASS 8191 32
+PASS 8191 64
+PASS 8191 128
+PASS 16384 1
+PASS 16384 8
+PASS 16384 16
+PASS 16384 32
+PASS 16384 64
+PASS 16384 128
+PASS 32768 1
+PASS 32768 8
+PASS 32768 16
+PASS 32768 32
+PASS 32768 64
+PASS 32768 128
+PASS 65536 1
+PASS 65536 8
+PASS 65536 16
+PASS 65536 32
+PASS 65536 64
+PASS 65536 128
+PASS 131072 1
+PASS 131072 8
+PASS 131072 16
+PASS 131072 32
+PASS 131072 64
+PASS 131072 128
+PASS 151936 1
+PASS 151936 8
+PASS 151936 16
+PASS 151936 32
+PASS 151936 64
+PASS 151936 128
+PASS 248320 1
+PASS 248320 8
+PASS 248320 16
+PASS 248320 32
+PASS 248320 64
+PASS 248320 128
