@@ -81,9 +81,9 @@ void expect(bool ok, const std::string& what) {
 constexpr double kRefitGain    = 0.1;                    // three times it of the level
 constexpr double kMissRefitGain = 0.3;                    // of the misses' error in a step's price
 constexpr double kHoldoutDrift = 0.5;                    // of the score its record states
-// Of each board's cells. 11.5 is for the RTX 2080 Ti, priced 11.4 % too low: its small kernels
-// beside the matrices take 0.64 ms of a plain step of Qwen3.5 9B where kLaunches counts 0.17. #2500
-// brings it back to 11.0 or lower.
+// Of each board's cells. 11.5 is for the RTX 2080 Ti, priced 11.4 % too low: the matrices of a
+// plain step of Qwen3.5 9B take 9.66 ms there where the price has 8.90. #2500 brings it back
+// to 11.0 or lower.
 constexpr double kBoardWithin = 5.7, kBoardLevel = 11.5;
 
 struct Allowed {
