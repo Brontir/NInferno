@@ -1,0 +1,298 @@
+[
+  {
+    "run": "ly055",
+    "gpu": "RTX_3090",
+    "kit": "lp1013",
+    "arch": "86",
+    "seed": 84953,
+    "rounds": 7,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 470,
+    "arms": [
+      "C1",
+      "C2",
+      "C3",
+      "A2",
+      "T2"
+    ],
+    "pass": "PASS checks=2046 seed=84953 reps=7"
+  },
+  {
+    "run": "ly055",
+    "gpu": "RTX_4070_Ti",
+    "kit": "lp1013",
+    "arch": "89",
+    "seed": 84953,
+    "rounds": 7,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 470,
+    "arms": [
+      "C1",
+      "C2",
+      "C3",
+      "A2",
+      "T2"
+    ],
+    "pass": "PASS checks=2046 seed=84953 reps=7"
+  },
+  {
+    "run": "ly055",
+    "gpu": "RTX_5060_Ti",
+    "kit": "lp1013",
+    "arch": "120a",
+    "seed": 84953,
+    "rounds": 7,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 470,
+    "arms": [
+      "C1",
+      "C2",
+      "C3",
+      "A2",
+      "T2"
+    ],
+    "pass": "PASS checks=2046 seed=84953 reps=7"
+  },
+  {
+    "run": "ly055",
+    "gpu": "RTX_5070_Ti",
+    "kit": "lp1013",
+    "arch": "120a",
+    "seed": 84953,
+    "rounds": 7,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 470,
+    "arms": [
+      "C1",
+      "C2",
+      "C3",
+      "A2",
+      "T2"
+    ],
+    "pass": "PASS checks=2046 seed=84953 reps=7"
+  },
+  {
+    "run": "ly055",
+    "gpu": "RTX_5080",
+    "kit": "lp1013",
+    "arch": "120a",
+    "seed": 84953,
+    "rounds": 7,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 470,
+    "arms": [
+      "C1",
+      "C2",
+      "C3",
+      "A2",
+      "T2"
+    ],
+    "pass": "PASS checks=2046 seed=84953 reps=7"
+  },
+  {
+    "run": "stripe059",
+    "gpu": "RTX_2080_Ti",
+    "kit": "lp1017",
+    "arch": "75",
+    "seed": 85217,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 633,
+    "arms": [
+      "P",
+      "T",
+      "C"
+    ],
+    "pass": "PASS checks=2060 seed=85217 reps=9"
+  },
+  {
+    "run": "stripe059",
+    "gpu": "RTX_3060",
+    "kit": "lp1017",
+    "arch": "86",
+    "seed": 85217,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 633,
+    "arms": [
+      "P",
+      "T",
+      "C"
+    ],
+    "pass": "PASS checks=2060 seed=85217 reps=9"
+  },
+  {
+    "run": "stripe059",
+    "gpu": "RTX_3090",
+    "kit": "lp1017",
+    "arch": "86",
+    "seed": 85217,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 633,
+    "arms": [
+      "P",
+      "T",
+      "C"
+    ],
+    "pass": "PASS checks=2060 seed=85217 reps=9"
+  },
+  {
+    "run": "stripe059",
+    "gpu": "RTX_4070_Ti",
+    "kit": "lp1017",
+    "arch": "89",
+    "seed": 85217,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 633,
+    "arms": [
+      "P",
+      "T",
+      "C"
+    ],
+    "pass": "PASS checks=2060 seed=85217 reps=9"
+  },
+  {
+    "run": "stripe059",
+    "gpu": "RTX_4090",
+    "kit": "lp1017",
+    "arch": "89",
+    "seed": 85217,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 633,
+    "arms": [
+      "P",
+      "T",
+      "C"
+    ],
+    "pass": "PASS checks=2060 seed=85217 reps=9"
+  },
+  {
+    "run": "stripe059",
+    "gpu": "RTX_5060_Ti",
+    "kit": "lp1017",
+    "arch": "120a",
+    "seed": 85217,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 633,
+    "arms": [
+      "P",
+      "T",
+      "C"
+    ],
+    "pass": "PASS checks=2060 seed=85217 reps=9"
+  },
+  {
+    "run": "stripe059",
+    "gpu": "RTX_5070_Ti",
+    "kit": "lp1017",
+    "arch": "120a",
+    "seed": 85217,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 633,
+    "arms": [
+      "P",
+      "T",
+      "C"
+    ],
+    "pass": "PASS checks=2060 seed=85217 reps=9"
+  },
+  {
+    "run": "stripe059",
+    "gpu": "RTX_5080",
+    "kit": "lp1017",
+    "arch": "120a",
+    "seed": 85217,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 633,
+    "arms": [
+      "P",
+      "T",
+      "C"
+    ],
+    "pass": "PASS checks=2060 seed=85217 reps=9"
+  }
+]

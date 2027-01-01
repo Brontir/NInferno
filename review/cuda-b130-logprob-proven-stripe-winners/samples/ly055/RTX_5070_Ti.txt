@@ -1,0 +1,9 @@
+RTX_5070_Ti sm_120a
+Cuda compilation tools, release 13.4, V13.4.59
+R regs=57 local=0 shared=21076
+C1 regs=57 local=0 shared=21076
+C2 regs=57 local=0 shared=21076
+C3 regs=57 local=0 shared=21076
+A2 regs=57 local=0 shared=21076
+T2 regs=57 local=0 shared=21076
+PASS checks=2046 seed=84953 reps=7

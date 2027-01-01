@@ -1,0 +1,7 @@
+RTX_2080_Ti sm_75
+Cuda compilation tools, release 12.8, V12.8.93
+R regs=63 local=0 shared=21076
+P regs=64 local=0 shared=21076
+T regs=64 local=0 shared=21076
+C regs=64 local=0 shared=21076
+PASS checks=2060 seed=85217 reps=9

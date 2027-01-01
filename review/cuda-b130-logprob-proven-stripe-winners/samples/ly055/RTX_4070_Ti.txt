@@ -1,0 +1,9 @@
+RTX_4070_Ti sm_89
+Cuda compilation tools, release 12.8, V12.8.93
+R regs=63 local=0 shared=21076
+C1 regs=63 local=0 shared=21076
+C2 regs=63 local=0 shared=21076
+C3 regs=64 local=0 shared=21076
+A2 regs=63 local=0 shared=21076
+T2 regs=63 local=0 shared=21076
+PASS checks=2046 seed=84953 reps=7
