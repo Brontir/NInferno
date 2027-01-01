@@ -1,6 +1,7 @@
 // The Inkling 2 family Ops (ninferno/ops/inkling2.h) against FP64 oracles of their stated
 // mathematics, evaluated from the represented (BF16 / FP32) inputs.
 #include "core/device.h"
+#include "core/device_class.h"
 #include "ninferno/ops/inkling2.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -385,6 +386,57 @@ int conv_refused_case(int accepted) {
     const auto got  = run(round, tail, base + accepted);
     const auto want = run(plain, right, base);
     return !std::equal(got.begin(), got.end(), want.begin() + std::ptrdiff_t(accepted) * channels);
+}
+
+int controller_down_case(int k, int n, int t) {
+    const ops::ScopedInvariantRoutes routes;
+    auto values = to_device_bf16(bf16_values(3 * k * t, 731u, -2, 2));
+    auto matrix = to_device_bf16(bf16_values(3 * n * k, 733u, -1, 1));
+    DeviceBuffer result(6 * n * t), ref(6 * n * t);
+    Tensor input[3], want[3], got[3];
+    Weight w[3]{};
+    const Weight* down[3] = {&w[0], &w[1], &w[2]};
+    DeviceArena work(4U << 20);
+    DeviceContext device;
+    for (int j = 0; j < 3; ++j) {
+        const auto plane = [=](void* p, int rows) {
+            return Tensor(static_cast<std::uint16_t*>(p) + j * rows * t, DType::BF16, {rows, t});
+        };
+        input[j]    = plane(values.p, k);
+        got[j]      = plane(result.p, n);
+        want[j]     = plane(ref.p, n);
+        w[j].qtype  = QType::BF16;
+        w[j].layout = QuantLayout::Contiguous;
+        w[j].qdata = w[j].payload = static_cast<std::uint16_t*>(matrix.p) + j * k * n;
+        w[j].payload_bytes        = std::size_t(n) * k * 2;
+        w[j].n = w[j].shape[0] = w[j].padded_shape[0] = n;
+        w[j].k = w[j].shape[1] = w[j].padded_shape[1] = k;
+        w[j].ndim                                     = 2;
+    }
+    const auto run = [&] {
+        return ops::try_inkling2_control_down(input, down, got, work, device.stream);
+    };
+    if (!device_class().features.mma_bf16_native || t > 8) return run() ? 1 : 0;
+    for (int j = 0; j < 3; ++j)
+        ops::linear(input[j], w[j], want[j], ops::LinearPolicy::A16Only, work, device.stream);
+    if (!run()) return 1; // invariant one-tile w1x8 must reach the grouped implementation
+    cuda_synchronize(device.stream);
+    const int failures =
+        verify_exact("inkling2_control_down", from_device<std::uint16_t>(ref, 3 * n * t),
+                     from_device<std::uint16_t>(result, 3 * n * t));
+
+    const auto saved = got[2];
+    got[2]           = got[1];
+    if (run()) return 1;
+    got[2].data = input[0].data;
+    if (run()) return 1;
+    got[2] = saved;
+    --w[2].payload_bytes;
+    if (run()) return 1;
+    ++w[2].payload_bytes;
+    input[1].data = static_cast<std::uint16_t*>(values.p) + 1;
+    if (run()) return 1;
+    return failures;
 }
 
 int projection_pair_case(int t) {
@@ -856,6 +908,8 @@ int main() {
     int failures = 0;
     failures += depth_mix_case(2304, 385, 3, 1, 92u);
     failures += depth_mix_case(3072, 385, 8, 1, 93u);
+    for (int t : {1, 3, 4, 8, 9}) failures += controller_down_case(4608, 64, t);
+    failures += controller_down_case(2080, 48, 5);
     for (int t : {1, 3, 16, 64}) failures += projection_pair_case(t);
     failures += control_norm_case(2304, 7, 3);
     failures += control_norm_case(2048, 5, 3);

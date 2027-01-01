@@ -10385,3 +10385,19 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   4060 Ti, 4080 S, 5070 Ti and 5080 are 1.309×, 1.308×, 1.321×,
   1.386× and 1.383×. T3–4 reaches 1.352–1.402×. All 560 cells
   clear 1.05× and 740 full comparisons pass. Isolated operations.
+
+### Group Inkling 2 controller Down projections without changing the selected split
+
+- **Regime.** On passes 2 and 3 of 12 core layers, each Q/K/V message pair feeds an independent
+  N64 K4608 BF16 projection. Four CTAs per Store leave most SMs idle. Issue their twelve CTAs on
+  one grid. Keep the chosen reduction order, rounded vectors and the three gain/forget pairs.
+- **Prediction.** More than 1.4× for the three projections with one grid. A one-tile variant
+  should retain that gain without changing the generic kernel. Require at least 1.05× and no
+  regression with the expansions included.
+- **Limits.** Three matching unclustered RegisterMma answers only, 1×8 or 1×16 warps with one
+  M and N tile, native BF16, T1–8. Other schedules and the later FFN controller stay separate.
+  The Q8 fixture that sets the product launch census is unchanged.
+- **Measured.** Layer 16 of Inkling 2 Mini UD-IQ3_XXS, fresh BF16 inputs, 24 visits per graph.
+  RTX 3090, 4060 Ti, 4080 Super, 5070 Ti and 5080, T1–8. At eight K warps 3.62–4.46× for the
+  projections, 1.92–2.56× including paired expansions. At sixteen, 2.66–3.74× and 1.50–2.11×.
+  The unclustered settings were exercised explicitly. This is no measurement of serving speed.

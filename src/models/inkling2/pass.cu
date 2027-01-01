@@ -111,9 +111,11 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         ops::inkling2_depth_mix(in, q, H, n, out, scratch, s);
     };
     const auto control = [&](const Tensor& cur, const Tensor& msg, const Controller& ctrl,
-                             const Tensor& pair, const Tensor& weight) {
-        Tensor z = tmp(c_.gate_rank), gain = tmp(H), forget = tmp(H);
-        project(pair, ctrl.down, z, work, s);
+                             const Tensor& pair, const Tensor& weight, Tensor z = {},
+                             bool projected = false) {
+        if (!z.data) z = tmp(c_.gate_rank);
+        Tensor gain = tmp(H), forget = tmp(H);
+        if (!projected) project(pair, ctrl.down, z, work, s);
         if (!ctrl.packed ||
             !ops::try_inkling2_control_pair(z, ctrl.gain.weight, ctrl.forget.weight,
                                             ctrl.packed->weight, gain, forget, work, s)) {
@@ -224,10 +226,22 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             if (messages) {
                 Tensor pairs[3] = {tmp(2 * H), tmp(2 * H), tmp(2 * H)};
                 ops::inkling2_message_pairs(in, msg, pairs, s);
+                // Only the Q/K/V pairs are ready together. The FFN projection stays separate.
+                Tensor z[3]{};
+                bool projected = false;
+                const auto& c  = L.control;
+                if (n <= 8 && c[0].down.policy == ops::LinearPolicy::A16Only &&
+                    c[1].down.policy == ops::LinearPolicy::A16Only &&
+                    c[2].down.policy == ops::LinearPolicy::A16Only) {
+                    const Weight* down[3] = {&c[0].down.weight, &c[1].down.weight,
+                                             &c[2].down.weight};
+                    for (auto& plane : z) plane = tmp(c_.gate_rank);
+                    projected = ops::try_inkling2_control_down(pairs, down, z, work, s);
+                }
                 ops::Inkling2ControlInput inputs[3];
                 for (int j = 0; j < 3; ++j)
                     inputs[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)],
-                                        pairs[j], weights[j]);
+                                        pairs[j], weights[j], z[j], projected);
                 done = ops::try_inkling2_control_norm(inputs, normalized, c_.rms_norm_eps, s);
                 if (!done)
                     for (int j = 0; j < 3; ++j) in[j] = rounded(inputs[j]);
