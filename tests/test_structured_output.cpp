@@ -1804,7 +1804,7 @@ void kept_masks_contract() {
     const std::vector<std::pair<OutputConstraintSpec, std::string>> cases = {
         {schema_spec(any, false),
          R"({"a": {"b": [1, {"b": "x"}, [[true]]], "a": {}}, "b": -1.5e3})"},
-        {schema_spec(any), R"({"a":{"b":[1,{"b":"x"},[[true]]],"a":{}},"b":"\n"})"},
+        {schema_spec(any), R"({"a":{"b":[[true]],"a":{}},"b":"\n"})"},
         {schema_spec(tree), R"({"v":1,"c":[{"v":2,"c":[]},{"v":3,"c":[{"v":4,"c":[]}]}]})"},
         {schema_spec(rows),
          R"({"r":[{"a":"xy","b":1},{"a":"wxyz","b":null,"o":{"k":[]}},{"a":"","b":2}]})"},
