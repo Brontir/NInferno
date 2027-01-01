@@ -70,7 +70,7 @@ function(ninferno_target_sources target)
   set(filtered)
   foreach(src IN LISTS args)
     if(NOT NINFERNO_WITH_NVFP4 AND src MATCHES
-       "/(linear|linear_add|linear_swiglu|gdn_input_proj|attn_input_proj)/nvfp4/|generic_w4a4\\.cu$|generic_nvfp4_tiled\\.cu$|generic_fp8_row\\.cu$|fp8_pairs\\.cu$")
+       "/(linear|linear_add|linear_swiglu|gdn_input_proj|attn_input_proj)/nvfp4/|generic_w4a4\\.cu$|generic_nvfp4_tiled\\.cu$|generic_fp8_row\\.cu$|fp8_pairs\\.cu$|fp4_pairs\\.cu$")
       continue()
     endif()
     # Volta and Turing have no tile of the KV4 attention (#1256).

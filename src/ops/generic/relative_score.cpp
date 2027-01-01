@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -408,6 +409,21 @@ std::string_view relative_fit_status() {
 bool relative_fit_raced() {
     const auto* fit = build_fit();
     return fit && fit->kernels == relative_kernel_digest();
+}
+
+std::string_view relative_ring_digest() { return NINFERNO_RING_SHA256; }
+
+bool relative_fit_reviewed() {
+    static const bool reviewed = [] {
+        const auto listed = [](const std::string& of, std::string_view identity) {
+            return std::string_view{NINFERNO_RELATIVE_REVIEWED}.find(
+                       of + ':' + std::string(identity) + ',') != std::string_view::npos;
+        };
+        return listed("ring", relative_ring_digest()) &&
+               (relative_fit_raced() ||
+                listed(std::to_string(NINFERNO_BUILD_ARCH), relative_kernel_digest()));
+    }();
+    return reviewed;
 }
 
 std::optional<float> relative_score(const DeviceClass& d, const Problem& p, int tokens, Route r) {

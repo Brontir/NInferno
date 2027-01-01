@@ -184,6 +184,7 @@ void preflight(const Problem& p, int rows, int max_tokens) {
         throw std::invalid_argument("measurement exceeds 2 GiB weight or 128 MiB tensor limit");
     parent.data                 = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
     parent.weight_scale_divisor = 1.0F;
+    if (weight_has_peak(parent.geometry)) parent.peak = reinterpret_cast<const float*>(parent.data);
     const WeightView view{parent.geometry.shape,
                           {WeightRegion{&parent, 0, parent.geometry.elements}}};
     const Weight w    = native_weight(view, 4.0F);
