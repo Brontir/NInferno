@@ -733,19 +733,21 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
     task.concurrency    = static_cast<std::uint32_t>(streams);
     task.contexts       = {inputs.options.max_context_automatic ? runtime::kExpertOffloadContext
                                                                 : inputs.options.max_context};
-    const double missed = offload ? (1 - (drafts ? price.cache_fraction : price.plain_fraction)) *
-                                        static_cast<double>(facts.model.routed_expert_bytes)
-                                  : 0;
+    // A prompt call routes to nearly every expert and waits for those the cache lacks: by 66 ms a
+    // call on an RTX 4070 Ti and 143 on a 4060 Ti, where their copies take 67 and 150 (#2599).
+    const double held   = drafts ? price.cache_fraction : price.plain_fraction;
+    const double copies = offload
+                              ? (1 - held) * static_cast<double>(facts.model.routed_expert_bytes) /
+                                    price.link_bytes_per_s
+                              : 0;
     const auto seconds  = [&](std::uint32_t prompt) {
         const double all = choice::single_request_seconds(model, card, quant, plain, task, prompt);
         const double answer =
             task.answer / choice::speed_of(model, card, quant, plain, task.concurrency,
-                                            prompt + task.answer / 2.0, prompt)
+                                           prompt + task.answer / 2.0, prompt)
                               .decode_per_stream;
-        const double own   = all - answer; // the prompt
         const double calls = std::ceil(static_cast<double>(prompt) / plain.chunk);
-        return own + calls * spec::prompt_copy_wait(missed, price.link_bytes_per_s, own / calls) +
-               answer / *rate;
+        return all - answer + calls * copies + answer / *rate;
     };
     double out = std::log(seconds(task.prompt));
     if (const std::uint32_t prompt = task.long_prompt(); prompt != 0) {

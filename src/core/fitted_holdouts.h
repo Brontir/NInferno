@@ -655,13 +655,6 @@ inline constexpr Holdout h_offload_sides = Holdout::checked(
     "misses of the experts the side drafts add, counted / the law's, rms over the calls' means",
     "35.9 %", "tests/test_spec_step_exam.cpp");
 
-// The part of a prompt's time that hides the copies of its missed experts.
-inline constexpr Holdout h_prompt_copies = Holdout::none(
-    "RTX 3060, RTX 3090 and RTX 4070 Ti, prompts of 30,000 tokens",
-    "one share for the three, none left out: 1.24 s saved on the RTX 3090 and 0.77 s on the RTX "
-    "4070 Ti, where it gives 1.09 and 0.83, and every copy hidden on the RTX 3060",
-    "DECISIONS 340");
-
 // What a copy round's rows miss of the experts they add: a share and a power for each model type.
 inline constexpr Holdout h_offload_copies = Holdout::checked(
     "copy rounds of servers with their experts offloaded, one and two requests, three models at "
@@ -683,7 +676,6 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kOffloadPrice, "kOffloadMissAdded", h_offload_misses},
     {kOffloadPrice, "kOffloadMissAddedGrowth", h_offload_misses},
     {kOffloadPrice, "kOffloadMissSide", h_offload_sides},
-    {kOffloadPrice, "kPromptBesideCopies", h_prompt_copies},
 };
 
 inline constexpr FittedHoldout kWaveHoldouts[] = {
