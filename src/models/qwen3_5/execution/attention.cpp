@@ -24,19 +24,11 @@ void require_rope_axes(const Tensor& positions, const RopeConfig& config) {
     }
 }
 
-// The fused text form is registered for the two text head geometries with a one-dimensional
-// position axis. The MRoPE path and any other geometry take the three calls it replaces.
-//
-// It is also bounded in width. One warp owns one head, so the fused kernel stops gaining once a
-// width alone fills the machine, and past that the three separate kernels - each free to choose
-// its own shape - are ahead: measured on an RTX 5090, the fused form wins by 22 to 52 % through
-// 256 tokens and loses by up to 22 % at 1024. The bound sits a doubling below the crossover
-// because the two geometries cross at different widths. The Op itself is valid at any width; this
-// is a dispatch choice, and both branches are the same arithmetic bit for bit.
-//
-// The bound is ops::rmsnorm_rope_text_fused_max_tokens: the launches the fusion saves against the
-// slope it loses, per geometry. Its one fitted constant is not calibrated yet, so every board and
-// geometry keeps the 256 measured on the RTX 5090, and so does a call with no device to read.
+// The single-axis text form uses the registered Q and K head counts. Both
+// branches are bit-identical. With no device to read, keep the 256-token
+// short form. Until the launch-amortisation law has a calibration, the Op
+// also admits longer rows whose Q/K inputs and outputs fit one quarter of
+// the reported L2. Each warp then shares the angles across two heads.
 constexpr std::int32_t kFusedTextQkNormRopeDefaultMaximumTokens = 256;
 
 // The width and geometry part of the dispatch: ops::rmsnorm_rope_text_takes_width, the function the

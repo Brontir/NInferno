@@ -578,10 +578,9 @@ void check_known() {
         // the cost model, the rules, the MMQ gate: what the tiles of a prefill leave them
         {"rtx4090", q8, big, a16, 64, false, 0, "cost-model"},
         {"rtx4090", q8, big, a16, 1, false, 0, "rmma-rule"},
-        {"rtx4090", QType::GGML_IQ1_S, big, a16, 24, true, 0, "rmma-rule"},
-        {"rtx4090", QType::GGML_IQ2_S, big, a16, 24, true, 0, "wide-prefill-rule"},
-        {"rtx4090", QType::GGML_IQ1_S, big, LinearPolicy::AllowA8, 512, true, 0,
-            "mmq-prefill-gate"},
+        {"rtx4090", QType::GGML_Q5_0, big, a16, 24, true, 0, "rmma-rule"},
+        {"rtx4090", QType::GGML_IQ1_S, big, a16, 24, true, 0, "wide-prefill-rule"},
+        {"rtx4090", QType::GGML_Q5_0, big, LinearPolicy::AllowA8, 512, true, 0, "mmq-prefill-gate"},
         {"rtx2080ti", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "mmq-prefill-gate"},
         // block-scaled FP8 in a prefill call: the E4M3 tile on an RTX 50 (#1265), the wide one on
         // an

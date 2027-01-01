@@ -10,6 +10,10 @@
 
 namespace ninferno::ops::hc {
 
+// How a call keeps the residual it reads and the one it writes: both in FP32; FP32 in and FP16 out,
+// the first Combine of a prompt's calls; both in FP16 (kQwen4HcHalfUnit).
+enum class Kept { Full, Narrowed, Half };
+
 struct Int8Mix {
     WRef down, up;
     Fmt up_format         = Fmt::Q8;
@@ -19,11 +23,12 @@ struct Int8Mix {
     float eps             = 0;
     Qwen4HcEntry entry    = Qwen4HcEntry::Combine;
     Fmt down_format       = Fmt::Q8;
-    const float* residual = nullptr;
+    Kept kept             = Kept::Full;
+    const void* residual  = nullptr;
     const __nv_bfloat16* block = nullptr;
     const float* inject        = nullptr;
     const float* gamma         = nullptr;
-    float* residual_out        = nullptr; // Plain: null
+    void* residual_out         = nullptr; // Plain: null
     float* inject_out          = nullptr;
     __nv_bfloat16* mixed       = nullptr;
 };

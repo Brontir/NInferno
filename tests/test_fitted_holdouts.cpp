@@ -423,7 +423,7 @@ const std::vector<Spec>& specs() {
         {fit::kGemma4Attention, Mode::RecordedOnly, {}, 3},
         {fit::kQ5LinearAdd, Mode::RecordedOnly, {}, 7},
         {fit::kGdnConv, Mode::RecordedOnly, {}, 1},
-        {fit::kRmsNormRopeBound, Mode::RecordedOnly, {}, 1},
+        {fit::kRmsNormRopeBound, Mode::RecordedOnly, {}, 2},
         {fit::kAttnInputPlan, Mode::RecordedOnly, {}, 2},
         {fit::kW4a8, Mode::RecordedOnly, {}, 1},
         {fit::kSparseMoePrefill, Mode::RecordedOnly, {}, 1},
