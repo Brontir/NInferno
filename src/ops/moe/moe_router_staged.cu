@@ -3,6 +3,10 @@
 // order and is the same to the byte at every width. That tile read x from global memory in every
 // step of 32 values and waited for it 64 times over a K of 2,048. Here a CTA copies its columns'
 // whole K into shared memory first, and its weights come eight steps ahead.
+//
+// A tile has 8 or 16 columns where the register MMA's has up to 64, so the grid reads each weight
+// more often. That pays while the CTAs are few: 8 columns for one wave of the board's SMs, 16 for
+// two, and the wider tile past that (decision 411).
 #include "core/device.h"
 #include "core/pdl.cuh"
 #include "ops/common/arch_limits.h"
@@ -12,7 +16,6 @@
 #include <cuda_bf16.h>
 
 #include <cstdint>
-#include <cstdlib>
 
 namespace ninferno::ops::detail::moe {
 
@@ -131,13 +134,17 @@ bool launch(const GemmArgs& a, cudaStream_t stream) {
 
 } // namespace
 
-bool launch_router_staged(const GemmArgs& a, cudaStream_t stream) {
+bool launch_router_staged(const GemmArgs& a, int sms, cudaStream_t stream) {
     if (!build_features().mma_bf16_native || a.w.k % 32 != 0 || a.ldx % 8 != 0 ||
         reinterpret_cast<std::uintptr_t>(a.x) % 16 != 0) {
         return false;
     }
-    static const int lab = std::getenv("NFSR") ? std::atoi(std::getenv("NFSR")) : 2;
-    return lab == 1 ? launch<1>(a, stream) : lab == 2 ? launch<2>(a, stream) : false;
+    const auto ctas = [&](int columns) {
+        return static_cast<std::int64_t>((a.rows + kRows - 1) / kRows) *
+               ((a.tokens + columns - 1) / columns);
+    };
+    if (ctas(8) <= sms) { return launch<1>(a, stream); }
+    return ctas(16) <= 2 * static_cast<std::int64_t>(sms) && launch<2>(a, stream);
 }
 
 } // namespace ninferno::ops::detail::moe

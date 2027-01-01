@@ -927,7 +927,9 @@ int check_invariance(const Case& c, std::uint32_t seed) {
     const auto x        = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
     const ops::ScopedPrefillRoutes profile(true);
+    ops::detail::moe::set_staged_router(false); // the register MMA's router: the same bytes
     const Run reference = run_op(c, l, x, 0, wide, residual);
+    ops::detail::moe::set_staged_router(true);
     int failures = 0;
     const std::pair<std::int32_t, std::int32_t> windows[] = {
         {0, 1},  {0, 2},  {0, 4},  {0, 8},  {0, 9},     {5, 3},    {31, 7},  {40, 16}, {299, 1},
@@ -961,7 +963,9 @@ int check_invariant_profile(const Case& c, std::uint32_t seed) {
     for (const bool prefill : {false, true}) {
         const ops::ScopedPrefillRoutes profile(prefill);
         const ops::ScopedInvariantRoutes invariant(true);
+        ops::detail::moe::set_staged_router(false); // the register MMA's router: the same bytes
         const Run reference = run_op(c, l, x, 0, wide, residual);
+        ops::detail::moe::set_staged_router(true);
         const std::pair<std::int32_t, std::int32_t> windows[] = {
             {0, 1},   {7, 1},  {299, 1}, {0, 2},    {3, 4},   {0, 8},   {1, 9},
             {5, 16},  {0, 17}, {40, 33}, {100, 200}, {283, 17}, {1, 299}};
