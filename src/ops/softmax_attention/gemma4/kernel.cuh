@@ -218,7 +218,8 @@ struct Gemma4Tile {
         Volta ? (VoltaPartBytes > VoltaOutBytes ? VoltaPartBytes : VoltaOutBytes) : 0;
     static constexpr int SmemBytes  = 2 * PlaneBytes + RedBytes + ScaleBytes + Warps * VoltaWarpBytes;
     static_assert(Bc % 16 == 0 && (Bc * Geo::D / 8) % Threads == 0);
-    static_assert(!Fp8 || (Bc * Geo::D / 16) % Threads == 0);
+    // A tile of more threads than chunks of codes leaves the threads past them idle.
+    static_assert(!Fp8 || (Bc * Geo::D / 16) % Threads == 0 || Bc * Geo::D / 16 < Threads);
 };
 
 struct Gemma4AttentionArgs {
@@ -419,7 +420,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     constexpr int RowChunks  = D / 8;
     constexpr int StageIters = Bc * RowChunks / Threads;
     constexpr int CodeChunks = D / 16; // 16-byte code chunks of an FP8 row
-    constexpr int CodeIters  = Fp8 ? Bc * CodeChunks / Threads : 1;
+    constexpr int CodeIters  = Fp8 ? div_up(Bc * CodeChunks, Threads) : 1;
+    [[maybe_unused]] constexpr bool CodeIdle = Fp8 && Bc * CodeChunks < Threads;
     // FP8 K reaches the score MMA straight from its codes (score_tile) at D >= 256: every row warp
     // widens its own copy there, which the wide rows pay for (RTX 5090, T=2048 at 32K: 26B full
     // 21.2 -> 19.5 ms, 31B full 39.9 -> 37.2, sliding 272 -> 262 us), while D = 64 (gpt-oss)
@@ -820,6 +822,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
             for (int i = 0; i < CodeIters; ++i) {
                 const int chunk  = tid + i * Threads;
+                if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
                 const int row    = chunk / CodeChunks;
                 const int col    = chunk - row * CodeChunks;
                 unsigned char* d =
@@ -856,6 +859,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
             for (int i = 0; i < CodeIters; ++i) {
                 const int chunk = tid + i * Threads;
+                if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
                 const int row   = chunk / CodeChunks;
                 const int col   = chunk - row * CodeChunks;
                 codes[i]        = *reinterpret_cast<const uint4*>(src + row * D + col * 16);
@@ -865,6 +869,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
             for (int i = 0; i < CodeIters; ++i) {
                 const int chunk   = tid + i * Threads;
+                if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
                 const int row     = chunk / CodeChunks;
                 const int col     = chunk - row * CodeChunks;
                 const float scale = scale_src[row];
