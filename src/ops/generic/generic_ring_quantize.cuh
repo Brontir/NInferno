@@ -232,14 +232,14 @@ __global__ __launch_bounds__(Threads) void ring_quantize_kernel(const __nv_bfloa
     });
 }
 
-// A block of 32 values in 16 bits, or a half of one: its codes 256 h + l as the bytes h and l of
-// two columns, the sums of each over sixteen values, and its superblock's scale, of which
+// A block of 32 values in 16 bits, or half or a quarter: its codes 256 h + l as the bytes h and l
+// of two columns, the sums of each over sixteen values, and its superblock's scale, of which
 // kScalePlace is one; negative for a superblock with a value of kValueLimit or more, an infinity or
 // a NaN.
 template <int Values>
 struct WideBlock {
     unsigned words[2][Values / 4];
-    int sums[2][Values / 16];
+    int sums[2][(Values + 15) / 16];
     int scale;
 };
 
@@ -264,11 +264,31 @@ template <int Values>
 __device__ __forceinline__ WideBlock<Values> quantize_wide_block(const uint4 (&x)[Values / 8]) {
     float v[Values], amax = 0.0F;
     values_of(x, v);
+    if constexpr (Values == 8) {
+        // The entire warp contributes. Absolute BF16 bits sort by magnitude,
+        // with NaNs above infinity. Both select the sentinel scale below.
+        unsigned peak[8];
 #pragma unroll
-    for (int i = 0; i < Values; ++i) amax = larger_magnitude(amax, v[i]);
+        for (int i = 0; i < 8; ++i) peak[i] = __float_as_uint(v[i]) & 0x7fffffffU;
 #pragma unroll
-    for (int d = 1; d < kRingStageK / Values; d *= 2) {
-        amax = larger_magnitude(amax, __shfl_xor_sync(0xffffffffU, amax, d));
+        for (int step = 4; step; step /= 2) {
+#pragma unroll
+            for (int i = 0; i < step; ++i) peak[i] = max(peak[i], peak[i + step]);
+        }
+#if __CUDA_ARCH__ >= 800
+        amax = __uint_as_float(__reduce_max_sync(0xffffffffU, peak[0]));
+#else
+        for (int step = 1; step < 32; step *= 2)
+            peak[0] = max(peak[0], __shfl_xor_sync(0xffffffffU, peak[0], step));
+        amax = __uint_as_float(peak[0]);
+#endif
+    } else {
+#pragma unroll
+        for (int i = 0; i < Values; ++i) amax = larger_magnitude(amax, v[i]);
+#pragma unroll
+        for (int d = 1; d < kRingStageK / Values; d *= 2) {
+            amax = larger_magnitude(amax, __shfl_xor_sync(0xffffffffU, amax, d));
+        }
     }
     // The least whole number of places that holds amax in 32639 steps, or the next.
     WideBlock<Values> out{.sums = {}};
@@ -301,9 +321,10 @@ __device__ __forceinline__ void put_wide_sum(int group, int sum, int mins, std::
     of[mins + group] = bf16_bits(rest);
 }
 
-// 16 bits: the same, of a pass of the tile or of several, whose planes follow one another. The
-// threads of a pair of blocks exchange words, so that each writes whole chunks.
-template <int Threads = kRingQuantizeThreads>
+// A warp loads and quantizes a superblock. Each lane holds eight consecutive
+// BF16 values. The absolute-value bit pattern of any NaN is larger than
+// infinity. Both must produce the existing sentinel scale.
+template <int Mins, int Threads = 4 * kRingQuantizeThreads>
 __global__ __launch_bounds__(Threads) void ring_quantize_exact_kernel(const __nv_bfloat16* x,
                                                                       int ldx, int k, int tokens,
                                                                       int columns,
@@ -311,43 +332,57 @@ __global__ __launch_bounds__(Threads) void ring_quantize_exact_kernel(const __nv
                                                                       Activation out, int parts) {
     wait_for_producer();
     release_dependents();
-    const int task = static_cast<int>(blockIdx.x) * Threads + threadIdx.x, blocks = k / 32;
-    // The threads past the last block quantize zeros and write nothing.
-    const bool own  = task < blocks * tokens;
-    const int token = own ? task / blocks : 0, b = own ? task - token * blocks : 0;
-    uint4 in[4] = {};
-    if (own) load_block(x + static_cast<std::size_t>(token) * ldx, b, in);
-    for (int i = task; i < parts; i += gridDim.x * Threads) out.parts[i] = missing_words();
-    const auto q    = quantize_wide_block<32>(in);
-    const int stage = b >> 3, block = b & 7;
-    // The token's pass and its place there. The codes of a pass follow those of the one before it
-    // column by column, the scales and the sums stage by stage.
-    const int each = columns / 2, pass = token / each, mine_of = token - pass * each;
-    const auto stage_of = static_cast<std::size_t>(pass) * static_cast<unsigned>(k / kRingStageK) +
-                          static_cast<unsigned>(stage);
-    if (own && block == 0) out.scales[stage_of * each + mine_of] = __int_as_float(q.scale);
-    const BlockPlace at = place_of(layout.pair, block);
+    constexpr unsigned mask = 0xffffffffU;
+    const int s             = static_cast<int>(blockIdx.x) * (Threads / 32) + threadIdx.x / 32;
+    const int stages        = k / kRingStageK;
+    const bool own          = s < stages * tokens;
+    const int token = s / stages, stage = s - token * stages;
+    const int lane = threadIdx.x & 31, block = lane >> 2, sub = lane & 3;
+    uint4 packet[1]{};
+    if (own) {
+        const auto y = ldx == k ? static_cast<std::size_t>(s) * kRingStageK
+                                : static_cast<std::size_t>(token) * ldx + stage * kRingStageK;
+        packet[0]    = reinterpret_cast<const uint4*>(x + y)[lane];
+    }
+    // Four threads per old thread: the original CTA count covers all
+    // signal words at one per thread. An input warp is wholly live or idle.
+    const std::size_t task = static_cast<std::size_t>(blockIdx.x) * Threads + threadIdx.x;
+    if (task < static_cast<std::size_t>(parts)) out.parts[task] = missing_words();
+    if (!own) return;
+    const auto q = quantize_wide_block<8>(packet);
+    // Only groups with 64 columns have more than one pass.
+    constexpr int width = kRingMaxColumns / 2;
+    const int each = columns / 2, pass = columns == kRingMaxColumns ? token / width : 0,
+              mine = token - width * pass;
+    const auto at  = static_cast<std::size_t>(pass) * stages + stage;
+    if (lane == 0) out.scales[at * each + mine] = __int_as_float(q.scale);
+    const auto where = place_of(layout.pair, block);
+    const int col    = layout.order == 1 ? sub : (sub & 1) * 2 + (sub >> 1);
 #pragma unroll
-    for (int plane = 0; plane < 2; ++plane) {
-        const int column = 2 * token + plane;
-        // The first block's thread takes chunks 0 and 1 of the pair's four, the second's 2 and 3.
-        auto* to = reinterpret_cast<uint4*>(out.codes + static_cast<std::size_t>(column) * k +
-                                            stage * kRingStageK) +
-                   at.chunk + 2 * at.second;
-#pragma unroll
-        for (int i = 0; i < 2; ++i) {
-            const uint2 low  = lane_words(q.words[plane], layout.order, i);
-            const uint2 high = lane_words(q.words[plane], layout.order, i + 2);
-            const uint2 mine = at.second != 0 ? high : low, other = at.second != 0 ? low : high;
-            const uint2 got   = make_uint2(__shfl_xor_sync(0xffffffffU, other.x, layout.pair),
-                                           __shfl_xor_sync(0xffffffffU, other.y, layout.pair));
-            const uint2 first = at.second != 0 ? got : mine, second = at.second != 0 ? mine : got;
-            if (own) to[i] = make_uint4(first.x, first.y, second.x, second.y);
+    for (int p = 0; p < 2; ++p) {
+        uint2 value = make_uint2(q.words[p][0], q.words[p][1]);
+        if (layout.order != 1) {
+            // Order zero pairs word j in the lower half with word 4+j.
+            // Send only the word owned by the lane two rows away.
+            const unsigned take = __shfl_xor_sync(mask, sub < 2 ? value.y : value.x, 2);
+            if (sub < 2)
+                value.y = take;
+            else
+                value.x = take;
         }
-        if (!own) continue;
-        auto* of = out.sums + (stage_of * columns + 2 * mine_of + plane) * 2 * layout.mins;
-        group_sums(q.sums[plane], block, layout.mins,
-                   [&](int group, int sum) { put_wide_sum(group, sum, layout.mins, of); });
+        auto* to = out.codes + static_cast<std::size_t>(2 * token + p) * k + stage * kRingStageK +
+                   (where.chunk + col) * 16 + where.second * 8;
+        *reinterpret_cast<uint2*>(to) = value;
+        if constexpr (Mins != 0) {
+            int sum = q.sums[p][0];
+            sum += __shfl_xor_sync(mask, sum, 1);
+            if (Mins == 8) sum += __shfl_xor_sync(mask, sum, 2);
+            constexpr int stride = Mins == 8 ? 4 : 2;
+            if (lane % stride == 0) {
+                auto* of = out.sums + (at * columns + 2 * mine + p) * 2 * Mins;
+                put_wide_sum(lane / stride, sum, Mins, of);
+            }
+        }
     }
 }
 
@@ -458,7 +493,12 @@ inline Quantizer quantizer(int planes, int ldx, int k, int tokens, int parts,
                            ActivationLayout layout, int sms) {
     constexpr int threads = kRingQuantizeThreads;
     const int ctas        = ring_quantizer_ctas(k, tokens, parts);
-    if (planes != 1) return {ring_quantize_exact_kernel<>, ctas, threads};
+    if (planes != 1) {
+        const auto kernel = layout.mins == 8    ? ring_quantize_exact_kernel<8>
+                            : layout.mins == 16 ? ring_quantize_exact_kernel<16>
+                                                : ring_quantize_exact_kernel<0>;
+        return {kernel, ctas, 4 * threads};
+    }
     // A block of four warps at a time. Spread the input over the SMs,
     // keeping the active input lanes in a single CTA per SM. A few
     // extra blocks may clear signals only. Twelve warps use at most

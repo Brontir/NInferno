@@ -8173,3 +8173,40 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+### Exact activation quantization with one warp per superblock
+
+- Prediction before measurement, base e3e744887b7e. The 16-bit ring's
+  separate quantizer handles 32 BF16 per thread, then sends each pair
+  of blocks through a warp exchange before writing the two planes.
+  A warp per superblock gives one vector load per lane and a single
+  integer reduction for the maximum absolute BF16 bit pattern. A
+  non-finite value still sets the sentinel scale, and signed zeros
+  and small finite values must keep the original code bytes.
+- Compare the existing launch, the same launch with a tree for the
+  maximum, and warp packets of 64, 128 and 256 threads per CTA on
+  generated BF16 rows spanning the production codec layouts. Expect
+  1.15 to 1.6 times the quantizer throughput at 17 to 64 tokens and
+  K from 2048 to 5120, less at 128 to 256 tokens or wide K where
+  memory limits throughput. A full ring projection may barely move.
+  Require the same output bytes including signal writes and padding,
+  at least 1.05 times median kernel throughput and no broad regressions
+  on the production route before considering a change.
+- Measurements after rebasing to e7ff9926d2dc. The selected 256 threads
+  keep the existing grid and clear one missing word each. The 128-thread
+  prototype had higher medians on Blackwell but larger losses elsewhere.
+  For legal modeled layout, width and signal counts on RTX 3090, 4070 Ti,
+  4090 and 5080 with CUDA 12.8, the median paired kernel speedup was
+  17.15 % over stock, 16.12 % over the faster of stock and the tree per
+  turn. Of 1,907 cells, 1,787 cleared 5 % over stock and 8 lost at most
+  3.53 %. Native CUDA 13.4.59 on RTX 5080 and 5090 gave 14.28 % and
+  12.25 % respectively on 980 cells. All 26 losses there were for
+  33 to 48 tokens with signal clearing, at most 0.83 %.
+- The prediction overstated the benefit at 17 to 64 tokens and K from
+  2048 to 5120 (13.64 % and 5.04 %), and understated it at 128 or
+  more tokens (27.66 % and 19.22 % at the same K). No model or board
+  exceptions added. For the six Q4_K projections with layer 8 weights
+  from Qwen3.5 9B and Qwen3.6 27B and generated inputs, median gains
+  on the separate quantizer route were only 0.27 % and 0.05 % for the
+  full projection. All retained tests matched the original bytes. An
+  earlier screen without a transfer fence failed and was discarded.
