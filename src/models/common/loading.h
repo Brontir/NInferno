@@ -146,13 +146,13 @@ inline ops::LinearPolicy expert_policy(const Projection& gate_up, const Projecti
 }
 
 // What a prompt's calls do with a MoE's routed experts that the publisher marked for 16-bit
-// activations (models/common/prompt_activations.h; sets m.prompt_a8). nullopt: the banks are not
-// two of NVFP4, or carry no such mark. Called where the recorded policies are in force (not under
-// --activations exact).
+// activations (models/common/prompt_activations.h; sets m.prompt_a8). nullopt: the banks carry no
+// such mark, or this build has no tier for them that shorter activations make faster
+// (ops::moe_short_prompt_tier: on RTX 30 int8 reads Inkling's prompts 7 % slower than 16 bits).
+// Called where the recorded policies are in force (not under --activations exact).
 inline std::optional<PromptInt8> prompt_experts(ops::MoeWeights& m,
                                                 std::string_view source_model_type) {
-    if (m.gate_up.qtype != QType::NVFP4 || m.down.qtype != QType::NVFP4 ||
-        m.expert_policy != ops::LinearPolicy::A16Only) {
+    if (m.expert_policy != ops::LinearPolicy::A16Only || !ops::moe_short_prompt_tier(m)) {
         return std::nullopt;
     }
     const PromptInt8 rule = prompt_int8_rule(source_model_type, QType::NVFP4);

@@ -315,6 +315,12 @@ struct MoeConfig {
 };
 
 /**
+ * Whether a prompt reads these expert banks faster on activations shorter than 16 bits
+ * (MoeWeights::prompt_a8): two NVFP4 banks on a build with the FP4 block-scaled MMA (sm_120a).
+ */
+[[nodiscard]] bool moe_short_prompt_tier(const MoeWeights& weights);
+
+/**
  * Transient capacity moe needs for every T in [min_tokens, max_tokens], under either route profile
  * and whatever plan the route table gives. Invalid layers, configs or intervals throw.
  */

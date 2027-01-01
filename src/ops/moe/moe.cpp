@@ -952,6 +952,8 @@ bool shared_in_ring_passes(const MoeWeights& w, std::int32_t tokens) {
 
 } // namespace detail::moe
 
+bool moe_short_prompt_tier(const MoeWeights& weights) { return detail::moe::a4x2_banks(weights); }
+
 std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
                                 std::int32_t min_tokens, std::int32_t max_tokens) {
     using namespace detail::moe;
