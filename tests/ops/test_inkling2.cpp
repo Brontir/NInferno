@@ -42,6 +42,49 @@ std::vector<double> rms_normed(const std::vector<float>& x, std::size_t h, std::
     return out;
 }
 
+int depth_pair_case(int hidden, int tokens, int count, int queries, bool accepted) {
+    const std::size_t n = std::size_t(hidden) * tokens;
+    auto states         = to_device_bf16(bf16_values(6 * n, 118u, -3.0f, 3.0f));
+    std::vector<float> q(7 * hidden);
+    fill_uniform(q, 176u, -0.5f, 0.5f);
+    auto query = to_device_f32(q);
+    DeviceBuffer result(14 * n), ref(14 * n);
+    const auto request = [&](int slot, int num, int outputs, int first) {
+        ops::Inkling2MixRequest job;
+        job.states.count = num;
+        for (int i = 0; i < num; ++i) {
+            job.states.data[std::size_t(i)] =
+                static_cast<std::uint16_t*>(states.p) + (slot + i) * n;
+        }
+        job.query =
+            Tensor(static_cast<float*>(query.p) + first * hidden, DType::FP32, {hidden, outputs});
+        job.out.count = outputs;
+        for (int i = 0; i < outputs; ++i) {
+            job.out.data[std::size_t(i)] = static_cast<std::uint16_t*>(result.p) + (first + i) * n;
+        }
+        return job;
+    };
+    const auto msg = request(0, 2, 4, 0), attn = request(2, count, queries, 4);
+    DeviceArena work(1U << 20);
+    const bool paired = ops::try_inkling2_depth_pair(msg, attn, hidden, tokens, work, nullptr);
+    if (paired != accepted || work.used() != 0) return 1;
+    if (!paired) return 0;
+    const auto scratch = work.alloc(
+        DType::FP32,
+        {static_cast<std::int32_t>(ops::inkling2_depth_mix_scratch_bytes(hidden, tokens) / 4)});
+    const auto compare = [&](ops::Inkling2MixRequest job, int first) {
+        for (int i = 0; i < job.out.count; ++i) {
+            job.out.data[std::size_t(i)] = static_cast<std::uint16_t*>(ref.p) + (first + i) * n;
+        }
+        ops::inkling2_depth_mix(job.states, job.query, hidden, tokens, job.out, scratch, nullptr);
+    };
+    compare(msg, 0);
+    compare(attn, 4);
+    cuda_synchronize();
+    return verify_exact("inkling2_depth_pair", from_device<std::uint16_t>(ref, (4 + queries) * n),
+                        from_device<std::uint16_t>(result, (4 + queries) * n));
+}
+
 int depth_mix_case(int hidden, int tokens, int count, int queries, std::uint32_t seed) {
     std::vector<std::vector<float>> states;
     std::vector<DeviceBuffer> device_states;
@@ -990,6 +1033,15 @@ int main() {
     failures += control_norm_case(2048, 5, 3);
     failures += control_norm_case(4096, 2, 3);
     failures += control_norm_case(2304, 512, 1);
+    for (int states : {2, 3, 4}) {
+        failures += depth_pair_case(2304, 1, states, 1, true);
+        failures += depth_pair_case(2304, 4, states, 3, true);
+    }
+    failures += depth_pair_case(256, 16, 3, 3, true);
+    failures += depth_pair_case(2304, 17, 3, 3, false);
+    failures += depth_pair_case(2312, 1, 3, 1, false);
+    failures += depth_pair_case(2304, 3, 1, 1, false);
+    failures += depth_pair_case(2304, 3, 3, 2, false);
     failures += depth_mix_case(2304, 1, 1, 1, 11u);
     failures += depth_mix_case(2312, 4, 6, 1, 12u);
     failures += depth_mix_case(2304, 6, 7, 1, 13u);

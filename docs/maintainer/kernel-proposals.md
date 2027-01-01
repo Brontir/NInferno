@@ -10859,3 +10859,22 @@ increase the spills.
   1.484× at T3–4 B1. The split path at T129–2048 reaches 0.999×.
   Isolated preparation and cache write, including the sliding short
   filter where the parent already combines it.
+
+### Pair Inkling 2 message and attention depth mixes in the repeated core
+
+- **Count.** Both independent inputs are available before the controller.
+  At H2304 each mix uses nine 256-channel chunks. Pairing their grids
+  removes two launches at each of 24 repeated visits. Keep both sets of
+  60 FP32 totals, the existing reduction order and all BF16 outputs.
+- **Prediction.** At least 1.20× at T1, 3 and 4, diminishing at T8 and
+  wider. Require 1.05× over the shipping and competitive alternatives
+  on several devices. Retain the single-query token shortcut.
+- **Measured.** Compare with 897e956df on public Inkling 2 Mini
+  UD-IQ3_XXS queries and generated BF16 states. Moving two sums ahead
+  of both writes gave 1.000× in the pilot. With the paired grids and a
+  new seed across five layer shapes at every T1–16, nine ABBA or BAAB
+  rounds on RTX 3090, 4060 Ti, 4080 S, 5060 Ti and 5080 gave
+  1.739× at T1/3/4 and 1.559× overall. All 400 cells exceed
+  1.05× vs shipping. The lowest margin against the best separate
+  control was 1.036×. All partials and output bytes match. These
+  are isolated pairs. The new route covers one to nine full chunks.

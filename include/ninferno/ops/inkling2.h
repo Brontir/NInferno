@@ -55,6 +55,22 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
                         std::int32_t tokens, const Inkling2MixOutputs& out, const Tensor& scratch,
                         cudaStream_t stream);
 
+/// Independent loop messages and attention inputs, each with the depth-mix
+/// contract. All output planes must be disjoint from one another and from
+/// both sets of inputs. Both sets of inputs must already be available.
+struct Inkling2MixRequest {
+    Inkling2MixStates states;
+    Tensor query;
+    Inkling2MixOutputs out;
+};
+
+/// A short pair shares launch grids and uses two independent scratch regions.
+/// Returns false without launch when either request needs the general route.
+[[nodiscard]] bool try_inkling2_depth_pair(const Inkling2MixRequest& messages,
+                                           const Inkling2MixRequest& attention, std::int32_t hidden,
+                                           std::int32_t tokens, DeviceArena& work,
+                                           cudaStream_t stream);
+
 /**
  * Op: short causal convolution with its state and a residual (graph::convolve).
  *
