@@ -64,6 +64,32 @@ void check_fixture() {
     if (rows != 13 * 2 * 20) { fail(std::to_string(rows) + " rows of the fixture"); }
 }
 
+// Check the limits in units of sixteen channels per short CTA.
+// Exercise both sides of each transition without a CUDA runtime.
+void check_q8_tile() {
+    using enum hc::Q8Tile;
+    for (int tokens = 1; tokens <= 9; ++tokens) {
+        const auto test = [&](int sms, hc::Q8Tile want) {
+            if (hc::q8_tile(2048, tokens, 4, sms) != (tokens > 8 ? Generic : want)) {
+                fail("Q8 tile at " + std::to_string(tokens) + " tokens on " + std::to_string(sms) +
+                     " SMs");
+            }
+        };
+        test(25, Generic);
+        test(26, Separate);
+        test(31, Separate);
+        test(32, tokens == 1 ? Fold : tokens <= 4 ? Generic : Separate);
+        test(63, tokens == 1 ? Fold : tokens <= 4 ? Generic : Separate);
+        test(64, tokens <= 4 ? Fold : Separate);
+    }
+    // A longer stream keeps its dynamic short reduction and can use
+    // a separate one from five columns. Its wave needs twice as many SMs.
+    if (hc::q8_tile(4096, 4, 8, 128) != Generic || hc::q8_tile(4096, 5, 8, 51) != Generic ||
+        hc::q8_tile(4096, 5, 8, 52) != Separate) {
+        fail("Q8 tile on a longer stream");
+    }
+}
+
 void check_legal() {
     for (int sms = 1; sms <= 200; ++sms) {
         for (const std::size_t l2 : {std::size_t{2} << 20, std::size_t{64} << 20}) {
@@ -92,6 +118,7 @@ void check_legal() {
 
 int main() {
     check_fixture();
+    check_q8_tile();
     check_legal();
     if (failures == 0) { std::puts("qwen4_hc_cut: all checks passed"); }
     return failures == 0 ? 0 : 1;
