@@ -10058,8 +10058,8 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 
 ## A prompt's experts in FP16 (447)
 
-- **Seen.** On RTX 30 and 40 the experts are 55 to 62 % of a prompt of Inkling 2 Mini UD-Q4_K_M. Its
-  NVFP4 banks run on the 16-bit register MMA, those of Q4_K and Q5_K on int8.
+- **Seen.** The experts are 63 % of a prompt of Inkling 2 Mini UD-Q4_K_M on an RTX 3090 and 59 % on a
+  4090. Its NVFP4 banks run on the 16-bit register MMA, those of Q4_K and Q5_K on int8.
 - **Idea.** The dense wide tile's arithmetic on the grouped jobs: FP16 products and sums of weights
   below a power of two a row and activations below one a token, 256 values of K summed apart. The
   activation is prepared once a token, and a job gathers its tokens from that copy.
@@ -10067,4 +10067,6 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Traps.** The file compiles without RDC: with it ptxas spills around every warp barrier. The
   activation loops over its outputs: spelt out, they overflowed the instruction cache and cost 15 %.
   An NVFP4 row's factor is found once: its division saves every register of the loop around it.
-- **Measured.** 27 to 53 % less a call, prompts 11 to 21 % faster. Decision 447.
+  A wide call pays 5 % for a load that helps a short one.
+- **Measured.** At 2,048 and 4,096 tokens 25 to 41 % less a call in NVFP4, 31 % in Q4_K's gate and up
+  and 8 to 14 % in its Down. Prompts of Inkling 2 Mini and Qwen3.6 11 to 21 % faster. Decision 447.
