@@ -576,8 +576,7 @@ void closed_prompts(const fs::path& artifact) {
                                     " go on from what was read");
         check(same == kPrompts, std::to_string(same) + " of 8 answers" + what +
                                     " as a cold run's, log-probabilities included");
-        check(drafted == (draft > 0 ? kPrompts : 0),
-              std::to_string(drafted) + " of them drafted");
+        check(drafted == (draft > 0 ? kPrompts : 0), std::to_string(drafted) + " of them drafted");
     }
 }
 

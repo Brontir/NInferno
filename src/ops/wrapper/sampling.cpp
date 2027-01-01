@@ -109,9 +109,7 @@ void check_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t to
 void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
                     const SamplingConfig* configs, TokenLogprobs* out, cudaStream_t stream) {
     check_logprobs(logits, sampled, token_domain, out);
-    if (configs == nullptr) {
-        throw std::invalid_argument("token_logprobs: configs are required");
-    }
+    if (configs == nullptr) { throw std::invalid_argument("token_logprobs: configs are required"); }
     detail::token_logprobs_launch(logits, sampled, token_domain, configs, -1, out, stream);
 }
 

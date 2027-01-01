@@ -891,9 +891,9 @@ void ProgramImpl::read_speculative_logprobs(const LaunchRows& part, std::size_t 
     if (asked == 0) { return; }
     constexpr std::size_t kRecord = sizeof(ops::TokenLogprobs);
     static_assert(kRecord % sizeof(std::int32_t) == 0);
-    auto scope     = work.scope();
-    Tensor records = work.alloc(
-        DType::I32, {static_cast<std::int32_t>(kRecord / sizeof(std::int32_t)), asked});
+    auto scope = work.scope();
+    Tensor records =
+        work.alloc(DType::I32, {static_cast<std::int32_t>(kRecord / sizeof(std::int32_t)), asked});
     auto* const out = static_cast<ops::TokenLogprobs*>(records.data);
     std::int32_t at = 0;
     // `count` tokens of launch row i from its `token`-th on, drawn by the columns from `column` on.
@@ -938,8 +938,7 @@ void ProgramImpl::read_speculative_logprobs(const LaunchRows& part, std::size_t 
         const RequestControl& request = requests[part.lanes[i]];
         if (request.sampling_host.logprobs < 0) { continue; }
         std::copy_n(read, request.pending.produced,
-                    round_logprobs.begin() +
-                        static_cast<std::ptrdiff_t>(part.rows[i] * width));
+                    round_logprobs.begin() + static_cast<std::ptrdiff_t>(part.rows[i] * width));
         read += request.pending.produced;
     }
 }

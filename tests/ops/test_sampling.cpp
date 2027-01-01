@@ -957,9 +957,9 @@ int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_w
         ops::token_logprobs(column, token, token_domain, wanted[row],
                             static_cast<ops::TokenLogprobs*>(device_one.p), nullptr);
         cuda_synchronize();
-        const ops::TokenLogprobs one = from_device<ops::TokenLogprobs>(device_one, 1)[0];
+        const ops::TokenLogprobs one    = from_device<ops::TokenLogprobs>(device_one, 1)[0];
         const ops::TokenLogprobs& other = got[at];
-        const auto count = static_cast<std::size_t>(std::max(one.count, 0));
+        const auto count                = static_cast<std::size_t>(std::max(one.count, 0));
         if (one.count != other.count ||
             std::memcmp(&one.sampled, &other.sampled, sizeof(float)) != 0 ||
             std::memcmp(one.ids, other.ids, count * sizeof(std::int32_t)) != 0 ||

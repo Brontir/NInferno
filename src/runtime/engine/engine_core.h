@@ -1426,11 +1426,12 @@ private:
                 request->generated.insert(request->generated.end(), first,
                                           first + static_cast<std::ptrdiff_t>(accepted));
                 if (request->options.execution.sampling.logprobs >= 0) {
-                    append_logprobs(*request,
-                                    std::span<const TokenId>(&*first, static_cast<std::size_t>(accepted)),
-                                    pending.logprobs().empty()
-                                        ? nullptr
-                                        : &pending.logprobs()[row * pending.row_stride()]);
+                    append_logprobs(
+                        *request,
+                        std::span<const TokenId>(&*first, static_cast<std::size_t>(accepted)),
+                        pending.logprobs().empty()
+                            ? nullptr
+                            : &pending.logprobs()[row * pending.row_stride()]);
                 }
             }
         } catch (...) {
