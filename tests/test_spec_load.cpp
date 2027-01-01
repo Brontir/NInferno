@@ -274,34 +274,40 @@ int main() {
     }
     // facts_load on its own (synthetic tables): at each count the depth whose gain times
     // R_1 / R_C is above 1, plain decode where none is (a product of exactly 1 included), and the
-    // table ends there unless the counts behind win more than it loses.
+    // table ends at the first plain count.
     {
         sp::Profile p;
         p.overall.config      = sp::SpecConfig::parse("mtp:1");
         p.overall.tok_s       = 2.0; // a gain of 2 at its own depth
         p.overall.plain_tok_s = 1.0;
         const std::string one = p.overall.config.label();
-        p.joint_scale[one]    = {{2, 0.8}, {3, 0.5}, {4, 0.5}};
+        p.joint_scale[one]    = {{2, 0.8}, {3, 0.5}, {4, 0.9}};
         expect(sp::load_label(sp::facts_load(p)) == "2:1,3:0",
                "2 x 0.5 = 1 at three streams: plain there, not depth 1 (" +
                    sp::load_label(sp::facts_load(p)) + ")");
-        p.joint_scale[one] = {{2, 0.8}, {3, 0.51}, {4, 0.9}};
+        p.joint_scale[one][3] = 0.51;
         expect(sp::load_label(sp::facts_load(p)) == "2:1,5:0",
                "above 1 through four streams, unpriced at five: plain from five (" +
                    sp::load_label(sp::facts_load(p)) + ")");
-        // A count that loses 0.6 % with what follows: gone through where the counts behind it win
-        // more, the end where they do not, and a loss over 1 % ends it whatever follows.
-        p.joint_scale[one] = {{2, 0.8}, {3, 0.497}, {4, 0.55}};
-        expect(sp::load_label(sp::facts_load(p)) == "2:1,5:0",
-               "a small loss before a gain is gone through (" + sp::load_label(sp::facts_load(p)) +
-                   ")");
-        p.joint_scale[one] = {{2, 0.8}, {3, 0.497}, {4, 0.501}};
-        expect(sp::load_label(sp::facts_load(p)) == "2:1,3:0",
-               "a small loss before a smaller gain ends the drafts (" +
-                   sp::load_label(sp::facts_load(p)) + ")");
-        p.joint_scale[one] = {{2, 0.8}, {3, 0.49}, {4, 0.9}};
-        expect(sp::load_label(sp::facts_load(p)) == "2:1,3:0",
-               "a loss of 2 % ends the drafts (" + sp::load_label(sp::facts_load(p)) + ")");
+        // A server started for so many requests (Profile::load_asked): the gains fall under 1 at
+        // two and come back, as Nemotron's do with 31 % of its experts held.
+        p.joint_scale[one]      = {{2, 0.49}, {3, 0.5},  {4, 0.52}, {5, 0.53},
+                                   {6, 0.54}, {7, 0.55}, {8, 0.57}};
+        const auto for_requests = [&](std::int32_t asked) {
+            p.load_asked = asked;
+            return sp::load_label(sp::facts_load(p));
+        };
+        expect(for_requests(0) == "2:0" && for_requests(1) == "2:0" && for_requests(2) == "2:0" &&
+                   for_requests(4) == "2:1,9:0" && for_requests(8) == "2:1,9:0",
+               "the load asked for decides over a loss on the way to it (" + for_requests(0) +
+                   "; " + for_requests(2) + "; " + for_requests(4) + "; " + for_requests(8) + ")");
+        // What falls and stays down ends where it starts to lose, whatever is asked for; a loss of
+        // over 1 % at the asked load is never taken for a gain below it.
+        p.joint_scale[one] = {{2, 0.9}, {3, 0.6}, {4, 0.48}, {5, 0.47}, {6, 0.46}, {7, 0.45}};
+        expect(for_requests(4) == "2:1,4:0" && for_requests(8) == "2:1,4:0",
+               "two and three requests draft, four do not (" + for_requests(4) + "; " +
+                   for_requests(8) + ")");
+        p.load_asked = 0;
         p.joint_scale.clear();
         expect(sp::load_label(sp::facts_load(p)) == "2:0", "nothing priced: plain from two");
     }

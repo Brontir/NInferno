@@ -235,7 +235,9 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                           const OffloadPrice& price, const SelectOptions& options) {
     if (!offload_priced(facts, price)) { return false; }
     // The bounds without the offload cap those with it (Profile::load_cap).
-    p.load_cap = facts_load(p);
+    p.load_asked = 0;
+    p.load_cap   = facts_load(p);
+    p.load_asked = std::clamp(price.streams, 1, kPricedStreams);
     // A plain step's seconds as the profile holds each corpus section's.
     std::map<std::string, double> step;
     for (const auto& m : p.measurements) {
