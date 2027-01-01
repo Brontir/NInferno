@@ -5,6 +5,8 @@
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_wide.h"
 #include "ops/generic/registered_claim.h"
+#include "ops/linear/fp8/fp8_format.h"
+#include "ops/linear/fp8/fp8_policy.h"
 #include "ops/linear_swiglu/q4a8/q4a8_linear_swiglu.h"
 
 #include <cstddef>
@@ -41,6 +43,13 @@ inline bool query_covers_duel(const ops::detail::generic::Problem& problem, std:
 inline bool query_covers_prefill_tiles(QType qtype, std::int32_t columns) {
     return ops::detail::generic::wide_supports(qtype) &&
            columns >= ops::detail::generic::kPrefillBandMinTokens;
+}
+
+// FP8 with a multiplier a row does where its registered shapes have no kernels of their own: there
+// they are the generic path's.
+inline bool fp8_query_covers_tiles(QType qtype, std::int32_t columns) {
+    return ops::detail::fp8_row_scaled(qtype) && !ops::detail::fp8_shape_kernels(qtype) &&
+           query_covers_prefill_tiles(qtype, columns);
 }
 
 // Under the invariant route profile (--activations exact) a query covers every narrower call as
