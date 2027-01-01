@@ -1754,8 +1754,14 @@ private:
         if (progress.work.tokens >= kBesideChunkTokens && progress.work.vision_items == 0) {
             prompt_token_ns_ = unit_ns / progress.work.tokens;
         }
-        last_unit_tokens_ = progress.work.vision_items == 0 ? progress.work.tokens : 0;
-        last_unit_ns_     = unit_ns;
+        // A call's fixed cost hides what the few tokens of a prompt's tail take.
+        constexpr std::uint64_t kTailTokens = 64;
+        if (progress.work.vision_items != 0) {
+            last_unit_tokens_ = 0;
+        } else if (progress.work.tokens >= kTailTokens || last_unit_tokens_ == 0) {
+            last_unit_tokens_ = progress.work.tokens;
+            last_unit_ns_     = unit_ns;
+        }
         prompts_since_round_ns_ += unit_ns;
         // Nothing is owed after a prompt's last chunk: its request decodes with the rest.
         answers_owed_ns_ = 0;
@@ -3022,7 +3028,8 @@ private:
     const std::uint32_t answer_share_;  // percent of the GPU beside a prompt (EngineOptions)
     std::uint64_t prompt_token_ns_ = 0; // of the last wide prefill unit, as timed
     std::uint64_t answers_owed_ns_ = 0; // decode owed before the prompt's next chunk
-    // The last prefill unit as timed (no tokens: it read an image), and all since the last round.
+    // The last prefill unit as timed, tails aside (no tokens: it read an image), and the time of all
+    // since the last round.
     std::uint64_t last_unit_tokens_       = 0;
     std::uint64_t last_unit_ns_           = 0;
     std::uint64_t prompts_since_round_ns_ = 0;
