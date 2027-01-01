@@ -3061,8 +3061,7 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
                     const Scored &bare = out.scored[*best_of[0]], &s = out.scored[*own];
                     const double waits = plain_wait - wait(s, held_of(s));
                     if (std::log(bare.decision_seconds / s.decision_seconds) + waits <= kWorthTie ||
-                        std::log(bare.asked_seconds / s.asked_seconds) + waits <
-                            -spec::kAskedLoadLoss) {
+                        std::log(bare.asked_seconds / s.asked_seconds) < -spec::kAskedLoadLoss) {
                         continue;
                     }
                 }
@@ -3582,9 +3581,21 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         own_starts.push_back(std::move(own));
     }
     if (starts.empty()) { return out; }
-    std::vector<spec::OverLoads> worths;
-    for (const Start& s : starts) { worths.push_back(s.worth); }
-    const std::size_t taken    = spec::first_over_loads(worths, 0, kWorthTie);
+    // Out is a start slower at the load asked for than one that is worth more there. One that only
+    // costs more, in context or by its codec's error, stays: the worth over the loads weighs that.
+    const auto slower_as_asked = [&](const Start& s) {
+        return std::ranges::any_of(starts, [&](const Start& other) {
+            return other.gain.asked - s.gain.asked > spec::kAskedLoadLoss &&
+                   other.worth.asked - s.worth.asked > spec::kAskedLoadLoss;
+        });
+    };
+    std::size_t taken = starts.size();
+    for (std::size_t i = 0; i < starts.size(); ++i) {
+        if (slower_as_asked(starts[i])) { continue; }
+        if (taken == starts.size() || starts[i].worth.mean > starts[taken].worth.mean + kWorthTie) {
+            taken = i;
+        }
+    }
     std::optional<Choice> best = std::move(own_starts[taken]);
     best->drafter_by_load_out.clear();
     best->drafter_by_asked_out.clear();
