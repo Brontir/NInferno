@@ -1,0 +1,331 @@
+{
+  "base": "2727af5839946619ad7cd9c51e4bc0475e9b242f",
+  "tree": "d80b84e693dc3f43948e3442a1f54ef9a9925170",
+  "open": [
+    2609,
+    2613,
+    2617,
+    2618,
+    2619,
+    2620,
+    2622,
+    2624,
+    2625,
+    2626,
+    2627,
+    2629,
+    2630,
+    2631,
+    2633,
+    2634,
+    2635,
+    2637,
+    2645,
+    2646,
+    2649
+  ],
+  "drafts": [
+    {
+      "pr": 2600,
+      "head": "ff277b1d1d0e460d36ebfff2347af6214fdbe3ad",
+      "parent": null,
+      "from": "ed4406f4e65e5543b89f468d46144db6d899b633",
+      "evidence": "8afd65e7540709ea3f6ef3b4afdff23088c211a4",
+      "folder": "cuda-b130-gemma-thin-geglu",
+      "title": "stream separate BF16 GeGLU across thin Gemma 4 PLE planes",
+      "state": "landed-2621"
+    },
+    {
+      "pr": 2602,
+      "head": "0e1d223602c65f7f8c5f049d11932e05e436f0c4",
+      "parent": null,
+      "from": "0d77e540047a21c940d3b6f7c04d5eec3e916f86",
+      "evidence": "d96b0d4907f2d059a60b660366fddc0c5ac2f46d",
+      "folder": "cuda-b130-logprobs-coarse-rank",
+      "title": "rank small leading buckets directly in token_logprobs",
+      "state": "landed-2621"
+    },
+    {
+      "pr": 2603,
+      "head": "ef92cf3022f19d51720d5921c98e774a94ab1396",
+      "parent": null,
+      "from": "0d77e540047a21c940d3b6f7c04d5eec3e916f86",
+      "evidence": "39aaeeb58cc069ba830e7629d84fb1c0bde30df1",
+      "folder": "cuda-b130-gemma-query-only",
+      "title": "prepare Gemma 4 shared-KV queries without cache writer roles",
+      "state": "landed-2621"
+    },
+    {
+      "pr": 2604,
+      "head": "c036113b06e6faffb78a5ff9e18f09459ff039ea",
+      "parent": null,
+      "from": "ed4406f4e65e5543b89f468d46144db6d899b633",
+      "evidence": "125f90ca4da9a45d2b42ae2694f7e8e3f2309ca0",
+      "folder": "cuda-b130-wide-nvfp4-half-narrow-down",
+      "title": "skip empty NVFP4 column groups in narrow FP16 Down jobs",
+      "state": "port-needed"
+    },
+    {
+      "pr": 2606,
+      "head": "01f0a6c0447240e3bad609f0f8cabebc4404a76c",
+      "parent": null,
+      "from": "0d77e540047a21c940d3b6f7c04d5eec3e916f86",
+      "evidence": "024fb7a47280367e83a01287cf0ba863d159455f",
+      "folder": "cuda-b130-sample-singleton-finalize",
+      "title": "reduce top-one samples directly from partial maxima",
+      "state": "landed-2621"
+    },
+    {
+      "pr": 2607,
+      "head": "43cc980e7aa3c0052f2f7c1606bff636f62eadd7",
+      "parent": 2606,
+      "from": "01f0a6c0447240e3bad609f0f8cabebc4404a76c",
+      "evidence": "024fb7a47280367e83a01287cf0ba863d159455f",
+      "folder": "cuda-b130-sample-singleton-finalize",
+      "title": "pack ordinary single-winner partials into contiguous rows",
+      "state": "landed-2621"
+    },
+    {
+      "pr": 2608,
+      "head": "84fe95ef54d05f439c25acff0350175b209b3138",
+      "parent": 2602,
+      "from": "0e1d223602c65f7f8c5f049d11932e05e436f0c4",
+      "evidence": "782868a01affc5fb3b3fbbdcaf22aa09f63e6172",
+      "folder": "cuda-b130-logprobs-online-winner",
+      "title": "find a single logprob winner during normalization",
+      "state": "landed-2621"
+    },
+    {
+      "pr": 2609,
+      "head": "f29b6f0db374a85621367a40567e38fe803539e7",
+      "parent": null,
+      "from": "ed4406f4e65e5543b89f468d46144db6d899b633",
+      "evidence": "314db5709d4c144436134c8db382d060a7820295",
+      "folder": "cuda-b130-nvfp4-sign-a16-step",
+      "title": "reuse packed NVFP4 signs in A16 Down step tiles",
+      "state": "individual"
+    },
+    {
+      "pr": 2610,
+      "head": "e2073658e8465742ccea400ea4662226aa640984",
+      "parent": null,
+      "from": "0d77e540047a21c940d3b6f7c04d5eec3e916f86",
+      "evidence": "2bca215bcb08cfe1b70906b12a7b83bc4f15710c",
+      "folder": "cuda-b130-causal-kv-tiled-order",
+      "title": "resolve paged KV moves in parallel and copy in batch order",
+      "state": "landed-2621"
+    },
+    {
+      "pr": 2613,
+      "head": "22f2d97dd90693cf20a6c8aa911d81dae95be9c4",
+      "parent": null,
+      "from": "ed4406f4e65e5543b89f468d46144db6d899b633",
+      "evidence": "3099ce99a32e7b7bb555aab67805fc33394321f2",
+      "folder": "cuda-b130-inkling-paired-prompt-cache",
+      "title": "prepare paired Inkling 2 Q and R and write K and V directly to cache",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2617,
+      "head": "1d9eb85769a7b6a8aead3a8deb9466f8f78f5d0a",
+      "parent": null,
+      "from": "8262b9515187c04c4fb8561dda97b6f4ec3fc5b7",
+      "evidence": "5a9ac832853d72012c49035c76ab1c1ed241e966",
+      "folder": "cuda-b130-vision-qkv-aligned-pairs",
+      "title": "keep three Gemma 4 vision projections in the same warp",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2618,
+      "head": "cc0c46a6dec6f8022ce2e02c52340fcca6b52cf0",
+      "parent": null,
+      "from": "8262b9515187c04c4fb8561dda97b6f4ec3fc5b7",
+      "evidence": "53e77a94cb664fdc909c235286d6b9d179f7ec06",
+      "folder": "cuda-b130-inkling-pair-filter",
+      "title": "consume the routed Inkling 2 expert sum inside its short FFN filter",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2619,
+      "head": "7baf9c9c650a1194309a330a50b76472798c9bad",
+      "parent": null,
+      "from": "8262b9515187c04c4fb8561dda97b6f4ec3fc5b7",
+      "evidence": "aab55e91ff7dab9037053fd62680823c09cddc2f",
+      "folder": "cuda-b130-inkling-paired-qk-halves",
+      "title": "finish the two Inkling 2 key reductions in separate half-warps",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2620,
+      "head": "687794c767a9f76527c82976bf76f6b3f12bf19f",
+      "parent": null,
+      "from": "8262b9515187c04c4fb8561dda97b6f4ec3fc5b7",
+      "evidence": "1452c719f9317c31ff1b5acae7c9982f8c450d89",
+      "folder": "cuda-b130-vision-residual-norm-two-workers",
+      "title": "carry two logical workers per lane in Gemma 4 vision residual normalization",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2622,
+      "head": "2fc27ade58d7e19c17167135971fe5250717f974",
+      "parent": 2607,
+      "from": "43cc980e7aa3c0052f2f7c1606bff636f62eadd7",
+      "evidence": "4e664d46036c4b10107a82e28e5ede692ff7966c",
+      "folder": "cuda-b130-sample-final-distribution-warp",
+      "title": "finish the ordinary sampling distribution within its winning warp",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2624,
+      "head": "e12b40b8ae00334854db2279e1c7f23965081b2b",
+      "parent": null,
+      "from": "a441c49ca436cce2f08ec9bf0f207c0695065222",
+      "evidence": "50a003b5ead29cc6db6380b6a782b2cf7ee3f915",
+      "folder": "cuda-b130-moe-stable-plan-windows",
+      "title": "build the stable MoE prompt plan in independent assignment windows",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2625,
+      "head": "10d7109313cc1358a0d676b8157539f5dcda4e94",
+      "parent": null,
+      "from": "a441c49ca436cce2f08ec9bf0f207c0695065222",
+      "evidence": "74621ab12f86c7d1a6a157cd5baa68ac0f14dae4",
+      "folder": "cuda-b130-inkling-full-pair-norm",
+      "title": "publish the Inkling 2 controller norms with a single barrier",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2626,
+      "head": "0c2b217dc2c463ca169b2c21e055b001ba2e9381",
+      "parent": null,
+      "from": "a441c49ca436cce2f08ec9bf0f207c0695065222",
+      "evidence": "320a20728318003567af23881500e5f201fec337",
+      "folder": "cuda-b130-qwen4-ple-chain-window",
+      "title": "commit small Qwen4 PLE chains with one warp per history plane",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2627,
+      "head": "16cb9eebfca8072d787d729abe22d8b09c66ae96",
+      "parent": 2608,
+      "from": "84fe95ef54d05f439c25acff0350175b209b3138",
+      "evidence": "67a7611a4cc91135cdf2fc2d0c95d46e60004a98",
+      "folder": "cuda-b130-logprob-proven-stripe-winners",
+      "title": "certify logprob winners from the first-pass stripe counts",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2629,
+      "head": "6fd3f997910cfdf3d8e254b7a16e18b627303e4c",
+      "parent": null,
+      "from": "a441c49ca436cce2f08ec9bf0f207c0695065222",
+      "evidence": "6d960fca3f0e362a2e1751c73b0df022a7700101",
+      "folder": "cuda-b130-inkling-broadcast-split-join",
+      "title": "broadcast split weights across the gated Inkling 2 attention join",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2630,
+      "head": "5cc6dc38ee09648d28ec2b8c5b4fc57e4899c438",
+      "parent": null,
+      "from": "a441c49ca436cce2f08ec9bf0f207c0695065222",
+      "evidence": "82c5654fcaee4520cb63d5135a74fc3c7c05564b",
+      "folder": "cuda-b130-rope-short-generic-head-tiles",
+      "title": "rotate generic R64 head tiles in parallel on short sequences",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2631,
+      "head": "36413108dd18a7486b1c6023334c534008dabeeb",
+      "parent": null,
+      "from": "a441c49ca436cce2f08ec9bf0f207c0695065222",
+      "evidence": "0626b24a9f8fdd572033ec8d8fcce18c59442ed2",
+      "folder": "cuda-b130-rms-offspan-pair-lanes",
+      "title": "pair logical lanes on short RMSNorm rows with a partial final pass",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2632,
+      "head": "2c3f762d8af2dacbbb53d11963f5dfa6404d1125",
+      "parent": null,
+      "from": "a441c49ca436cce2f08ec9bf0f207c0695065222",
+      "evidence": "5c855851eaca1a6af9a0169ead8b20c3348a8163",
+      "folder": "cuda-b130-moe-resident-paired-down-runs",
+      "title": "read adjacent Q4_K Down fragments together in full resident tiles",
+      "state": "port-needed"
+    },
+    {
+      "pr": 2633,
+      "head": "9e1317f7fe2f7d377d2359627b7cf8beb54cf51a",
+      "parent": null,
+      "from": "0ab8ce7b40d51519fb56b3e1aa49b7e0d612e4d4",
+      "evidence": "afe19cfc3ac4272b03e18caeb08d834ac43b7793",
+      "folder": "cuda-b130-moe-select-eight-full-rows",
+      "title": "unroll eight picks in full standalone MoE selector rows",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2634,
+      "head": "2c05dc63a9cf460372e252a81bef8587e85cfdca",
+      "parent": null,
+      "from": "0ab8ce7b40d51519fb56b3e1aa49b7e0d612e4d4",
+      "evidence": "46b1d20f65fdfd58bad0ab39b17db43b2123d3f0",
+      "folder": "cuda-b130-qwen4-mtp-embedding-pairs",
+      "title": "balance the four-stream Qwen4 MTP embedding broadcast on short grids",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2635,
+      "head": "d1ddeaaedaa66d750163eee62744369cc092bbdd",
+      "parent": null,
+      "from": "0ab8ce7b40d51519fb56b3e1aa49b7e0d612e4d4",
+      "evidence": "642caebddc4a6ebda10fccd0c7c0e9c271661e74",
+      "folder": "cuda-b130-inkling-paired-mixer-weights",
+      "title": "compute the paired Inkling depth weights in one warp",
+      "state": "under-review-2641"
+    },
+    {
+      "pr": 2637,
+      "head": "30376d1a45da091f18979bf891ac018ac9430c0f",
+      "parent": null,
+      "from": "8a54a60bd12c6de3578a99a37ee88f5fdebd136c",
+      "evidence": "383cc58b55ec2c9570b1d930d9ee43fa34209c6d",
+      "folder": "cuda-b130-inkling-grouped-controller-rows",
+      "title": "group eight rows per CTA for the Inkling low-rank QKV controllers",
+      "state": "individual"
+    },
+    {
+      "pr": 2645,
+      "head": "139576a96c8cad5d0a02b51fa63e5245cb8e9e09",
+      "parent": 2622,
+      "from": "2fc27ade58d7e19c17167135971fe5250717f974",
+      "evidence": "661e5b5696a5dc403fa414e232c9b953b7a506dc",
+      "folder": "cuda-b130-sample-merge-local-ranks",
+      "title": "merge BF16 sampling shortlists with on-chip local ranks",
+      "state": "individual"
+    },
+    {
+      "pr": 2646,
+      "head": "69fca17b3b31790cd682a70bf6791146c7fc6f3b",
+      "parent": null,
+      "from": "2727af5839946619ad7cd9c51e4bc0475e9b242f",
+      "evidence": "cfb06a6ed24085edf2b00dca054c60ca9767aa62",
+      "folder": "cuda-b130-qwen-inject-four-token-tiles",
+      "title": "share separate Qwen3.8 HC injection weights across prompt columns",
+      "state": "individual"
+    },
+    {
+      "pr": 2649,
+      "head": "e9c988677237156303d52da5b88f37aa4be10838",
+      "parent": null,
+      "from": "2727af5839946619ad7cd9c51e4bc0475e9b242f",
+      "evidence": "a34b94b0e44ac5f953ed4800ed13b29c626238c8",
+      "folder": "cuda-b130-iq3s-gate-up-compact-grid",
+      "title": "cache the IQ3_S grid for narrow resident GateUp jobs on SM12",
+      "state": "individual"
+    }
+  ],
+  "sha256": "5675c2bc6408e3d460cad9ab2b2fe523f6f0adaa94581f438a86195e9bf42724",
+  "reference_train": "f6fbde2d0aa241295cf69ca37cdcbdf888d023fb"
+}
