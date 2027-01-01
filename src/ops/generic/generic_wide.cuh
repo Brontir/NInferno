@@ -51,6 +51,7 @@ inline constexpr int kPrepareThreads = 256;
 
 // The shared memory of a preparing CTA, in bytes: what its warps found; and its two tokens as they
 // were read, where that fits, so that they are read once (sm_86 and up lend a CTA 99 KiB).
+// Reserve the same two rows of warp peaks so the shared-memory threshold stays unchanged.
 inline constexpr int kPrepareFound = 2 * (kPrepareThreads / 32) * 4;
 inline constexpr int kPrepareMost  = 99 * 1024;
 
@@ -137,36 +138,46 @@ __global__ void __launch_bounds__(kPrepareThreads)
     auto* const of_warps = reinterpret_cast<float*>(wide_smem);
     auto* const kept     = wide_smem + kPrepareFound;
     const bool keeps     = prepare_shared(k) > kPrepareFound;
-    float by[2]          = {};
-#pragma unroll
-    for (int e = 0; e < 2; ++e) {
-        const int token = first + 8 * e;
-        if (token >= tokens) break;
+    // Four warps per token, so the two peaks and both retained rows need one barrier.
+    constexpr int per   = kPrepareThreads / 2;
+    constexpr int warps = per / 32;
+    const int mine      = first + 8 * (thread / per);
+    float most          = 0.0F;
+    if (mine < tokens) {
         const auto* const from =
-            reinterpret_cast<const uint4*>(x + static_cast<std::int64_t>(token) * ldx);
-        float most = 0.0F;
-        for (int i = thread; i < k / 8; i += kPrepareThreads) {
+            reinterpret_cast<const uint4*>(x + static_cast<std::int64_t>(mine) * ldx);
+        for (int i = thread % per; i < k / 8; i += per) {
             const uint4 v = from[i];
-            if (keeps) reinterpret_cast<uint4*>(kept)[e * (k / 8) + i] = v;
+            if (keeps) reinterpret_cast<uint4*>(kept)[(thread / per) * (k / 8) + i] = v;
             const unsigned w[4] = {v.x, v.y, v.z, v.w};
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 most = fmaxf(most, fmaxf(fabsf(first_value(w[j])), fabsf(second_value(w[j]))));
             }
         }
+    }
+    // fmaxf starts from positive zero and ignores NaNs. The unsigned bits order these peaks.
+#if __CUDA_ARCH__ >= 800
+    most = __uint_as_float(__reduce_max_sync(0xffffffffU, __float_as_uint(most)));
+#else
+#    pragma unroll
+    for (int apart = 16; apart > 0; apart >>= 1) {
+        most = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, apart));
+    }
+#endif
+    if ((thread & 31) == 0) of_warps[thread >> 5] = most;
+    __syncthreads();
+    float by[2];
 #pragma unroll
-        for (int apart = 16; apart > 0; apart >>= 1) {
-            most = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, apart));
-        }
-        float* const mine = of_warps + e * (kPrepareThreads / 32);
-        if ((thread & 31) == 0) mine[thread >> 5] = most;
-        __syncthreads();
+    for (int e = 0; e < 2; ++e) {
+        float peak = kLeast;
 #pragma unroll
-        for (int i = 0; i < kPrepareThreads / 32; ++i) most = fmaxf(most, mine[i]);
-        // Below the bound: `most` is less than twice the power of two.
-        const float power = power_below(fmaxf(most, kLeast));
+        for (int i = 0; i < warps; ++i) peak = fmaxf(peak, of_warps[e * warps + i]);
+        const float power = power_below(peak);
         by[e]             = half * inverse_power(power);
-        if (thread == 0) out.scales[token] = power * inverse_power(half);
+        if (thread == 0 && first + 8 * e < tokens) {
+            out.scales[first + 8 * e] = power * inverse_power(half);
+        }
     }
 
     const int column = first % columns, step = wide_step_bytes(columns);
@@ -174,41 +185,40 @@ __global__ void __launch_bounds__(kPrepareThreads)
                                               static_cast<std::size_t>(first / columns) * step *
                                                   static_cast<unsigned>(k / 16) +
                                               column / 16 * 512 + column % 16 * 64);
-    for (int i = thread; i < k / 16; i += kPrepareThreads) {
+    // One K step of these two tokens takes four consecutive uint4s. Let four lanes
+    // write them together, filling both sectors. The next step is at least 1 KiB away.
+    for (int p = thread; p < k / 4; p += kPrepareThreads) {
+        const int i = p / 4, c = p % 4;
+        const int value = (i >> 4) * kWideStageK + wide_value(Order, c, i & 15);
+        uint2 four[2];
 #pragma unroll
-        for (int c = 0; c < 4; ++c) {
-            const int value = (i >> 4) * kWideStageK + wide_value(Order, c, i & 15);
-            uint2 four[2];
+        for (int e = 0; e < 2; ++e) {
+            const int token = first + 8 * e;
+            four[e]         = make_uint2(0U, 0U);
+            if (token < tokens) {
+                const __nv_bfloat16* const row = x + static_cast<std::int64_t>(token) * ldx;
+                uint2 v;
+                if constexpr (Order == WideOrder::Pairs) {
+                    unsigned two[2]; // values 0 and 2 of the four, then 1 and 3
 #pragma unroll
-            for (int e = 0; e < 2; ++e) {
-                const int token = first + 8 * e;
-                four[e]         = make_uint2(0U, 0U);
-                if (token < tokens) {
-                    const __nv_bfloat16* const row = x + static_cast<std::int64_t>(token) * ldx;
-                    uint2 v;
-                    if constexpr (Order == WideOrder::Pairs) {
-                        unsigned two[2]; // values 0 and 2 of the four, then 1 and 3
-#pragma unroll
-                        for (int i = 0; i < 2; ++i) {
-                            const int at = value + wide_value_apart(Order, i);
-                            two[i] =
-                                keeps ? *reinterpret_cast<const unsigned*>(kept + 2 * (e * k + at))
-                                      : *reinterpret_cast<const unsigned*>(row + at);
-                        }
-                        v = make_uint2(__byte_perm(two[0], two[1], 0x5410U),
-                                       __byte_perm(two[0], two[1], 0x7632U));
-                    } else {
-                        v = keeps ? *reinterpret_cast<const uint2*>(kept + 2 * (e * k + value))
-                                  : *reinterpret_cast<const uint2*>(row + value);
+                    for (int j = 0; j < 2; ++j) {
+                        const int at = value + wide_value_apart(Order, j);
+                        two[j] = keeps ? *reinterpret_cast<const unsigned*>(kept + 2 * (e * k + at))
+                                       : *reinterpret_cast<const unsigned*>(row + at);
                     }
-                    four[e] =
-                        make_uint2(two_halves(first_value(v.x) * by[e], second_value(v.x) * by[e]),
-                                   two_halves(first_value(v.y) * by[e], second_value(v.y) * by[e]));
+                    v = make_uint2(__byte_perm(two[0], two[1], 0x5410U),
+                                   __byte_perm(two[0], two[1], 0x7632U));
+                } else {
+                    v = keeps ? *reinterpret_cast<const uint2*>(kept + 2 * (e * k + value))
+                              : *reinterpret_cast<const uint2*>(row + value);
                 }
+                four[e] =
+                    make_uint2(two_halves(first_value(v.x) * by[e], second_value(v.x) * by[e]),
+                               two_halves(first_value(v.y) * by[e], second_value(v.y) * by[e]));
             }
-            to[static_cast<std::size_t>(i) * (step / 16) + c] =
-                make_uint4(four[0].x, four[0].y, four[1].x, four[1].y);
         }
+        to[static_cast<std::size_t>(i) * (step / 16) + c] =
+            make_uint4(four[0].x, four[0].y, four[1].x, four[1].y);
     }
 }
 
