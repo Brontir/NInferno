@@ -1427,6 +1427,16 @@ void decides_by_generation(const json& fixture) {
     wide.chunk = 2048;
     const double grows = ch::speed_of(moe, bw, q, wide, 1, 2048).prefill / ch::speed_of(moe, bw, q, fast, 1, 2048).prefill;
     check(std::abs(grows - 0.952 / 0.813) < 1e-6, "an MoE's prefill at chunk 2048");
+    // And past 128 tokens an expert (DECISIONS 439): 4096 is 128 of these experts' tokens, 8192
+    // 256.
+    ch::ModelFacts twice = moe;
+    twice.experts        = moe.experts / 2;
+    ch::Candidate widest;
+    widest.chunk       = 4096;
+    const double wider = ch::speed_of(twice, bw, q, widest, 1, 4096).prefill /
+                         ch::speed_of(moe, bw, q, widest, 1, 4096).prefill;
+    check(wider > 1.03 && wider < 1.055 + 1e-6,
+          "an MoE's prefill still grows from 128 to 256 tokens an expert");
     const ch::Speed dense_wide = ch::speed_of(t.model, volta, t.quants[0], wide, 1, 2048);
     check(dense_wide.prefill == v.prefill, "a dense model's prefill does not take the chunk");
     // A 256-token prompt fills 256 of the chunk: 8 tokens per expert (the linears: attention apart).

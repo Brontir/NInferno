@@ -560,17 +560,18 @@ void test_seams() {
         check(top_chunk(moe, pinned) == 1024, "an explicit chunk is kept");
         check(top_chunk(qwen27b(15 * kGiB), serve_like(32768, 1)) == 1024,
               "a dense model keeps 1024");
-        // Nemotron-H (128 experts, 6 a token: 4096 by the shares) has not been started wide yet:
-        // its configured chunk stays the top (plan_family_widens).
+        // Nemotron-H (128 experts, 6 a token) takes the widest like Qwen's; NemoChonk has not been
+        // started wide yet: its configured chunk stays the top (plan_family_widens).
         rt::PlanModelFacts nemotron = nemotron30b(10 * kGiB);
         nemotron.experts            = 128;
         nemotron.experts_used       = 6;
         check(rt::plan_widest_chunk(128, 6) == 4096 &&
-                  top_chunk(nemotron, serve_like(32768, 1)) == 1024 &&
-                  !rt::plan_family_widens("inkling2_text") &&
+                  top_chunk(nemotron, serve_like(32768, 1)) == 4096 &&
+                  rt::plan_family_widens("inkling2_text") &&
+                  rt::plan_family_widens("moe_decoder") && !rt::plan_family_widens("nemochonk") &&
                   rt::plan_family_widens("qwen3_5_moe_text") &&
                   rt::plan_family_widens("gemma4_text"),
-              "Nemotron-H and Inkling 2 keep their configured chunk until started wide");
+              "an MoE widens, but a family not started wide yet keeps its configured chunk");
         // A dense model's configured 512 is not widened to 1024.
         EngineOptions narrow = serve_like(32768, 1);
         narrow.prefill_chunk = 512;
