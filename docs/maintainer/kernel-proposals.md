@@ -10547,3 +10547,18 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+## Gather the embedding inside the MTP input normalization
+
+- **Use.** Both Nemotron-H MTP branches consume the embedding
+  only through the normalized join with the hidden row. The
+  separate gather stores and reads a temporary even for one token.
+- **Prediction.** Save 10 to 35 % of time by gathering inside
+  the two-plane grid. Compare direct pairs and shared quartets.
+  The latter restore the existing 256-lane reduction order.
+- **Measured.** Eight cards, eight widths from 2176 to 3072,
+  BF16 and split Q6/Q8 tables. Repeated and changing IDs both
+  took 22 % less time at the median. After cache pressure the
+  ratio was 1.10 times, with 83 of 1152 cases slower. Keep the
+  previous calls at 2048, above six passes and for other formats.
+  Issuing the gain load early made the median worse.
