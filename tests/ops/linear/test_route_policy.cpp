@@ -292,39 +292,35 @@ void check_answered_before_tuner() {
     const generic::Problem a8{QType::GGML_Q4_K, LinearPolicy::AllowA8, 4096, 6656,
                               generic::Epilogue::Store};
     int compared = 0, from_table = 0;
-    const auto compare = [&](const char* matrix, generic::Problem p, std::int32_t t) {
-        const std::string at = std::string(matrix) +
-                               (p.policy == LinearPolicy::AllowA8 ? " a8" : " a16") +
-                               " T=" + std::to_string(t);
-        const auto answer =
-            generic::route_answer_query(d, p.qtype, p.policy, p.epilogue, p.n, p.k, t);
-        const auto answered =
-            generic::answered_before_tuner_query(d, p.qtype, p.policy, p.epilogue, p.n, p.k, t);
-        if (!answer || !answered) {
-            fail(at + ": no answer");
-            return;
-        }
-        const std::string_view source = answer->evidence.source;
-        const bool dispatch           = source == "route-table" || source == "nvfp4-half-l2" ||
-                              source == "analyzer" || source == "ring-verify-rule";
-        ++compared;
-        from_table += source == "route-table" ? 1 : 0;
-        if (*answered != dispatch) {
-            fail(at + ": the tuner " + (*answered ? "skips" : "times") +
-                 " a width the dispatch answers by " + std::string(source));
-        }
-    };
-    for (const LinearPolicy policy : {LinearPolicy::A16Only, LinearPolicy::AllowA8}) {
-        generic::Problem call = a8;
-        call.policy           = policy;
-        for (const std::int32_t t : {1, 2, 3, 4, 8, 12, 16, 32, 64}) {
-            compare("q4k 4096x6656", call, t);
+    // By default the analyzer's list, the ranking and the ring's rule (to 64 tokens, decision 462)
+    // are ahead of the table at all of these widths. Legacy reads it.
+    for (const RoutePolicy routes : {ops::route_policy(), RoutePolicy::Legacy}) {
+        const ops::ScopedRoutePolicy scoped_routes(routes);
+        for (const LinearPolicy policy : {LinearPolicy::A16Only, LinearPolicy::AllowA8}) {
+            for (const std::int32_t t : {1, 2, 3, 4, 8, 12, 16, 32, 64}) {
+                const std::string at = std::string("q4k 4096x6656 ") +
+                                       (policy == LinearPolicy::AllowA8 ? "a8" : "a16") +
+                                       " T=" + std::to_string(t);
+                const auto answer =
+                    generic::route_answer_query(d, a8.qtype, policy, a8.epilogue, a8.n, a8.k, t);
+                const auto answered = generic::answered_before_tuner_query(
+                    d, a8.qtype, policy, a8.epilogue, a8.n, a8.k, t);
+                if (!answer || !answered) {
+                    fail(at + ": no answer");
+                    continue;
+                }
+                const std::string_view source = answer->evidence.source;
+                const bool dispatch = source == "route-table" || source == "nvfp4-half-l2" ||
+                                      source == "analyzer" || source == "ring-verify-rule";
+                ++compared;
+                from_table += source == "route-table" ? 1 : 0;
+                if (*answered != dispatch) {
+                    fail(at + ": the tuner " + (*answered ? "skips" : "times") +
+                         " a width the dispatch answers by " + std::string(source));
+                }
+            }
         }
     }
-    // The analyzer and the ring's rule (to 64 tokens, decision 462) are ahead of the table at all
-    // of these. This call it answers.
-    compare("iq3xxs 6656x4096",
-            {QType::GGML_IQ3_XXS, LinearPolicy::AllowA8, 6656, 4096, generic::Epilogue::Store}, 1);
     if (compared < 12 || from_table == 0) {
         fail("answered_before_tuner: " + std::to_string(compared) + " widths compared, " +
              std::to_string(from_table) + " from the table: the check is vacuous");
