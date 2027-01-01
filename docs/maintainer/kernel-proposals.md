@@ -10055,3 +10055,24 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## Keep the private DeltaNet residual and Delta in warp registers
+
+- **Regime.** Existing private DV32 and DV64 prompt recurrence
+  after #2486. Qwen4 and Qwen3.6 35B-A3B have 16/32 heads,
+  the 27B geometry has 16/48. Keep all six schedules.
+- **Counted law.** Each warp owns a complete 16 by 8 solve. Its
+  four FP32 values per lane can become TF32 B columns with two
+  shuffles per pair. Repeat for Delta and use transpose_values
+  for the state update. Removes eight shared stores and twelve
+  shared reads per lane per tile, plus warp waits. Expect 5–12 %
+  if the extra dependencies cost less than the round trip. Test
+  both transformations separately and reserve the old bytes too.
+- **Measured.** Across Q16 H32 T≥256 FP16 prompts, the geometric
+  means against the fastest equivalent launch were 1.067×, 1.048×,
+  1.060×, 1.048× and 1.054× on RTX 3090, 4060 Ti, 4080S, 5070 Ti
+  and 5080. H48 was nearly flat on Blackwell. Of both geometries'
+  100 comparisons 56 reached 1.05× and one fell below parity.
+  The minimum over 374 selected private launches of all state
+  types was 0.961×. Changing the shared reservation alone explains
+  little. These measurements cover the recurrence only.

@@ -859,6 +859,58 @@ int clipped_chunk_case() {
     return 0;
 }
 
+// With no decay, unit beta and one-hot keys, every step replaces
+// exactly one state column. The matching query reads it back. The
+// second chunk revisits all 16 columns and the last token changes
+// the first one again. Give each value pair and each row distinct data.
+int check_chunk_columns(int heads) {
+    constexpr int qk = 16, width = 33;
+    auto in = make_inputs({"chunk columns", qk, heads, width, false}, 22711U);
+    for (auto* values : {&in.q, &in.k, &in.g, &in.state}) {
+        std::fill(values->begin(), values->end(), 0.0F);
+    }
+    std::fill(in.beta.begin(), in.beta.end(), 1.0F);
+    const float scale = 1.0F / std::sqrt(static_cast<float>(kStateDim));
+    std::vector<double> state_ref(in.state.size()), out_ref(in.v.size());
+    for (int t = 0; t < width; ++t) {
+        const int col = t % 16;
+        for (int h = 0; h < qk; ++h) {
+            const auto i = (t * qk + h) * kStateDim + col;
+            in.q[i] = in.k[i] = 1.0F;
+        }
+        for (int i = 0; i < heads * kStateDim; ++i) {
+            const auto at                  = t * heads * kStateDim + i;
+            const auto v                   = static_cast<float>((7 * t + 3 * i) % 127 - 63);
+            state_ref[i * kStateDim + col] = v;
+            in.v[at]                       = v;
+            out_ref[at]                    = round_to_bf16(v * scale);
+        }
+    }
+    DeviceInputs device(in);
+    DeviceBuffer state = to_device_f16(in.state);
+    DeviceBuffer out(in.v.size() * sizeof(std::uint16_t));
+    Tensor q(device.q.p, DType::BF16, {kStateDim, qk, width});
+    Tensor k(device.k.p, DType::BF16, {kStateDim, qk, width});
+    Tensor v(device.v.p, DType::BF16, {kStateDim, heads, width});
+    Tensor g(device.g.p, DType::FP32, {heads, width});
+    Tensor beta(device.beta.p, DType::FP32, {heads, width});
+    Tensor output(out.p, DType::BF16, {kStateDim, heads, width});
+    Tensor image(state.p, DType::FP16, {kStateDim, kStateDim, heads});
+    DeviceContext context;
+    const ops::ScopedPrefillRoutes prefill;
+    GuardedDeviceBuffer scratch(ops::gated_delta_net_workspace_capacity_bytes(qk, heads, 1, width));
+    WorkspaceArena workspace(DeviceSpan{scratch.data(), scratch.bytes()});
+    ops::gated_delta_net(q, k, v, g, beta, scale, false, workspace, image, output,
+                         execution(context.stream));
+    cuda_synchronize();
+    if (from_device_bf16(out.p, out_ref.size()) != out_ref ||
+        from_device_f16(state.p, state_ref.size()) != state_ref) {
+        std::cerr << "DeltaNet chunk column order at " << heads << " heads\n";
+        return 1;
+    }
+    return 0;
+}
+
 // A BF16 or FP16 state value as the chunked scan stores it (gated_delta_net/chunked/recurrence.cu,
 // stored_value): BF16 rounded to nearest, FP16 saturated at its largest finite value first.
 float round_to_state(float value, DType dtype) {
@@ -1322,6 +1374,7 @@ int main() {
                                   {1, 3, 5, 7}, 8, 13101u);
 
     failures += clipped_chunk_case();
+    for (const int heads : {32, 48}) failures += check_chunk_columns(heads);
     failures += bf16_state_contract_cases();
     failures += bf16_state_case({"27b", 16, 48, 0, true}, 17001U, {1024, 1024, 17}, 64);
     failures += bf16_state_case({"35b-a3b", 16, 32, 0, true}, 17002U, {4096}, 256);
