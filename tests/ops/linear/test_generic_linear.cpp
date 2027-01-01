@@ -3687,6 +3687,12 @@ int main() {
         for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
             failures += check_wide_widths(f, op, 520, 2816, 230, 67U);
         }
+        if (f.qtype == QType::NVFP4) {
+            // Nemotron's shared Up and Down both end on half a superblock.
+            check(Op::Relu2, 3712, 2688, 17);
+            failures += check_wide_widths(f, Op::Relu2, 3712, 2688, 256, 79U);
+            failures += check_wide_widths(f, Op::Linear, 2688, 3712, 256, 83U);
+        }
         // Rows that end inside a superblock, after one, two and three of its quarters; of parts of
         // two superblocks too; fewer rows than a unit, whose last one ends the plane.
         for (const std::int32_t k : {320, 2688, 2880, 5056}) {

@@ -26,6 +26,8 @@
 // FP16 subtracts from it exactly. So every weight is rounded once, in the FMA that scales it (its
 // scale and its block's min are rounded to FP16 before).
 
+#include "ops/common/fp8_e4m3.cuh"
+#include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.cuh"
 #include "ops/generic/generic_wide_shape.h"
 #include "ops/generic/ggml_iq_tables.cuh"
@@ -35,6 +37,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail::generic::wide {
 
@@ -932,7 +935,9 @@ struct Iq2S : RunScales<Iq2S, 2048> {
 // divisor a row. Its scales lie by the row, so a superblock's number keeps the row apart
 // (kRowNumbers): the row times kNumbers, and the superblock of the row, or its quarter if Short.
 // Short: of rows that end inside a superblock, as ShortRows.
-template <bool Short>
+// Paired: two neighbouring runs fit together below 96 columns. Their code bytes use the
+// native E2M1 instruction or one table of FP16 pairs, one entry per thread.
+template <bool Short, bool Paired = false>
 struct Nvfp4 : NoTable {
     using AsShort                     = Nvfp4<true>;
     static constexpr WideOrder kOrder = WideOrder::Straight;
@@ -951,7 +956,14 @@ struct Nvfp4 : NoTable {
         unsigned pair[2]; // of runs 0 and 1, 2 and 3
     };
 
-    using Run = uint2;
+    using Run                   = std::conditional_t<Paired, uint4, uint2>;
+    static constexpr int kTable = Paired && !kNativeNvfp4 ? 256 * sizeof(unsigned) : 0;
+
+    __device__ __forceinline__ static void tables(int thread) {
+        static_assert(kWideThreads == 256);
+        auto* const to = reinterpret_cast<unsigned*>(wide_smem + kWideOutputBytes);
+        to[thread]     = bits_of(e2m1x2_to_half2(thread));
+    }
 
     template <class Args>
     __device__ __forceinline__ static int quarters(const Args& a, unsigned block) {
@@ -983,7 +995,16 @@ struct Nvfp4 : NoTable {
     }
 
     __device__ __forceinline__ static float scale_value(unsigned scales, int u) {
-        return e4m3_value((scales >> (8 * u)) & 255U);
+        if constexpr (!Paired) return e4m3_value((scales >> (8 * u)) & 255U);
+        const unsigned word = scales >> (16 * (u >> 1));
+        __half2 h           = e4m3x2_to_half2(word);
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ < 890
+        // The bit conversion widens a reserved code to +/-480. Restore NaN in that half.
+        const unsigned codes = __byte_perm(word, 0U, 0x1404U) & 0x7f007f00U;
+        const unsigned bad   = (codes + 0x01000100U) & 0x80008000U;
+        h                    = half2_of(bits_of(h) | (bad - (bad >> 6)));
+#endif
+        return u & 1 ? __high2float(h) : __low2float(h);
     }
 
     // Weights of at most 6 scales. The four lanes of a row hold a quarter of its scales each.
@@ -1004,9 +1025,12 @@ struct Nvfp4 : NoTable {
 
     template <class Args>
     __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
-                                              const Run& /*before*/) {
+                                              const Run& before) {
         const unsigned quarter = c < quarters(a, block) ? c : 0;
-        return *reinterpret_cast<const uint2*>(codes_at(a, block) + quarter * 32 + 8 * u);
+        if constexpr (Paired) {
+            if (u & 1) return make_uint4(before.z, before.w, 0U, 0U);
+        }
+        return *reinterpret_cast<const Run*>(codes_at(a, block) + quarter * 32 + 8 * u);
     }
 
     // The high bytes of a halfword's four values in FP16, whose low bytes are zeros: one permute
@@ -1014,7 +1038,19 @@ struct Nvfp4 : NoTable {
     // the two by the nibble's top bit.
     __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
                                                    unsigned (&out)[2]) {
-        const unsigned nibbles = halfword(r, step);
+        const unsigned nibbles = halfword(make_uint2(r.x, r.y), step);
+        if constexpr (Paired) {
+            const auto one = [](unsigned byte) {
+                if constexpr (kNativeNvfp4) return e2m1x2_to_half2(byte);
+                const auto* const table =
+                    reinterpret_cast<const unsigned*>(wide_smem + kWideOutputBytes);
+                return half2_of(table[byte & 255U]);
+            };
+            const __half2 by = both(s.pair[u >> 1], (u & 1) != 0);
+            out[0]           = bits_of(__hmul2(one(nibbles), by));
+            out[1]           = bits_of(__hmul2(one(nibbles >> 8), by));
+            return;
+        }
         const unsigned pick    = nibbles & 0x7777U;
         const unsigned high    = __byte_perm(__byte_perm(0x3e3c3800U, 0x46444240U, pick),
                                              __byte_perm(0xbebcb880U, 0xc6c4c2c0U, pick),
