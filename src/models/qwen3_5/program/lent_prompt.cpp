@@ -4,6 +4,7 @@
 #include "models/qwen3_5/program/model_family.h"
 #include "models/qwen3_5/program/planning/sequence_plan.h"
 #include "models/qwen3_5/program/storage/draft_context.h"
+#include "spec/offload_price.h"
 
 #include <algorithm>
 #include <cmath>
@@ -49,19 +50,16 @@ std::vector<LentWidth> lent_widths(const SequencePlanImpl& plan) {
 const LentWidth* lent_width(std::span<const LentWidth> widths, const LentPrices& prices,
                             std::size_t lendable_bytes, std::uint32_t chunk,
                             std::uint32_t tokens) noexcept {
-    // The part of a prompt's time that the copies run beside: the attention and the recurrences.
-    // Served prompts of 30,000 tokens on an RTX 3060, 3090 and 4070 Ti: of the time expected
-    // without the offload 0.4 hides what they hid (DECISIONS 340).
-    constexpr double kBeside = 0.4;
     const auto waited        = [&](std::uint32_t width, std::size_t lent) {
         const double calls  = std::ceil(static_cast<double>(tokens) / width);
         const double link   = prices.link_rate > 0 ? prices.link_rate : 1.0;
-        const double beside = prices.prompt_rate > 0 && prices.link_rate > 0
-                                         ? kBeside * tokens / calls / prices.prompt_rate
-                                         : 0.0;
+        const double own    = prices.prompt_rate > 0 && prices.link_rate > 0
+                                  ? tokens / calls / prices.prompt_rate
+                                  : 0.0;
         const auto copied   = static_cast<double>(prices.missed_bytes + lent);
         // The lent experts are missed by the call too, and copied once more to their slots.
-        return calls * (std::max(0.0, copied / link - beside) + static_cast<double>(lent) / link);
+        return calls *
+               (spec::prompt_copy_wait(copied, link, own) + static_cast<double>(lent) / link);
     };
     const LentWidth* best = nullptr;
     double least          = waited(chunk, 0);

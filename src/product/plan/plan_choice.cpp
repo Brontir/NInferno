@@ -704,6 +704,79 @@ offload_price_of(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
     return std::pair{*price, inputs.gpu};
 }
 
+std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunInputs& inputs,
+                                    const PlannedSpeculation& planned) {
+    const runtime::DryRunRung* const rung = planned.plan.chosen();
+    if (rung == nullptr || inputs.subject == nullptr || !inputs.subject->resolved) {
+        return std::nullopt;
+    }
+    const auto streams =
+        static_cast<std::int32_t>(std::max<std::uint32_t>(inputs.options.max_concurrency, 1));
+    // Its drafter's rate at the requests asked for, over plain decode's with every expert held.
+    spec::OffloadPrice price{.cache_fraction = 1, .plain_fraction = 1, .streams = streams};
+    const auto offload = offload_price_of(facts, inputs);
+    if (offload) { price = offload->first; }
+    const SpeculativeBackend backend = planned.speculation.engine.backend;
+    const bool drafts                = backend != SpeculativeBackend::None;
+    const spec::Mode mode            = backend == SpeculativeBackend::Mtp ? spec::Mode::Mtp
+                                       : backend == SpeculativeBackend::DFlash2 ? spec::Mode::DFlash2
+                                                                                : spec::Mode::DFlash;
+    const SpeculationSubject subject =
+        drafts ? subject_of_mode(*inputs.subject, mode) : *inputs.subject;
+    const spec::RoundFacts* const rounds = subject.resolved->facts ? &*subject.resolved->facts
+                                           : subject.resolved->planned_facts
+                                               ? &*subject.resolved->planned_facts
+                                               : nullptr;
+    if (rounds == nullptr) { return std::nullopt; }
+    if (const auto own = price.drafter_fraction.find(spec::mode_name(mode));
+        drafts && own != price.drafter_fraction.end()) {
+        price.cache_fraction = own->second;
+    }
+    spec::SelectOptions options;
+    options.portable_within = 0;
+    options.served          = subject.support;
+    const auto rate         = spec::start_rate(subject.resolved->profile, *rounds,
+                                               spec::card_rates(inputs.gpu), price, drafts, options);
+    if (!rate) { return std::nullopt; }
+
+    choice::ModelFacts model = choice_model_of(facts);
+    with_moe_routes(model, facts, inputs.device);
+    with_prefill_routes(model, inputs.device);
+    const choice::CardFacts card = choice_card_of(inputs.gpu);
+    const auto quant             = quant_option_of(facts);
+    choice::Candidate plain =
+        candidate_storages_of(facts, inputs.options, inputs.gpu.compute_capability);
+    plain.kv      = planned.plan.kv_cache;
+    plain.state   = planned.plan.recurrent;
+    plain.drafter = 0;
+    plain.chunk   = rung->rung.prefill_chunk;
+    choice::Task task;
+    task.concurrency    = static_cast<std::uint32_t>(streams);
+    task.contexts       = {inputs.options.max_context_automatic ? runtime::kExpertOffloadContext
+                                                                : inputs.options.max_context};
+    const double missed = offload ? (1 - (drafts ? price.cache_fraction : price.plain_fraction)) *
+                                        static_cast<double>(facts.model.routed_expert_bytes)
+                                  : 0;
+    const auto seconds  = [&](std::uint32_t prompt) {
+        const double all = choice::single_request_seconds(model, card, quant, plain, task, prompt);
+        const double answer =
+            task.answer / choice::speed_of(model, card, quant, plain, task.concurrency,
+                                            prompt + task.answer / 2.0, prompt)
+                              .decode_per_stream;
+        const double own   = all - answer; // the prompt
+        const double calls = std::ceil(static_cast<double>(prompt) / plain.chunk);
+        return own + calls * spec::prompt_copy_wait(missed, price.link_bytes_per_s, own / calls) +
+               answer / *rate;
+    };
+    double out = std::log(seconds(task.prompt));
+    if (const std::uint32_t prompt = task.long_prompt(); prompt != 0) {
+        out = (out * choice::kMixShortRequests +
+               std::log(seconds(prompt)) * choice::kMixLongRequests) /
+              (choice::kMixShortRequests + choice::kMixLongRequests);
+    }
+    return std::isfinite(out) ? std::optional(std::exp(out)) : std::nullopt;
+}
+
 std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
                                               const DryRunInputs& inputs, const ChoicePins& pins,
                                               const std::string& label, OwnContext memory,

@@ -891,6 +891,10 @@ struct DryRunPlan {
     [[nodiscard]] bool private_contexts() const noexcept;
 };
 
+// The tokens a request is taken to ask for under an automatic context where the routed experts may
+// lie in system RAM: their cache is sized beside a rung of so many.
+inline constexpr std::uint32_t kExpertOffloadContext = 32768;
+
 // Whether `wide`, the plan at a wider prefill `chunk`, serves that chunk with the context, the pool
 // and the cached states of `plan`: from memory that nothing else would take.
 [[nodiscard]] bool plan_width_holds(const DryRunPlan& wide, std::uint32_t chunk,

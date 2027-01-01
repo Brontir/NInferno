@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -109,5 +110,28 @@ struct OffloadPrice {
 // left as they are (false).
 bool price_expert_offload(Profile& profile, const RoundFacts& facts, const CardRates& card,
                           const OffloadPrice& price, const SelectOptions& options = {});
+
+// The decode rate of a start at the load asked for (OffloadPrice::streams) over that of plain
+// decode with every expert on the board: two starts of one model on one card, with and without the
+// offload, compare by it. `profile` has no misses in it yet; `price` holds what the start's cache
+// does (every expert: cache_fraction 1). `drafts`: whether the start has its drafter. nullopt where
+// nothing prices a plain step.
+[[nodiscard]] std::optional<double> start_rate(Profile profile, const RoundFacts& facts,
+                                               const CardRates& card, OffloadPrice price,
+                                               bool drafts, const SelectOptions& options = {});
+
+// The part of a prompt's time that the copies of its missed experts run beside: the attention and
+// the recurrences. Served prompts of 30,000 tokens on an RTX 3060, 3090 and 4070 Ti: of the time
+// expected without the offload 0.4 hides what they hid (DECISIONS 340).
+inline constexpr double kPromptBesideCopies = 0.4;
+
+// The seconds a prefill call waits for `copied_bytes` at the link's rate beyond what its own
+// `seconds` hide.
+[[nodiscard]] constexpr double prompt_copy_wait(double copied_bytes, double link_bytes_per_s,
+                                                double seconds) noexcept {
+    const double copies = link_bytes_per_s > 0 ? copied_bytes / link_bytes_per_s : 0;
+    const double over   = copies - kPromptBesideCopies * seconds;
+    return over > 0 ? over : 0;
+}
 
 } // namespace ninferno::spec

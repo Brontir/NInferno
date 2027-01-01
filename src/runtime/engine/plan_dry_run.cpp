@@ -1450,7 +1450,6 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
 // slack left beyond the rung that holds it a lane of concurrency: the kernel warm-up keeps more
 // than the rung's allowance (RTX 4070 Ti, Qwen4 UD-Q4_K_M, --max-concurrency 8: 608 MiB kept
 // against a 64 MiB allowance moved the plan from rung 133 to 164).
-constexpr std::uint32_t kExpertOffloadContext   = 32768;
 // The KV tokens the pool holds for each lane beside the cache: the longest request of the mix the
 // pool rule weighs a drafter by. With one full context for four lanes, the rule dropped the MTP
 // head of Qwen3.6 35B on an RTX 5070 Ti, whose KV of 16,384 tokens takes a hundredth of the card.

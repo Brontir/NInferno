@@ -534,7 +534,8 @@ ServeOptions parse_serve_options(int argc, char** argv) {
                 throw std::invalid_argument("--host-table must be auto, device, host or disk");
             }
         } else if (arg == "--expert-offload") {
-            const std::string value = require_value("--expert-offload");
+            const std::string value      = require_value("--expert-offload");
+            options.expert_offload_given = true;
             if (value == "off") {
                 options.expert_offload = ninferno::ExpertOffload::Off;
             } else if (value == "auto") {

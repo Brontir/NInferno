@@ -70,6 +70,15 @@ prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFa
                                     const runtime::PlanDeviceFacts& device, const spec::GpuKey& gpu,
                                     const ninferno::EngineOptions& options);
 
+// What a start planned as `planned` takes for the request mix (DECISIONS 73) with every request
+// asked for at once: the prompts at the chunk of its rung, the answers at its drafter's rate there
+// (spec::start_rate) and, under the expert offload, the copies of the experts its cache lacks.
+// Estimates on this board: two starts of one model on it compare by them. nullopt where it does not
+// fit, or no price holds its speculation or its prompts.
+[[nodiscard]] std::optional<double> start_seconds(const PlanSourceFacts& facts,
+                                                  const DryRunInputs& inputs,
+                                                  const PlannedSpeculation& planned);
+
 // The drafter axis: beside plain decode, one option per speculation
 // mode the subject's profile chose or measured and its Engine runs. A profile with measurements
 // (a lab pair's, a local tune's) chooses each mode again over that mode's measurements alone; one

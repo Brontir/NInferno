@@ -708,6 +708,45 @@ std::string offload_advice(ServeOptions options) {
     } catch (const std::exception&) { return ""; } // the refusal stands without it
 }
 
+OffloadChoice offload_choice(const OfflinePlan& whole, const OfflinePlan& offloaded,
+                             std::uint64_t asked_tokens) {
+    if (!offloaded.fits || !offloaded.offloaded) { return {}; }
+    if (!whole.fits) { return {true, "the model does not fit this card whole: " + whole.reason}; }
+    // A cache that holds every expert is the whole model on the card.
+    if (offloaded.cached_expert_bytes >= offloaded.expert_bytes) { return {}; }
+    if (whole.kv_tokens < asked_tokens && offloaded.kv_tokens > whole.kv_tokens) {
+        return {true, "with the whole model on this card the requests have " +
+                          std::to_string(whole.kv_tokens) + " of the " +
+                          std::to_string(asked_tokens) + " tokens asked for, and " +
+                          std::to_string(offloaded.kv_tokens) + " so"};
+    }
+    if (whole.seconds && offloaded.seconds &&
+        *offloaded.seconds < *whole.seconds * (1 - spec::kAskedLoadLoss)) {
+        char text[160];
+        std::snprintf(text, sizeof text,
+                      "priced at %.2f s for the request mix against %.2f s with the whole model on "
+                      "this card, whose prompts are read %u tokens a call",
+                      *offloaded.seconds, *whole.seconds, whole.chunk);
+        return {true, text};
+    }
+    return {};
+}
+
+OffloadChoice offload_choice(ServeOptions options) {
+    if (options.expert_offload_given || options.expert_cpu) { return {}; }
+    options.plan_no_load   = true;
+    options.expert_offload = ExpertOffload::Off;
+    try {
+        const OfflinePlan whole = plan_without_load(options);
+        if (!whole.expert_offload) { return {}; }
+        options.expert_offload  = ExpertOffload::Auto;
+        const OfflinePlan other = plan_without_load(options);
+        const std::uint64_t each =
+            options.max_context != 0 ? options.max_context : runtime::kExpertOffloadContext;
+        return offload_choice(whole, other, each * std::max(1U, options.max_concurrency));
+    } catch (const std::exception&) { return {}; } // the start says what it cannot read
+}
+
 OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::uint64_t> weight_bytes) {
     // The choice, its plan and the plan shown now lay out many rungs alike: one memo of their
     // arenas (#1505).
@@ -886,6 +925,16 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     // config give no routed byte count before the download (Codex on #1600).
     out.expert_offload = facts.model.experts > 1 && facts.model.experts_used > 0 &&
                          runtime::expert_offload_family(facts.model.model_type);
+    if (const runtime::DryRunRung* rung = planned.plan.chosen()) {
+        out.kv_tokens = std::uint64_t{rung->rung.kv_pages} * runtime::kAutomaticContextGrain;
+        out.chunk     = rung->rung.prefill_chunk;
+        out.seconds   = product::start_seconds(facts, at_chosen, planned);
+        if (out.seconds) { out.json["plan"]["mix_seconds"] = *out.seconds; }
+    }
+    out.expert_bytes = facts.model.routed_expert_bytes + facts.model.mtp_routed_expert_bytes;
+    if (planned.plan.expert_cache_mib) {
+        out.cached_expert_bytes = std::uint64_t{*planned.plan.expert_cache_mib} << 20;
+    }
     if (options.expert_offload != ExpertOffload::Off) {
         if (const runtime::DryRunRung* rung = planned.plan.chosen();
             rung != nullptr && planned.plan.expert_file_layers == 0 &&
