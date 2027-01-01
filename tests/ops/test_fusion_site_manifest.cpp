@@ -150,17 +150,19 @@ int main() {
     expect((fusion::site_line("r8_prequantized", r8).branch == "prequantized") == expect_pre,
            "in the band with room: prequantized where the format is compiled for it");
 
-    // qk_norm_rope: the width function; the constant is pending, so 256 on every board.
+    // The 96 MiB board admits 1228 tokens at 20 heads before the paired budget runs out.
     fusion::SiteQuery rope;
     rope.device      = &blackwell;
     rope.query_heads = 16;
     rope.key_heads   = 4;
     rope.tokens      = 256;
     expect(text("qk_norm_rope", rope) ==
-               "site qk_norm_rope band fused geometry=16+4 tokens=256 max_tokens=256",
+               "site qk_norm_rope band fused geometry=16+4 tokens=256 max_tokens=1228",
            "qk_norm_rope fuses through 256");
-    rope.tokens = 257;
-    expect(fusion::site_line("qk_norm_rope", rope).branch == "decomposed", "and not above");
+    rope.tokens = 1228;
+    expect(fusion::site_line("qk_norm_rope", rope).branch == "fused", "last paired width");
+    rope.tokens = 1229;
+    expect(fusion::site_line("qk_norm_rope", rope).branch == "decomposed", "one token over");
     rope.tokens      = 8;
     rope.query_heads = 12;
     rope.key_heads   = 3;

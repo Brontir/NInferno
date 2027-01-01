@@ -39,8 +39,9 @@ inline constexpr std::int32_t kQwen4HcFusedMaxTokens = 16;
  *   Widen    R'[k, t]      = block_out[k, t]           (a BF16 [S*H, T] residual: MTP eh_proj)
  *   Plain    R'            = R                         (already updated, e.g. by the PLE)
  *
- * residual: FP32 [S*H, T] (Combine, Plain); block_out: BF16 [H, T] (Combine, Init) or BF16
- * [S*H, T] (Widen); inject: FP32 [S, T] (Combine). Unused tensors may be empty.
+ * residual: FP32 [S*H, T] (Combine, Plain), or for Combine FP16 (kQwen4HcHalfUnit); block_out:
+ * BF16 [H, T] (Combine, Init) or BF16 [S*H, T] (Widen); inject: FP32 [S, T] (Combine). Unused
+ * tensors may be empty.
  */
 enum class Qwen4HcEntry : std::uint8_t { Combine, Init, Widen, Plain };
 
@@ -70,8 +71,16 @@ struct Qwen4HcMixWeights {
     Tensor inject;
 };
 
-/// residual: FP32 [S*H, T]; mixed: BF16 [H, T]; inject: FP32 [S, T] when down has inject rows,
-/// else empty.
+/// An FP16 residual holds its values over this. Two to the 20th fits, and a value of a thousandth
+/// still has all eleven bits.
+inline constexpr float kQwen4HcHalfUnit = 16.0F;
+
+/// Whether a mix may take and give its residual in FP16, half the bytes: a prompt's Combine in the
+/// int8 form, whose int8 activations round it far coarser. Every mix of the pass has to.
+[[nodiscard]] bool qwen4_hc_half_residual(const Qwen4HcMixWeights& weights, LinearPolicy policy);
+
+/// residual: FP32 [S*H, T], or FP16 (qwen4_hc_half_residual); mixed: BF16 [H, T]; inject: FP32 [S,
+/// T] when down has inject rows, else empty.
 struct Qwen4HcMixOutputs {
     Tensor residual;
     Tensor mixed;

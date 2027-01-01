@@ -115,9 +115,10 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     };
     const auto control = [&](const Tensor& cur, const Tensor& msg, const Controller& ctrl,
                              const Tensor& pair, const Tensor& weight, Tensor z = {},
-                             bool projected = false) {
+                             bool projected = false, Tensor gain = {}, Tensor forget = {}) {
         if (!z.data) z = tmp(c_.gate_rank);
-        Tensor gain = tmp(H), forget = tmp(H);
+        if (!gain.data) gain = tmp(H);
+        if (!forget.data) forget = tmp(H);
         if (!projected) project(pair, ctrl.down, z, work, s);
         if (!ctrl.packed ||
             !ops::try_inkling2_control_pair(z, ctrl.gain.weight, ctrl.forget.weight,
@@ -250,9 +251,30 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                     projected = ops::try_inkling2_control_down(pairs, down, z, work, s);
                 }
                 ops::Inkling2ControlInput inputs[3];
-                for (int j = 0; j < 3; ++j)
-                    inputs[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)],
-                                        pairs[j], weights[j], z[j], projected);
+                ops::Inkling2ControlExpansion group[3]{};
+                bool expanded = false;
+                if (projected && c_.gate_rank == 64 && c[0].packed && c[1].packed && c[2].packed) {
+                    for (int j = 0; j < 3; ++j) {
+                        group[j] = {z[j],
+                                    &c[j].gain.weight,
+                                    &c[j].forget.weight,
+                                    &c[j].packed->weight,
+                                    tmp(H),
+                                    tmp(H)};
+                    }
+                    expanded = ops::try_inkling2_control_expand(group, work, s);
+                    if (expanded) {
+                        for (int j = 0; j < 3; ++j)
+                            inputs[j] = {in[j], msg[j], group[j].gain_out, group[j].forget_out,
+                                         weights[j]};
+                    }
+                }
+                if (!expanded) {
+                    for (int j = 0; j < 3; ++j)
+                        inputs[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)],
+                                            pairs[j], weights[j], z[j], projected,
+                                            group[j].gain_out, group[j].forget_out);
+                }
                 done = ops::try_inkling2_control_norm(inputs, normalized, c_.rms_norm_eps, s);
                 if (!done)
                     for (int j = 0; j < 3; ++j) in[j] = rounded(inputs[j]);
