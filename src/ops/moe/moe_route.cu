@@ -419,7 +419,7 @@ void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStre
     }
     if (select.experts > 256 && select.experts <= kWideExperts &&
         plan.assignments <= kPlanShortWarps * 32) {
-        const bool small       = select.tokens <= kSelectWarps;
+        const bool small  = select.tokens <= kSelectWarps;
         const auto kernel = select.sigmoid ? (small ? select_plan_wide_kernel<kSelectWarps, true>
                                                     : select_plan_wide_kernel<kPlanWarps, true>)
                                            : (small ? select_plan_wide_kernel<kSelectWarps>
