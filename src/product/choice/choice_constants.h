@@ -159,8 +159,10 @@ inline constexpr DecodeLaunches kDecodeLaunches[] = {
     // convolutions, norms, the loop's controls, the attention with its join, prepare and append
     // are the small ones. Eight rows add the router's short-route kernel a visit (43). The fused
     // controller norms and message pairs (#2093, #2096, #1900) and the embedding with its norm
-    // (#1986) took 313 of the small ones out of the captured step: 1634 a step now.
-    {"inkling2_text", WeightClass::Other, 48, 785, {849, 849, 892}, 1, 10, true},
+    // (#1986) took 313 of the small ones out of the captured step.
+    // Joining the static K/V filter and preparation at T1-7 saves one kernel on
+    // 40 sliding visits at one and four rows. The eight-row reference is unchanged.
+    {"inkling2_text", WeightClass::Other, 48, 785, {809, 809, 892}, 1, 10, true},
     {"qwen3_5_text", WeightClass::IQ4, 32, 161, {167, 295, 167}, 1, 7}, // RTX 4060 Ti's census
 };
 
