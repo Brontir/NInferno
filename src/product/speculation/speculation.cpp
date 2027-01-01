@@ -224,10 +224,13 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
 // class, never another's) bounds it instead. The price decides wherever it prices (the analyzer the
 // one decision source, the published tables its exam): the #1315 A/B found a class table ahead of
 // it by 3 % (5070 Ti Gemma 4 26B, #1321) and one 17 % behind (3060 Gemma 4 12B, a table measured on
-// an older engine: 2:3,5:1 at C8 249 tok/s against the priced 2:3,5:2,9:0's 301). true when the
-// class table stood.
+// an older engine: 2:3,5:1 at C8 249 tok/s against the priced 2:3,5:2,9:0's 301). The table is for
+// a server of `streams` requests (Profile::load_asked). true when the class table stood.
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
-                       const spec::CardRates& card, const spec::ProposalRows* rows) {
+                       const spec::CardRates& card, const spec::ProposalRows* rows,
+                       std::uint32_t streams) {
+    resolved.profile.load_asked = static_cast<std::int32_t>(
+        std::clamp<std::uint32_t>(streams, 1, static_cast<std::uint32_t>(spec::kPricedStreams)));
     spec::price_load(resolved.profile, facts, card, rows);
     // Over the choices the facts can run (price_load's), not one it dropped (Opus on #1327).
     if (spec::prices_two_streams(spec::runnable_of(resolved.profile, facts)) ||
@@ -263,7 +266,7 @@ std::string matrices_note(const spec::RoundFacts& facts, const spec::CardRates& 
 // known one-request gain, measured_or_unpriced. `whose` names the facts in the note.
 void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::RoundFacts>& facts,
                const std::string& why, const spec::CardRates& card, const spec::ProposalRows* rows,
-               const std::string& whose) {
+               const std::string& whose, std::uint32_t streams) {
     // Every choice it runs (overall, thinking, non-thinking): a profile whose default decodes
     // plainly may draft in thinking (Codex on #1319); facts_load prices each.
     const std::set<spec::Mode> modes = spec::drafting_modes(resolved.profile);
@@ -290,7 +293,7 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
         return measured_or_unpriced(resolved, "no measured one-request gain of its choices");
     }
     try {
-        if (price_or_measured(resolved, *facts, card, rows)) { return; }
+        if (price_or_measured(resolved, *facts, card, rows, streams)) { return; }
         if (resolved.profile.load_basis == "none") {
             return measured_or_unpriced(resolved,
                                         "no choice it runs has its drafter's round facts");
@@ -356,10 +359,10 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
     }
     const spec::CardRates card = spec::card_rates(gpu);
     // The artifact's own head rows, an empty set where it has none (the full head).
-    price_one(resolved, facts, why, card, &rows, "the artifact's round facts");
+    price_one(resolved, facts, why, card, &rows, "the artifact's round facts", gpu.streams);
     resolved.facts = facts;
     for (auto& other : resolved.other_kinds) {
-        price_one(other, facts, why, card, &rows, "the artifact's round facts");
+        price_one(other, facts, why, card, &rows, "the artifact's round facts", gpu.streams);
         // A mode's own resolution replaces the primary one (subject_of_mode): it carries the
         // facts the offload's price reads too.
         other.facts = facts;
@@ -699,9 +702,9 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
                                  "start prices it from the artifact's facts";
     const std::string whose = "the registry pair's round facts; the artifact's own once converted";
     const spec::ProposalRows* rows = resolved.planned_rows ? &*resolved.planned_rows : nullptr;
-    price_one(resolved, resolved.planned_facts, why, card, rows, whose);
+    price_one(resolved, resolved.planned_facts, why, card, rows, whose, gpu.streams);
     for (auto& other : resolved.other_kinds) {
-        price_one(other, other.planned_facts, why, card, rows, whose);
+        price_one(other, other.planned_facts, why, card, rows, whose, gpu.streams);
     }
 }
 
