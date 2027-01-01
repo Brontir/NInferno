@@ -1071,7 +1071,9 @@ void unified_vision(Builder& builder, const Checkpoint& store, const OJson& v) {
     // [table, 2, h], a column's and a row's position side by side: the x table, then the y table.
     std::vector<std::pair<std::uint64_t, std::uint64_t>> rows;
     for (std::uint64_t axis = 0; axis < 2; ++axis) {
-        for (std::uint64_t at = 0; at < table; ++at) { rows.emplace_back(2 * at + axis, 1); }
+        for (std::uint64_t at = 0; at < table; ++at) {
+            rows.emplace_back(2 * at + axis, 2 * at + axis + 1);
+        }
     }
     builder.vector_from("vision/position_table", store, t + "pos_embedding", {2 * table, h}, rows,
                         {table, 2, h});
