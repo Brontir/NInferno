@@ -138,6 +138,36 @@ Result run(const Case& c, const std::vector<float>& xbc, const std::vector<float
     return r;
 }
 
+// Make each token write a distinct state entry. A later C reads it back, first
+// within a chunk, then from an earlier chunk. With unit steps, no decay and
+// small integers the tiled and scalar associations are exact, even at the tail.
+int check_chunk_transpose() {
+    constexpr int heads = 4, groups = 2, n = 128, inner = 64 * heads, tokens = 65;
+    constexpr int stride = inner + 2 * groups * n;
+    const Case c{{heads, 64, groups, n, 1.0F, 0.0F}, 1, tokens};
+    std::vector<float> xbc(stride * tokens), dt(heads * tokens), zero(heads), one(heads, 1.0F);
+    const std::vector<float> log_a(heads, -128.0F), state(2 * inner * n);
+    for (int j = 0; j < tokens; ++j) {
+        float* p = xbc.data() + j * stride;
+        for (int i = 0; i < inner; ++i) p[i] = static_cast<float>(1 + (j + i) % 97);
+        for (int g = 0; g < groups; ++g) {
+            const auto entry    = [g](int t) { return g * n + (31 * t + 43 * g) % n; };
+            p[inner + entry(j)] = 1.0F;
+            p[inner + groups * n + entry(j / 2)] = 1.0F;
+            // A second signed tap permutes all 32 input times of this chunk.
+            // Entries pointing into the future must be masked by the mix.
+            const int tap = (j / 32) * 32 + (29 * j + 3 * g) % 32;
+            p[inner + groups * n + entry(tap)] -= 1.0F;
+        }
+    }
+    const ops::ScopedPrefillRoutes prefill(true);
+    const Result rows = run(c, xbc, dt, zero, log_a, one, state, {1}, false);
+    const Result step = run(c, xbc, dt, zero, log_a, one, state, {1}, true);
+    if (rows.y == step.y && rows.states == step.states) return 0;
+    std::cout << "FAIL mamba2 chunk transpose changed a token or a state entry\n";
+    return 1;
+}
+
 double relative_l2(const std::vector<double>& a, const std::vector<double>& ref) {
     double num = 0.0, den = 0.0;
     for (std::size_t i = 0; i < a.size(); ++i) {
@@ -636,6 +666,7 @@ int main() {
                 for (const int width : {1, 3, 4}) failures += check_fold(g, batch, width, seed += 10);
             }
         }
+        failures += check_chunk_transpose();
         // Chunks of 32 tokens: whole ones, a short last one, rows side by side.
         for (const int l : {32, 64, 77}) {
             for (const int batch : {1, 3}) {
