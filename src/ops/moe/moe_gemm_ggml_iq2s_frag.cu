@@ -1,7 +1,6 @@
 // Generic MoE grouped GEMM, ggml_iq2_s banks in ggml_frag_v1: every compiled schedule and stage.
 #define NINFERNO_MOE_HALVES
 #include "ops/moe/moe_iq2s_prompt.cuh"
-#include "ops/moe/moe_iq2_down.cuh"
 #include "ops/moe/moe_iq_short_down.cuh"
 
 namespace ninferno::ops::detail::moe {
