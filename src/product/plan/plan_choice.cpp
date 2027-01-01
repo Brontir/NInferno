@@ -333,7 +333,7 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     out.added_small_kernels  = s.added_small_kernels;
     out.hidden            = static_cast<double>(s.hidden_size);
     out.prompt_tail_calls = s.prompt_tail_calls;
-    out.kv_bytes_per_token = [m](KvCacheStorage storage) {
+    out.kv_bytes_per_token   = [m](KvCacheStorage storage) {
         return runtime::plan_kv_bytes_per_token(m, storage);
     };
     if (m.sliding_layers != 0) {

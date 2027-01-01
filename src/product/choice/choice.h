@@ -252,7 +252,7 @@ struct ModelFacts {
     // Per-token and per-lane bytes of the state a step reads, by storage
     // (runtime::plan_kv_bytes_per_token, plan_ring_bytes_per_token, plan_state_bytes).
     std::function<std::uint64_t(KvCacheStorage)> kv_bytes_per_token;
-    std::function<std::uint64_t(KvCacheStorage)> ring_bytes_per_token; // unset: no sliding layers
+    std::function<std::uint64_t(KvCacheStorage)> ring_bytes_per_token;  // unset: no sliding layers
     std::function<std::uint64_t(RecurrentStateStorage)> state_bytes;    // unset: no recurrent layers
     std::uint32_t window = 0;         // the sliding window (0: none)
     // A token's attention: heads x (key + value) summed over the full layers (over every earlier

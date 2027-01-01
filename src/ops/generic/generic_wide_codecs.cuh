@@ -1082,10 +1082,11 @@ struct Iq1M : Ternary<Iq1M> {
     }
 };
 
-// The published int4 weights of AWQ, GPTQ and compressed-tensors: 128 bytes of codes a superblock, two
-// consecutive values a byte (codes), a zero point (high, a byte under 128) and an FP16 scale (scales)
-// a group of Group values. A value is its group's scale times the code less the zero. A byte's
-// second value keeps its bits where they lie, sixteenfold, and has a scale and a zero of its own.
+// The published int4 weights of AWQ, GPTQ and compressed-tensors: 128 bytes of codes a superblock,
+// two consecutive values a byte (codes), a zero point (high, a byte under 128) and an FP16 scale
+// (scales) a group of Group values. A value is its group's scale times the code less the zero. A
+// byte's second value keeps its bits where they lie, sixteenfold, and has a scale and a zero of its
+// own.
 template <int Group>
 struct U4Zp : NoTable {
     static_assert(Group == 32 || Group == 64 || Group == 128);
@@ -1155,8 +1156,8 @@ struct U4Zp : NoTable {
             // 1024 and the byte's low four bits, 1024 and its high ones.
             const unsigned two =
                 __byte_perm(w, 0x64646464U, 0x4040U + 0x101U * (2 * (step & 1) + i)) & 0xfff0ff0fU;
-            out[i] = bits_of(
-                __hmul2(__hadd2(half2_of(two), half2_of(s.less[g])), half2_of(s.scale[g])));
+            out[i] =
+                bits_of(__hmul2(__hadd2(half2_of(two), half2_of(s.less[g])), half2_of(s.scale[g])));
         }
     }
 };
