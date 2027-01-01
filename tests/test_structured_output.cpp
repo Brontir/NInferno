@@ -1780,6 +1780,51 @@ void deep_definitions_contract() {
 #endif
 }
 
+// A choice of single characters and classes is one class (MergeCharacters of the bundled xgrammar):
+// it admits what its alternatives do, counted or not, in the mask as in the matcher.
+void character_choices_contract(const ConstraintCompiler& compiler) {
+    struct Case {
+        std::string regex;
+        std::vector<std::string> admitted, refused;
+    };
+    const std::vector<Case> cases = {
+        {"(.|\\n){2,4}", {"ab", "a\nb", "\n\n\n\n", "\u0436\n\u20ac"}, {"a", "abcde", ""}},
+        {"(a|b|[0-9]|-){1,3}", {"a", "b7-", "000"}, {"c", "a a", "abab"}},
+        {"([^a-y]|x){2}", {"zx", "x!", "\u0436x"}, {"ay", "zb", "z"}},
+        {"([^a]|a|b)+", {"a", "ba\n", "\u0436"}, {""}},
+        {"x(\u0436|\u044f|\u20ac){1,2}y", {"x\u0436y", "x\u20ac\u044fy"}, {"xy", "x\u0431y", "xay"}},
+        {"(ab|c){2}", {"abc", "cc", "abab"}, {"ac", "b", "c"}}};
+    for (const Case& one : cases) {
+        OutputConstraintSpec spec;
+        spec.kind           = OutputConstraintKind::Regex;
+        spec.definition     = one.regex;
+        const auto compiled = compiler.compile(spec);
+        std::vector<std::uint32_t> row(vocabulary_view(*compiled).mask_words);
+        const auto walk = [&](const std::string& text) {
+            ConstraintMatcher matcher(compiled);
+            for (std::size_t at = 0; at <= text.size(); ++at) {
+                matcher.fill_mask(row.data());
+                for (TokenId token = 0; token <= kCloseThenText; ++token) {
+                    if (token == kImEnd || token == kToolCall) { continue; }
+                    const bool accepted = matcher.accept_token(token);
+                    if (accepted) { matcher.rollback(1); }
+                    check(allowed(row.data(), token) == accepted,
+                          "character choices: " + one.regex + ", token " + std::to_string(token) +
+                              " at byte " + std::to_string(at));
+                }
+                if (at < text.size() && !matcher.accept_bytes(text.substr(at, 1))) { return false; }
+            }
+            return matcher.completed();
+        };
+        for (const std::string& text : one.admitted) {
+            check(walk(text), "character choices: " + one.regex + " admits " + text);
+        }
+        for (const std::string& text : one.refused) {
+            check(!walk(text), "character choices: " + one.regex + " refuses " + text);
+        }
+    }
+}
+
 int main() {
     const ConstraintCompiler compiler(vocabulary());
     xgrammar_fixes_contract(compiler);
@@ -1802,6 +1847,7 @@ int main() {
     answer_schema_contract(compiler);
     key_order_contract(compiler);
     speculative_rows_contract(compiler);
+    character_choices_contract(compiler);
     reasoning_gate_contract(compiler);
     self_opened_reasoning_contract();
     answer_header_contract();

@@ -123,3 +123,9 @@ another (a reference counts where it is first followed, so a recursive type is o
 once a byte; `cpp/fsm_builder.cc`, `ParseRegexToIR`, 200 groups and quantifiers (a deeper pattern
 takes upstream's fallback, whose parser stops at its own limit). When updating, re-apply them and run
 `ninferno_structured_output_test` (`deep_definitions_contract`).
+
+Local change: `cpp/grammar_functor.cc`, `SingleElementExprEliminator::MergeCharacters`, marked "NInferno
+local change": a choice whose every alternative is one character or one character class becomes one
+class. Upstream keeps `(.|\n){20,80}` as a counted rule, which every token of two characters leaves, so
+each mask tries the vocabulary at run time: 40 to 300 ms. When updating, re-apply it and run
+`ninferno_structured_output_test` (`character_choices_contract`).

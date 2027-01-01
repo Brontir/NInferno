@@ -7,17 +7,20 @@
 
 #include <xgrammar/xgrammar.h>
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <set>
 #include <stack>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "compiled_grammar_impl.h"
@@ -230,7 +233,88 @@ class SingleElementExprEliminator : public GrammarMutator {
     if (choice_ids.size() == 1) {
       return choice_ids[0];
     }
+    if (const auto merged = MergeCharacters(choice_ids)) {
+      return *merged;
+    }
     return builder_->AddChoices(choice_ids);
+  }
+
+  /*!
+   * \brief NInferno local change (see README.ninferno.md): a choice whose every alternative is one
+   * character or one class is that class, `(.|\n)` for one. Counted, a class is an automaton whose
+   * token masks are known at compile time; a choice would be a rule that every longer token leaves.
+   */
+  std::optional<int32_t> MergeCharacters(const std::vector<int32_t>& choice_ids) {
+    constexpr int32_t kLast = 0x10FFFF;
+    using Ranges = std::vector<std::pair<int32_t, int32_t>>;
+    // Sorted, without overlap or contact.
+    const auto normal = [](Ranges ranges) {
+      std::sort(ranges.begin(), ranges.end());
+      Ranges out;
+      for (const auto& [lower, upper] : ranges) {
+        if (!out.empty() && lower <= out.back().second + 1) {
+          out.back().second = std::max(out.back().second, upper);
+        } else {
+          out.emplace_back(lower, upper);
+        }
+      }
+      return out;
+    };
+    const auto complement = [](const Ranges& ranges) {
+      Ranges out;
+      int32_t next = 0;
+      for (const auto& [lower, upper] : ranges) {
+        if (lower > next) {
+          out.emplace_back(next, lower - 1);
+        }
+        next = upper + 1;
+      }
+      if (next <= kLast) {
+        out.emplace_back(next, kLast);
+      }
+      return out;
+    };
+    Ranges all;
+    bool negative = false;
+    for (int32_t id : choice_ids) {
+      const auto& expr = builder_->GetGrammarExpr(id);
+      if (expr.type == GrammarExprType::kByteString) {
+        std::string bytes;
+        for (int32_t byte : expr) {
+          bytes.push_back(static_cast<char>(byte));
+        }
+        if (bytes.empty() || bytes.size() > 4 || bytes.find('\0') != std::string::npos) {
+          return std::nullopt;
+        }
+        const auto codepoints = ParseUTF8(bytes.c_str(), false);
+        if (codepoints.size() != 1 || codepoints[0] < 0 || codepoints[0] > kLast) {
+          return std::nullopt;
+        }
+        all.emplace_back(codepoints[0], codepoints[0]);
+      } else if (expr.type == GrammarExprType::kCharacterClass) {
+        Ranges own;
+        for (int32_t i = 1; i + 1 < expr.data_len; i += 2) {
+          own.emplace_back(expr[i], expr[i + 1]);
+        }
+        own = normal(std::move(own));
+        if (expr[0] != 0) {
+          negative = true;
+          own = complement(own);
+        }
+        all.insert(all.end(), own.begin(), own.end());
+      } else {
+        return std::nullopt;
+      }
+    }
+    all = normal(std::move(all));
+    // With a negated class among them, what is left out is the shorter list.
+    const Ranges left_out = complement(all);
+    negative = negative && !left_out.empty();
+    std::vector<GrammarBuilder::CharacterClassElement> elements;
+    for (const auto& [lower, upper] : negative ? left_out : all) {
+      elements.push_back({lower, upper});
+    }
+    return builder_->AddCharacterClass(elements, negative);
   }
 
   int32_t VisitCharacterClass(const GrammarExpr& grammar_expr) final {
