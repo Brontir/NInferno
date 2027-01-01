@@ -858,9 +858,9 @@ int increment_counts_contract() {
 // id ascending), NaN as -inf. Row 1 asks for nothing and must stay untouched; row 2 has many
 // equal logits, so the id order decides the list. Row 3 requests only the sampled token.
 int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_winners = false,
-                            int leaders = 0) {
+                            int leaders = 0, int first_top = 5) {
     constexpr int batch = 4;
-    const std::vector<int> wanted{5, -1, ops::kMaximumTopLogprobs, 0};
+    const std::vector<int> wanted{first_top, -1, ops::kMaximumTopLogprobs, 0};
     std::vector<float> logits(static_cast<std::size_t>(physical_rows) * batch, 0.0f);
     std::uint64_t state = 0x9e3779b97f4a7c15ull ^ static_cast<std::uint64_t>(token_domain);
     const auto next = [&state] {
@@ -1477,6 +1477,9 @@ int main() {
     failures += token_logprobs_contract(248320, 248077);
     failures += token_logprobs_contract(262144, 262144);
     failures += token_logprobs_contract(8195, 8193, true);
+    // Maxima from several warps, including the last valid id and a high pad.
+    failures += token_logprobs_contract(8195, 8193, true, 0, 1);
+    failures += token_logprobs_contract(248320, 248077, false, 0, 1);
     for (int leaders : {127, 128, 129}) {
         failures += token_logprobs_contract(8216, 8213, false, leaders);
     }
