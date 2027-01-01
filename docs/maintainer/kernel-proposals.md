@@ -9931,6 +9931,77 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
 - On our boards (decision 418): kept on RTX 50. Served with decision 414: +1.4 % with one chat and
   +1.2 % with two, `fast`, Qwen4 35B UD-IQ2_XXS on an RTX 5070 Ti.
 
+### Compact parity on eight-slot IQ2_XXS Down
+
+- **Regime.** Exact register MMA, native BF16. K512, single eight-slot subtile,
+  unit row step and complete rows. W4×1 keeps the ordinary K order and W1×4
+  the invariant split. At T1–32 the first screen used Qwen4 35B-A3B UD-IQ1_S
+  blk.8. Of the 40 trunk banks, 32 use this Down encoding.
+- **Count.** 8,448 unique weight bytes per W4×1 CTA. Four steps, two
+  rows per lane, eight groups and 128 threads give 8,192 signed lookups.
+  W1×4 has 2,048 lookups. Each CTA precomputes the 128 parity patterns
+  once and reads a single 256-word level table. Expand one half on use.
+  Apply the sign with the two byte permutations that produce BF16.
+- **Frozen estimate.** 1.15–1.40× over the existing decoder, 1.04–1.09× over
+  simple transfers from #2445 and #2471. Require byte equality and 1.05×
+  on multiple devices. Confirmation predicted at least 1.20× and 1.08×
+  on rotating direct W4×1 and W1×4 after the screen. Keep the planner.
+- **A/B.** Against d95532225, alternating ABBA/BAAB graph replay. Screen
+  on RTX 3070, 3090, 4090, 5080 with seven quartets gave 1.419×
+  and 1.130×. The first route exceeded the forecast and the
+  second missed it. The split CTA amortizes its table over fewer groups.
+  No Nsight Compute counter attribution. Held-out UD-IQ1_M blk.6,
+  eleven quartets per case, 3090, 4060 Ti, 4090, 5080
+  at T1–64. Rotating direct gave 1.396× and 1.127×.
+  Including hot and relocated jobs gave 1.366× and 1.114×. Against the
+  strongest transferred control per case the ratios were 1.033×
+  and 1.047×. Against the faster of both old reduction orders
+  W4×1 gave 1.302×. No output mismatches in 14,512
+  comparisons. These are isolated kernel timings with real weights and
+  generated BF16 inputs and top-8 assignments.
+- **Decision.** Proposed for both existing eight-slot orders. R8, prefill,
+  other codecs and uncovered shapes keep their implementation.
+
+On our boards (decision 427): kept. Qwen3.6 35B UD-IQ1_M in `fast` on an RTX 3060 gains 6.4 % with one
+chat and 8.8 % with two.
+
+### Pair IQ4_NL code loads in the unsplit MoE Down schedule
+
+- **Regime.** The short MoE gap next to the split-K entry below. Gemma 4
+  26B UD-IQ3_XXS uses IQ4_NL Down in 29/30 banks. The speed profile
+  chooses four warps over rows at K704, six K visits in the stock decoder.
+  One job of up to eight slots, direct aligned experts, native BF16.
+- **Count.** 64 × 22 × 18 = 25,344 unique weight bytes per active CTA.
+  The generic loader sees the half-step tail on every visit. Issue eleven
+  complete pairs instead. An aligned 64-bit load per lane covers a whole
+  32-byte sector per quad. Two 32-bit instructions touch that sector
+  twice. Exchange one word with the XOR-1 partner per row and pair. Keep
+  two m16n8k16 instructions per scale and the original 22 FP32 FMAs per
+  element. This changes load requests and issue cost, no DRAM byte claim.
+- **Frozen forecasts.** 1.10–1.35× against the generic schedule, 1.05×
+  against the faster of both existing schedules. The paired preload
+  screen expected 5–12% on Ada over its two-visit predecessor. That
+  prediction failed. Its full register unroll Q measured
+  0.944× against current on a 4090. A shared table Z gave
+  1.226× on a 3090. Require identical bytes and at least 5% over
+  the stronger production timing on multiple boards. Preserve the split
+  schedule's different order. No schedule choice by timing.
+- **Test.** Real UD-IQ3_S layer 22, H2816, 128 experts, synthetic top-8
+  jobs and activations, T1–64, eleven alternating ABBA/BAAB samples per
+  cell. Four SM86 boards (3060/70/80/90). The Z confirmation expected
+  1.10–1.22×. It gave 1.206× across direct cases. Q instead gave
+  1.304×, with 1.281× over current for rotating spread and uniform,
+  1.161× over the faster stock median, 98/104 at least 1.05×.
+  Recheck Q's integrated guard on 3070/90, repeat on 3090 and add a 3060. Forecast
+  1.10–1.30× rotating. Actual 1.281×, 1.131× against
+  the faster order. No byte mismatches. No end-to-end speed claim.
+- **Scope.** The existing native BF16 paired-step architecture range
+  only. The 5080 lacked a 5% lead over faster stock in its screen.
+  Other widths, stages and geometries retain their implementations.
+
+On our boards (decision 430): kept on RTX 30. Gemma 4 26B UD-IQ3_XXS in `fast` on an RTX 3090 gains
+1.7 % with one chat and 4.8 % with four.
+
 ## The Mamba2 scan by chunks on the tensor cores (443)
 
 - **Seen.** The scan walks a prompt token by token in FP32: 10 to 11 % of a prompt of Nemotron 3.5 30B
@@ -9940,3 +10011,34 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
 - **Prediction.** 1,058 us to 250 or 300 for 4,096 tokens on the RTX 5090.
 - **Measured.** 1,032 to 333 us there, and a quarter of the time on RTX 3090, 4060 Ti, 4070 Ti SUPER and
   5070 Ti. Decision 443.
+
+## Two E4M3 terms for a 16-bit activation (441)
+
+- **Seen.** A prompt's row-scaled FP8 matrices of Nemotron 3.5 30B NVFP4 run on the register MMA
+  with BF16 activations: 19 % of a prompt on an RTX 5090.
+- **Idea.** A BF16 value has eight significant bits and an E4M3 code four. Under a token scale that
+  is a power of two, a code and the code of what it leaves, sixteen times as large, are the value
+  itself. The products run at twice the BF16 rate.
+- **Prediction.** Half the time a call, 9 to 10 % of Nemotron's prompt.
+- **Measured.** 43 to 54 % less a call on an RTX 5070 Ti; the outputs differ from the BF16 ones by a
+  rounding here and there. Decision 441.
+
+## IQ2 formats on the wide prompt tile (445)
+
+- **Seen.** Dense IQ2_S, IQ2_XS and IQ2_XXS matrices of a prompt run on ggml's int8 kernel; decision 135
+  left them there. They are 10 % of a prompt of Glimmer 1.5 30B on an RTX 4070 Ti SUPER.
+- **Idea.** IQ3_S's codec with a table of half entries of the grids as FP16 pairs, 4 to 16 KiB a CTA.
+- **Prediction.** 20 to 25 % less a call.
+- **Measured.** At 1,024 tokens 26 to 43 % less for IQ2_S and IQ2_XS and 14 to 25 % for IQ2_XXS on RTX
+  4060 Ti, 4070 Ti SUPER and 5070 Ti. Decision 445.
+
+## NVFP4 on the wide prompt tile (446)
+
+- **Seen.** Where W4A4 does not run, a prompt's dense NVFP4 matrices took the int8 tile of 64 by 64 or
+  the register MMA on 16 bits: 18 % of a prompt of Nemotron 3.5 30B NVFP4 on an RTX 5090.
+- **Idea.** An E2M1 code is an FP16 value whose low byte is zero: three byte permutes decode four, and
+  the wide tile multiplies them on 16-bit activations.
+- **Prediction.** As fast a call as Q4_K's on the same tile.
+- **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
+  246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
+  Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
