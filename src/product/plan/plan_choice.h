@@ -79,7 +79,7 @@ prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFa
                                                   const DryRunInputs& inputs,
                                                   const PlannedSpeculation& planned);
 
-// What the start of `inputs` holds, for the comparison of two (offload_reason): plan_model's plan.
+// What a start planned as `planned` holds, for the comparison of two (offload_reason).
 struct StartPlan {
     bool fits = false;
     runtime::PlanRung rung;
@@ -92,7 +92,8 @@ struct StartPlan {
     std::function<std::optional<double>()> seconds; // start_seconds, priced when asked
 };
 
-[[nodiscard]] StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs);
+[[nodiscard]] StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
+                                   PlannedSpeculation planned);
 
 // Why a start without --expert-offload keeps the experts in system RAM by itself (DECISIONS 457),
 // of the plans of both starts; "" where the whole model stays on the card. It goes where the start

@@ -756,9 +756,8 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
     return std::isfinite(out) ? std::optional(std::exp(out)) : std::nullopt;
 }
 
-StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
-    // (Not inside a ScopedPlanProbe: the pool rule weighs a drafter by the whole ladder.)
-    PlannedSpeculation planned      = plan_model(facts, inputs);
+StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
+                     PlannedSpeculation planned) {
     const runtime::DryRunPlan& plan = planned.plan;
     StartPlan out;
     out.concurrency = std::max<std::uint32_t>(inputs.options.max_concurrency, 1);
