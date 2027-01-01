@@ -135,16 +135,26 @@ __device__ __forceinline__ float sum_block(float value, float* warp_sums) {
     return sum;
 }
 
-// The choices of a sampled column, weighed with the noise of the target's draw. Warp 0 calls, lane
-// r < 8 with the choice of rank r, its probability and the logarithm of its noise's factor.
-__device__ __forceinline__ void write_noised(int token, float probability, float factor,
-                                             std::int32_t* next, std::int32_t* tokens,
-                                             float* probabilities) {
+// What a banned token loses of its logit: nothing is left of its chance, and it stays a number.
+constexpr float kRuledOut = -80.0F;
+
+// The choices of a column that its row's sampling weighs anew. Warp 0 calls, lane r < 8 with the
+// choice of rank r, its probability, the logarithm of its noise's factor, and what the request's
+// penalties and bias add to its logit, `adjusts` where it has any.
+__device__ __forceinline__ void write_weighed(int token, float probability, float factor,
+                                              bool adjusts, float adjustment, std::int32_t* next,
+                                              std::int32_t* tokens, float* probabilities) {
     const int lane    = threadIdx.x;
-    const float score = lane < kBest ? logf(probability) + factor : -CUDART_INF_F;
+    const float score =
+        lane < kBest ? logf(probability) + factor + adjustment : -CUDART_INF_F;
     const float best  = warp_max<kBest>(score);
     const float share = lane < kBest ? expf(score - best) : 0.0F;
-    const float scale = warp_sum<kBest>(probability) / warp_sum<kBest>(share);
+    float held        = warp_sum<kBest>(probability); // what the eight hold of the whole
+    if (adjusts) {
+        const float now = warp_sum<kBest>(lane < kBest ? probability * expf(adjustment) : 0.0F);
+        held            = now / (max(1.0F - held, 0.0F) + now);
+    }
+    const float scale = held / warp_sum<kBest>(share);
     int rank          = 0;
 #pragma unroll
     for (int i = 0; i < kBest; ++i) {
@@ -244,14 +254,15 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     __syncthreads();
     const int row_of        = configs != nullptr ? column / steps : 0; // DraftNoise::steps
     const float temperature = configs != nullptr ? configs[row_of].temperature : 0.0F;
-    const bool noised       = temperature > 0.0F && fabsf(peak) < CUDART_INF_F;
+    const bool adjusts      = configs != nullptr && sampling_has_penalties(configs[row_of]);
+    const bool weighed      = (temperature > 0.0F || adjusts) && fabsf(peak) < CUDART_INF_F;
 #pragma unroll
     for (int rank = 0; rank < kBest; ++rank) {
         const int place = place_of(winners[rank]);
         if (place / kBest != tid) { continue; }
         const int row                 = tid * kDraftChoiceTile + place_of(tile_keys[place % kBest]);
         const int token               = id_map != nullptr ? id_map[row] : row;
-        if (noised) {
+        if (weighed) {
             lists[0][rank] = static_cast<std::uint32_t>(token);
             continue;
         }
@@ -259,21 +270,29 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
         probabilities[column * kBest + rank] = expf(value_of(winners[rank]) - peak) / shared_value;
         if (rank == 0) { next[column] = token; }
     }
-    if (!noised) { return; }
+    if (!weighed) { return; }
     __syncthreads();
     if (tid >= kWarpSize) { return; }
     int token         = 0;
-    float probability = 0.0F, factor = 0.0F;
+    float probability = 0.0F, factor = 0.0F, adjustment = 0.0F;
     if (tid < kBest) {
-        token       = static_cast<int>(lists[0][tid]);
-        probability = expf(value_of(winners[tid]) - peak) / shared_value;
-        factor      = -weight * temperature *
-                 logf(sampling_noise(configs[row_of].seed,
-                                     positions[row_of] + offset + column - row_of * steps,
-                                     kSamplePurposeDecode, token));
+        const float value = value_of(winners[tid]);
+        token             = static_cast<int>(lists[0][tid]);
+        probability       = expf(value - peak) / shared_value;
+        if (temperature > 0.0F) {
+            factor = -weight * temperature *
+                     logf(sampling_noise(configs[row_of].seed,
+                                         positions[row_of] + offset + column - row_of * steps,
+                                         kSamplePurposeDecode, token));
+        }
+        if (adjusts) {
+            // The counts as the last round left them.
+            const float ruled = sampling_penalized_logit(value, token, configs[row_of], {});
+            adjustment        = max(ruled - value, kRuledOut);
+        }
     }
-    write_noised(token, probability, factor, next + column, tokens + column * kBest,
-                 probabilities + column * kBest);
+    write_weighed(token, probability, factor, adjusts, adjustment, next + column,
+                  tokens + column * kBest, probabilities + column * kBest);
 }
 
 // One thread for the few rows of a round.

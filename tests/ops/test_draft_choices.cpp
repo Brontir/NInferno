@@ -86,19 +86,58 @@ double noise_of(std::uint64_t seed, int place, int token) {
 constexpr float kWeight     = 0.6F;
 constexpr std::int32_t kOff = 3; // DraftNoise::offset
 
-// Rows of every kind: a greedy one, then sampled ones.
-std::vector<ops::SamplingConfig> make_configs(int batch, std::uint32_t seed) {
+// Rows of every kind: a greedy one, then sampled ones. `counts`, a row's tokens so far over
+// [domain], and `bias` on the device, `penalized`: every row but the third has penalties, the
+// second a bias too.
+std::vector<ops::SamplingConfig> make_configs(int batch, std::uint32_t seed, bool penalized,
+                                              std::int32_t* counts, const float* bias) {
     std::vector<ops::SamplingConfig> configs(static_cast<std::size_t>(batch));
     for (int b = 0; b < batch; ++b) {
         configs[b].temperature = b % 3 == 0 && batch > 1 ? 0.0F : 0.7F + 0.3F * (b % 2);
         configs[b].seed        = 0x9E3779B97F4A7C15ull * (seed + b);
+        if (!penalized || b == 2) { continue; }
+        configs[b].repetition_penalty = b % 2 == 0 ? 1.3F : 1.0F;
+        configs[b].frequency_penalty  = b % 2 == 0 ? 0.0F : 0.8F;
+        configs[b].presence_penalty   = b % 4 == 3 ? 1.5F : 0.0F;
+        configs[b].token_counts       = counts;
+        if (b == 1) { configs[b].logit_bias = bias; }
     }
     return configs;
+}
+
+constexpr std::int32_t kDomain = 300001; // of the tokens, those of a map too
+
+// How often the output has a token: a third of them not, some only in the prompt.
+std::int32_t count_of(std::int32_t token) {
+    return token % 5 == 4 ? ops::kPromptTokenSeen : token % 3;
+}
+
+float bias_of(std::int32_t token) {
+    return token % 7 == 0 ? -std::numeric_limits<float>::infinity() : token % 4 == 0 ? 2.5F : 0.0F;
+}
+
+// What sample() adds to a token's logit, down to a ban's.
+double adjustment_of(const ops::SamplingConfig& config, double value, std::int32_t token) {
+    constexpr double kRuledOut = -80.0;
+    const std::int32_t stored  = count_of(token);
+    double out                 = value;
+    if (config.logit_bias != nullptr) {
+        if (bias_of(token) <= -100.0F) { return kRuledOut; }
+        out += bias_of(token);
+    }
+    if (stored != 0) {
+        out = out > 0 ? out / config.repetition_penalty : out * config.repetition_penalty;
+    }
+    if (stored != 0 && stored != ops::kPromptTokenSeen) {
+        out -= config.presence_penalty + double(config.frequency_penalty) * stored;
+    }
+    return std::max(out - value, kRuledOut);
 }
 
 struct Expected {
     std::vector<std::int32_t> tokens;  // [batch][8]
     std::vector<double> probabilities; // [batch][8]
+    std::vector<double> values;        // [batch][8], the logits
 };
 
 Expected oracle(const std::vector<std::uint16_t>& logits, const std::vector<std::int32_t>& map,
@@ -120,6 +159,7 @@ Expected oracle(const std::vector<std::uint16_t>& logits, const std::vector<std:
         for (int r = 0; r < kBest; ++r) {
             out.tokens.push_back(map.empty() ? order[r] : map[order[r]]);
             out.probabilities.push_back(std::exp(value[order[r]] - value[order[0]]) / sum);
+            out.values.push_back(value[order[r]]);
         }
     }
     return out;
@@ -131,18 +171,27 @@ void weigh(Expected& expected, const std::vector<ops::SamplingConfig>& configs,
     for (std::size_t b = 0; b < configs.size() * steps; ++b) {
         const ops::SamplingConfig& config = configs[b / steps];
         const int place                   = places[b / steps] + kOff + static_cast<int>(b % steps);
-        if (!(config.temperature > 0.0F)) { continue; }
-        auto* tokens = expected.tokens.data() + b * kBest;
-        auto* p      = expected.probabilities.data() + b * kBest;
+        const bool adjusts = config.token_counts != nullptr || config.logit_bias != nullptr;
+        if (!(config.temperature > 0.0F) && !adjusts) { continue; }
+        auto* tokens       = expected.tokens.data() + b * kBest;
+        auto* p            = expected.probabilities.data() + b * kBest;
+        const auto* values = expected.values.data() + b * kBest;
         std::vector<std::pair<double, std::int32_t>> weighed;
-        double before = 0.0, after = 0.0;
+        double before = 0.0, after = 0.0, adjusted = 0.0;
         for (int r = 0; r < kBest; ++r) {
-            const double noise = noise_of(config.seed, place, tokens[r]);
-            weighed.emplace_back(p[r] * std::pow(noise, -double(kWeight) * config.temperature),
+            const double noise = config.temperature > 0.0F
+                                     ? noise_of(config.seed, place, tokens[r])
+                                     : 1.0;
+            const double factor =
+                adjusts ? std::exp(adjustment_of(config, values[r], tokens[r])) : 1.0;
+            weighed.emplace_back(p[r] * factor *
+                                     std::pow(noise, -double(kWeight) * config.temperature),
                                  tokens[r]);
             before += p[r];
+            adjusted += p[r] * factor;
             after += weighed.back().first;
         }
+        if (adjusts) { before = adjusted / (std::max(1.0 - before, 0.0) + adjusted); }
         std::stable_sort(weighed.begin(), weighed.end(),
                          [](const auto& l, const auto& r) { return l.first > r.first; });
         for (int r = 0; r < kBest; ++r) {
@@ -155,7 +204,7 @@ void weigh(Expected& expected, const std::vector<ops::SamplingConfig>& configs,
 // `beyond`: rows of the logits past those a draft may have, all above every other. `steps`: columns
 // a row of the noise, 0 for none.
 int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, int beyond = 0,
-             int steps = 0) {
+             int steps = 0, bool penalized = false) {
     const bool noised       = steps > 0;
     const int stride        = rows + beyond;
     const std::string label = "rows " + std::to_string(rows) + " of " + std::to_string(stride) +
@@ -165,7 +214,8 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
                                : fill == Fill::Special ? " special"
                                                        : "") +
                               (mapped ? " mapped" : "") +
-                              (noised ? " noised by " + std::to_string(steps) : "");
+                              (noised ? " noised by " + std::to_string(steps) : "") +
+                              (penalized ? " penalized" : "");
     std::vector<std::int32_t> map;
     for (int v = 0; mapped && v < rows; ++v) { map.push_back(300000 - 2 * v); }
     DeviceContext context;
@@ -185,7 +235,16 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
                               .probabilities =
                                   Tensor(d_probabilities.data(), DType::FP32, {kBest, batch}),
                               .arrived = Tensor(d_arrived.data(), DType::I32, {counters})};
-    const std::vector<ops::SamplingConfig> configs = make_configs(batch / std::max(steps, 1), seed);
+    std::vector<std::int32_t> counts(kDomain);
+    std::vector<float> bias(kDomain);
+    for (std::int32_t token = 0; token < kDomain; ++token) {
+        counts[token] = count_of(token);
+        bias[token]   = bias_of(token);
+    }
+    DeviceBuffer d_counts = to_device(counts), d_bias = to_device(bias);
+    const std::vector<ops::SamplingConfig> configs =
+        make_configs(batch / std::max(steps, 1), seed, penalized,
+                     static_cast<std::int32_t*>(d_counts.p), static_cast<const float*>(d_bias.p));
     std::vector<std::int32_t> places;
     for (std::size_t r = 0; r < configs.size(); ++r) { places.push_back(1000 * r + 17); }
     DeviceBuffer d_configs = to_device(configs), d_places = to_device(places);
@@ -416,6 +475,11 @@ int main() {
         // A block of drafts a row: one row of seven, three rows of five.
         failures += run_case(rows, 7, Fill::Normal, rows == 131072, seed, 0, 7);
         failures += run_case(rows, 15, Fill::Normal, rows == 131072, seed + 10, 0, 5);
+        for (const Fill fill : {Fill::Normal, Fill::Ties}) {
+            failures += run_case(rows, 1, fill, false, seed + 20, 0, 1, true);
+            failures += run_case(rows, 8, fill, rows == 131072, seed + 21, 0, 1, true);
+            failures += run_case(rows, 20, fill, rows == 131072, seed + 22, 0, 5, true);
+        }
         seed += 20;
     }
     failures += run_chain("one chain to the end", {{0.99F}, {0.98F}, {0.97F}, {0.1F}}, 0.7F, 0.2F);
