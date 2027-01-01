@@ -257,10 +257,18 @@ void wide_grids() {
                               what + ": the CTAs that wait start last");
                     } else {
                         ++collected;
-                        const int warps = gen::wide_collect_warps(g, sms);
-                        check(warps >= 1 && warps <= gen::kWideWarps &&
-                                  (g.collectors() + warps - 1) / warps <= sms,
+                        const auto launch = gen::wide_collect_launch(g, sms);
+                        const int readers = g.collectors() * launch.groups;
+                        check(launch.warps >= 1 && launch.warps <= gen::kWideWarps &&
+                                  launch.ctas <= sms && launch.ctas * launch.warps >= readers &&
+                                  (launch.ctas - 1) * launch.warps < readers,
                               what + ": the second kernel is one wave");
+                        const int groups = gen::wide_collect_groups(g.columns);
+                        check(
+                            g.columns % (16 * launch.groups) == 0 &&
+                                launch.groups ==
+                                    (g.collectors() * groups <= sms * gen::kWideWarps ? groups : 1),
+                            what + ": collectors split whole groups of sixteen when they fit");
                     }
                 }
             }
