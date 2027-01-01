@@ -159,7 +159,12 @@ void launch_wide_codec(Epilogue epilogue, const GemmArgs& args, WorkspaceArena* 
     };
     using C = typename wide::CodecOf<Codec>::type;
     if constexpr (wide_short_rows(Codec)) {
-        if (args.k % kWideStageK != 0) return launch.template operator()<wide::ShortRows<C>>();
+        if (args.k % kWideStageK != 0) {
+            if constexpr (C::kRowNumbers)
+                return launch.template operator()<wide::Nvfp4<true>>();
+            else
+                return launch.template operator()<wide::ShortRows<C>>();
+        }
     }
     launch.template operator()<C>();
 #endif

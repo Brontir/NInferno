@@ -61,7 +61,8 @@ ActivationPlanes activation_planes(Route route, std::int32_t k, std::int32_t tok
         return {t * static_cast<std::size_t>(k / 2), nvfp4_a4_scale_bytes(tokens, k), 0};
     }
     case Family::Fp8BlockMma: { // an E4M3 code a value, at most an FP32 scale a 128
-        const auto t = static_cast<std::size_t>(tokens);
+        const auto t = static_cast<std::size_t>(
+            fp8_block_terms(route.schedule) == 2 ? fp8_pair_rows(tokens) : tokens);
         return {t * static_cast<std::size_t>(k),
                 t * static_cast<std::size_t>(k / kFp8BlockK) * sizeof(float), 0};
     }
@@ -181,11 +182,11 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
 std::size_t laid_out_capacity_bytes(const Problem& problem, const Weight* weight,
                                     std::int32_t min_tokens, std::int32_t max_tokens) {
     const std::size_t planes = route_planes_capacity_bytes(problem, weight, min_tokens, max_tokens);
-    if (ops::route_pins().prefill == PrefillRoute::A16 ||
-        !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, max_tokens))
+    if (ops::route_pins().prefill == PrefillRoute::A16 || !fp8_block_a8_admits(problem, max_tokens))
         return planes;
-    return std::max(planes,
-                    route_workspace_bytes(Route{Family::Fp8BlockMma, 0}, problem.k, max_tokens));
+    const Route tile{Family::Fp8BlockMma,
+                     static_cast<std::uint8_t>(heuristic_fp8_block(problem, max_tokens))};
+    return std::max(planes, route_workspace_bytes(tile, problem.k, max_tokens));
 }
 
 namespace {

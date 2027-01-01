@@ -306,8 +306,8 @@ std::optional<KernelResources> described_route(Route route, const Weight& w, Epi
         case Family::Fp8BlockMma:
 #ifndef NINFERNO_WITHOUT_NVFP4
             if (fp8_row_scaled(w.qtype)) {
-                launch_fp8_row_a8(route.schedule, epilogue, args,
-                                  w.qtype == QType::FP8_E4M3FN_ROW_F32, nullptr, nullptr);
+                launch_fp8_rows(route.schedule, epilogue, args,
+                                w.qtype == QType::FP8_E4M3FN_ROW_F32, nullptr, nullptr);
                 break;
             }
 #endif

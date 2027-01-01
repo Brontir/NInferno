@@ -731,6 +731,17 @@ int heuristic_fp8_block(const Problem& p, std::int32_t tokens) {
     const auto turns = [&](int schedule) {
         return div_up(ctas(schedule), fp8_block_schedule_info(schedule).per_sm * sm_count());
     };
+    // Two terms: the same tiles for half the tokens. A tile may reach past the last row there, but
+    // not between a gate and an up row.
+    if (fp8_row_terms(p.policy) == 2) {
+        const bool whole = p.epilogue == Epilogue::SwiGlu;
+        if (whole && rows % fp8_block_schedule_info(4).block_n != 0) return 6;
+        if (turns(6) <= turns(4)) return 6;
+        return !(whole && rows % fp8_block_schedule_info(5).block_n != 0) &&
+                       13 * turns(5) <= 7 * turns(4)
+                   ? 5
+                   : 4;
+    }
     if (rows % fp8_block_schedule_info(0).block_n != 0) return 2;
     if (tokens <= fp8_block_schedule_info(3).block_m && ctas(2) > sm_count()) return 3;
     if (turns(2) <= turns(0)) return 2;
@@ -2017,8 +2028,14 @@ ScheduleRefusal staged_refusal(int index, const Weight& w) {
 }
 
 namespace {
-constexpr std::array<Fp8BlockScheduleInfo, 4> kFp8BlockSchedules{
-    {{128, 128, 1}, {128, 256, 1}, {64, 64, 2}, {32, 128, 2}}};
+// The last three for two terms (fp8_block_terms), a tile's tokens half its rows of activation.
+constexpr std::array<Fp8BlockScheduleInfo, 7> kFp8BlockSchedules{{{128, 128, 1},
+                                                                  {128, 256, 1},
+                                                                  {64, 64, 2},
+                                                                  {32, 128, 2},
+                                                                  {64, 128, 1},
+                                                                  {64, 256, 1},
+                                                                  {32, 64, 2}}};
 } // namespace
 
 int fp8_block_schedule_count() noexcept { return static_cast<int>(kFp8BlockSchedules.size()); }
@@ -2034,10 +2051,16 @@ ScheduleRefusal fp8_block_refusal(int index, const Weight& w, LinearPolicy polic
         return ScheduleRefusal::Format;
     }
     if (rows && !kNativeNvfp4) return ScheduleRefusal::NotCompiled; // built beside W4A4
-    // --activations exact, or a probe of the A16 path: the E4M3 activations are not the policy's.
-    if (!allows_a8(policy) || route_probe_state.quantized_act == 0) return ScheduleRefusal::Policy;
-    if (rows && !fp8_row_a8_policy(policy)) {
-        return allows_a4(policy) ? ScheduleRefusal::Instruction : ScheduleRefusal::Policy;
+    // A probe of the A16 path, or --activations exact under a block-scaled weight: the E4M3
+    // activations are not the policy's. Two terms are a 16-bit policy's in the fast mode, which the
+    // rule asks for (fp8_block_a8_admits).
+    const int terms = fp8_block_terms(index);
+    if (route_probe_state.quantized_act == 0 || (terms == 1 && !allows_a8(policy))) {
+        return ScheduleRefusal::Policy;
+    }
+    if (rows && terms != fp8_row_terms(policy)) {
+        return allows_a4(policy) && terms == 1 ? ScheduleRefusal::Instruction
+                                               : ScheduleRefusal::Policy;
     }
     const Route route{Family::Fp8BlockMma, static_cast<std::uint8_t>(index)};
     if (!has_features(current_features(), route_requires(route))) {

@@ -9940,3 +9940,34 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
 - **Prediction.** 1,058 us to 250 or 300 for 4,096 tokens on the RTX 5090.
 - **Measured.** 1,032 to 333 us there, and a quarter of the time on RTX 3090, 4060 Ti, 4070 Ti SUPER and
   5070 Ti. Decision 443.
+
+## Two E4M3 terms for a 16-bit activation (441)
+
+- **Seen.** A prompt's row-scaled FP8 matrices of Nemotron 3.5 30B NVFP4 run on the register MMA
+  with BF16 activations: 19 % of a prompt on an RTX 5090.
+- **Idea.** A BF16 value has eight significant bits and an E4M3 code four. Under a token scale that
+  is a power of two, a code and the code of what it leaves, sixteen times as large, are the value
+  itself. The products run at twice the BF16 rate.
+- **Prediction.** Half the time a call, 9 to 10 % of Nemotron's prompt.
+- **Measured.** 43 to 54 % less a call on an RTX 5070 Ti; the outputs differ from the BF16 ones by a
+  rounding here and there. Decision 441.
+
+## IQ2 formats on the wide prompt tile (445)
+
+- **Seen.** Dense IQ2_S, IQ2_XS and IQ2_XXS matrices of a prompt run on ggml's int8 kernel; decision 135
+  left them there. They are 10 % of a prompt of Glimmer 1.5 30B on an RTX 4070 Ti SUPER.
+- **Idea.** IQ3_S's codec with a table of half entries of the grids as FP16 pairs, 4 to 16 KiB a CTA.
+- **Prediction.** 20 to 25 % less a call.
+- **Measured.** At 1,024 tokens 26 to 43 % less for IQ2_S and IQ2_XS and 14 to 25 % for IQ2_XXS on RTX
+  4060 Ti, 4070 Ti SUPER and 5070 Ti. Decision 445.
+
+## NVFP4 on the wide prompt tile (446)
+
+- **Seen.** Where W4A4 does not run, a prompt's dense NVFP4 matrices took the int8 tile of 64 by 64 or
+  the register MMA on 16 bits: 18 % of a prompt of Nemotron 3.5 30B NVFP4 on an RTX 5090.
+- **Idea.** An E2M1 code is an FP16 value whose low byte is zero: three byte permutes decode four, and
+  the wide tile multiplies them on 16-bit activations.
+- **Prediction.** As fast a call as Q4_K's on the same tile.
+- **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
+  246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
+  Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.

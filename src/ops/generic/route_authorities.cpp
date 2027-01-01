@@ -94,7 +94,7 @@ std::optional<RouteAnswer> route_probe(const Ask& ask, const Problem& problem,
     // prefill pin the workspace holds no FP8 planes (workspace_capacity_bytes), so the probe keeps
     // the register MMA there.
     if (forced == 1 && ask.prefill() && route_pins().prefill != PrefillRoute::A16 &&
-        fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens)) {
+        fp8_block_a8_admits(problem, ask.tokens)) {
         const Route r{Family::Fp8BlockMma,
                       static_cast<std::uint8_t>(heuristic_fp8_block(problem, ask.tokens))};
         if (route_admits(r, weight, problem.policy)) return by_pin(r, "route-probe");
@@ -410,9 +410,7 @@ std::optional<RouteAnswer> dense_tune_prefill_band(const Ask& ask, const Problem
 // route table, whose bands for FP8 with a multiplier a row were measured among 16-bit routes.
 std::optional<RouteAnswer> fp8_block_rule(const Ask& ask, const Problem& problem,
                                           const Weight& weight) {
-    if (!ask.prefill() ||
-        !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens))
-        return std::nullopt;
+    if (!ask.prefill() || !fp8_block_a8_admits(problem, ask.tokens)) return std::nullopt;
     const Route r{Family::Fp8BlockMma,
                   static_cast<std::uint8_t>(heuristic_fp8_block(problem, ask.tokens))};
     if (!route_admits(r, weight, problem.policy)) return std::nullopt;

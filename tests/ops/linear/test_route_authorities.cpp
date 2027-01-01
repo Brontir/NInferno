@@ -575,8 +575,9 @@ void check_known() {
         // the cost model, the rules, the MMQ gate: what the tiles of a prefill leave them
         {"rtx4090", q8, big, a16, 64, false, 0, "cost-model"},
         {"rtx4090", q8, big, a16, 1, false, 0, "rmma-rule"},
-        {"rtx4090", QType::GGML_IQ2_S, big, a16, 24, true, 0, "rmma-rule"},
-        {"rtx4090", QType::GGML_IQ2_S, big, LinearPolicy::AllowA8, 512, true, 0,
+        {"rtx4090", QType::GGML_IQ1_S, big, a16, 24, true, 0, "rmma-rule"},
+        {"rtx4090", QType::GGML_IQ2_S, big, a16, 24, true, 0, "wide-prefill-rule"},
+        {"rtx4090", QType::GGML_IQ1_S, big, LinearPolicy::AllowA8, 512, true, 0,
             "mmq-prefill-gate"},
         {"rtx2080ti", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "mmq-prefill-gate"},
         // the block-scaled FP8 tile of a prefill call on a board with the E4M3 MMA (#1265); A16Only
@@ -586,10 +587,10 @@ void check_known() {
         // a route probe forcing quantized activations times that tile too, not the register MMA
         {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 5,
             "route-probe", "", "fp8b.128x128"},
-        // and the tile of a weight with a multiplier a row: beside W4A4 matrices, where they run
-        // (alone, the table's band of 16-bit routes)
+        // and the tile of a weight with a multiplier a row: with one row an activation beside W4A4
+        // matrices, where they run, else with two, ahead of the table's band of 16-bit routes
         {"rtx5090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA8, 4096, true, 0,
-            "route-table", "measured"},
+            "fp8-block-rule", "ranker"},
         {"rtx4090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA4, 4096, true, 0,
             "rmma-rule"},
     };
