@@ -886,21 +886,20 @@ void ProgramImpl::read_speculative_logprobs(const LaunchRows& part, std::size_t 
     if (logits.ne[1] != columns || tokens.ne[0] != columns) {
         throw std::logic_error("a round's logits and tokens have another width than its window");
     }
-    const auto asks = [&](std::size_t i) {
-        return requests[part.lanes[i]].sampling_host.logprobs;
-    };
-    const std::size_t count = part.size * width;
+    const auto asks = [&](std::size_t i) { return requests[part.lanes[i]].sampling_host.logprobs; };
+    const std::size_t count       = part.size * width;
     constexpr std::size_t kRecord = sizeof(ops::TokenLogprobs);
     static_assert(kRecord % sizeof(std::int32_t) == 0);
-    auto scope     = work.scope();
-    Tensor records = work.alloc(DType::I32, {static_cast<std::int32_t>(kRecord / sizeof(std::int32_t)),
-                                             static_cast<std::int32_t>(count)});
+    auto scope = work.scope();
+    Tensor records =
+        work.alloc(DType::I32, {static_cast<std::int32_t>(kRecord / sizeof(std::int32_t)),
+                                static_cast<std::int32_t>(count)});
     auto* const out = static_cast<ops::TokenLogprobs*>(records.data);
     // The records of the tokens from place `token` of launch row `row` on, drawn by the `length`
     // columns from `column` of that row on.
     const auto launch = [&](std::size_t row, std::size_t token, std::size_t column,
                             std::size_t length, std::int32_t alternatives) {
-        const auto first = static_cast<std::int64_t>(row * width + column) * logits.ne[0];
+        const auto first        = static_cast<std::int64_t>(row * width + column) * logits.ne[0];
         const std::size_t place = row * width + token;
         const auto extent       = static_cast<std::int32_t>(length);
         const Tensor drew(static_cast<std::uint16_t*>(logits.data) + first, DType::BF16,
@@ -938,8 +937,7 @@ void ProgramImpl::read_speculative_logprobs(const LaunchRows& part, std::size_t 
     for (std::size_t i = 0; i < part.size; ++i) {
         if (asks(i) < 0) { continue; }
         std::copy_n(read + i * width, requests[part.lanes[i]].pending.produced,
-                    round_logprobs.begin() +
-                        static_cast<std::ptrdiff_t>(part.rows[i] * width));
+                    round_logprobs.begin() + static_cast<std::ptrdiff_t>(part.rows[i] * width));
     }
 }
 
