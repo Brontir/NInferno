@@ -10055,3 +10055,23 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## Elide the split GDN convolution tail checks for complete strips
+
+**Forecast.** In Qwen prefill, a four-token stripe already reuses the
+three history taps. A full-stripe specialization should remove four
+guarded addresses and stores per lane. I expected 5–15 % on long
+tiles. Sweeping channel packing, tile width and CTA order did not
+find a reliable long-prompt winner. The control after a synthetic
+projection was predeclared separately to distinguish producer cache
+residency from repeated warm output.
+
+**Result.** Keep the four-position BF16 pair kernel. For even split
+channels, T > 32 and T divisible by 4, every tap and store is valid
+inside the existing stripe grid. Hoist this fact into its template.
+Leave all other routes unchanged. In a second run with freshly
+written QKV and Z, T256–1024 gave 1.033, 1.042, 1.099, 1.173 and
+1.116× over 1bf0bcb3b on RTX 3090, 4060 Ti, 4080 SUPER, 5070 Ti
+and 5080 across the two Qwen geometries. Long calls near the DRAM
+limit were often flat. The worst written-input comparison across
+both runs was 0.984×. No end-to-end speed is inferred.
