@@ -1388,8 +1388,8 @@ int test_written_call() {
     return failures;
 }
 
-// The same of the syntaxes that write the arguments as one object: JSON with any escapes and blanks,
-// Gemma 4's own values, now and then a byte lost or too many.
+// The same of the syntaxes that write the arguments as one object: JSON with any escapes and
+// blanks, Gemma 4's own values, now and then a byte lost or too many.
 int test_written_object() {
     using Format            = fi::ToolCallFormat;
     int failures            = 0;
@@ -1416,14 +1416,33 @@ int test_written_object() {
     };
     std::mt19937 random(11);
     const auto below = [&](std::size_t n) { return static_cast<std::size_t>(random() % n); };
-    const std::vector<std::string> json_pieces = {
-        "a",       "word ",  "\\n",      "\\\"",     "\\\\",           "\\/",      "\\t",
-        "\\u00e9", "\\u0416", "\\u0000", "\\ud83d\\ude42", "\xC3\xA9", "\xD0\x96", "\xF0\x9F\x99\x82",
-        "{",       "}",      "[",        "]",        ",",              ":",        "<|call|>",
-        "</tool_call>", "'", "<|\\\"|>"};
+    const std::vector<std::string> json_pieces  = {"a",
+                                                   "word ",
+                                                   "\\n",
+                                                   "\\\"",
+                                                   "\\\\",
+                                                   "\\/",
+                                                   "\\t",
+                                                   "\\u00e9",
+                                                   "\\u0416",
+                                                   "\\u0000",
+                                                   "\\ud83d\\ude42",
+                                                   "\xC3\xA9",
+                                                   "\xD0\x96",
+                                                   "\xF0\x9F\x99\x82",
+                                                   "{",
+                                                   "}",
+                                                   "[",
+                                                   "]",
+                                                   ",",
+                                                   ":",
+                                                   "<|call|>",
+                                                   "</tool_call>",
+                                                   "'",
+                                                   "<|\\\"|>"};
     const std::vector<std::string> gemma_pieces = {
         "a", "word ", "\n", "\"", "\\", "\\n", "\xC3\xA9", "\xD0\x96", "\xF0\x9F\x99\x82", "{", "}",
-        "[", "]", ",", ":", "<", "<|", "<|\"", "|>", "<tool_call|>", "'"};
+        "[", "]",     ",",  ":",  "<",  "<|",  "<|\"",     "|>",       "<tool_call|>",     "'"};
     const auto blank = [&]() -> std::string {
         constexpr std::array<const char*, 8> kBlanks = {"", "", "", "", "", " ", "\n", "\r\n  "};
         return kBlanks[below(kBlanks.size())];
@@ -1440,11 +1459,11 @@ int test_written_object() {
         const std::size_t kind = below(depth < 3 ? 9 : 6);
         if (kind < 4) { return string(); }
         if (kind < 6) {
-            static const std::vector<std::string> json = {"1",    "-20",   "1.50", "3e2",
-                                                          "true", "false", "null", "18446744073709551615"};
+            static const std::vector<std::string> json = {
+                "1", "-20", "1.50", "3e2", "true", "false", "null", "18446744073709551615"};
             static const std::vector<std::string> bare = {
-                "1", "-20", "1.50", "true", "null", "pending", "a b", "\"x, y\"", "\"C:\\dir\\\"",
-                "ok<|\"|>"};
+                "1",       "-20", "1.50",     "true",          "null",
+                "pending", "a b", "\"x, y\"", "\"C:\\dir\\\"", "ok<|\"|>"};
             return gemma ? bare[below(bare.size())] : json[below(json.size())];
         }
         std::string text = kind == 6 ? "[" : "{";
@@ -1472,15 +1491,15 @@ int test_written_object() {
             std::string object = "{";
             for (std::size_t n = 1U + below(4), i = 0; i < n; ++i) {
                 object += (i == 0 ? "" : ",") + blank() + (gemma ? "" : "\"") + "name" +
-                          std::to_string(i) + std::string(1U + i, 'n') + (gemma ? "" : "\"") +
-                          ":" + blank() + value(value, gemma, 0) + blank();
+                          std::to_string(i) + std::string(1U + i, 'n') + (gemma ? "" : "\"") + ":" +
+                          blank() + value(value, gemma, 0) + blank();
             }
             object += "}";
             std::string text  = framed(format, object);
             const bool broken = below(5) == 0;
             if (broken) {
                 // An ASCII byte of the object lost, doubled or changed.
-                const std::size_t at = text.find(object) + below(object.size());
+                const std::size_t at              = text.find(object) + below(object.size());
                 constexpr std::string_view kBytes = "\"\\,:{}[]<|> n1";
                 if (static_cast<unsigned char>(text[at]) < 0x80) {
                     switch (below(3)) {
@@ -1508,7 +1527,8 @@ int test_written_object() {
                 (void)decoder.feed(std::string_view(text).substr(at, size));
                 at += size;
                 if (const auto delta = decoder.take_written()) {
-                    failures += check(delta->name.empty() == !name.empty(), "a written call's name");
+                    failures +=
+                        check(delta->name.empty() == !name.empty(), "a written call's name");
                     name += delta->name;
                     sent += delta->arguments;
                 }
@@ -1550,9 +1570,9 @@ int test_written_object() {
             return gemma ? "<|\"|>" + word + "<|\"|>" : "\"" + word + "\"";
         };
         const std::string key = gemma ? "text" : "\"text\"";
-        failures += check(sent_of("{" + key + ": " + quoted(body) + "}") ==
-                              R"({"text":")" + body + "\"",
-                          "a long value was not sent as it was written");
+        failures +=
+            check(sent_of("{" + key + ": " + quoted(body) + "}") == R"({"text":")" + body + "\"",
+                  "a long value was not sent as it was written");
         failures += check(sent_of("{" + key + ": " + quoted("short") + "}").empty(),
                           "a short call was sent in parts");
     }

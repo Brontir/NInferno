@@ -1770,9 +1770,8 @@ std::optional<ToolCallDelta> WrittenToolCall::advance(std::string_view region,
     for (bool more = true; more && at_ != At::End;) {
         switch (at_) {
         case At::Header:
-            more = contract.format == ToolCallFormat::QwenXml
-                       ? read_header(region, contract)
-                       : read_head(region, contract, syntax);
+            more = contract.format == ToolCallFormat::QwenXml ? read_header(region, contract)
+                                                              : read_head(region, contract, syntax);
             break;
         case At::Parameter:
             more = read_parameter(region);
@@ -2422,7 +2421,8 @@ public:
 
 // <tool_call>\n{"name": NAME, "arguments": {...}}\n</tool_call>, calls separated by whitespace.
 // What a syntax's call header being written is read by: each step moves pos past what it expects
-// or says that it may still come (waits) or is something else (fails), and then the rest do nothing.
+// or says that it may still come (waits) or is something else (fails), and then the rest do
+// nothing.
 struct HeadReader {
     std::string_view text;
     std::size_t pos = 0;
@@ -2714,7 +2714,7 @@ public:
                 pos = colon;
             }
             if (key.empty()) { return std::nullopt; }
-            ++pos;  // ':'
+            ++pos; // ':'
             return key;
         }
 
@@ -2872,6 +2872,7 @@ public:
     static constexpr std::string_view kArgs = "[ARGS]";
 
     [[nodiscard]] std::string_view open() const noexcept override { return kOpen; }
+
     [[nodiscard]] std::optional<WrittenHead> written_head(std::string_view region) const override {
         HeadReader head{region};
         head.tag(kOpen);
@@ -3058,6 +3059,7 @@ public:
     static constexpr std::string_view kEnd          = "<|end|>";
 
     [[nodiscard]] std::string_view open() const noexcept override { return kOpen; }
+
     [[nodiscard]] std::optional<WrittenHead> written_head(std::string_view region) const override {
         HeadReader head{region};
         const std::string_view header = head.until(kMessage);
@@ -4065,10 +4067,9 @@ bool WrittenObject::read_string(std::string_view region, std::string& out) {
             if (end + size > region.size()) { break; }
             end += size;
         }
-        closed = end < region.size() && region[end] == '"';
-        const OrderedJson piece =
-            OrderedJson::parse('"' + std::string(region.substr(pos_, end - pos_)) + '"', nullptr,
-                               false);
+        closed                  = end < region.size() && region[end] == '"';
+        const OrderedJson piece = OrderedJson::parse(
+            '"' + std::string(region.substr(pos_, end - pos_)) + '"', nullptr, false);
         if (!piece.is_string()) { return stop(); }
         text = piece.get<std::string>();
     }

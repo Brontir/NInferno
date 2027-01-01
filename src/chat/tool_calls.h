@@ -148,6 +148,7 @@ public:
         return at == std::string_view::npos ? LastCall{}
                                             : LastCall{at, at + open().size(), close()};
     }
+
     // The region's first call while the model writes it, where its arguments are one object that
     // WrittenObject reads: nullopt while its header may still come, no name where the call is
     // read whole.
@@ -156,6 +157,7 @@ public:
         std::size_t arguments = 0; // the object's '{' in the region
         bool gemma4           = false;
     };
+
     [[nodiscard]] virtual std::optional<WrittenHead>
     written_head(std::string_view /*region*/) const {
         return WrittenHead{};
@@ -212,6 +214,7 @@ public:
 
 private:
     enum class At : std::uint8_t { Key, Value, String, Next, End };
+
     struct Level {
         bool object = false;
         bool any    = false;           // it has an item
