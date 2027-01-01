@@ -759,9 +759,9 @@ TallCall tall_call(std::int32_t group, std::int32_t kv_heads, std::int32_t windo
     const double time = gemma4_taller_time(kGemma4BuildArch);
     const double low  = std::ceil(rounds(kGemma4TallWarpRows));
     const double tall = taller ? time * std::ceil(rounds(kGemma4TallerWarpRows)) : low;
-    // In spans a CTA's work takes 1.14 to 1.19 times as long: an SM has one at a time, whose
+    // In spans a CTA's work takes 1.03 to 1.14 times as long: an SM has one at a time, whose
     // prologue hides behind no other's products.
-    if (can_chain && 1.19 * std::max(1.0, rounds(kTallChainWR<Geo>)) *
+    if (can_chain && 1.09 * std::max(1.0, rounds(kTallChainWR<Geo>)) *
                              (kTallChainWR<Geo> > kGemma4TallWarpRows ? time : 1.0) <
                          std::min(low, tall)) {
         return TallCall::Chained;
