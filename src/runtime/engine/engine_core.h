@@ -2251,10 +2251,12 @@ private:
             return state != nullptr && state->dictates();
         }
 
-        [[nodiscard]] std::size_t dictate(std::size_t row, std::span<const TokenId> drafts,
-                                          std::span<TokenId> chain) noexcept override {
+        [[nodiscard]] DictatedChain dictate(std::size_t row, std::span<const TokenId> drafts,
+                                            std::span<TokenId> chain) noexcept override {
             structured::RequestConstraint* state = constraint(row);
-            return state != nullptr ? state->dictate(drafts, chain) : 0;
+            if (state == nullptr) { return {}; }
+            const structured::DictatedChain out = state->dictate(drafts, chain);
+            return {.length = out.length, .from = out.from};
         }
 
         [[nodiscard]] MaskRowClass row_class(std::size_t row) const noexcept override {

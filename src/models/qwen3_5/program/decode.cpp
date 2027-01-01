@@ -786,7 +786,8 @@ void ProgramImpl::fill_dflash_draft_masks(const LaunchRows& part, runtime::Maske
         const TokenId* drafts    = dflash_host_egress->drafts.data() + i * k;
         TokenId* const chain     = dflash_host_egress->dictated.data() + i * k;
         const std::size_t extent = verified(i).size();
-        const std::size_t length = masks.dictate(part.rows[i], {drafts, extent}, {chain, extent});
+        const std::size_t length =
+            masks.dictate(part.rows[i], {drafts, extent}, {chain, extent}).length;
         std::copy(drafts + length, drafts + k, chain + length);
     }
     if (dictates) { release_dictated_drafts(); }
@@ -872,11 +873,12 @@ void ProgramImpl::dictate_chain(std::uint32_t lane, std::size_t unit_row,
     const DraftColumns columns =
         choose_draft_columns(std::span<const DraftStepChoices>(steps.data(), drafted),
                              request.copy_drafts(), room, false, sides, chain);
-    const std::size_t length =
+    const runtime::DictatedChain dictated =
         masks.dictate(unit_row, {chain.data(), columns.chain}, {out.data(), room});
-    if (length == 0) { return; }
-    std::copy_n(out.begin(), length, request.copy.begin());
-    request.copy_count = static_cast<std::uint32_t>(length);
+    if (dictated.length == 0) { return; }
+    std::copy_n(out.begin(), dictated.length, request.copy.begin());
+    request.copy_count    = static_cast<std::uint32_t>(dictated.length);
+    request.dictated_from = static_cast<std::uint32_t>(dictated.from);
     request.copy_match = kDictatedMatch;
     request.dictated   = true;
 }
@@ -918,8 +920,17 @@ std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::Mask
                 part.lanes[row], part.rows[row], masks,
                 std::min(launch_windows[tree].drafts, remaining > 1 ? remaining - 1 : 0U));
         }
-        gain += copy_tokens(request.copy_drafts(), launch_windows[tree].drafts) -
-                copy_tokens(request.copy_drafts(), launch_windows[window].drafts);
+        // What the row's chain or its copy brings at a window's width.
+        const auto tokens = [&](std::size_t of) {
+            const std::uint32_t drafts = launch_windows[of].drafts;
+            return request.dictated
+                       ? dictated_tokens(request.copy_drafts(), request.dictated_from,
+                                         draft_hold_chance(request.speculative_stats.accepted_tokens,
+                                                           request.speculative_stats.rounds),
+                                         drafts)
+                       : copy_tokens(request.copy_drafts(), drafts);
+        };
+        gain += tokens(tree) - tokens(window);
     }
     if (part.size == 1 && bound < copy_window_drafts) { return window; }
     const float cost        = copy_window_cost(copy_costs, launch_windows[window].depth, part.size);

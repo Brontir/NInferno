@@ -1807,10 +1807,15 @@ void dictated_drafts_contract() {
         check(!request.violated(), "dictated drafts: the text is admitted");
         std::vector<TokenId> chain(room);
         const auto given        = bytes_of(drafts);
-        const std::size_t count = request.dictate(given, chain);
+        const DictatedChain made = request.dictate(given, chain);
+        const std::size_t count  = made.length;
+        check(count == 0 || (made.from < count && made.from <= given.size() &&
+                             std::equal(given.begin(), given.begin() + static_cast<std::ptrdiff_t>(made.from),
+                                        chain.begin())),
+              "dictated drafts: the drafts come first");
         // The matcher is where it was: the same call again says the same.
         std::vector<TokenId> again(room);
-        check(request.dictate(given, again) == count && again == chain,
+        check(request.dictate(given, again).length == count && again == chain,
               "dictated drafts: the request stays where it was");
         return spelled(std::span<const TokenId>(chain.data(), count));
     };
@@ -1842,7 +1847,7 @@ void dictated_drafts_contract() {
           {"{\"\xD0", ""}}) {
         RequestConstraint request(compiler.compile(schema_spec(named)), false);
         request.commit(bytes_of(written));
-        const std::size_t count = request.dictate({}, chain32);
+        const std::size_t count = request.dictate({}, chain32).length;
         check(spelled(std::span<const TokenId>(chain32.data(), count)) == expected,
               "dictated drafts: whole characters after " + written);
         check(!request.violated(), "dictated drafts: the request goes on");
@@ -1850,7 +1855,7 @@ void dictated_drafts_contract() {
     RequestConstraint silent(ConstraintCompiler(vocabulary()).compile(schema_spec(schema)), false);
     silent.commit(bytes_of("{\""));
     std::array<TokenId, 4> chain{};
-    check(silent.dictate({}, chain) == 0, "dictated drafts: none without a tokenizer");
+    check(silent.dictate({}, chain).length == 0, "dictated drafts: none without a tokenizer");
 }
 
 int main() {

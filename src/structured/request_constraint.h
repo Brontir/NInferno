@@ -33,6 +33,13 @@ private:
     bool open_           = true;
 };
 
+// A chain of drafts with what a grammar dictates in them (RequestConstraint::dictate): its length,
+// and its first token that the grammar wrote; the ones before it are the drafts'.
+struct DictatedChain {
+    std::size_t length = 0;
+    std::size_t from   = 0;
+};
+
 // Where a constrained output stands relative to its constrained text.
 struct ConstraintGate {
     enum class Mode : std::uint8_t {
@@ -112,11 +119,11 @@ public:
     // as the grammar admits them; where it dictates other text (a property's name the drafter does
     // not know) or the drafts end, it goes on with the dictated text and, where the grammar would
     // take any whitespace and punctuation, with what this answer wrote in the same place before
-    // (joint). Writes the chain to `chain`, as far as it has room, and returns its length; 0 where
-    // the grammar adds nothing to `drafts`, and where dictates() is false. A wrong guess costs a
-    // draft: the target draws every token under its mask.
-    [[nodiscard]] std::size_t dictate(std::span<const TokenId> drafts,
-                                      std::span<TokenId> chain) noexcept;
+    // (joint). Writes the chain to `chain`, as far as it has room. Empty where the grammar adds
+    // nothing to `drafts`, and where dictates() is false. A wrong guess costs a draft: the target
+    // draws every token under its mask.
+    [[nodiscard]] DictatedChain dictate(std::span<const TokenId> drafts,
+                                        std::span<TokenId> chain) noexcept;
 
     // Advances with tokens the Engine committed to the sequence (model-sampled or injected).
     void commit(std::span<const TokenId> tokens) noexcept;

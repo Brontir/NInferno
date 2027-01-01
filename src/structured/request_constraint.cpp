@@ -611,13 +611,13 @@ bool RequestConstraint::dictates() const noexcept {
            !declares_free_grammar(*compiled_);
 }
 
-std::size_t RequestConstraint::dictate(std::span<const TokenId> drafts,
-                                       std::span<TokenId> chain) noexcept {
-    if (!dictates()) { return 0; }
+DictatedChain RequestConstraint::dictate(std::span<const TokenId> drafts,
+                                         std::span<TokenId> chain) noexcept {
+    if (!dictates()) { return {}; }
     const auto started  = std::chrono::steady_clock::now();
     std::uint32_t steps = 0;
     std::size_t count   = 0;
-    bool dictated       = false;
+    std::size_t from    = chain.size(); // the first dictated token's place
     try {
         std::string text = written_;
         const auto take  = [&](TokenId token) {
@@ -647,26 +647,26 @@ std::size_t RequestConstraint::dictate(std::span<const TokenId> drafts,
             const std::string dictation =
                 dictated_text(text, std::move(forced), (chain.size() - count) * kDraftBytes);
             const std::string_view ahead = whole_characters(dictation);
+            from = count;
             if (!ahead.empty()) {
                 for (const TokenId token : view_.vocabulary->encode(ahead)) {
                     if (!take(token)) { break; }
-                    dictated = true;
                 }
             }
         }
         matcher_.rollback(steps);
     } catch (const std::exception& error) {
         violate(std::string("grammar matcher failed while drafting: ") + error.what());
-        return 0;
+        return {};
     } catch (...) {
         violate("grammar matcher failed while drafting");
-        return 0;
+        return {};
     }
     mask_host_ns_ +=
         static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                        std::chrono::steady_clock::now() - started)
                                        .count());
-    return dictated ? count : 0;
+    return count > from ? DictatedChain{count, from} : DictatedChain{};
 }
 
 void RequestConstraint::commit(std::span<const TokenId> tokens) noexcept {

@@ -589,8 +589,9 @@ struct RequestControl {
     std::uint32_t copy_match    = 0;
     std::uint32_t copied_drafts = 0;
     // `copy` is the row's whole chain, its drafter's with what its constraint dictates
-    // (runtime::MaskedUnit::dictate).
-    bool dictated = false;
+    // (runtime::MaskedUnit::dictate) from place dictated_from on.
+    bool dictated               = false;
+    std::uint32_t dictated_from = 0;
     CopyRecord copies;
     // Where its text copies from, and what its prompt says of that.
     CopyFinder copy_finder;

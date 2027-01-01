@@ -98,8 +98,8 @@ struct CopyDrafts {
 };
 
 // A chain that a constraint dictates (RequestControl::dictated) counts as a copy behind this many
-// equal tokens: a token of it misses in 6 rounds of 100 (what the drafter gave it, and the values
-// between the names).
+// equal tokens: a dictated token of it misses in 6 rounds of 100, for the guesses between the names
+// and the tokenizer's other ways to cut a text.
 inline constexpr std::uint32_t kDictatedMatch = 32;
 inline constexpr float kCopyMiss = 2.0F;
 inline constexpr float kCopyBase = 1.79F;
@@ -136,6 +136,25 @@ struct CopyRecord {
     float held = 1.0F, tokens = 1.0F;
     for (std::uint32_t i = 0; i < std::min<std::size_t>(copy.tokens.size(), drafts); ++i) {
         held *= 1.0F - copy_miss_chance(copy.miss, copy.match + i);
+        tokens += held;
+    }
+    return tokens;
+}
+
+// The chance that a request's own draft holds where the round reaches it, by its rounds so far: each
+// ends at one miss at most. Before them 0.8, which counts as five drafts.
+[[nodiscard]] inline float draft_hold_chance(std::uint64_t accepted,
+                                             std::uint64_t rounds) noexcept {
+    return (static_cast<float>(accepted) + 4.0F) / (static_cast<float>(accepted + rounds) + 5.0F);
+}
+
+// copy_tokens of a chain that a constraint completes (RequestControl::dictated): its tokens before
+// place `from` are the drafter's, which hold with the chance `drafted`.
+[[nodiscard]] inline float dictated_tokens(const CopyDrafts& chain, std::uint32_t from,
+                                           float drafted, std::uint32_t drafts) noexcept {
+    float held = 1.0F, tokens = 1.0F;
+    for (std::uint32_t i = 0; i < std::min<std::size_t>(chain.tokens.size(), drafts); ++i) {
+        held *= i < from ? drafted : 1.0F - copy_miss_chance(chain.miss, chain.match + i);
         tokens += held;
     }
     return tokens;
