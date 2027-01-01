@@ -244,7 +244,8 @@ inline constexpr FittedHoldout kRouteCostHoldouts[] = {
 
 // The prompt attention's schedule and its price, three codecs of one script: its --holdout line.
 inline constexpr std::string_view kPromptAttentionHeldOut =
-    "rms bf16 6.6 % and 0.1, fp8 7.6 % and 0.2, int8 9.3 % and 0.2";
+    "rms bf16 8.1 % and 0.6, fp8 7.7 % and 0.5, int8 7.1 % and 0.2, nvfp4 8.1 % and 0.5, k8v4 8.7 "
+    "% and 0.8";
 inline constexpr std::string_view kPromptAttentionFit =
     "tools/fits/prefill/fit_prompt_attention.py (DECISIONS 146)";
 inline constexpr Holdout h_prompt_schedule = Holdout::checked(
@@ -255,16 +256,18 @@ inline constexpr Holdout h_prompt_schedule = Holdout::checked(
     kPromptAttentionHeldOut, kPromptAttentionFit,
     "it picks one of the schedules that give the same bytes");
 // Qwen4's sparse attention in a prompt, the keys of each kernel's rows: its script's --holdout
-// line. The 51 % are one call; the other pairs lie within 6.
+// line. The 52 % are one call; the other pairs lie within 6.
 inline constexpr Holdout h_qwen4_prompt = Holdout::checked(
     "one layer's calls of 1024 and 4096 tokens over BF16, FP8 and INT8 keys after 2K to 61K on "
     "seven boards, the figures one for all",
     "each board by the fit of the others", "the error of a call's time",
-    "at most bf16 mask 28 %, bf16 pairs 51 %, fp8 mask 29 %, int8 rows 23 %, union of eight 18 %",
+    "at most bf16 mask 31 %, bf16 pairs 50 %, fp8 mask 27 %, int8 rows 23 %, union of eight 18 %",
     "tools/fits/prefill/fit_qwen4_prompt.py (DECISIONS 348)");
 inline constexpr Holdout h_prompt_half = Holdout::none(
-    "`half`: a sweep of CTAs of half the height against one of full ones: 65 and 66 % of a CTA's "
-    "time over FP8 and INT8 keys, 96 over BF16, where they gain nothing: 100",
+    "`half`: a sweep of CTAs of half the height against one of full ones: 65 % of a CTA's time "
+    "over "
+    "every format; `few_alone`: a CTA of 64 rows with an SM to itself, 40 to 50 % by the error of "
+    "BF16's calls on seven boards: 45",
     "one figure for every board: none left out", "prompt/schedule.h at CausalPromptCtas",
     "it picks one of the schedules that give the same bytes");
 
@@ -330,6 +333,15 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "request's fixed time is not modeled); the exact (BF16) rows were fitted before the "
          "attention term and keep that fit's time",
          "choice_constants.h at the file head and at PrefillEta")},
+    {kChoice, "kPrefillExactEta",
+     Holdout::none(
+         "tools/fits/prefill/fit_prefill.py --exact on tools/fits/data/prefill/rows_exact.json: "
+         "114 "
+         "points at 2K / 9K / 24K-token prompts of 19 files on the RTX 3060, 3090, 4060 Ti, 4070 "
+         "Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090 (2026-12-31)",
+         "every card by the rate of its generation's others: dense within 25 %, MoE within 35 %; "
+         "the NVFP4 rows and Blackwell's MoE rest on one card each",
+         "DECISIONS 406")},
     {kChoice, "kPrefillTilesEta",
      Holdout::none(
          "the census of one ~1.8K-token prompt (nsys; the RTX 4090, 4070 Ti, RTX 3060 and RTX 5070 "
@@ -595,7 +607,7 @@ inline constexpr Holdout h_step = Holdout::checked(
     "the steps of one to eight requests on nine boards of four generations: the registry's tunes "
     "since 2026-12-24, tunes and servers under a steady load (tests/fixtures/round_cost)",
     "each board in turn left out of the fit",
-    "measured / priced, rms inside a board's configurations of one model", "2.9 %",
+    "measured / priced, rms inside a board's configurations of one model", "2.5 %",
     "tests/test_spec_step_exam.cpp");
 
 // The small kernels beside a step's matrices, off profiles of plain steps.
@@ -627,17 +639,26 @@ inline constexpr Holdout h_moe_sides = Holdout::checked(
 // type, the rest in common.
 inline constexpr Holdout h_offload_misses = Holdout::checked(
     "the decode calls of servers with their experts offloaded, one to eight requests, no draft to "
-    "three, 17 to 90 % of the experts held (tests/fixtures/round_cost/expert_misses.json)",
+    "three, 14 to 75 % of the experts held (tests/fixtures/round_cost/expert_misses.json)",
     "each start of a server in turn left out of the fit",
-    "the price of a step by the misses counted / by the law's, rms over the starts' cells", "9.5 %",
+    "the price of a step by the misses counted / by the law's, rms over the starts' cells", "5.9 %",
     "tests/test_spec_step_exam.cpp");
+
+// What the experts of side drafts miss, against a request's first row.
+inline constexpr Holdout h_offload_sides = Holdout::checked(
+    "verify calls of one request with one and three side drafts beside fixed chains of three, "
+    "Gemma 4 26B UD-Q4_K_XL at 22, 36 and 58 % of its experts held "
+    "(tests/fixtures/round_cost/expert_side_misses.json)",
+    "each cache size in turn left out of the fit",
+    "misses of the experts the side drafts add, counted / the law's, rms over the calls' means",
+    "35.9 %", "tests/test_spec_step_exam.cpp");
 
 // What a copy round's rows miss of the experts they add: a share and a power for each model type.
 inline constexpr Holdout h_offload_copies = Holdout::checked(
     "copy rounds of servers with their experts offloaded, one and two requests, three models at "
     "21 to 72 % of the experts held (tests/fixtures/round_cost/expert_copies.json)",
     "each cache size of a model in turn left out of the fit",
-    "misses counted / the law's, rms over the cells, small shares weighed less", "24.8 %",
+    "misses counted / the law's, rms over the cells, small shares weighed less", "14.8 %",
     "tests/test_spec_step_exam.cpp");
 
 inline constexpr FittedHoldout kSpecHoldouts[] = {
@@ -650,9 +671,9 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kMoeSpread, "kMoeRowPower", h_moe_spread},
     {kMoeSpread, "kMoeSideRow", h_moe_sides},
     {kOffloadPrice, "kOffloadMisses", h_offload_misses},
-    {kOffloadPrice, "kOffloadMissStreams", h_offload_misses},
     {kOffloadPrice, "kOffloadMissAdded", h_offload_misses},
-    {kOffloadPrice, "kOffloadMissAddedPower", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissAddedGrowth", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissSide", h_offload_sides},
 };
 
 inline constexpr FittedHoldout kWaveHoldouts[] = {
@@ -795,6 +816,8 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
     {kPromptSchedule, "kBf16PromptCtas", h_prompt_half},
     {kPromptSchedule, "kFp8PromptCtas", h_prompt_half},
     {kPromptSchedule, "kInt8PromptCtas", h_prompt_half},
+    {kPromptSchedule, "kNvfp4PromptCtas", h_prompt_half},
+    {kPromptSchedule, "kK8v4PromptCtas", h_prompt_half},
     {kRope, "kLargeBlockMaxTokens",
      Holdout::none("the RTX 5090 (its wave, 170 SMs x six CTAs: 1020) and the RTX 5080 (the "
                    "256-thread block equal or faster through 1020 tokens)",

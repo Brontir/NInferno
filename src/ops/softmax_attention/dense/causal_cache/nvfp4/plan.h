@@ -5,7 +5,10 @@
 
 namespace ninferno::ops::detail {
 
-enum class Nvfp4KvFamily { Grouped, ParallelGrouped, Tiled };
+enum class Nvfp4KvFamily { Grouped, ParallelGrouped };
+
+// From sm_80 on a one-row call wider than this takes the prompt kernel, not the grouped tiles.
+inline constexpr int kNvfp4KvGroupedMaxWidth = 192;
 
 struct Nvfp4KvCausalPlan {
     static constexpr int kTokenTile = 8;

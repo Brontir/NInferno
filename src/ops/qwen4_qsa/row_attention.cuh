@@ -58,7 +58,14 @@ struct RowShared {
     union {
         std::int8_t query[kHeads * kRowDim];
         float4 logits[kHeads / 8][2][32];
+
+        // Before the query is stored, the first rank of each intersecting word.
+        struct {
+            int start[32];
+            unsigned mask[32];
+        } ranks;
     };
+
     std::int8_t keys[kRowTileKeys * kRowDim];
     std::int8_t values[kRowTileKeys * kRowDim];
     uint2 key_scale[kRowTileKeys]; // four FP16 group scales a key
@@ -130,6 +137,44 @@ __device__ __forceinline__ float row_over_keys(float x) {
     return x;
 }
 
+// A split owns at most 32 consecutive set bits, across any number of words.
+// Publish a word at the first slot it contributes. The leading word can begin
+// before this split, so remember how many of its set bits to skip. Each slot
+// then looks up its nearest leader to the left and selects just its own bit.
+template <int Group>
+__device__ __forceinline__ int
+row_split_blocks(RowShared<Group, false>& s, const std::uint32_t* bits, int w0, int w1, int place,
+                 int own, int lo, int held, const int* table, int kvh, int tid) {
+    if (place + own > lo && place < lo + held) {
+        for (int w = w0; w < w1 && place < lo + held; ++w) {
+            const unsigned x = __ldg(bits + w);
+            const int end    = place + __popc(x);
+            if (x && end > lo) {
+                const int slot      = max(place - lo, 0);
+                s.ranks.start[slot] = (w << 5) | max(lo - place, 0);
+                s.ranks.mask[slot]  = x;
+            }
+            place = end;
+        }
+    }
+    __syncthreads();
+    if (tid < 32) {
+        const int start        = s.ranks.start[tid];
+        const unsigned mask    = start < 0 ? 0U : s.ranks.mask[tid];
+        const unsigned leaders = __ballot_sync(0xffffffffU, start >= 0);
+        const int slot         = tid < held ? tid : 0; // pad with the first pool
+        const int owner        = 31 - __clz(leaders & ((2U << slot) - 1U));
+        const int id           = __shfl_sync(0xffffffffU, start, owner);
+        const unsigned x       = __shfl_sync(0xffffffffU, mask, owner);
+        const int pool         = (id & ~31) + __fns(x, 0, (id & 31) + slot - owner + 1);
+        const int page         = __ldg(table + pool / kPagePools);
+        s.block[tid] = static_cast<int>(page_offset(1, page, kvh, pool % kPagePools * kPool, 0));
+        if (tid == held - 1) s.warp_total[0] = pool;
+    }
+    __syncthreads();
+    return s.warp_total[0];
+}
+
 // Grid (KV heads, splits, rows); Whole: (KV heads, 1, rows), a CTA a row's every split. Each warp
 // takes 256 / Warps dimensions, and the probabilities of all of them.
 template <int Group, bool Whole, int Warps, int WordsPerLane = 0>
@@ -167,7 +212,15 @@ __global__ void __launch_bounds__(Warps * 32, 4)
     __nv_bfloat16 early[kOwnQuery][8];
     int first, last, n_keys;
     static_assert(WordsPerLane >= 0 && WordsPerLane <= 2);
-    constexpr bool WarpMap = WordsPerLane != 0;
+    constexpr bool WarpMap  = WordsPerLane != 0;
+    constexpr bool SplitMap = !Whole && !WarpMap;
+    const auto load_query   = [&]() {
+#pragma unroll
+        for (int i = 0; i < kOwnQuery; ++i)
+#pragma unroll
+            for (int k = 0; k < 8; ++k)
+                early[i][k] = q[output + lane + (warp * kOwnQuery + i) * kRowDim + 32 * k];
+    };
     if constexpr (WarpMap) {
         // A lane owns one word or two adjacent words. Scan their combined
         // counts to locate the owning lane of each selected pool.
@@ -188,11 +241,7 @@ __global__ void __launch_bounds__(Warps * 32, 4)
             return;
         }
         // Issue the independent loads before the selected-page search.
-#pragma unroll
-        for (int i = 0; i < kOwnQuery; ++i)
-#pragma unroll
-            for (int k = 0; k < 8; ++k)
-                early[i][k] = q[output + lane + (warp * kOwnQuery + i) * kRowDim + 32 * k];
+        load_query();
         const int held    = min(32, count - lo);
         first             = kRowSplitTiles * split;
         last              = first + (held + 7) / 8;
@@ -235,6 +284,11 @@ __global__ void __launch_bounds__(Warps * 32, 4)
         __syncthreads();
 
     } else {
+        if constexpr (SplitMap) {
+            static_assert(Shared::kBlocks == 32);
+            if (column < live_end) load_query();
+            if (tid < 32) s.ranks.start[tid] = -1;
+        }
         const int per_thread = (words + kThreads - 1) / kThreads;
         const int w0 = min(words, tid * per_thread), w1 = min(words, w0 + per_thread);
         int own = 0;
@@ -276,37 +330,46 @@ __global__ void __launch_bounds__(Warps * 32, 4)
         // The numbers of the range's blocks, then their places in the cache. The last tile is
         // filled up with the first block, whose keys the softmax leaves out again.
         const int lo = first * kRowTileBlocks, held = min(count, last * kRowTileBlocks) - lo;
-        for (int w = w0; w < w1; ++w) {
-            std::uint32_t x = __ldg(bits + w);
-            while (x && place < lo + held) {
-                const int bit = __ffs(x) - 1;
-                x &= x - 1;
-                if (place >= lo) s.block[place - lo] = w * 32 + bit;
-                ++place;
-            }
-        }
-        __syncthreads();
-        // The row's own block, its last one, misses the keys after it.
-        n_keys = held * kPool - (s.block[held - 1] == rank / kPool ? kPool - 1 - rank % kPool : 0);
-        {
-            constexpr int kOwn = (Shared::kBlocks + kThreads - 1) / kThreads;
-            const std::int32_t* table =
+        if constexpr (SplitMap) {
+            const int* table =
                 cache.tables + static_cast<std::int64_t>(table_row) * cache.table_stride;
-            int page[kOwn], block[kOwn];
+            const int pool =
+                row_split_blocks(s, bits, w0, w1, place, own, lo, held, table, kvh, tid);
+            n_keys = held * kPool - (pool == rank / kPool ? kPool - 1 - rank % kPool : 0);
+        } else {
+            for (int w = w0; w < w1; ++w) {
+                std::uint32_t x = __ldg(bits + w);
+                while (x && place < lo + held) {
+                    const int bit = __ffs(x) - 1;
+                    x &= x - 1;
+                    if (place >= lo) s.block[place - lo] = w * 32 + bit;
+                    ++place;
+                }
+            }
+            __syncthreads();
+            // The row's own block, its last one, misses the keys after it.
+            n_keys =
+                held * kPool - (s.block[held - 1] == rank / kPool ? kPool - 1 - rank % kPool : 0);
+            {
+                constexpr int kOwn = (Shared::kBlocks + kThreads - 1) / kThreads;
+                const std::int32_t* table =
+                    cache.tables + static_cast<std::int64_t>(table_row) * cache.table_stride;
+                int page[kOwn], block[kOwn];
 #pragma unroll
-        for (int i = 0; i < kOwn; ++i) {
-            const int e = tid + i * kThreads;
-            block[i]    = s.block[e < held ? e : 0];
-            page[i]     = __ldg(table + block[i] / kPagePools);
-        }
-        __syncthreads();
+                for (int i = 0; i < kOwn; ++i) {
+                    const int e = tid + i * kThreads;
+                    block[i]    = s.block[e < held ? e : 0];
+                    page[i]     = __ldg(table + block[i] / kPagePools);
+                }
+                __syncthreads();
 #pragma unroll
-        for (int i = 0; i < kOwn; ++i)
-            if (const int e = tid + i * kThreads; e < Shared::kBlocks)
-                s.block[e] = static_cast<int>(
-                    page_offset(1, page[i], kvh, block[i] % kPagePools * kPool, 0));
+                for (int i = 0; i < kOwn; ++i)
+                    if (const int e = tid + i * kThreads; e < Shared::kBlocks)
+                        s.block[e] = static_cast<int>(
+                            page_offset(1, page[i], kvh, block[i] % kPagePools * kPool, 0));
+            }
+            __syncthreads();
         }
-    __syncthreads();
     }
     const auto issue = [&]<bool Keys>(int tile) {
         std::int8_t* codes        = Keys ? s.keys : s.values;
@@ -320,10 +383,17 @@ __global__ void __launch_bounds__(Warps * 32, 4)
                              static_cast<std::int64_t>(block[key / kPool] + key % kPool) * kRowDim +
                              c * 16);
         }
-        if (tid < kRowTileKeys)
-            cp_async<8>((Keys ? s.key_scale : s.value_scale) + tid,
-                        (Keys ? cache.key_scales : cache.value_scales) +
-                            static_cast<std::int64_t>(block[tid / kPool] + tid % kPool) * 4);
+        if (tid < kRowTileKeys) {
+            // An unused V scale can be NaN. A zero probability would not suppress it.
+            const auto* scales = Keys ? cache.key_scales : cache.value_scales;
+            const auto* src =
+                scales + static_cast<std::int64_t>(block[tid / kPool] + tid % kPool) * 4;
+            if constexpr (Keys)
+                cp_async<8>(s.key_scale + tid, src);
+            else
+                cp_async_zfill<8>(s.value_scale + tid, src,
+                                  (tile - first) * kRowTileKeys + tid < n_keys ? 8 : 0);
+        }
         cp_commit();
     };
     issue.template operator()<true>(first);
@@ -339,8 +409,8 @@ __global__ void __launch_bounds__(Warps * 32, 4)
         for (int i = 0; i < kOwn; ++i)
 #pragma unroll
             for (int k = 0; k < 8; ++k)
-                x[i][k] = __bfloat162float(WarpMap ? early[i][k]
-                                                   : source[(warp * kOwn + i) * kRowDim + 32 * k]);
+                x[i][k] = __bfloat162float(!Whole ? early[i][k]
+                                                  : source[(warp * kOwn + i) * kRowDim + 32 * k]);
 #pragma unroll
         for (int i = 0; i < kOwn; ++i) {
             const int h = warp * kOwn + i;
@@ -348,7 +418,12 @@ __global__ void __launch_bounds__(Warps * 32, 4)
 #pragma unroll
             for (int g = 0; g < 4; ++g) {
                 const float x0 = x[i][2 * g], x1 = x[i][2 * g + 1];
-                const float top     = warp_max(fmaxf(fabsf(x0), fabsf(x1)));
+                const float local = fmaxf(fabsf(x0), fabsf(x1));
+                // Magnitudes sort by unsigned bits. Unordered lanes contribute zero,
+                // also the scale chosen by the positive test for an all-NaN group.
+                const float top     = SplitMap ? __uint_as_float(__reduce_max_sync(
+                                                 0xffffffffU, __float_as_uint(fmaxf(local, 0.0F))))
+                                               : warp_max(local);
                 const float unit    = top > 0.0F ? top / 127.0F : 0.0F;
                 const float inverse = unit > 0.0F ? 1.0F / unit : 0.0F;
                 causal_store_query_code(s.query, h, g * 64 + lane,

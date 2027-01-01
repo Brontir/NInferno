@@ -80,7 +80,7 @@ void ask_device(::ninferno::PerDevice<AskedSplit>& slot, Kernel kernel, std::siz
 
 // The launch that prepares the call's activation for units of `columns` tokens (generic_wide.cu);
 // `under`: the tile begins under it (WideGrid::under).
-void launch_wide_prepare(WideOrder order, const GemmArgs& args, int columns,
+void launch_wide_prepare(WideOrder order, bool short_rows, const GemmArgs& args, int columns,
                          const wide::Activation& x, int flags, bool under, cudaStream_t stream);
 
 // The launch that adds up what the tile's CTAs left, where none of them stores it
@@ -112,8 +112,8 @@ void launch_pass(const wide::CallArgs<Gated>& a, const WideGrid& work, Workspace
     // Parts handed over; and the flags of those a CTA of the tile waits for.
     if (p.sums > 0) x.sums = static_cast<uint4*>(workspace->alloc_bytes(p.sums, 256).data);
     if (p.flags > 0) x.flags = static_cast<unsigned*>(workspace->alloc_bytes(p.flags, 256).data);
-    launch_wide_prepare(C::kOrder, a, Columns, x, static_cast<int>(p.flags / sizeof(unsigned)),
-                        work.under, stream);
+    launch_wide_prepare(C::kOrder, C::kShort, a, Columns, x,
+                        static_cast<int>(p.flags / sizeof(unsigned)), work.under, stream);
     static ::ninferno::PerDevice<wide::AskedSplit> asked;
     wide::ask_device(asked, kernel, kShared, work.under);
     // Under the preparation where the pass is one for it (wide::kCarveout), else behind it.
@@ -149,13 +149,24 @@ void launch_wide_codec(Epilogue epilogue, const GemmArgs& args, WorkspaceArena* 
     // No FP16 m16n8k16 MMA on this architecture: wide_refusal admits nothing.
     throw std::logic_error("generic wide: this build has no kernels of it");
 #else
+    const auto launch = [&]<class C>() {
+        if (epilogue == Epilogue::SwiGlu) {
+            launch_pass<C>(wide::CallArgs<true>{args}, epilogue, workspace, stream);
+        } else {
+            launch_pass<C>(wide::CallArgs<false>{args, epilogue == Epilogue::AddResidual ? 1 : 0},
+                           epilogue, workspace, stream);
+        }
+    };
     using C = typename wide::CodecOf<Codec>::type;
-    if (epilogue == Epilogue::SwiGlu) {
-        launch_pass<C>(wide::CallArgs<true>{args}, epilogue, workspace, stream);
-    } else {
-        launch_pass<C>(wide::CallArgs<false>{args, epilogue == Epilogue::AddResidual ? 1 : 0},
-                       epilogue, workspace, stream);
+    if constexpr (wide_short_rows(Codec)) {
+        if (args.k % kWideStageK != 0) {
+            if constexpr (C::kRowNumbers)
+                return launch.template operator()<typename C::AsShort>();
+            else
+                return launch.template operator()<wide::ShortRows<C>>();
+        }
     }
+    launch.template operator()<C>();
 #endif
 }
 

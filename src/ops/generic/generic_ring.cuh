@@ -824,6 +824,27 @@ struct OwnBlock {
     }
 };
 
+// The shares of a launch of several passes (generic_ring_launch.cuh PassArgs), and the CTA's pass.
+// The compiler works them out anew at each use, where a tile is cut: kept through the units' loop
+// they were the registers that two of the tiles did not have (Q8_0's on sm_120a, IQ4_NL's on
+// sm_89).
+template <class Args>
+__device__ __forceinline__ unsigned passes_of(const Args& a) {
+    auto n = static_cast<unsigned>(a.passes);
+    asm volatile("" : "+r"(n));
+    return n;
+}
+
+template <class Args>
+__device__ __forceinline__ unsigned shares_of(const Args& a) {
+    return gridDim.x / passes_of(a);
+}
+
+template <class Args>
+__device__ __forceinline__ int pass_of(const Args& a) {
+    return static_cast<int>(blockIdx.x % passes_of(a));
+}
+
 // The tile RingTile{Columns, Rows, Superblocks, Planes} of codec C. A lane holds the sums of its
 // half's rows 16 warp + q and that + 8.
 //
@@ -859,15 +880,39 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
     const Lane l = lane_of(thread - half * kHalfThreads);
     // The half's part of a unit: its superblock, or its first row.
     const int block_at = kPair ? half : 0, row_at = kPair ? 0 : half * M::kHalfRows;
-    const int mine        = static_cast<int>(gridDim.x - 1 - blockIdx.x); // the CTA's share
+    // The CTA's share. Where the launch has several passes (PassArgs) a share has a CTA for each,
+    // side by side: they read the same weight at the same time, once from DRAM, and each has its
+    // pass's activation, sums and outputs.
+    int mine = static_cast<int>(gridDim.x - 1 - blockIdx.x);
+    if constexpr (Args::kPasses) {
+        mine           = static_cast<int>(shares_of(a) - 1 - blockIdx.x / passes_of(a));
+        const int pass = pass_of(a);
+        if constexpr (Direct) {
+            a.x = static_cast<const __nv_bfloat16*>(a.x) +
+                  static_cast<std::size_t>(pass * a.tokens) * a.ldx;
+        } else {
+            const auto stages = static_cast<std::size_t>(a.k / kRingStageK * pass);
+            x.codes += stages * (Columns * kRingStageK);
+            x.scales += stages * (M::kScaleCopies * 16 / sizeof(float));
+            x.sums += stages * (M::kSumCopies * 16 / sizeof(std::uint16_t));
+        }
+    }
     const int superblocks = a.k / kRingStageK;
     // The first unit of share i, and the share that holds a unit.
     const auto units = static_cast<unsigned>(grid.tiles * grid.steps);
     const auto share = [&](int i) {
-        return static_cast<int>(static_cast<unsigned>(i) * units / gridDim.x);
+        if constexpr (Args::kPasses) {
+            return static_cast<int>(static_cast<unsigned>(i) * units / shares_of(a));
+        } else {
+            return static_cast<int>(static_cast<unsigned>(i) * units / gridDim.x);
+        }
     };
     const auto share_of = [&](int unit) {
-        return static_cast<int>((static_cast<unsigned>(unit + 1) * gridDim.x - 1) / units);
+        if constexpr (Args::kPasses) {
+            return static_cast<int>((static_cast<unsigned>(unit + 1) * shares_of(a) - 1) / units);
+        } else {
+            return static_cast<int>((static_cast<unsigned>(unit + 1) * gridDim.x - 1) / units);
+        }
     };
     const int first = share(mine), end = share(mine + 1);
     const auto stage_of = [&](int slot) {
@@ -1012,6 +1057,7 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
     // Worked out where a tile is cut: left to itself the compiler works out what does not change
     // over the units before their loop, and keeps it in registers through it.
     const auto parts_of = [&](int i) {
+        if constexpr (Args::kPasses) i = i * a.passes + pass_of(a);
         asm volatile("" : "+r"(i));
         const int warp = row_at / 16 + l.warp;
         return x.parts + static_cast<std::size_t>((i * (Rows / 16) + warp) * kTiles) * 32 + l.lane;
@@ -1030,7 +1076,9 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
             } else {
                 sums.template gather<Direct || M::kSetsBack>(parts_of, l.lane, mine,
                                                              share_of(begin + grid.steps - 1));
-                a.store(tile * Rows + row_at + l.warp * 16 + l.q, l, sums);
+                int skip = 0;
+                if constexpr (Args::kPasses) skip = pass_of(a) * a.tokens;
+                a.store(tile * Rows + row_at + l.warp * 16 + l.q, l, sums, skip);
             }
         }
         sums.clear();

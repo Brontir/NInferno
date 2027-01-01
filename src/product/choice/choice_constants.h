@@ -484,6 +484,33 @@ inline constexpr PrefillEta kPrefillEta[] = {
     {true, "gb20x", Route::Int8, 0.205, 2},  // RTX 5070 Ti, 5090: Gemma 26B-A4B, 35B-A3B
 };
 
+// The linears' share of the BF16 peak of a prompt under exact activations where the 16-bit ring
+// takes them (sm_80 and later, DECISIONS 399): fit_prefill.py --exact on rows_exact.json, prompts
+// of 2K to 24K tokens, 114 points on eight cards, attention priced by kPrefillAttentionEta.
+// kPrefillEta's BF16 rows are the register tiles', which took twice the time, and still price what
+// `fast` leaves in 16 bits. An MoE's is the saturated rate, as there. The models of a row lie 7 to
+// 17 % apart (rms; DECISIONS 406), and Q8 files and an NVFP4 MoE were not measured: they keep
+// kPrefillEta's.
+enum class ExactPrefill : std::uint8_t { Dense, Nvfp4, Moe };
+
+struct PrefillExactEta {
+    std::string_view generation;
+    ExactPrefill kind;
+    double eta;
+    int cards; // as PrefillEta::cards
+};
+
+inline constexpr PrefillExactEta kPrefillExactEta[] = {
+    {"ada", ExactPrefill::Dense, 0.713, 4},   // RTX 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090
+    {"ada", ExactPrefill::Moe, 0.460, 4},     // the same
+    {"ada", ExactPrefill::Nvfp4, 0.476, 1},   // RTX 4070 Ti SUPER: Gemma 4 12B
+    {"ga10x", ExactPrefill::Dense, 0.822, 2}, // RTX 3060, 3090
+    {"ga10x", ExactPrefill::Moe, 0.566, 2},   // the same
+    {"ga10x", ExactPrefill::Nvfp4, 0.513, 1}, // RTX 3060: Qwen3.5 9B
+    {"gb20x", ExactPrefill::Dense, 0.757, 2}, // RTX 5070 Ti, 5090
+    {"gb20x", ExactPrefill::Moe, 0.532, 1},   // RTX 5070 Ti
+};
+
 // The prefill estimate's measured error on a generation, for a caller to show beside it (#618 step
 // 11), never a decision's: the rms and the worst of predicted / measured - 1 of the dense model's
 // prefill on the fast (int8) route over tests/fixtures/choice/prefill_measured.json's rows of the
@@ -774,11 +801,11 @@ inline constexpr double kVoltaCopyMinDramBps  = 870e9 / 1.13; // kVoltaCopyMinDr
 inline constexpr double kExpertJobSlots = 64; // ops/moe kJobColumns
 
 // The prompt kernel of Qwen 3.5's full layers (ops/softmax_attention
-// causal_cache/prompt/kernel.cuh, sm_80 on, a head width of 256, BF16, INT8 and FP8 keys and
-// values): a call costs what the schedule that the kernel itself runs it by says (prompt/schedule.h
-// causal_prompt_schedule), in the time of a sweep's CTA over 2048 keys, 64 query rows of BF16 and
-// 128 of the others: `cta` SM-clocks (tools/fits/prefill/fit_prompt_attention.py fits them with the
-// schedule and prints a board's errors; DECISIONS 146).
+// causal_cache/prompt/kernel.cuh, sm_80 on, a head width of 256, every KV format): a call costs
+// what the schedule that the kernel itself runs it by says (prompt/schedule.h
+// causal_prompt_schedule), in the time of a sweep's CTA over 2048 keys, 128 query rows: `cta`
+// SM-clocks (tools/fits/prefill/fit_prompt_attention.py fits them with the schedule and prints a
+// board's errors; DECISIONS 146, 375, 378, 379).
 struct AttentionPromptCost {
     std::string_view generation;
     KvCacheStorage kv;
@@ -787,15 +814,21 @@ struct AttentionPromptCost {
 };
 
 inline constexpr AttentionPromptCost kAttentionPromptCost[] = {
-    {"ada", KvCacheStorage::BFloat16, 272000, 4},
-    {"ga10x", KvCacheStorage::BFloat16, 262000, 2},
-    {"gb20x", KvCacheStorage::BFloat16, 249000, 2},
-    {"ada", KvCacheStorage::Int8Group64, 354000, 4},
-    {"ga10x", KvCacheStorage::Int8Group64, 345000, 2},
-    {"gb20x", KvCacheStorage::Int8Group64, 330000, 2},
-    {"ada", KvCacheStorage::Fp8E4M3Row256, 355000, 4},
-    {"ga10x", KvCacheStorage::Fp8E4M3Row256, 554000, 2},
-    {"gb20x", KvCacheStorage::Fp8E4M3Row256, 304000, 2}};
+    {"ada", KvCacheStorage::BFloat16, 378000, 4},
+    {"ga10x", KvCacheStorage::BFloat16, 376000, 2},
+    {"gb20x", KvCacheStorage::BFloat16, 334000, 2},
+    {"ada", KvCacheStorage::Int8Group64, 343000, 4},
+    {"ga10x", KvCacheStorage::Int8Group64, 334000, 2},
+    {"gb20x", KvCacheStorage::Int8Group64, 318000, 2},
+    {"ada", KvCacheStorage::Fp8E4M3Row256, 312000, 4},
+    {"ga10x", KvCacheStorage::Fp8E4M3Row256, 450000, 2},
+    {"gb20x", KvCacheStorage::Fp8E4M3Row256, 292000, 2},
+    {"ada", KvCacheStorage::Nvfp4Group16, 440000, 4},
+    {"ga10x", KvCacheStorage::Nvfp4Group16, 452000, 2},
+    {"gb20x", KvCacheStorage::Nvfp4Group16, 364000, 2},
+    {"ada", KvCacheStorage::Fp8KeyNvfp4Value, 335000, 4},
+    {"ga10x", KvCacheStorage::Fp8KeyNvfp4Value, 481000, 2},
+    {"gb20x", KvCacheStorage::Fp8KeyNvfp4Value, 282000, 2}};
 inline constexpr double kAttentionPromptHeadDim = 256;
 inline constexpr int kAttentionPromptKvHeads    = 4; // of a model whose KV heads are not known
 
@@ -812,10 +845,10 @@ struct Qwen4PromptCost {
 };
 
 inline constexpr Qwen4PromptCost kQwen4PromptCost[] = {
-    {KvCacheStorage::BFloat16, 1.22, 0.61, 4.68},
-    {KvCacheStorage::Int8Group64, 0, 0, 3.37},
-    {KvCacheStorage::Fp8E4M3Row256, 1.09, 1.14, 0}};
-inline constexpr double kQwen4UnionKey = 2.02;
+    {KvCacheStorage::BFloat16, 1.73, 0.92, 6.68},
+    {KvCacheStorage::Int8Group64, 0, 0, 3.49},
+    {KvCacheStorage::Fp8E4M3Row256, 1.25, 1.25, 0}};
+inline constexpr double kQwen4UnionKey = 2.90;
 // Six neighbouring rows of a text choose 2.3 to 2.8 times the keys of one (DECISIONS 142): n rows
 // n to this power, where rows that choose far apart, as the fit's do, share next to none.
 inline constexpr double kQwen4UnionGrowth = 0.52;
@@ -1049,15 +1082,21 @@ inline constexpr KvSmRate kKvSmRate[] = {
 //   Gemma 4 26B, 4070 Ti    -      0.617  0.788  0.939  0.999   (4314 ... 6994 tok/s)
 //   Gemma 4 26B, 4090       -      0.664  0.848  0.984  1.0     (8645 ... 13026)
 //   Qwen3.6 35B, 4090       0.409  0.625  0.802  0.932  1.0     (6287 ... 15389)
-// The mean below; the three within 6 % of it. kPrefillEta's MoE rows are the saturated rate's. A dense model's prefill moves under 5 % from 512 tokens on (Gemma 4 12B, Qwen3.8
-// 27B): its chunk stays the default.
+// The mean below; the three within 6 % of it. kPrefillEta's MoE rows are the rate at 128. Past it,
+// with the tiles of 128 slots (DECISIONS 421, 439), a 24K prompt over its rate at 128:
+//   tokens per expert             96      128     192     256     512
+//   Inkling 2 Mini, 5090          -       1.0     -       1.066   1.090   (14655 ... 15983)
+//   Inkling 2 Mini, 4090          -       1.0     -       1.055   1.068   (8607 ... 9195)
+//   Nemotron 3.5 30B, 5090        1.0     -       1.049   -       -       (19778 ... 20752)
+// A dense model's prefill moves under 5 % from 512 tokens on (Gemma 4 12B, Qwen3.8 27B): its chunk
+// stays the default.
 struct ChunkShare {
     double tokens_per_expert;
     double share;
 };
 
-inline constexpr ChunkShare kMoeChunkShare[] = {
-    {8, 0.409}, {16, 0.635}, {32, 0.813}, {64, 0.952}, {128, 1.0}};
+inline constexpr ChunkShare kMoeChunkShare[] = {{8, 0.409}, {16, 0.635},  {32, 0.813}, {64, 0.952},
+                                                {128, 1.0}, {256, 1.055}, {512, 1.08}};
 // The shares decide an MoE's chunk on the generation they were measured on
 // (kMoeChunkCurveGeneration, two cards: RTX 4070 Ti and 4090), on its reference card, by speed
 // alone (a chunk has no accuracy term, so the accuracy terms' cards do not hold it). Another

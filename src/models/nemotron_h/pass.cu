@@ -152,7 +152,7 @@ void Pass::mamba(DeviceArena& work, const Layer& layer, const Tensor& input, con
                      conv_out, s, record ? &input_record : nullptr, released);
     Tensor y = work.alloc(DType::BF16, {inner, t});
     ops::mamba2_scan(conv_out, dt, m.dt_bias, m.a_log, m.d, recurrent, state.slots, state.batch,
-                     spec.geometry, y, s, !record, record ? &dt_record : nullptr);
+                     spec.geometry, y, s, !record, record ? &dt_record : nullptr, true);
     Tensor gated = work.alloc(DType::BF16, {inner, t});
     ops::mamba2_gated_norm(y, z, m.norm, spec.norm_group(), c_.rms_norm_eps, gated, s);
     project_add(work, gated, m.out_proj, residual, s);

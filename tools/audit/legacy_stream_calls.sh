@@ -44,7 +44,7 @@ tests/ops/test_gemma4_attention_fp8.cu|4|zero fills on the legacy stream before 
 tests/ops/test_gemma4_fused.cpp|1|H2D of the input before scale_bf16 runs on the legacy stream (stream nullptr), cuda_synchronize before the read
 tests/ops/test_ggml_decode.cu|3|legacy-stream only: upload, fill and launches on the default stream, cudaDeviceSynchronize before the read
 tests/ops/linear/linear_test_common.cpp|1|D2H after the launch stream is synchronized
-tests/ops/linear/test_generic_linear.cpp|14|legacy-stream reference, fills, a D2D shift of the sign plane and launches (stream nullptr), cudaDeviceSynchronize before reads (the ring tile's signals after the last run's)
+tests/ops/linear/test_generic_linear.cpp|16|legacy-stream reference, fills, a D2D shift of the sign plane and launches (stream nullptr), cudaDeviceSynchronize before reads (the ring tile's signals after the last run's)
 tests/ops/linear/test_group_sums.cpp|7|pre-pass: upload and fill on the legacy stream its launch uses (stream nullptr), cudaDeviceSynchronize before the read; plane capture: uploads synchronized before the non-blocking stream runs, reads after cudaStreamSynchronize
 tests/ops/linear/test_side_by_side_projection.cpp|2|poison fills before launches on the legacy stream (stream nullptr), cudaDeviceSynchronize before reads
 tests/ops/linear/test_dense_tune.cpp|1|download(): D2H after the call stream is synchronized
@@ -63,7 +63,7 @@ tests/ops/test_gated_delta_net_mix_record.cpp|1|upload of the projected rows on 
 tests/ops/test_gdn_replay_fold.cpp|17|legacy-stream reference path, fenced by cuda_synchronize before the graph and every read
 tests/ops/test_kv_cache_append.cpp|2|legacy-stream only, after cuda_synchronize
 tests/ops/test_linear_topk.cu|2|legacy stream; the graph streams are cudaStreamCreate (blocking) streams
-tests/ops/test_moe.cpp|42|legacy-stream fills, copies and launches (stream nullptr): run() synchronizes the device before its read; check_warp_plan and check_router_route launch on the legacy stream between their synchronous copies; check_cache_prestage reads the banks after run_op synchronized the device and before the cache has a stream, and its result after cudaStreamSynchronize
+tests/ops/test_moe.cpp|43|legacy-stream fills, copies and launches (stream nullptr): run() synchronizes the device before its read; check_warp_plan and check_router_route launch on the legacy stream between their synchronous copies; check_cache_prestage reads the banks after run_op synchronized the device and before the cache has a stream, and its result after cudaStreamSynchronize
 tests/ops/test_moe_frag.cpp|2|poison fill and launches on the legacy stream (stream nullptr), cudaDeviceSynchronize before the read
 tests/ops/test_rmsnorm.cpp|2|uploads fenced by the output fill's settle and cuda_synchronize before launch
 tests/ops/test_sparse_moe.cpp|2|legacy-stream eager path, cuda_synchronize before the graph

@@ -443,7 +443,63 @@ std::vector<double> quantized_mx8(const std::vector<double>& v) {
     return out;
 }
 
-std::vector<double> quantized_a8(const std::vector<double>& v, bool mx = false) {
+// Sixteen values to E2M1 codes of an E4M3 scale, `part` of the largest: the coded values, and in
+// `left` what they leave over.
+std::array<double, 16> take_a4_term(std::array<float, 16>& left, float part) {
+    std::array<double, 16> coded{};
+    float amax = 0.0F;
+    for (const float x : left) amax = std::max(amax, std::fabs(x));
+    const auto scale = static_cast<float>(e4m3_rne(amax * part));
+    if (scale == 0.0F) return coded;
+    for (std::size_t i = 0; i < 16; ++i) {
+        // E2M1: 0, 0.5, 1, 1.5, 2, 3, 4, 6, to the nearest, a tie to the even code.
+        const float a    = std::min(6.0F, std::fabs(left[i] * (1.0F / scale)));
+        const float step = a < 2.0F ? 0.5F : a < 4.0F ? 1.0F : 2.0F;
+        const float q    = std::copysign(std::nearbyint(a / step) * step, left[i]);
+        coded[i]         = static_cast<double>(q) * scale;
+        left[i]          = std::fma(-q, scale, left[i]);
+    }
+    return coded;
+}
+
+// The activation of the NVFP4 banks' FP4 MMA (launch_moe_a4x2_quantize): the row times a power of
+// two that brings its largest value to [1024, 2048), then per 16 values two terms, the second of
+// what the first left over, each with a scale of a sixth or a quarter of its largest value: the
+// pair of scales with the least sum of squares left, the earlier one in a tie.
+std::vector<double> quantized_a4x2(const std::vector<double>& v) {
+    float most = 0.0F;
+    for (const double x : v) most = std::max(most, std::fabs(static_cast<float>(x)));
+    std::vector<double> out(v.size(), 0.0);
+    if (most == 0.0F) return out;
+    int e = 0;
+    std::frexp(most, &e); // most = m * 2^e, m in [0.5, 1)
+    const float factor = std::ldexp(1.0F, std::min(126, 11 - e));
+    constexpr std::array<float, 2> parts{1.0F / 6.0F, 1.0F / 4.0F};
+    for (std::size_t base = 0; base + 16 <= v.size(); base += 16) {
+        std::array<float, 16> values{};
+        for (std::size_t i = 0; i < 16; ++i) values[i] = static_cast<float>(v[base + i]) * factor;
+        float least = std::numeric_limits<float>::infinity();
+        for (const float first_part : parts) {
+            std::array<float, 16> left = values;
+            const auto first           = take_a4_term(left, first_part);
+            for (const float second_part : parts) {
+                std::array<float, 16> rest = left;
+                const auto second          = take_a4_term(rest, second_part);
+                float error                = 0.0F;
+                for (const float x : rest) error = std::fma(x, x, error);
+                if (error >= least) continue;
+                least = error;
+                for (std::size_t i = 0; i < 16; ++i) {
+                    out[base + i] = (first[i] + second[i]) / factor;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<double> quantized_a8(const std::vector<double>& v, bool mx = false, bool fp4 = false) {
+    if (fp4) return quantized_a4x2(v);
     if (mx) return quantized_mx8(v);
     std::vector<double> out(v.size());
     for (std::size_t base = 0; base + 32 <= v.size(); base += 32) {
@@ -463,7 +519,14 @@ std::vector<double> quantized_a8(const std::vector<double>& v, bool mx = false) 
 struct A8Stages {
     bool gate_up = false, down = false;
     bool mx = false; // both quantize as MXFP8 (--part mx8 on MXFP4 banks)
+    bool fp4 = false; // both as two NVFP4 rows (fp4_banks)
 };
+
+// Whether the build runs the case's W4A8 stages on its FP4 MMA (moe.cpp a4x2_plan).
+bool fp4_banks(const Case& c) {
+    return ops::detail::kNativeNvfp4 && c.gate_up == QType::NVFP4 && c.down == QType::NVFP4 &&
+           !c.up && c.input_pad == 0 && c.hidden % 64 == 0 && c.inter % 64 == 0;
+}
 
 // Whether the grouped W4A8 of MXFP4 banks quantizes MXFP8 (the block-scaled MMA): by default on
 // sm_120a builds except under --part int8; --part mx8 forces it.
@@ -473,8 +536,10 @@ bool g_mx8 = false;
 // block-scaled MMA takes MXFP4 banks), which the speed profile runs from 64 tokens.
 A8Stages a8_stages(const Case& c, const ops::detail::moe::MoePlan& p) {
     if (p.w4a8()) {
-        return {p.w4a8_gate_up, p.w4a8_down, g_mx8 && p.w4a8_gate_up && p.w4a8_down &&
-                                                 c.gate_up == QType::MXFP4 && c.down == QType::MXFP4};
+        return {p.w4a8_gate_up, p.w4a8_down,
+                g_mx8 && p.w4a8_gate_up && p.w4a8_down && c.gate_up == QType::MXFP4 &&
+                    c.down == QType::MXFP4,
+                fp4_banks(c)};
     }
     return {p.gate_up_r8 >= 0, p.down_r8 >= 0};
 }
@@ -486,7 +551,7 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
     // widened with zeros to a padded bank's K.
     std::vector<double> xw = x;
     xw.resize(static_cast<std::size_t>(H + c.input_pad), 0.0);
-    const std::vector<double> xe = a8.gate_up ? quantized_a8(xw, a8.mx) : xw;
+    const std::vector<double> xe = a8.gate_up ? quantized_a8(xw, a8.mx, a8.fp4) : xw;
     std::vector<double> logit(E), score(E), rank(E);
     for (int e = 0; e < E; ++e) {
         logit[e] = dot(l.router, e, x) + (l.has_router_bias ? l.router_bias.values[e] : 0.0);
@@ -536,7 +601,7 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
             const double u = dot(l.gate_up, ur, xe) + (l.has_expert_bias ? l.gate_up_bias.values[ur] : 0.0);
             mid[i] = round_bf16(act(c.config, g, u));
         }
-        if (a8.down) mid = quantized_a8(mid, a8.mx);
+        if (a8.down) mid = quantized_a8(mid, a8.mx, a8.fp4);
         expert[k].resize(static_cast<std::size_t>(H));
         for (int h = 0; h < H; ++h) {
             const int row = e * H + h;
@@ -892,7 +957,7 @@ int check_case(const Case& c, std::uint32_t seed, const std::vector<std::int32_t
 
 // The down tile sums K in one order. Give a job two sub-tiles to
 // force the original decoder with the same weights and arithmetic.
-int check_iq3s_down(const Case& c, std::uint32_t seed) {
+int check_single_subtile_down(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label)) return 0;
     namespace moe   = ops::detail::moe;
     const auto plan = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16", c.hidden).value();
@@ -902,7 +967,7 @@ int check_iq3s_down(const Case& c, std::uint32_t seed) {
     const auto x        = random_bf16(32U * c.hidden, seed + 21, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 22, -2.0, 2.0);
     int failures        = 0;
-    for (const int t : {1, 3, 8, 17, 32}) {
+    for (const int t : {1, 3, 4, 8, 17, 32}) {
         const Run run    = run_op(c, l, x, 0, t, residual, &plan);
         const Run ref    = run_op(c, l, x, 0, t, residual, &control);
         const auto label = c.label + " T=" + std::to_string(t);
@@ -927,7 +992,9 @@ int check_invariance(const Case& c, std::uint32_t seed) {
     const auto x        = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
     const ops::ScopedPrefillRoutes profile(true);
+    ops::detail::moe::set_staged_router(false); // the register MMA's router: the same bytes
     const Run reference = run_op(c, l, x, 0, wide, residual);
+    ops::detail::moe::set_staged_router(true);
     int failures = 0;
     const std::pair<std::int32_t, std::int32_t> windows[] = {
         {0, 1},  {0, 2},  {0, 4},  {0, 8},  {0, 9},     {5, 3},    {31, 7},  {40, 16}, {299, 1},
@@ -961,7 +1028,9 @@ int check_invariant_profile(const Case& c, std::uint32_t seed) {
     for (const bool prefill : {false, true}) {
         const ops::ScopedPrefillRoutes profile(prefill);
         const ops::ScopedInvariantRoutes invariant(true);
+        ops::detail::moe::set_staged_router(false); // the register MMA's router: the same bytes
         const Run reference = run_op(c, l, x, 0, wide, residual);
+        ops::detail::moe::set_staged_router(true);
         const std::pair<std::int32_t, std::int32_t> windows[] = {
             {0, 1},   {7, 1},  {299, 1}, {0, 2},    {3, 4},   {0, 8},   {1, 9},
             {5, 16},  {0, 17}, {40, 33}, {100, 200}, {283, 17}, {1, 299}};
@@ -1236,7 +1305,8 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
     Case c                  = base;
     c.expert_policy         = ops::LinearPolicy::AllowA8;
     const Layer l           = make_layer(c, seed);
-    const A8Stages a8{true, true, g_mx8 && c.gate_up == QType::MXFP4 && c.down == QType::MXFP4};
+    const A8Stages a8{true, true, g_mx8 && c.gate_up == QType::MXFP4 && c.down == QType::MXFP4,
+                      fp4_banks(c)};
     const std::int32_t wide = widths.back();
     const auto x = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
@@ -1285,8 +1355,9 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
             p.w4a8_down    = !gate_up;
             p.volta_hmma   = false;
             const Run run  = run_op(c, l, x, 0, wide, residual, &p);
-            failures += compare_run(c, l, x, residual, 0, wide, run, {gate_up, !gate_up},
-                                    c.label + " " + moe::plan_name(p) + " T=" + std::to_string(wide));
+            failures +=
+                compare_run(c, l, x, residual, 0, wide, run, {gate_up, !gate_up, false, a8.fp4},
+                            c.label + " " + moe::plan_name(p) + " T=" + std::to_string(wide));
         }
     }
     // An A16 expert policy refuses the plan.
@@ -1783,14 +1854,20 @@ int check_exact_tiles() {
     namespace mo       = ops::detail::moe;
     int failures       = 0;
     std::uint32_t seed = 311U;
-    for (const QType q : {QType::MXFP4, QType::NVFP4, QType::BF16, QType::FP8_E4M3FN_ROW_BF16,
-                          QType::GGML_Q4_K, QType::GGML_Q6_K, QType::GGML_IQ2_S,
-                          QType::GGML_IQ3_XXS, QType::GGML_IQ3_S, QType::GGML_IQ4_XS}) {
-        for (const auto [hidden, inter] : {std::pair{512, 256}, std::pair{2048, 512}}) {
+    for (const QType q :
+         {QType::MXFP4, QType::NVFP4, QType::BF16, QType::FP8_E4M3FN_ROW_BF16, QType::GGML_Q4_K,
+          QType::GGML_Q6_K, QType::GGML_IQ2_S, QType::GGML_IQ3_XXS, QType::GGML_IQ3_S,
+          QType::GGML_IQ4_XS, QType::GGML_IQ4_NL}) {
+        // IQ4_NL ends in a half step here, once at each short Down split.
+        const auto shapes = q == QType::GGML_IQ4_NL
+                                ? std::array{std::pair{512, 704}, std::pair{512, 1856}}
+                                : std::array{std::pair{512, 256}, std::pair{2048, 512}};
+        for (const auto [hidden, inter] : shapes) {
             Case c    = qwen3_like();
             c.hidden  = hidden;
             c.inter   = inter;
             c.gate_up = c.down = q;
+            c.expert_bias      = q == QType::GGML_IQ4_NL && inter == 704;
             const Layer l      = make_layer(c, ++seed);
             const ops::ScopedInvariantRoutes invariant(true);
             const mo::MoePlan round  = mo::select_plan(l.weights, c.config, 32, false);
@@ -1816,7 +1893,7 @@ int check_exact_tiles() {
         }
     }
     if (failures == 0) {
-        std::cout << "exact profile: narrow and wide tiles, ten formats, byte-identical\n";
+        std::cout << "exact profile: narrow and wide tiles, eleven formats, byte-identical\n";
     }
     return failures;
 }
@@ -2288,12 +2365,12 @@ int check_short_plan() {
 // bound (256), top-k 1..8, one to eight tokens, the three scorings, with and without an expert
 // scale, and ties: router rows repeated, so whole groups of experts share a logit and the lower id
 // must win; and rows of zeros, whose logits are +0.
-int check_router_route() {
+int check_router_route(int H) {
     if (filtering()) return 0;
-    namespace mo    = ops::detail::moe;
-    int failures    = 0;
-    int cases       = 0;
-    constexpr int H = 512, kMaxE = 256, kMaxT = mo::kRouterSimtMaxTokens, kMaxA = 64;
+    namespace mo        = ops::detail::moe;
+    int failures        = 0;
+    int cases           = 0;
+    constexpr int kMaxE = 256, kMaxT = mo::kRouterSimtMaxTokens, kMaxA = 64;
     constexpr int kInts = 6 * kMaxA + 1;
     std::mt19937 rng(20261204U);
     std::uint16_t* w = nullptr;
@@ -2311,6 +2388,10 @@ int check_router_route() {
     check(cudaMalloc(&scale, sizeof(float) * kMaxE), "malloc scale");
     check(cudaMalloc(&ints, sizeof(int) * 2 * kInts), "malloc ints");
     check(cudaMemset(logits, 0, sizeof(float) * 2 * kMaxT * kMaxE), "zero logits");
+    // On complete turns, use binary fractions whose dot products are exact in FP32.
+    // Even 2304 terms of magnitude 64 * 64 use fewer than 24 significant bits.
+    std::uniform_int_distribution<int> exact(-64, 64);
+    std::vector<std::uint16_t> xs(static_cast<std::size_t>(kMaxT) * H);
     {
         std::normal_distribution<float> normal(0.0F, 0.5F);
         std::uniform_real_distribution<float> uniform(0.5F, 2.0F);
@@ -2319,12 +2400,12 @@ int check_router_route() {
         for (auto& v : sc) v = uniform(rng);
         check(cudaMemcpy(bias, b.data(), sizeof(float) * kMaxE, cudaMemcpyHostToDevice), "bias");
         check(cudaMemcpy(scale, sc.data(), sizeof(float) * kMaxE, cudaMemcpyHostToDevice), "scale");
-        std::vector<std::uint16_t> xs(static_cast<std::size_t>(kMaxT) * H);
-        for (auto& v : xs) v = to_bf16(normal(rng));
+        for (auto& v : xs) v = to_bf16(H == 512 ? normal(rng) : exact(rng) / 128.0);
         check(cudaMemcpy(x, xs.data(), sizeof(std::uint16_t) * xs.size(), cudaMemcpyHostToDevice),
               "x");
     }
     for (const int experts : {8, 64, 100, 128, 200, 256}) {
+        if (H != 512 && experts < 100) continue;
         for (const int ties : {0, 1, 2, 3}) {
             // Ties: 1, 8 distinct rows each repeated over a run of experts (ties within a lane's
             // group); 2, row e repeats row e % 64 (ties between groups: broken by the lower id);
@@ -2339,14 +2420,14 @@ int check_router_route() {
                     rows[static_cast<std::size_t>(e) * H + i] =
                         ties == 3 && e % 2 == 0 ? std::uint16_t{0}
                         : copy != e             ? rows[static_cast<std::size_t>(copy) * H + i]
-                                                : to_bf16(normal(rng));
+                                    : to_bf16(H == 512 ? normal(rng) : exact(rng) / 512.0);
                 }
             }
             check(cudaMemcpy(w, rows.data(), sizeof(std::uint16_t) * rows.size(),
                              cudaMemcpyHostToDevice),
                   "router");
             for (const int top_k : {1, 2, 4, 6, 8}) {
-                if (top_k > experts) continue;
+                if (top_k > experts || (H != 512 && top_k != 8)) continue;
                 for (int tokens = 1; tokens <= kMaxT && tokens * top_k <= kMaxA; ++tokens) {
                     for (const int scoring : {0, 1, 2}) {
                         for (const bool scaled : {false, true}) {
@@ -2416,6 +2497,36 @@ int check_router_route() {
                                               << ": a logit's word is not cleared\n";
                                 }
                             }
+                            if (H != 512 && tokens == 4 && scoring == 0 && !scaled) {
+                                for (int t = 0; t < tokens; ++t) {
+                                    std::vector<double> z(experts);
+                                    for (int e = 0; e < experts; ++e) {
+                                        for (int i = 0; i < H; ++i) {
+                                            z[e] += from_bf16(xs[t * H + i]) *
+                                                    from_bf16(rows[e * H + i]);
+                                        }
+                                    }
+                                    std::vector<int> order(experts);
+                                    std::iota(order.begin(), order.end(), 0);
+                                    std::stable_sort(order.begin(), order.end(),
+                                                     [&](int a, int b) { return z[a] > z[b]; });
+                                    double sum = 0.0;
+                                    for (int i = 0; i < top_k; ++i) sum += std::exp(z[order[i]]);
+                                    for (int i = 0; i < top_k; ++i) {
+                                        const int at = t * top_k + i;
+                                        float score;
+                                        std::memcpy(&score, &out[1][kInts + at], sizeof(score));
+                                        const double want = std::exp(z[order[i]]) / sum;
+                                        if (out[1][at] != static_cast<unsigned>(order[i]) ||
+                                            !(std::abs(score - want) < 2e-6)) {
+                                            ++failures;
+                                            std::cout << "FAIL router FP64 H" << H << " E"
+                                                      << experts << " token " << t << " rank " << i
+                                                      << '\n';
+                                        }
+                                    }
+                                }
+                            }
                             ++cases;
                             if (out[0] != out[1]) {
                                 ++failures;
@@ -2439,16 +2550,17 @@ int check_router_route() {
                     static_cast<void*>(scale), static_cast<void*>(ints)}) {
         check(cudaFree(p), "free");
     }
-    std::cout << "router route: " << cases << " cases, " << failures << " failures\n";
+    std::cout << "router route H" << H << ": " << cases << " cases, " << failures << " failures\n";
     return failures;
 }
 
 // Keep the gate and down schedules and K order. Two sub-tiles per
-// job force the original down decoder at otherwise identical geometry.
-int check_iq3xxs_block(const Case& c, std::uint32_t seed) {
+// job force the generic decoder at otherwise identical geometry.
+int check_iq3_block(const Case& c, std::uint32_t seed,
+                    const char* schedules = "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16") {
     if (filtered_out(c.label + " full block")) return 0;
     namespace moe   = ops::detail::moe;
-    const auto plan = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16", c.hidden).value();
+    const auto plan = moe::parse_plan(schedules, c.hidden).value();
     auto control    = plan;
     control.job_columns *= 2;
     const Layer l = make_layer(c, seed);
@@ -2460,7 +2572,7 @@ int check_iq3xxs_block(const Case& c, std::uint32_t seed) {
         const auto label = c.label + " full block T=" + std::to_string(t);
         failures += compare_run(c, l, x, {}, 0, t, run, a8_stages(c, plan), label);
         if (ref.out != run.out) {
-            std::cerr << label << ": bytes differ from the original down decoder\n";
+            std::cerr << label << ": bytes differ from the two-subtile A16 plan\n";
             ++failures;
         }
     }
@@ -2831,7 +2943,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             check(cudaMemset(arena.p, 0xcc, lent * slot_bytes), "written over");
             tiled(l, "five slots lent");
             // Nor does a short call between the wide ones take them: it admits nothing.
-            dc.admit_assignments = 0;
+            dc.lent = true;
             for (std::size_t i = 0; i < calls.size(); ++i) {
                 const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
                 const auto p  = plan_of(calls[i]);
@@ -2842,7 +2954,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                     ++failures;
                 }
             }
-            dc.admit_assignments = ops::MoeDeviceCache{}.admit_assignments;
+            dc.lent = false;
             std::vector<unsigned char> held(lent * slot_bytes);
             check(cudaMemcpy(held.data(), arena.p, held.size(), cudaMemcpyDeviceToHost), "lent");
             if (std::ranges::count(held, 0xcc) != static_cast<std::ptrdiff_t>(held.size())) {
@@ -2883,6 +2995,25 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                       << after[0] - before[0] << " admitting and " << after[4] - before[4]
                       << " wider calls (want 1, 0)\n";
             ++failures;
+        }
+        // A round of a decode admits at any width, a prompt's wide call does not.
+        if (const std::int32_t t = calls.back().t; t * c.config.top_k > dc.admit_assignments) {
+            for (const bool prompt : {false, true}) {
+                before = after;
+                const ops::ScopedPrefillRoutes profile(prompt);
+                const auto p = plan_of({t, false});
+                (void)run_op(c, l, x, 0, t, residual, &p);
+                check(cudaMemcpy(after.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost),
+                      "stats");
+                if (after[0] != before[0] + (prompt ? 0 : 1) ||
+                    after[4] != before[4] + (prompt ? 1 : 0)) {
+                    std::cerr << c.label
+                              << " device cache: " << (prompt ? "a prompt's" : "a round's")
+                              << " call of " << t << " rows counted as " << after[0] - before[0]
+                              << " admitting and " << after[4] - before[4] << " wider calls\n";
+                    ++failures;
+                }
+            }
         }
         std::vector<int> got_slot(experts), got_expert(slots);
         std::vector<unsigned long long> got_stats(8);
@@ -3694,6 +3825,18 @@ int check_halves() {
         Case alone         = c; // without a shared expert every token's bytes are compared
         alone.shared_inter = 0;
         alone.shared_gate  = false;
+        if (p.gate == QType::GGML_IQ2_XXS && p.up == QType::GGML_IQ2_XS) {
+            // Compare both 8-slot A16 halves with two subtiles in the same K order.
+            // Keep the gate's BF16 rounding and compare every token's output bytes.
+            const ops::ScopedInvariantRoutes invariant(true);
+            constexpr auto plan = "rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16";
+            // The full-block reference supplies no residual. The relocation
+            // case below supplies one and exercises AddResidual separately.
+            Case tile     = alone;
+            tile.epilogue = ops::MoeEpilogue::Store;
+            failures += check_iq3_block(tile, 2071U, plan);
+            failures += check_relocation(alone, 2073U, {1, 3, 4, 8, 17}, plan);
+        }
         failures += check_relocation(alone, ++seed, {1, 2, 8, 33}); // the expert offload's tables
         const Layer l      = make_layer(alone, seed);
         ops::MoeWeights w  = l.weights;
@@ -3749,14 +3892,197 @@ int check_own_scale_tiles() {
     return failures;
 }
 
+// MoeWeights::prompt_a8 over experts recorded A16Only: a prompt's call takes them on the grouped
+// W4A8 tier and matches the oracle with both activations quantized; a round's call keeps 16 bits.
+int check_prompt_a8(Case c, std::uint32_t seed) {
+    c.label += " prompt_a8";
+    if (filtered_out(c.label)) return 0;
+    c.expert_policy                = ops::LinearPolicy::A16Only;
+    Layer l                        = make_layer(c, seed);
+    l.weights.prompt_a8            = true;
+    constexpr std::int32_t kTokens = 130;
+    const auto x = random_bf16(static_cast<std::size_t>(kTokens) * c.hidden, seed + 31, -1.0, 1.0);
+    const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
+    int failures        = 0;
+    for (const bool prompt : {true, false}) {
+        const ops::ScopedPrefillRoutes profile(prompt);
+        const auto plan = ops::detail::moe::select_plan(l.weights, c.config, kTokens, prompt);
+        const std::string name = c.label + (prompt ? ", a prompt" : ", a round");
+        if (plan.w4a8() != prompt || (!prompt && (plan.gate_up_r8 >= 0 || plan.down_r8 >= 0))) {
+            std::cerr << name << ": took " << ops::detail::moe::plan_name(plan) << '\n';
+            ++failures;
+            continue;
+        }
+        const Run run = run_op(c, l, x, 0, kTokens, residual);
+        failures +=
+            compare_run(c, l, x, residual, 0, kTokens, run,
+                        prompt ? A8Stages{true, true, false, fp4_banks(c)} : A8Stages{}, name);
+        // A prompt read again from a cached prefix ends in a short call: the same bytes.
+        for (const std::int32_t t :
+             prompt ? std::vector<std::int32_t>{1, 17, 40} : std::vector<std::int32_t>{}) {
+            const Run last = run_op(c, l, x, kTokens - t, t, residual);
+            if (std::memcmp(last.out.data(),
+                            run.out.data() + static_cast<std::size_t>(kTokens - t) * c.hidden,
+                            last.out.size() * 2) != 0) {
+                std::cerr << name << ": the last " << t << " tokens alone give other bytes\n";
+                ++failures;
+            }
+        }
+    }
+    // The bound covers a prompt's call whichever profile it is asked under.
+    const auto bound = [&](bool prompt) {
+        const ops::ScopedPrefillRoutes profile(prompt);
+        return ops::moe_workspace_bytes(l.weights, c.config, 1, kTokens);
+    };
+    if (bound(false) != bound(true)) {
+        std::cerr << c.label << ": a round's workspace bound " << bound(false) << ", a prompt's "
+                  << bound(true) << '\n';
+        ++failures;
+    }
+    return failures;
+}
+
+// Rounds of a layer with prompt_a8, each in the workspace its width asks for: the shared expert of
+// a round may take a tile that a prompt does not.
+int check_prompt_a8_rounds(Case c, std::uint32_t seed) {
+    c.hidden        = 2048;
+    c.shared_inter  = 4096;
+    c.shared_format = QType::NVFP4;
+    c.shared_policy = ops::LinearPolicy::A16Only;
+    c.label += " rounds beside a shared expert";
+    if (filtered_out(c.label)) return 0;
+    Layer l             = make_layer(c, seed);
+    l.weights.prompt_a8 = true;
+    int failures        = 0;
+    for (const std::int32_t t : {1, 2, 5, 8, 17, 33, 64}) {
+        const auto x = random_bf16(static_cast<std::size_t>(t) * c.hidden, seed + 31, -1.0, 1.0);
+        const std::vector<std::uint16_t> residual(x.size());
+        try {
+            (void)run_op(c, l, x, 0, t, residual);
+        } catch (const std::exception& e) {
+            std::cerr << c.label << " T=" << t << ": " << e.what() << '\n';
+            ++failures;
+        }
+    }
+    return failures;
+}
+
+// NVFP4 experts on the FP4 MMA, the activation in two NVFP4 rows (moe_a4x2.cu): every activation
+// and both row orders, biases, a divisor per matrix, rows that end inside a CTA's 128, K steps of
+// 128 to more than are in flight, and relocated experts.
+int check_fp4() {
+    Case c;
+    c.experts = 16;
+    c.top_k = c.config.top_k = 4;
+    c.hidden                 = 640;
+    c.inter                  = 384;
+    c.shared_inter           = 0;
+    c.gate_up = c.down = QType::NVFP4;
+    c.config.scoring   = ops::MoeScoring::Sigmoid;
+    c.router_bias = c.expert_scale = c.expert_bias = c.shared_gate = false;
+    c.selection_bias                                               = true;
+    c.epilogue                                                     = ops::MoeEpilogue::Store;
+    std::uint32_t seed                                             = 400;
+    int failures                                                   = 0;
+    for (const auto activation : {ops::MoeActivation::SwiGlu, ops::MoeActivation::GeGluTanh,
+                                  ops::MoeActivation::Situ, ops::MoeActivation::Relu2}) {
+        c.config.activation = activation;
+        c.config.alpha      = 0.25F; // Situ's caps, small enough to bind
+        c.config.limit      = 0.75F;
+        c.label             = "fp4 " + std::to_string(static_cast<int>(activation));
+        failures += check_w4a8(c, seed++, {17, 70, 130, 257});
+        failures += check_prompt_a8(c, seed++);
+        Case hard           = c;
+        hard.expert_bias    = true;
+        hard.split_divisors = true;
+        hard.hidden         = 256;
+        hard.inter          = 128;
+        if (activation == ops::MoeActivation::SwiGlu) {
+            hard.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+        }
+        hard.label = c.label + " biased, a divisor per matrix";
+        failures += check_w4a8(hard, seed++, {17, 96});
+        failures += check_relocation(hard, seed++, {1, 2, 5, 8, 24, 40});
+        Case half   = c; // both banks end in half a K step, experts begin inside 128 rows
+        half.hidden = 704;
+        half.inter  = 448;
+        half.label  = c.label + " half a step";
+        failures += check_w4a8(half, seed++, {17, 130});
+        failures += check_relocation(half, seed++, {1, 2, 5, 8, 24, 40});
+        if (activation == ops::MoeActivation::Relu2) failures += check_prompt_a8_rounds(c, seed++);
+        if (activation == ops::MoeActivation::Situ) {
+            // Different counts of 16-value groups in the two quantizer calls.
+            Case mixed    = c;
+            mixed.hidden  = 2304;
+            mixed.inter   = 1152;
+            mixed.experts = 4;
+            mixed.label += " paired residuals";
+            failures += check_w4a8(mixed, 473U, {17, 65});
+        }
+    }
+    return failures;
+}
+
+// MXFP4 experts on the tile of 128 slots: the bytes of the tile of 64 at any length of a job, and
+// relocated experts.
+int check_mx8_wide(const Case& base, std::uint32_t seed) {
+    Case c          = base;
+    c.expert_policy = ops::LinearPolicy::AllowA8;
+    c.label += " wide tile";
+    if (filtered_out(c.label)) return 0;
+    namespace moe  = ops::detail::moe;
+    const Layer l  = make_layer(c, seed);
+    const auto set = [](bool wide) { moe::set_mx8_wide_slots(wide ? 0 : 1 << 20); };
+    const ops::ScopedPrefillRoutes profile(true);
+    int failures = 0;
+    for (const std::int32_t t : {17, 70, 257, 1030}) {
+        const auto x = random_bf16(static_cast<std::size_t>(t) * c.hidden, seed + 31, -1.0, 1.0);
+        const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
+        set(false);
+        const Run narrow = run_op(c, l, x, 0, t, residual);
+        set(true);
+        const Run wide = run_op(c, l, x, 0, t, residual);
+        if (narrow.out != wide.out) {
+            std::cerr << c.label << " T=" << t << ": not the bytes of the tile of 64 slots\n";
+            ++failures;
+        }
+    }
+    failures += check_w4a8(c, seed + 1, {17, 130});
+    failures += check_relocation(c, seed + 2, {1, 2, 5, 8, 24, 40});
+    moe::set_mx8_wide_slots(moe::kMoeMx8WideSlots);
+    return failures;
+}
+
 int main(int argc, char** argv) {
     const std::string part = argc == 3 && std::string_view(argv[1]) == "--part" ? argv[2] : "";
     if (argc != 1 && part != "random0" && part != "random1" && part != "random2" &&
-        part != "layers" && part != "mx8" && part != "int8" && part != "streams" &&
+        part != "layers" && part != "mx8" && part != "fp4" && part != "int8" && part != "streams" &&
         part != "halves" && part != "cache") {
         std::cerr << "usage: ninferno_moe_test "
-                     "[--part random0|random1|random2|layers|mx8|int8|streams|halves|cache]\n";
+                     "[--part random0|random1|random2|layers|mx8|fp4|int8|streams|halves|cache]\n";
         return 2;
+    }
+    if (part == "fp4") {
+        // The FP4 MMA: sm_120a family builds only.
+        if (!ops::detail::kNativeNvfp4) {
+            std::cout << "no FP4 MMA in this build; skipping fp4\n";
+            return 77;
+        }
+        if (!cuda_available()) return 77;
+        int failures = 0;
+        try {
+            failures += check_fp4();
+        } catch (const std::exception& e) {
+            std::cerr << "fp4: " << e.what() << '\n';
+            ++failures;
+        }
+        if (!filter_matched(part)) return 1;
+        if (failures != 0) {
+            std::cerr << "moe fp4: " << failures << " failure(s)\n";
+            return 1;
+        }
+        std::cout << "moe fp4: OK\n";
+        return 0;
     }
     if (part == "halves") {
         if (!cuda_available()) return 77;
@@ -3832,6 +4158,12 @@ int main(int argc, char** argv) {
         try {
             failures += check_w4a8(oss_like(), 111U, {17, 70, 130, 256, 257});
             failures += check_w4a8(oss_like(), 118U, {33, 200, 300});
+            failures += check_mx8_wide(oss_like(), 126U);
+            Case half   = oss_like(); // both banks end in half a K step, rows inside a CTA's 128
+            half.hidden = 704;
+            half.inter  = 448;
+            half.label += " half a step";
+            failures += check_mx8_wide(half, 130U);
         } catch (const std::exception& e) {
             std::cerr << "mx8: " << e.what() << '\n';
             ++failures;
@@ -3864,7 +4196,9 @@ int main(int argc, char** argv) {
             }
         }
         if (runs("layers")) failures += check_short_plan();
-        if (runs("layers")) failures += check_router_route();
+        if (runs("layers")) {
+            for (int h : {512, 2048, 2304}) failures += check_router_route(h);
+        }
         if (runs("layers")) failures += check_shared_gate();
         // 1. Random geometries in every expert format.
         const QType formats[] = {QType::MXFP4, QType::NVFP4, QType::BF16, QType::FP8_E4M3FN_ROW_BF16,
@@ -4237,6 +4571,209 @@ int main(int argc, char** argv) {
                     ++failures;
                 }
             }
+            // The one-subtile plan takes a GateUp call of whole K steps and row tiles on a kernel
+            // of its own (moe_step_tile.cuh). K 2304 and 2816 leave six and two of the eight warps
+            // a step short.
+            // Compare with the generic split-K path and the FP64 reference.
+            for (const auto& [gate, k] : {std::pair{QType::GGML_IQ3_XXS, 2048},
+                                          {QType::GGML_IQ3_XXS, 2304},
+                                          {QType::GGML_IQ3_XXS, 2816},
+                                          {QType::GGML_IQ3_XXS, 3072},
+                                          {QType::GGML_IQ3_XXS, 4096},
+                                          {QType::GGML_IQ3_S, 2048},
+                                          {QType::GGML_IQ3_S, 2816},
+                                          {QType::GGML_IQ3_S, 3072},
+                                          {QType::GGML_IQ3_S, 4096},
+                                          {QType::GGML_IQ2_S, 2048},
+                                          {QType::GGML_IQ2_S, 2816},
+                                          {QType::GGML_IQ2_S, 4096},
+                                          {QType::GGML_IQ2_XS, 2048},
+                                          {QType::GGML_IQ2_XS, 2816},
+                                          {QType::GGML_IQ4_XS, 2048},
+                                          {QType::GGML_IQ4_XS, 2816},
+                                          {QType::GGML_Q4_K, 2048},
+                                          {QType::GGML_Q4_K, 2816},
+                                          {QType::GGML_Q4_K, 4096},
+                                          {QType::NVFP4, 2048},
+                                          {QType::NVFP4, 2816}}) {
+                Case c{};
+                c.label   = "step gate " + std::string(qname(gate)) + " K" + std::to_string(k);
+                c.hidden  = k;
+                c.inter   = k == 2048 ? 512 : 256;
+                c.experts = 4;
+                c.top_k = c.config.top_k = 2;
+                c.gate_up                = gate;
+                c.down                   = QType::GGML_Q4_K;
+                c.frag_experts =
+                    k <= 2304 && (gate == QType::GGML_IQ3_XXS || gate == QType::GGML_IQ2_S ||
+                                  gate == QType::GGML_Q4_K);
+                // Cover interleaved rows and bias inside the joined decoder's domain.
+                c.expert_bias = k == 4096 || (gate == QType::GGML_IQ3_S && k == 3072);
+                c.config.activation =
+                    c.expert_bias ? ops::MoeActivation::GeGluTanh : ops::MoeActivation::SwiGlu;
+                if (k == 2304) {
+                    c.config.activation = ops::MoeActivation::Situ;
+                    c.config.alpha      = 4.0F;
+                    c.config.limit      = 25.0F;
+                }
+                c.config.gate_up_layout = c.expert_bias ? ops::MoeGateUpLayout::Interleaved
+                                                        : ops::MoeGateUpLayout::Concatenated;
+                c.epilogue              = ops::MoeEpilogue::Store;
+                {
+                    const ops::ScopedInvariantRoutes invariant(true);
+                    failures += check_iq3_block(c, 759U);
+                }
+                // The relocation fixture fills all twelve device-cache slots.
+                c.experts = 64;
+                c.top_k = c.config.top_k = 4;
+                failures +=
+                    check_relocation(c, 761U, {1, 8, 17}, "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
+            }
+            // Exercise every column of the IQ2_S tile and both halves of each 256-value block.
+            // Six K steps leave the last two warps idle. Compare the whole block against the
+            // two-subtile decoder at the same K order and the FP64 reference.
+            for (const bool fragment : {false, true}) {
+                Case c{};
+                c.label   = fragment ? "IQ2_S paired bytes frag" : "IQ2_S paired bytes plain";
+                c.hidden  = 768;
+                c.inter   = 512;
+                c.experts = 2;
+                c.top_k = c.config.top_k = 2;
+                c.gate_up = c.down = QType::GGML_IQ2_S;
+                c.frag_experts     = fragment;
+                c.expert_bias      = true;
+                c.epilogue         = ops::MoeEpilogue::Store;
+                const ops::ScopedInvariantRoutes invariant(true);
+                failures += check_iq3_block(c, 5731U, "rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16");
+                c.hidden = 1024;
+                c.label += " full";
+                failures += check_iq3_block(c, 5735U, "rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16");
+                if (fragment) {
+                    // Same K=512 weights on a row-parallel schedule instead of split K.
+                    // Two experts, both selected, fill every slot of the tile at T=8.
+                    Case short_down = c;
+                    short_down.label += " short down";
+                    failures += check_iq3_block(short_down, 5741U);
+                    short_down.experts = 64; // more than the twelve slots of the device cache
+                    failures += check_relocation(short_down, 5743U, {1, 3, 4, 8, 17},
+                                                 "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
+                }
+                c.config.activation = ops::MoeActivation::Relu2;
+                c.label += " up";
+                failures += check_iq3_block(c, 5737U, "rmma.m1.n1.w1x8|rmma.m1.n1.w1x8|a16");
+            }
+
+            // The same kernel as a non-gated expert's Up: compare with the generic two-subtile path
+            // and the FP64 oracle. The padded input (Nemotron's 2688 + 128) has a partial
+            // eight-warp iteration. Only the activation's 128 added columns are zero.
+            for (const QType up :
+                 {QType::GGML_IQ3_XXS, QType::GGML_IQ3_S, QType::GGML_IQ2_S, QType::GGML_IQ2_XS,
+                  QType::GGML_IQ4_XS, QType::GGML_Q4_K, QType::NVFP4}) {
+                for (const bool padded : {false, true}) {
+                    Case c{};
+                    c.label =
+                        "step up " + std::string(qname(up)) + (padded ? " padded" : " biased");
+                    c.hidden    = padded ? 2688 : 2048;
+                    c.input_pad = padded ? 128 : 0;
+                    c.inter     = 256;
+                    c.experts   = 4;
+                    c.top_k = c.config.top_k = 2;
+                    c.gate_up                = up;
+                    c.down                   = QType::GGML_Q4_K;
+                    c.frag_experts           = padded && up == QType::GGML_IQ3_XXS;
+                    c.expert_bias            = !padded;
+                    c.config.activation      = ops::MoeActivation::Relu2;
+                    c.epilogue               = ops::MoeEpilogue::Store;
+                    {
+                        const ops::ScopedInvariantRoutes invariant(true);
+                        failures += check_iq3_block(c, 4511U);
+                    }
+                    if (padded) {
+                        c.experts = 64;
+                        c.top_k = c.config.top_k = 4;
+                        failures += check_relocation(c, 4513U, {1, 8, 17},
+                                                     "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
+                    }
+                }
+            }
+            // The same kernel as Down with K split over four warps (F 512) and eight (F 2048).
+            // IQ4_NL also ends in a half step (Gemma 4's 704, Nemotron's 1856).
+            for (const auto& [down, f] : {std::pair{QType::GGML_IQ4_NL, 704},
+                                          {QType::GGML_IQ4_NL, 1856},
+                                          {QType::GGML_IQ4_NL, 512},
+                                          {QType::GGML_IQ3_S, 512},
+                                          {QType::GGML_IQ3_S, 2048},
+                                          {QType::GGML_IQ3_XXS, 512},
+                                          {QType::GGML_IQ2_S, 512},
+                                          {QType::GGML_IQ2_XS, 512},
+                                          {QType::GGML_IQ2_XXS, 512},
+                                          {QType::GGML_IQ1_M, 512},
+                                          {QType::GGML_IQ4_XS, 512},
+                                          {QType::GGML_IQ4_XS, 768},
+                                          {QType::GGML_Q4_K, 512},
+                                          {QType::GGML_Q4_K, 2048},
+                                          {QType::GGML_Q5_K, 512},
+                                          {QType::GGML_Q6_K, 512},
+                                          {QType::GGML_Q3_K, 512},
+                                          {QType::GGML_Q4_0, 704},
+                                          {QType::MXFP4, 512},
+                                          {QType::NVFP4, 512},
+                                          {QType::NVFP4, 2048}}) {
+                Case c{};
+                c.label   = "step down " + std::string(qname(down)) + " F" + std::to_string(f);
+                c.hidden  = 512;
+                c.inter   = f;
+                c.experts = 4;
+                c.top_k = c.config.top_k = 2;
+                c.gate_up                = QType::GGML_Q4_K;
+                c.down                   = down;
+                c.frag_experts           = f == 512 && down == QType::GGML_IQ2_S;
+                c.expert_bias            = f == 704;
+                c.epilogue               = ops::MoeEpilogue::Store;
+                {
+                    const ops::ScopedInvariantRoutes invariant(true);
+                    failures += check_iq3_block(c, 5023U,
+                                                f < 1024 ? "rmma.m1.n1.w1x4|rmma.m1.n1.w1x4|a16"
+                                                         : "rmma.m1.n1.w1x4|rmma.m1.n1.w1x8|a16");
+                }
+                if (down == QType::GGML_IQ4_NL && f == 704) {
+                    // The speed schedule keeps an unsplit K. Match its own generic
+                    // two-subtile fallback and the CPU reference, then move the bank.
+                    Case rows            = c;
+                    rows.label           = "IQ4_NL row Down F704";
+                    constexpr auto kRows = "rmma.m1.n1.w1x4|rmma.m1.n1.w4x1|a16";
+                    failures += check_iq3_block(rows, 8261U, kRows);
+                    rows.experts = 64;
+                    rows.top_k = rows.config.top_k = 4;
+                    rows.epilogue                  = ops::MoeEpilogue::AddResidual;
+                    failures += check_relocation(rows, 8263U, {1, 3, 4, 8, 17}, kRows);
+                }
+                c.experts = 64;
+                c.top_k = c.config.top_k = 4;
+                failures += check_relocation(c, 5029U, {1, 8, 17},
+                                             f < 1024 ? "rmma.m1.n1.w1x4|rmma.m1.n1.w1x4|a16"
+                                                      : "rmma.m1.n1.w1x4|rmma.m1.n1.w1x8|a16");
+            }
+            // IQ2_XXS Down at K512. Keep the two K orders separate. Each plan is
+            // compared with its own generic two-subtile fallback and the CPU reference.
+            for (const auto* plan :
+                 {"rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16", "rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16"}) {
+                Case c{};
+                c.label   = std::string("IQ2_XXS short Down ") + plan;
+                c.hidden  = 2048;
+                c.inter   = 512;
+                c.experts = 2;
+                c.top_k = c.config.top_k = 2;
+                c.gate_up                = QType::GGML_IQ1_S;
+                c.down                   = QType::GGML_IQ2_XXS;
+                c.expert_bias            = true;
+                c.epilogue               = ops::MoeEpilogue::Store;
+                failures += check_iq3_block(c, 6127U, plan);
+                c.experts = 64;
+                c.top_k = c.config.top_k = 4;
+                c.epilogue               = ops::MoeEpilogue::AddResidual;
+                failures += check_relocation(c, 6129U, {1, 3, 4, 8, 17}, plan);
+            }
             // IQ3_XXS down. The parity bit supplies the fourth sign
             // of each odd lane. Cover activation tails, jobs and expert bias.
             for (const int width : {256, 512, 768}) {
@@ -4253,7 +4790,7 @@ int main(int argc, char** argv) {
                 c.expert_bias   = width != 512;
                 c.epilogue      = ops::MoeEpilogue::Store;
                 failures += check_case(c, 1913U, {1, 4, 8, 12, 24});
-                failures += check_iq3xxs_block(c, 539U);
+                failures += check_iq3_block(c, 539U);
                 if (width == 512) {
                     c.experts = 64;
                     c.hidden  = 1024;
@@ -4306,6 +4843,36 @@ int main(int argc, char** argv) {
                 pair.expert_policy = ops::LinearPolicy::AllowA8;
                 pair.epilogue      = ops::MoeEpilogue::Store;
                 failures += check_gate_pair(pair, bias ? 637U : 638U, false);
+            }
+            for (int layout = 0; layout < 3; ++layout) {
+                Case pair{};
+                pair.label =
+                    std::string("IQ2 two-scale gate pair ") + (layout == 0   ? "XS"
+                                                               : layout == 1 ? "S"
+                                                                             : "S fragment");
+                pair.experts = pair.top_k = pair.config.top_k = 4;
+                pair.hidden                                   = layout == 0 ? 1792 : 2048;
+                pair.inter                                    = 512;
+                pair.gate_up               = layout == 0 ? QType::GGML_IQ2_XS : QType::GGML_IQ2_S;
+                pair.down                  = QType::GGML_IQ2_XS;
+                pair.config.gate_up_layout = layout == 1 ? ops::MoeGateUpLayout::Interleaved
+                                                         : ops::MoeGateUpLayout::Concatenated;
+                pair.expert_bias           = layout != 0;
+                pair.expert_policy         = ops::LinearPolicy::AllowA8;
+                pair.epilogue              = ops::MoeEpilogue::Store;
+                failures +=
+                    check_gate_pair(pair, 673U + static_cast<std::uint32_t>(layout), layout == 2);
+                if (layout == 2) {
+                    // The single-wave activation stage needs two complete K rounds.
+                    // Check both sides of that boundary and the interleaved entry.
+                    pair.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+                    pair.expert_bias           = false;
+                    for (int hidden : {1792, 2048, 2304}) {
+                        pair.hidden = hidden;
+                        pair.label  = "IQ2 two-scale gate pair fragment K" + std::to_string(hidden);
+                        failures += check_gate_pair(pair, 676U + hidden, true);
+                    }
+                }
             }
             if (!ops::detail::kNativeNvfp4) {
                 for (bool split : {false, true}) {
@@ -4496,14 +5063,44 @@ int main(int argc, char** argv) {
                 iq3s.shared_inter = 0;
                 iq3s.experts      = 64;
                 iq3s.top_k = iq3s.config.top_k = 4;
-                failures += check_iq3s_down(iq3s, 463U);
+                failures += check_single_subtile_down(iq3s, 463U);
                 failures += check_relocation(iq3s, 487U, {1, 5, 17});
+                Case iq4xs        = iq3s;
+                iq4xs.label       = "IQ4_XS down";
+                iq4xs.gate_up     = QType::GGML_IQ3_S;
+                iq4xs.down        = QType::GGML_IQ4_XS;
+                iq4xs.inter       = 512;
+                iq4xs.expert_bias = true;
+                failures += check_single_subtile_down(iq4xs, 797U);
+                failures += check_relocation(iq4xs, 809U, {1, 3, 4, 16},
+                                             "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
                 Case iq    = q;
                 iq.label   = "qwen3.6-35b-a3b-like iq2_s/iq3_xxs E256 k8";
                 iq.gate_up = QType::GGML_IQ2_S;
                 iq.down    = QType::GGML_IQ3_XXS;
                 failures += check_w4a8(iq, 113U, {17, 96});
                 failures += check_relocation(iq, 121U, {1, 4, 17});
+                // IQ2_XS short Down keeps the exact K order of the generic
+                // two-subtile reference. Also exercise its relocated launch.
+                for (int k : {256, 512, 768}) {
+                    Case xs         = q;
+                    xs.label        = "IQ2_XS short down K=" + std::to_string(k);
+                    xs.epilogue     = ops::MoeEpilogue::Store;
+                    xs.gate_up      = QType::GGML_IQ2_XXS;
+                    xs.up           = QType::GGML_IQ2_XS;
+                    xs.down         = QType::GGML_IQ2_XS;
+                    xs.hidden       = 1024;
+                    xs.inter        = k;
+                    xs.experts      = 64;
+                    xs.shared_gate  = false;
+                    xs.shared_inter = 0;
+                    xs.expert_bias  = false;
+                    failures += check_iq3_block(xs, 1993U);
+                    if (k == 512) {
+                        failures += check_relocation(xs, 1997U, {1, 3, 4, 8, 17},
+                                                     "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
+                    }
+                }
                 // The 1-bit i-quants (UD-IQ1 mixes): 8g +- 1 int8 codes, a scale per 32 values
                 // (IQ1_S) or per 16 (IQ1_M).
                 Case i1    = q;

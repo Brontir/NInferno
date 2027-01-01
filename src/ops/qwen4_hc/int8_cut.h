@@ -9,6 +9,24 @@
 
 namespace ninferno::ops::hc {
 
+// The shortest Q8 Combine up CTA projects sixteen channels. At 128
+// registers a thread, an SM holds four such CTAs or one of sixteen
+// warps. A separate reduction leaves 96 registers after allocation
+// rounding and lets a fifth short CTA fit (13,536 B shared each).
+enum class Q8Tile { Generic, Fold, Separate };
+
+inline constexpr Q8Tile q8_tile(int hidden, int tokens, int splits, int sms) {
+    if (tokens > 8 || (tokens <= 4 && splits != 4)) { return Q8Tile::Generic; }
+    const int blocks = hidden / 16;
+    if (blocks > 5 * sms) { return Q8Tile::Generic; }
+    // Beyond four, splitting off the reduction saves a second wave.
+    if (tokens > 4 || blocks > 4 * sms) { return Q8Tile::Separate; }
+    // A single column fits four warps even with the reduction. Retain
+    // the two-CTA bound for the larger folded tiles.
+    if (tokens == 1 || blocks <= 2 * sms) { return Q8Tile::Fold; }
+    return Q8Tile::Generic;
+}
+
 // The columns of a tile, in eights; of down, the slices of K a CTA takes in turn and the bands of
 // its rows, a CTA each; of up, the tiles a CTA takes in turn.
 struct Cut {

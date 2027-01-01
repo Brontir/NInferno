@@ -384,7 +384,8 @@ void sections_read() {
     for (const auto arch : kf::snapshot_archs()) {
         const std::string name = "sm_" + std::string(arch);
         for (const auto family : kf::kSectionFamilies) {
-            const bool volta = family == "vhmma" || family == "vgemv" || family == "vgemvr";
+            const bool volta =
+                family == "vhmma" || family == "vgemv" || family == "vgemvr" || family == "vmix";
             const bool waived =
                 volta
                     ? arch != "70"

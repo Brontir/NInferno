@@ -95,9 +95,9 @@ struct DescribedWeight {
     Weight weight;
 
     DescribedWeight(QType qtype, std::uint64_t n, std::uint64_t k) {
-        parent.data = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
         const std::uint64_t shape[2] = {n, k};
-        parent.geometry = weight_geometry(qtype, default_weight_layout(qtype), shape);
+        parent =
+            described_weight_parent(weight_geometry(qtype, default_weight_layout(qtype), shape));
         view.shape      = {n, k};
         view.parts      = {WeightRegion{&parent, 0, n * k}};
         weight          = native_weight(view, 0.0F);
@@ -752,8 +752,8 @@ PlanWorkspaceAnswer qwen3_5_workspace(const PlanModelFacts& m, const EngineOptio
 }
 
 // A dense decoder's, NemotronH's or Inkling 2's model described once for a directory and its
-// activation profile (Inkling 2's load has one; it passes 0) (Model::describe: the parameters load
-// binds and prepares, without the payload), or why it cannot be. `Family` the family's Model; a
+// activation profile (Model::describe: the parameters load binds and prepares, without the
+// payload), or why it cannot be. `Family` the family's Model; a
 // plan asks at every rung of every ladder.
 template <class Family, class Profile>
 std::shared_ptr<const Family>
@@ -779,11 +779,7 @@ described_model(const std::shared_ptr<const artifact::Directory>& directory, Pro
     }
     Entry entry{directory, directory.get(), profile, nullptr, {}};
     try {
-        if constexpr (std::is_same_v<Family, models::inkling2::Model>) {
-            entry.model = Family::describe(*directory); // one profile: its load has none
-        } else {
-            entry.model = Family::describe(*directory, profile);
-        }
+        entry.model = Family::describe(*directory, profile);
     } catch (const std::exception& error) {
         entry.why = std::string("the start's weights need what the directory does not hold: ") +
                     error.what();
@@ -938,7 +934,12 @@ PlanWorkspaceAnswer inkling2_workspace(const PlanModelFacts& m, const EngineOpti
         return {std::nullopt, "no device class to size the routes for"};
     }
     std::string why;
-    const auto model = described_model<models::inkling2::Model>(m.artifact_directory, 0, why);
+    const auto model = described_model<models::inkling2::Model>(
+        m.artifact_directory,
+        options.activations == ActivationMode::Exact
+            ? models::inkling2::ActivationProfile::A16
+            : models::inkling2::ActivationProfile::Artifact,
+        why);
     if (!model) { return {std::nullopt, why}; }
     const auto tokens = static_cast<std::int32_t>(m.tokenizer_tokens);
     if (tokens > model->config().vocab_size) {

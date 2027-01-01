@@ -283,8 +283,9 @@ drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
         out.options.push_back(std::move(option));
         out.served.push_back(*served);
         // Priced by the profile that measured this mode, as the pool rule prices a drafter.
-        out.load_price.push_back(
-            load_price(drafter_priced_profile(one, mode), *served, concurrency));
+        const HeadPrice price = load_price(drafter_priced_profile(one, mode), *served, concurrency);
+        out.load_price.push_back(price.over_plain);
+        out.asked_price.push_back(price.asked);
         if (base && base->engine.backend != SpeculativeBackend::None && base->menu.mode == mode) {
             out.default_drafter = out.options.size();
         }
@@ -306,13 +307,11 @@ drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
                     [](const std::optional<double>& price) { return price.has_value(); });
     if (out.default_drafter != 0 && out.load_price.size() >= 2 && every_priced) {
         out.by_load = true;
-        double best = *out.load_price[out.default_drafter - 1];
+        std::vector<spec::OverLoads> prices;
         for (std::size_t i = 0; i < out.load_price.size(); ++i) {
-            if (out.load_price[i] && *out.load_price[i] > best) {
-                best                = *out.load_price[i];
-                out.default_drafter = i + 1;
-            }
+            prices.push_back({std::log(*out.load_price[i]), std::log(*out.asked_price[i])});
         }
+        out.default_drafter = 1 + spec::first_over_loads(prices, out.default_drafter - 1);
     }
     return out;
 }
@@ -345,6 +344,7 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     out.input_table_bytes = static_cast<double>(s.input_table_bytes);
     out.layers            = static_cast<std::uint32_t>(s.num_hidden_layers);
     out.revisit_share     = s.revisit_share;
+    out.prompt_params        = s.prompt_params;
     out.head_params       = static_cast<double>(s.vocab_size) * static_cast<double>(s.hidden_size);
     out.decode_graph         = s.decode_graph;
     out.added_weight_kernels = s.added_weight_kernels;
@@ -354,6 +354,10 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     out.kv_bytes_per_token = [m](KvCacheStorage storage) {
         return runtime::plan_kv_bytes_per_token(m, storage);
     };
+    if (m.state.indexer_dense_keys != 0) {
+        out.selected_keys         = m.state.indexer_dense_keys;
+        out.index_bytes_per_token = 2.0 * m.state.indexer_width * m.full_layers; // BF16 keys
+    }
     if (m.sliding_layers != 0) {
         out.ring_bytes_per_token = [m](KvCacheStorage storage) {
             return runtime::plan_ring_bytes_per_token(m, storage);
@@ -730,6 +734,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     model.default_drafter = axis.default_drafter;
     if (axis.by_load) {
         for (const auto& price : axis.load_price) { model.drafter_load_price.push_back(*price); }
+        for (const auto& price : axis.asked_price) { model.drafter_asked_price.push_back(*price); }
     }
     const EngineOptions& o = inputs.options;
     if (pins.kv) { p.kv = o.kv_cache; }
@@ -895,38 +900,54 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         out.choice.why_code = "expert_offload_not_run";
         return out;
     }
-    out.choice          = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
+    const auto pages = [](const choice::OwnContext& held) {
+        return held.ring_pages != 0 ? held.ring_pages : std::numeric_limits<std::uint32_t>::max();
+    };
     // Shorter sliding rings buy context and a drafter (DECISIONS 294), not a wider KV codec or
     // prompt chunk: with the drafter it has, the choice is made again among the candidates that
     // keep whole rings, then kPlanRingPages, then a page less at a time while that is more than
     // the first choice kept, and the first that reaches as far stands. Below kPlanRingPages at the
     // chunk it has: a narrower one costs prompts more there than a page or two is worth.
-    const auto pages = [](const choice::OwnContext& held) {
-        return held.ring_pages != 0 ? held.ring_pages : std::numeric_limits<std::uint32_t>::max();
+    const auto choose_with = [&](const choice::Pins& asked) {
+        choice::Choice taken =
+            choice::choose(model, card, out.quant, allowed, asked, out.task, cached);
+        for (std::uint32_t floor = std::numeric_limits<std::uint32_t>::max(); taken.chosen;
+             floor               = std::min(floor - 1U, runtime::kPlanRingPages)) {
+            const choice::Candidate first = taken.scored[*taken.chosen].candidate;
+            const choice::OwnContext held = cached(first);
+            if (pages(held) >= floor) { break; }
+            choice::Pins same = asked;
+            if (!model.drafters.empty()) { same.drafter = first.drafter; }
+            if (floor < runtime::kPlanRingPages) { same.chunk = first.chunk; }
+            choice::Choice again = choice::choose(
+                model, card, out.quant, allowed, same, out.task, [&](const choice::Candidate& c) {
+                    const choice::OwnContext v = cached(c);
+                    return pages(v) >= floor ? v : choice::OwnContext{};
+                });
+            if (!again.chosen) { continue; }
+            const choice::OwnContext v = cached(again.scored[*again.chosen].candidate);
+            if (pages(v) >= floor && v.reach() >= held.reach()) {
+                taken = std::move(again);
+                break;
+            }
+        }
+        return taken;
     };
-    for (std::uint32_t floor = std::numeric_limits<std::uint32_t>::max(); out.choice.chosen;
-         floor               = std::min(floor - 1U, runtime::kPlanRingPages)) {
-        const choice::Candidate first = out.choice.scored[*out.choice.chosen].candidate;
-        const choice::OwnContext held = cached(first);
-        if (pages(held) >= floor) { break; }
-        choice::Pins same = p;
-        if (!model.drafters.empty()) { same.drafter = first.drafter; }
-        if (floor < runtime::kPlanRingPages) { same.chunk = first.chunk; }
-        choice::Choice again = choice::choose(
-            model, card, out.quant, allowed, same, out.task, [&](const choice::Candidate& c) {
-                const choice::OwnContext v = cached(c);
-                return pages(v) >= floor ? v : choice::OwnContext{};
-            });
-        if (!again.chosen) { continue; }
-        const choice::OwnContext v = cached(again.scored[*again.chosen].candidate);
-        if (pages(v) >= floor && v.reach() >= held.reach()) {
-            out.choice = std::move(again);
-            break;
+    out.choice = choose_with(p);
+    if (out.choice.chosen && inputs.ask.automatic) {
+        const choice::Candidate& drafted = out.choice.scored[*out.choice.chosen].candidate;
+        if (drafted.drafter != 0) {
+            choice::Pins bare      = p;
+            bare.drafter           = 0;
+            bare.activations       = drafted.activations;
+            choice::Choice without = choose_with(bare);
+            if (without.chosen) { out.plain = std::move(without); }
         }
     }
     out.drafters       = std::move(axis.served);
     out.drafter_options = axis.options;
     out.drafter_load_price    = axis.load_price;
+    out.drafter_asked_price   = axis.asked_price;
     out.profile_drafter       = axis.profile_drafter;
     out.default_drafter       = axis.default_drafter;
     const std::uint32_t asked = ask.context != 0 ? ask.context : runtime::quant_own_targets(ask).front();
@@ -1172,6 +1193,8 @@ ArtifactPlan plan_artifact(const std::filesystem::path& artifact, DryRunInputs i
     out.facts         = plan_facts_of_artifact(artifact);
     inputs.ask.thinking = inputs.ask.thinking && out.facts.shape.thinks;
     inputs.gpu.thinks   = inputs.ask.thinking;
+    inputs.gpu.block_drafters =
+        !runtime::host_table_on_disk(out.facts.model, inputs.device, inputs.options.host_table);
     out.subject       = std::make_unique<SpeculationSubject>(
         speculation_subject(artifact, inputs.gpu, spec_profile));
     inputs.subject    = out.subject.get();
@@ -1224,6 +1247,7 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
     // memory and its context, not of the family's automatic codec the choice did not take.
     DryRunInputs inputs      = inputs_at_choice(asked, served, pins);
     const EngineOptions& was = asked.options;
+    if (inputs.ask.automatic) { inputs.ask.plain = axes.plain; }
     // The start resolves its drafter in the activation mode the choice took.
     std::optional<SpeculationSubject> at_mode;
     if (axes.activations && *axes.activations != was.activations) {
@@ -1264,7 +1288,11 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
                               served.drafters[option - 1].engine.draft_tokens ==
                                   planned.speculation.engine.draft_tokens);
     if (!drafter) { return storages_differ ? plan_model(facts, inputs) : planned; }
-    if (*drafter == serving && same_config && !storages_differ) { return planned; }
+    // Weighed against plain decode at the drafter's own axes: once more at plain decode's.
+    const bool plain_differs = plain_axes_differ(inputs.options, inputs.ask.plain);
+    if (*drafter == serving && same_config && !storages_differ && !plain_differs) {
+        return planned;
+    }
     // Planned again at the choice's drafter (its mode pinned: the profile's own pick at other
     // storages may be another) and the choice's storages.
     DryRunInputs again = inputs;
@@ -1290,26 +1318,32 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
 StartAxes start_axes(const ServedChoice& served, const ChoicePins& pins) {
     StartAxes out;
     if (!served.choice.chosen) { return out; }
-    const choice::Scored& s = served.choice.scored[*served.choice.chosen];
-    const auto has          = [&](choice::Axis axis) {
-        return std::any_of(s.accuracy.terms.begin(), s.accuracy.terms.end(),
-                                    [axis](const choice::Term& t) { return t.axis == axis; });
-    };
-    if (!pins.kv) { out.kv = s.candidate.kv; }
-    if (!pins.activations) { out.activations = s.candidate.activations; }
-    if (!pins.state && has(choice::Axis::State)) { out.state = s.candidate.state; }
-    if (!pins.ring && has(choice::Axis::Ring)) { out.ring = s.candidate.ring; }
-    if (!pins.chunk) {
-        out.chunk          = s.candidate.chunk;
-        out.chunk_by_speed = served.choice.chunk_by_speed;
-        if (s.candidate.chunk < choice::kDefaultChunk) {
-            out.chunk_narrowed_from = choice::kDefaultChunk;
+    // The storages and the chunk `taken` chose, where the user left them automatic.
+    const auto lay_out = [&](const choice::Choice& taken, auto& to) {
+        const choice::Scored& s = taken.scored[*taken.chosen];
+        const auto has          = [&](choice::Axis axis) {
+            return std::any_of(s.accuracy.terms.begin(), s.accuracy.terms.end(),
+                                        [axis](const choice::Term& t) { return t.axis == axis; });
+        };
+        if (!pins.kv) { to.kv = s.candidate.kv; }
+        if (!pins.state && has(choice::Axis::State)) { to.state = s.candidate.state; }
+        if (!pins.ring && has(choice::Axis::Ring)) { to.ring = s.candidate.ring; }
+        if (!pins.chunk) {
+            to.chunk          = s.candidate.chunk;
+            to.chunk_by_speed = taken.chunk_by_speed;
+            if (s.candidate.chunk < choice::kDefaultChunk) {
+                to.chunk_narrowed_from = choice::kDefaultChunk;
+            }
         }
-    }
+    };
+    lay_out(served.choice, out);
+    const choice::Scored& s = served.choice.scored[*served.choice.chosen];
+    if (!pins.activations) { out.activations = s.candidate.activations; }
     if (!served.drafters.empty()) {
         out.drafter = s.candidate.drafter == 0 ? spec::Mode::None
                                                : served.drafters[s.candidate.drafter - 1].menu.mode;
     }
+    if (served.plain) { lay_out(*served.plain, out.plain.emplace()); }
     return out;
 }
 
@@ -1350,6 +1384,8 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);
         inputs.ask.thinking               = ask.thinking && facts.shape.thinks;
         inputs.gpu.thinks                 = inputs.ask.thinking;
+        inputs.gpu.block_drafters =
+            !runtime::host_table_on_disk(facts.model, inputs.device, options.host_table);
         const SpeculationSubject subject = speculation_subject(artifact, inputs.gpu, spec_profile);
         inputs.subject                    = &subject;
         return choose_at_weights(facts, inputs, pins);
@@ -1426,21 +1462,24 @@ Json choice_json(const ServedChoice& served) {
     out["kv_options"] = kv;
     out["activations_allowed"] = modes;
     // The drafter axis's default (DrafterAxis, DECISIONS 117): each option's price over the loads
-    // the server runs (null: not priced), the default it gives and whether that moved it from the
-    // profile's own.
-    Json by_load = Json::object();
-    for (std::size_t i = 0; i < served.drafter_options.size(); ++i) {
-        const auto price =
-            i < served.drafter_load_price.size() ? served.drafter_load_price[i] : std::nullopt;
-        by_load[served.drafter_options[i].label] =
-            price ? Json(round_to(*price, 4)) : Json(nullptr);
-    }
+    // the server runs and at the load asked for alone (null: not priced), the default they give
+    // and whether that moved it from the profile's own.
+    const auto prices_of = [&](const std::vector<std::optional<double>>& prices) {
+        Json by_label = Json::object();
+        for (std::size_t i = 0; i < served.drafter_options.size(); ++i) {
+            const auto price = i < prices.size() ? prices[i] : std::nullopt;
+            by_label[served.drafter_options[i].label] =
+                price ? Json(round_to(*price, 4)) : Json(nullptr);
+        }
+        return by_label;
+    };
     const auto drafter_label = [&](std::size_t option) {
         return option == 0 || option > served.drafter_options.size()
                    ? std::string("plain")
                    : served.drafter_options[option - 1].label;
     };
-    out["drafter_load_price"]      = by_load;
+    out["drafter_load_price"]      = prices_of(served.drafter_load_price);
+    out["drafter_asked_price"]     = prices_of(served.drafter_asked_price);
     out["drafter_default"]         = drafter_label(served.default_drafter);
     out["drafter_default_by_load"] = served.default_drafter != served.profile_drafter;
     // The why and the gates as codes a caller words (#618 step 11): what kind of why, the first

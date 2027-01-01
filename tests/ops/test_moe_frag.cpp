@@ -227,6 +227,31 @@ int check_case(const Case& c, std::uint32_t seed) {
             }
         }
     }
+    // Compare each side of the half-job and whole-job boundaries
+    // with a short fragment Down tile of 32 or 64 slots. Force a 32-slot
+    // first stage so the Down schedule sets the job width.
+    if (c.down == QType::GGML_IQ2_S ||
+        (c.down == QType::GGML_IQ3_XXS && c.gate_up == QType::GGML_IQ2_S)) {
+        Case dense       = c;
+        dense.top_k      = dense.experts;
+        const Layer full = make_layer(dense, seed);
+        for (const int schedule : {4, 5}) {
+            dmoe::MoePlan p;
+            p.router_schedule =
+                dmoe::select_plan(full.published, full.config, 1, false).router_schedule;
+            p.gate_up_schedule = 4;
+            p.down_schedule    = schedule;
+            p.job_columns      = dmoe::plan_job_columns(p);
+            if (!dmoe::plan_compiled(full.published, p)) continue;
+            for (const std::int32_t t : {31, 32, 33, 63, 64, 65, 129}) {
+                failures +=
+                    compare(c.label + " prompt " + dmoe::plan_name(p) + " T=" + std::to_string(t),
+                            run(dense, full, full.published, x, t, &p),
+                            run(dense, full, full.frag, x, t, &p));
+                ++compared;
+            }
+        }
+    }
     // Control: the permuted bytes under the published layout must give other results.
     const bool permuted = ggml_frag_format(c.gate_up) || ggml_frag_format(c.down);
     if (permuted && run(c, l, l.published, x, 8) == run(c, l, l.control, x, 8)) {
@@ -369,6 +394,142 @@ int check_w4a8(const Case& c, std::uint32_t seed) {
     return failures;
 }
 
+// Routing to all experts makes every job's slot count deterministic.
+// Compare both unmodified published tiles with the fragment-order path,
+// including the first slot of a second half and of a second whole job.
+int check_iq2_prompts(const Case& c, std::uint32_t seed) {
+    Layer l = make_layer(c, seed);
+    if (c.activation == ops::MoeActivation::Situ) {
+        l.config.alpha = 4.0F;
+        l.config.limit = 25.0F;
+    }
+    const auto x = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 5);
+    int failures = 0;
+    for (int schedule : {4, 5}) {
+        dmoe::MoePlan p;
+        p.router_schedule  = 3;
+        p.gate_up_schedule = schedule;
+        p.down_schedule    = 4;
+        p.job_columns      = dmoe::plan_job_columns(p);
+        for (const int t : {31, 32, 33, 63, 64, 65, 129}) {
+            failures += compare(c.label + " " + dmoe::plan_name(p) + " T=" + std::to_string(t),
+                                run(c, l, l.published, x, t, &p), run(c, l, l.frag, x, t, &p));
+        }
+    }
+    return failures;
+}
+
+// A gate bank and an up bank in two formats run as two launches. The tile of 8 slots keeps the
+// general kernel, and every tile sums K in one order, so the wider ones must give its bytes.
+int check_prompt_halves(const Case& c, QType up, std::uint32_t seed) {
+    Layer l       = make_layer(c, seed);
+    l.gate_up     = make_bank(c.gate_up, c.experts * c.inter, c.hidden, seed + 7);
+    const auto ub = make_bank(up, c.experts * c.inter, c.hidden, seed + 8);
+    const auto of = [](const Bank& b, QType q) {
+        return ggml_frag_format(q) ? b.frag_weight : b.published_weight;
+    };
+    l.frag.gate_up = of(*l.gate_up, c.gate_up);
+    l.frag.up      = of(*ub, up);
+    const auto x   = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 5);
+    int failures   = 0;
+    for (const int t : {1, 31, 32, 33, 63, 64, 65, 129}) {
+        dmoe::MoePlan p;
+        p.router_schedule    = 3;
+        p.gate_up_schedule   = 3;
+        p.down_schedule      = 4;
+        p.job_columns        = dmoe::plan_job_columns(p);
+        const auto reference = run(c, l, l.frag, x, t, &p);
+        for (const int schedule : {4, 5}) {
+            p.gate_up_schedule = schedule;
+            p.job_columns      = dmoe::plan_job_columns(p);
+            failures += compare(c.label + " " + dmoe::plan_name(p) + " T=" + std::to_string(t),
+                                reference, run(c, l, l.frag, x, t, &p));
+        }
+    }
+    return failures;
+}
+
+// Published IQ3_S uses grouped W4A8. Route every token to every expert so
+// the last job has a known width. Compare the 64-slot GateUp tile to the
+// existing 32-slot one with the same router and register MMA Down stage.
+int check_iq3s_gate_up(const Case& c, std::uint32_t seed) {
+    Layer l                   = make_layer(c, seed);
+    l.published.expert_policy = ops::LinearPolicy::AllowA8;
+    const auto x              = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 9);
+    dmoe::MoePlan small;
+    small.router_schedule  = 3;
+    small.gate_up_schedule = 4;
+    small.down_schedule    = 4;
+    small.job_columns      = 32;
+    small.w4a8_gate_up     = true;
+    auto wide              = small;
+    wide.job_columns       = 64;
+    int failures           = 0;
+    for (const int t : {1, 31, 32, 33, 63, 64, 65, 95, 96, 97, 129}) {
+        failures +=
+            compare(c.label + " T=" + std::to_string(t), run(c, l, l.published, x, t, &small),
+                    run(c, l, l.published, x, t, &wide));
+    }
+    return failures;
+}
+
+// Four assignments to four experts put exactly t slots in every list.
+// Compare the unmodified 16-column grouping with both wider plans,
+// through the two launches of a mixed Gate and Up as well as GateUp.
+int check_iq2_a8_prompts(const Case& c, std::uint32_t seed) {
+    Layer l = make_layer(c, seed);
+    std::unique_ptr<Bank> up;
+    if (c.gate_up == QType::GGML_IQ2_XXS) {
+        l.gate_up = make_bank(c.gate_up, c.experts * c.inter, c.hidden, seed + 7);
+        up        = make_bank(QType::GGML_IQ2_XS, c.experts * c.inter, c.hidden, seed + 8);
+        l.published.gate_up = l.gate_up->published_weight;
+        l.published.up      = up->published_weight;
+    }
+    l.published.expert_policy = ops::LinearPolicy::AllowA8;
+    const auto x              = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 9);
+    int failures              = 0;
+    for (const int t : {1, 31, 32, 33, 47, 48, 49, 63, 64, 65, 129}) {
+        auto p         = dmoe::select_plan(l.published, l.config, t, true);
+        p.w4a8_gate_up = p.w4a8_down = true;
+        p.volta_hmma                 = false;
+        p.gate_up_r8 = p.down_r8 = -1;
+        p.job_columns            = 16;
+        const auto reference     = run(c, l, l.published, x, t, &p);
+        for (const int columns : {32, 64}) {
+            p.job_columns = columns;
+            const auto label =
+                c.label + " T=" + std::to_string(t) + " W=" + std::to_string(columns);
+            failures += compare(label, reference, run(c, l, l.published, x, t, &p));
+        }
+    }
+    return failures;
+}
+
+// Every token visits every expert, so the two plans cover both sides of
+// the 32- and 64-slot job boundaries without depending on router scores.
+// The 32-slot Down always uses the scalar stores. Also compare both Q4_K layouts.
+int check_down_pairs(const Case& c, std::uint32_t seed) {
+    Layer l                   = make_layer(c, seed);
+    l.published.expert_policy = l.frag.expert_policy = ops::LinearPolicy::AllowA8;
+    const auto x = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 9);
+    int failures = 0;
+    for (const int t : {31, 32, 33, 63, 64, 65, 129}) {
+        auto p         = dmoe::select_plan(l.published, l.config, t, true);
+        p.w4a8_gate_up = p.w4a8_down = true;
+        p.volta_hmma                 = false;
+        p.gate_up_r8 = p.down_r8 = -1;
+        p.job_columns            = 32;
+        const auto reference     = run(c, l, l.published, x, t, &p);
+        p.job_columns            = 64;
+        const auto label         = c.label + " T=" + std::to_string(t);
+        failures += compare(label, reference, run(c, l, l.published, x, t, &p));
+        if (c.down == QType::GGML_Q4_K) {
+            failures += compare(label + " fragment", reference, run(c, l, l.frag, x, t, &p));
+        }
+    }
+    return failures;
+}
+
 int check_linear_refuses(std::uint32_t seed) {
     const auto bank = make_bank(QType::GGML_Q4_0, 64, 2048, seed);
     DeviceBuffer dx(2048 * 2), dout(64 * 2);
@@ -410,6 +571,7 @@ int main() {
         {"qwen-like q4k/q6k H2048 F512", QType::GGML_Q4_K, QType::GGML_Q6_K, 8, 4, 2048, 512,
          A::SwiGlu},
         {"iq3xxs H512 F512", QType::GGML_IQ3_XXS, QType::GGML_IQ3_XXS, 8, 2, 512, 512, A::SwiGlu},
+        {"iq2s H2048 F768", QType::GGML_IQ2_S, QType::GGML_IQ2_S, 4, 2, 2048, 768, A::SwiGlu},
         {"iq2s H512 F256", QType::GGML_IQ2_S, QType::GGML_IQ2_S, 8, 2, 512, 256, A::SwiGlu},
         // One fragment-order i-quant bank beside a plain one (#311: the plain IQ3_S / IQ2_XXS
         // bank's stage alone on the int8 tier): Qwen3.6-35B-A3B UD-Q3_K_S and UD-IQ2_XXS.
@@ -434,6 +596,51 @@ int main() {
         failures += check_a8({"iq2s all slots H3072 F256", QType::GGML_IQ2_S, QType::GGML_IQ3_XXS,
                               8, 8, 3072, 256, A::SwiGlu},
                              seed + 2);
+        failures += check_iq2_prompts({"iq2s SwiGLU prompt", QType::GGML_IQ2_S, QType::GGML_IQ3_XXS,
+                                       4, 4, 2048, 512, A::SwiGlu},
+                                      seed + 3);
+        failures += check_iq2_prompts({"iq2s GeGLU prompt", QType::GGML_IQ2_S, QType::GGML_IQ4_NL,
+                                       4, 4, 2816, 704, A::GeGluTanh},
+                                      seed + 4);
+        failures += check_iq2_prompts(
+            {"iq2s Situ prompt", QType::GGML_IQ2_S, QType::GGML_IQ4_NL, 4, 4, 2304, 1152, A::Situ},
+            seed + 5);
+        failures += check_iq2_prompts({"iq3xxs SwiGLU prompt", QType::GGML_IQ3_XXS,
+                                       QType::GGML_IQ4_NL, 4, 4, 2048, 704, A::SwiGlu},
+                                      seed + 6);
+        failures += check_iq2_prompts({"iq3xxs GeGLU prompt", QType::GGML_IQ3_XXS,
+                                       QType::GGML_IQ4_NL, 4, 4, 2816, 704, A::GeGluTanh},
+                                      seed + 7);
+        failures += check_iq2_prompts({"iq3xxs Situ prompt", QType::GGML_IQ3_XXS,
+                                       QType::GGML_IQ4_NL, 4, 4, 2304, 1152, A::Situ},
+                                      seed + 8);
+        for (const auto& [gate, up] : {std::pair{QType::GGML_IQ3_XXS, QType::GGML_IQ3_S},
+                                       std::pair{QType::GGML_IQ2_S, QType::GGML_IQ3_XXS},
+                                       std::pair{QType::GGML_IQ3_S, QType::GGML_IQ2_S}}) {
+            failures +=
+                check_prompt_halves({"prompt halves " + std::to_string(static_cast<int>(gate)),
+                                     gate, QType::GGML_IQ3_XXS, 4, 4, 2048, 512, A::SwiGlu},
+                                    up, seed += 100);
+        }
+        failures += check_iq3s_gate_up(
+            {"iq3s SwiGLU prompt", QType::GGML_IQ3_S, QType::GGML_Q4_0, 4, 4, 2048, 512, A::SwiGlu},
+            seed + 3);
+        failures += check_iq3s_gate_up({"iq3s GeGLU prompt", QType::GGML_IQ3_S, QType::GGML_Q4_0, 4,
+                                        4, 2816, 704, A::GeGluTanh},
+                                       seed + 4);
+        failures += check_iq2_a8_prompts(
+            {"IQ2 XS prompt", QType::GGML_IQ2_XS, QType::GGML_IQ2_XS, 4, 4, 2048, 512, A::SwiGlu},
+            seed += 100);
+        failures += check_iq2_a8_prompts({"IQ2 mixed prompt", QType::GGML_IQ2_XXS,
+                                          QType::GGML_IQ2_XS, 4, 4, 2048, 512, A::SwiGlu},
+                                         seed += 100);
+        for (const auto q :
+             {QType::GGML_IQ3_S, QType::GGML_IQ4_XS, QType::GGML_IQ4_NL, QType::GGML_Q4_K}) {
+            const int k = q == QType::GGML_IQ4_NL ? 704 : 512;
+            failures += check_down_pairs({"paired Down " + std::to_string(static_cast<int>(q)),
+                                          QType::GGML_Q4_0, q, 4, 4, 512, k, A::SwiGlu},
+                                         seed += 100);
+        }
         failures += check_linear_refuses(seed + 1);
     } catch (const std::exception& e) {
         std::cerr << "moe frag test: unexpected exception: " << e.what() << '\n';

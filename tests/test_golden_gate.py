@@ -161,6 +161,7 @@ NOT_DECIDING = {
     "src/core/arena.cu", "src/core/arena.h", "src/core/cache_file.h", "src/core/checked.h",
     "src/core/cuda_error.h", "src/core/device.cu", "src/core/device.h", "src/core/file_io.h",
     "src/core/hex.h", "src/core/host_pages.cpp", "src/core/host_pages.h", "src/core/per_device.h",
+    "src/core/host_cpu_wait.h",  # how a thread waits for the GPU: device.cu's synchronize()
     # what the host has left, which a page-locked buffer asks before it takes its pages
     "src/core/host_memory.cpp", "src/core/host_memory.h", "src/core/parse.h",
     "src/core/sha256.cpp", "src/core/sha256.h",
@@ -195,6 +196,7 @@ NOT_DECIDING = {
     "src/ops/common/e2m1.cuh", "src/ops/common/fp8_e4m3.cuh", "src/ops/common/memory.cuh",
     "src/ops/common/mma.cuh", "src/ops/generic/generic_gemm.cuh", "src/ops/generic/ggml_iq_tables.cuh",
     "src/ops/linear/fp8/fp8_a16_codec.cuh",
+    "src/ops/linear/fp8/fp8_geometry.h",  # shapes as constants
     "src/ops/linear/fp8/fp8_format.cpp",  # checks a weight's planes
     # per-op API headers and helpers pulled in beside the selector: they decide nothing
     "include/ninferno/ops/gated_delta_net.h",
@@ -221,9 +223,11 @@ NOT_DECIDING = {
     # the companion of the decode graphs: a kernel beside them, launched by no route. What it gives a
     # call of the ring tile is the duel's (route_duel.cpp) and the verify rule's, which know the boards
     # that run one by weight_walk_shape.*
+    "src/core/weight_peak.cu", "src/core/weight_peak.h",  # the value of a bound; whether there is one: weight_view
     "src/core/weight_walk.cu", "src/core/weight_walk.h",
     # the FP8 tiles' kernels; admission: generic_fp8_block.cpp
     "src/ops/generic/generic_fp8_block.cu", "src/ops/generic/generic_fp8_row.cu",
+    "src/ops/fp8_pairs/fp8_pairs.cu",
     "src/ops/generic/generic_tile_finish.cuh",  # the epilogue the TMA tiles share
     # the ring tile's kernels; admission: generic_ring.cpp
     "src/ops/generic/generic_ring.cu", "src/ops/generic/generic_ring.cuh",
@@ -243,6 +247,7 @@ NOT_DECIDING = {
     "src/ops/generic/generic_wide_call.cuh", "src/ops/generic/generic_wide_codebook.cu",
     "src/ops/generic/generic_wide_codecs.cuh",
     "src/ops/generic/generic_wide_ggml32.cu", "src/ops/generic/generic_wide_kquant.cu",
+    "src/ops/generic/generic_wide_nvfp4.cu",
     "src/ops/generic/generic_wide_launch.cuh",
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",

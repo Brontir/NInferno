@@ -305,12 +305,15 @@ json model_json(const ModelFacts& m) {
         {"input_table_bytes", m.input_table_bytes},
         {"layers", m.layers},
         {"revisit_share", m.revisit_share},
+        {"prompt_params", m.prompt_params},
         {"head_params", m.head_params},
         {"hidden", m.hidden},
         {"prompt_tail_calls", m.prompt_tail_calls},
         {"kv_bytes_per_token", storage_table(m.kv_bytes_per_token, kKvStorages)},
         {"ring_bytes_per_token", storage_table(m.ring_bytes_per_token, kKvStorages)},
         {"state_bytes", storage_table(m.state_bytes, kStateStorages)},
+        {"selected_keys", m.selected_keys},
+        {"index_bytes_per_token", m.index_bytes_per_token},
         {"window", m.window},
         {"full_attention_width", m.full_attention_width},
         {"sliding_attention_width", m.sliding_attention_width},
@@ -329,6 +332,7 @@ json model_json(const ModelFacts& m) {
         {"drafters", std::move(drafters)},
         {"default_drafter", m.default_drafter},
         {"drafter_load_price", m.drafter_load_price},
+        {"drafter_asked_price", m.drafter_asked_price},
         {"moe_route_unqueried", m.moe_route_unqueried},
     };
 }
@@ -347,11 +351,17 @@ ModelFacts model_of(const json& j) {
     // A record written before a looped schedule was priced has neither: every layer once.
     if (j.contains("revisit_share")) { read(m.revisit_share, j.at("revisit_share")); }
     if (j.contains("head_params")) { read(m.head_params, j.at("head_params")); }
+    if (j.contains("prompt_params")) { read(m.prompt_params, j.at("prompt_params")); }
     read(m.hidden, j.at("hidden"));
     read(m.prompt_tail_calls, j.at("prompt_tail_calls"));
     m.kv_bytes_per_token       = table_fn(j.at("kv_bytes_per_token"), "KV bytes", kKvStorages);
     m.ring_bytes_per_token     = table_fn(j.at("ring_bytes_per_token"), "ring bytes", kKvStorages);
     m.state_bytes              = table_fn(j.at("state_bytes"), "state bytes", kStateStorages);
+    // A record written before a sparse attention was priced has neither: a row read every key.
+    if (j.contains("selected_keys")) { read(m.selected_keys, j.at("selected_keys")); }
+    if (j.contains("index_bytes_per_token")) {
+        read(m.index_bytes_per_token, j.at("index_bytes_per_token"));
+    }
     read(m.window, j.at("window"));
     read(m.full_attention_width, j.at("full_attention_width"));
     read(m.sliding_attention_width, j.at("sliding_attention_width"));
@@ -409,6 +419,9 @@ ModelFacts model_of(const json& j) {
     // Records before DECISIONS 117 carry none: the drafters were weighed among themselves.
     if (j.contains("drafter_load_price")) {
         read(m.drafter_load_price, j.at("drafter_load_price"));
+    }
+    if (j.contains("drafter_asked_price")) { // since DECISIONS 390
+        read(m.drafter_asked_price, j.at("drafter_asked_price"));
     }
     read(m.moe_route_unqueried, j.at("moe_route_unqueried"));
     m.prefill_routes = prefill_fn(j.at("prefill_routes"));
@@ -714,6 +727,7 @@ json choice_summary(const Choice& c) {
                 {"drafter_not_measured", c.drafter_not_measured},
                 {"drafter_by_load_out", c.drafter_by_load_out},
                 {"drafter_by_context_out", c.drafter_by_context_out},
+                {"drafter_by_asked_out", c.drafter_by_asked_out},
                 {"chunk_by_speed", c.chunk_by_speed},
                 {"chunk_basis", std::string(chunk_basis_name(c.chunk_basis))},
                 {"drafter_by_worth", c.drafter_by_worth},

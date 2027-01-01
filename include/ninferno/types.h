@@ -2059,8 +2059,9 @@ struct RuntimeStats {
     // 64 decode rounds) counted since start: its Device slots, the MoE calls it staged, the
     // experts those calls routed (each distinct expert of a call once) and of those the ones read
     // over PCIe (copied or prestaged) and the ones the CPU computed. Held = the rest. The calls the
-    // cache admits from (decode and verify: ops::MoeDeviceCache::admit_assignments routed rows at
-    // most) apart from the wider ones (prefill, prefill_*), whose misses it does not admit.
+    // cache admits from (a decode's, and a prompt's of ops::MoeDeviceCache::admit_assignments
+    // routed rows at most) apart from the wider ones of a prompt (prefill_*), whose misses it does
+    // not admit.
     bool expert_cache                       = false; // offload on (its cache may have 0 slots)
     std::uint64_t expert_cache_slots        = 0;
     std::uint64_t expert_cache_staged_calls = 0;
@@ -2071,6 +2072,10 @@ struct RuntimeStats {
     std::uint64_t expert_cache_prefill_call_experts = 0;
     std::uint64_t expert_cache_prefill_pcie_experts = 0;
     std::uint64_t expert_cache_prefill_cpu_experts  = 0;
+    // Of the decode calls above, those of a drafter's own layer (an MTP block's).
+    std::uint64_t expert_cache_drafter_staged_calls = 0;
+    std::uint64_t expert_cache_drafter_call_experts = 0;
+    std::uint64_t expert_cache_drafter_pcie_experts = 0;
 
     // The companions of decode graphs (core/weight_walk.h) that gave up, 70 to 100 ms after they
     // began: the replays they ran beside, which took that long or waited for them, and the graphs

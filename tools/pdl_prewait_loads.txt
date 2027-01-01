@@ -118,6 +118,8 @@ gated_delta_net::gdn_mix_record_kernel<.*> 40,48,56,176,180,196,200,?
 # The indirect state address still follows the initial slot. A padded row skips its state read.
 gated_delta_net::gdn_mix_packed_kernel<.*> 40,48,56,176,180,196,200,?
 gated_delta_net::gdn_mix_record_short_kernel<.*> 40,48,56,176,180,196,200,?
+# Whole-head variant only reads the slot, live length and previous state before the wait.
+gated_delta_net::gdn_mix_head_kernel<.*> 40,48,56,180,?
 
 # Mamba2 decode (mamba2.cu). conv_kernel launches as a programmatic dependent of a releasing input
 # projection (mamba2_conv's join_previous) and waits before it reads x (0, ldx 8): the weights (16),
@@ -199,6 +201,8 @@ generic::ring::ring_kernel< 12,24,32,40,76,80,84,248,252,?
 # (40: DownParams::n) or placed by its hidden width (40: UpParams::hidden). The residual, block
 # output, injects, gamma and the partial sums are read after it.
 ninferno::ops::(down|up)(_mma|_wide)?_kernel<\(ninferno::ops::hc::Fmt\) 0,8,16,24,32,40
+# The Q8 packet uses only codes, scales and hidden to address the two rows before the wait.
+ninferno::ops::up_q8_packet_kernel< 0,16,40
 
 # Its int8 form (int8_mix.cu; the parameters begin with Int8Mix: down 0, up 40). The down CTA loads
 # its weight rows, the inject rows with their scales and gamma (136) before the wait, all placed by

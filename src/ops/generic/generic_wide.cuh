@@ -51,6 +51,7 @@ inline constexpr int kPrepareThreads = 256;
 
 // The shared memory of a preparing CTA, in bytes: what its warps found; and its two tokens as they
 // were read, where that fits, so that they are read once (sm_86 and up lend a CTA 99 KiB).
+// Reserve the same two rows of warp peaks so the shared-memory threshold stays unchanged.
 inline constexpr int kPrepareFound = 2 * (kPrepareThreads / 32) * 4;
 inline constexpr int kPrepareMost  = 99 * 1024;
 
@@ -121,7 +122,8 @@ __device__ __forceinline__ float second_value(unsigned pair) {
 
 // The activation of a call for units of `columns` tokens, all of theirs (wide_unit_tokens), in
 // `ctas` CTAs, and its `flags` flags at zero.
-template <WideOrder Order>
+// Short: of ShortRows, whose last superblock the row does not fill.
+template <WideOrder Order, bool Short = false>
 __global__ void __launch_bounds__(kPrepareThreads)
     wide_prepare_kernel(const __nv_bfloat16* x, int ldx, int k, int tokens, int columns,
                         Activation out, int flags, int ctas) {
@@ -133,82 +135,92 @@ __global__ void __launch_bounds__(kPrepareThreads)
     }
     const int first = wide_prepared_token(static_cast<int>(blockIdx.x));
     // Its tokens' factors; past the call's last token, zeros.
-    const float half     = 0.5F * wide_activation_bound(k);
+    const int padded     = Short ? wide_superblocks(k) * kWideStageK : k;
+    const float half     = 0.5F * wide_activation_bound(padded);
     auto* const of_warps = reinterpret_cast<float*>(wide_smem);
     auto* const kept     = wide_smem + kPrepareFound;
     const bool keeps     = prepare_shared(k) > kPrepareFound;
-    float by[2]          = {};
-#pragma unroll
-    for (int e = 0; e < 2; ++e) {
-        const int token = first + 8 * e;
-        if (token >= tokens) break;
+    // Four warps per token, so the two peaks and both retained rows need one barrier.
+    constexpr int per   = kPrepareThreads / 2;
+    constexpr int warps = per / 32;
+    const int mine      = first + 8 * (thread / per);
+    float most          = 0.0F;
+    if (mine < tokens) {
         const auto* const from =
-            reinterpret_cast<const uint4*>(x + static_cast<std::int64_t>(token) * ldx);
-        float most = 0.0F;
-        for (int i = thread; i < k / 8; i += kPrepareThreads) {
+            reinterpret_cast<const uint4*>(x + static_cast<std::int64_t>(mine) * ldx);
+        for (int i = thread % per; i < k / 8; i += per) {
             const uint4 v = from[i];
-            if (keeps) reinterpret_cast<uint4*>(kept)[e * (k / 8) + i] = v;
+            if (keeps) reinterpret_cast<uint4*>(kept)[(thread / per) * (k / 8) + i] = v;
             const unsigned w[4] = {v.x, v.y, v.z, v.w};
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 most = fmaxf(most, fmaxf(fabsf(first_value(w[j])), fabsf(second_value(w[j]))));
             }
         }
+    }
+    // fmaxf starts from positive zero and ignores NaNs. The unsigned bits order these peaks.
+#if __CUDA_ARCH__ >= 800
+    most = __uint_as_float(__reduce_max_sync(0xffffffffU, __float_as_uint(most)));
+#else
+#    pragma unroll
+    for (int apart = 16; apart > 0; apart >>= 1) {
+        most = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, apart));
+    }
+#endif
+    if ((thread & 31) == 0) of_warps[thread >> 5] = most;
+    __syncthreads();
+    float by[2];
 #pragma unroll
-        for (int apart = 16; apart > 0; apart >>= 1) {
-            most = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, apart));
-        }
-        float* const mine = of_warps + e * (kPrepareThreads / 32);
-        if ((thread & 31) == 0) mine[thread >> 5] = most;
-        __syncthreads();
+    for (int e = 0; e < 2; ++e) {
+        float peak = kLeast;
 #pragma unroll
-        for (int i = 0; i < kPrepareThreads / 32; ++i) most = fmaxf(most, mine[i]);
-        // Below the bound: `most` is less than twice the power of two.
-        const float power = power_below(fmaxf(most, kLeast));
+        for (int i = 0; i < warps; ++i) peak = fmaxf(peak, of_warps[e * warps + i]);
+        const float power = power_below(peak);
         by[e]             = half * inverse_power(power);
-        if (thread == 0) out.scales[token] = power * inverse_power(half);
+        if (thread == 0 && first + 8 * e < tokens) {
+            out.scales[first + 8 * e] = power * inverse_power(half);
+        }
     }
 
     const int column = first % columns, step = wide_step_bytes(columns);
     auto* const to = reinterpret_cast<uint4*>(out.values +
                                               static_cast<std::size_t>(first / columns) * step *
-                                                  static_cast<unsigned>(k / 16) +
+                                                  static_cast<unsigned>(padded / 16) +
                                               column / 16 * 512 + column % 16 * 64);
-    for (int i = thread; i < k / 16; i += kPrepareThreads) {
+    // One K step of these two tokens takes four consecutive uint4s. Let four lanes
+    // write them together, filling both sectors. The next step is at least 1 KiB away.
+    for (int p = thread; p < padded / 4; p += kPrepareThreads) {
+        const int i = p / 4, c = p % 4;
+        const int value = (i >> 4) * kWideStageK + wide_value(Order, c, i & 15);
+        uint2 four[2];
 #pragma unroll
-        for (int c = 0; c < 4; ++c) {
-            const int value = (i >> 4) * kWideStageK + wide_value(Order, c, i & 15);
-            uint2 four[2];
+        for (int e = 0; e < 2; ++e) {
+            const int token = first + 8 * e;
+            four[e]         = make_uint2(0U, 0U);
+            if (token < tokens && (!Short || value < k)) {
+                const __nv_bfloat16* const row = x + static_cast<std::int64_t>(token) * ldx;
+                uint2 v;
+                if constexpr (Order == WideOrder::Pairs) {
+                    unsigned two[2]; // values 0 and 2 of the four, then 1 and 3
 #pragma unroll
-            for (int e = 0; e < 2; ++e) {
-                const int token = first + 8 * e;
-                four[e]         = make_uint2(0U, 0U);
-                if (token < tokens) {
-                    const __nv_bfloat16* const row = x + static_cast<std::int64_t>(token) * ldx;
-                    uint2 v;
-                    if constexpr (Order == WideOrder::Pairs) {
-                        unsigned two[2]; // values 0 and 2 of the four, then 1 and 3
-#pragma unroll
-                        for (int i = 0; i < 2; ++i) {
-                            const int at = value + wide_value_apart(Order, i);
-                            two[i] =
-                                keeps ? *reinterpret_cast<const unsigned*>(kept + 2 * (e * k + at))
-                                      : *reinterpret_cast<const unsigned*>(row + at);
-                        }
-                        v = make_uint2(__byte_perm(two[0], two[1], 0x5410U),
-                                       __byte_perm(two[0], two[1], 0x7632U));
-                    } else {
-                        v = keeps ? *reinterpret_cast<const uint2*>(kept + 2 * (e * k + value))
-                                  : *reinterpret_cast<const uint2*>(row + value);
+                    for (int j = 0; j < 2; ++j) {
+                        const int at = value + wide_value_apart(Order, j);
+                        two[j] = keeps ? *reinterpret_cast<const unsigned*>(kept + 2 * (e * k + at))
+                                       : *reinterpret_cast<const unsigned*>(row + at);
                     }
-                    four[e] =
-                        make_uint2(two_halves(first_value(v.x) * by[e], second_value(v.x) * by[e]),
-                                   two_halves(first_value(v.y) * by[e], second_value(v.y) * by[e]));
+                    v = make_uint2(__byte_perm(two[0], two[1], 0x5410U),
+                                   __byte_perm(two[0], two[1], 0x7632U));
+                } else {
+                    v = keeps ? *reinterpret_cast<const uint2*>(kept + 2 * (e * k + value))
+                              : *reinterpret_cast<const uint2*>(row + value);
                 }
+                four[e] =
+                    make_uint2(two_halves(first_value(v.x) * by[e], second_value(v.x) * by[e]),
+                               two_halves(first_value(v.y) * by[e], second_value(v.y) * by[e]));
             }
-            to[static_cast<std::size_t>(i) * (step / 16) + c] =
-                make_uint4(four[0].x, four[0].y, four[1].x, four[1].y);
         }
+        to[static_cast<std::size_t>(i) * (step / 16) + c] =
+            make_uint4(four[0].x, four[0].y, four[1].x, four[1].y);
     }
 }
 
@@ -290,15 +302,16 @@ __device__ __forceinline__ void store_part(const Sums<Eights>& part, uint4* to) 
                    __float_as_uint(part.unit[1][0]), __float_as_uint(part.unit[1][1]));
 }
 
-template <int Eights>
-__device__ __forceinline__ void load_part(Sums<Eights>& part, const uint4* from) {
+// first counts groups of eight tokens. Row units follow the full set of groups.
+template <int Eights, int PlaneEights = Eights>
+__device__ __forceinline__ void load_part(Sums<Eights>& part, const uint4* from, int first = 0) {
 #pragma unroll
     for (int n = 0; n < Eights; ++n) {
-        const uint4 v    = from[n * kWideThreads];
+        const uint4 v    = from[(first + n) * kWideThreads];
         part.at[0][n][0] = v.x, part.at[0][n][1] = v.y;
         part.at[1][n][0] = v.z, part.at[1][n][1] = v.w;
     }
-    const uint4 v   = from[Eights * kWideThreads];
+    const uint4 v   = from[PlaneEights * kWideThreads];
     part.unit[0][0] = __uint_as_float(v.x), part.unit[0][1] = __uint_as_float(v.y);
     part.unit[1][0] = __uint_as_float(v.z), part.unit[1][1] = __uint_as_float(v.w);
 }
@@ -312,13 +325,41 @@ template <class C>
 inline constexpr bool kAsksAhead = false;
 #endif
 
+// A codec's numbers of a superblock (ShortRows counts quarters): how far one is from the next of
+// its row, how many a row has, and what is added to go from superblock s of a row to s + 1.
+template <class C>
+inline constexpr unsigned kBlockStep = C::kShort ? 4U : 1U;
+
+template <class C, class Args>
+__device__ __forceinline__ unsigned row_blocks(const Args& a, const WideGrid& grid) {
+    if constexpr (C::kRowNumbers) return C::kNumbers;
+    // A row's bytes may go on past its K (Q8 to whole 128 values): what its blocks say.
+    return static_cast<unsigned>(C::kShort ? a.groups_per_row * 32 / kWideQuarterK
+                                           : grid.superblocks);
+}
+
+template <class C>
+__device__ __forceinline__ unsigned onward(const WideGrid& grid, int s) {
+    if constexpr (C::kShort) {
+        return kBlockStep<C> + (s + 2 == grid.superblocks ? C::kTail : 0U);
+    } else {
+        return 1U;
+    }
+}
+
 // The lines of a weight row's superblock, by an instruction that waits for nothing.
 template <class C, class Args>
 __device__ __forceinline__ void prefetch_superblock(const Args& a, unsigned block) {
+    if constexpr (C::kRowNumbers) {
+        asm volatile("prefetch.global.L2 [%0];" : : "l"(C::codes_at(a, block)));
+        return;
+    }
     const auto lines = [&](const std::uint8_t* plane, unsigned bytes) {
 #pragma unroll
         for (unsigned at = 0; at < bytes; at += 128) {
-            asm volatile("prefetch.global.L2 [%0];" : : "l"(plane + (block * bytes + at)));
+            asm volatile("prefetch.global.L2 [%0];"
+                         :
+                         : "l"(plane + (block * (bytes / kBlockStep<C>)+at)));
         }
     };
     lines(a.codes, C::kPlanes.codes);
@@ -357,11 +398,15 @@ __global__ void __launch_bounds__(kWideThreads, 1)
     // and takes 14.6 so.
     if (static_cast<int>(blockIdx.x) < grid.early) {
         const unsigned first = static_cast<unsigned>(a.row(grid.row_of(piece.unit) + thread)) *
-                                   static_cast<unsigned>(grid.superblocks) +
-                               static_cast<unsigned>(piece.first * grid.part);
-        const int many = min(kAskedUnder, min(piece.last * grid.part, grid.superblocks) -
-                                              piece.first * grid.part);
-        for (int s = 0; s < many; ++s) prefetch_superblock<C>(a, first + static_cast<unsigned>(s));
+                                   row_blocks<C>(a, grid) +
+                               static_cast<unsigned>(piece.first * grid.part) * kBlockStep<C>;
+        // The superblock that a short row does not fill may reach past the plane.
+        const int whole = C::kShort ? grid.superblocks - 1 : grid.superblocks;
+        const int many =
+            min(kAskedUnder, min(piece.last * grid.part, whole) - piece.first * grid.part);
+        for (int s = 0; s < many; ++s) {
+            prefetch_superblock<C>(a, first + static_cast<unsigned>(s) * kBlockStep<C>);
+        }
     }
     pdl::wait_for_dependencies();
 #endif
@@ -402,8 +447,11 @@ __global__ void __launch_bounds__(kWideThreads, 1)
 #pragma unroll
             for (int i = 0; i < 2; ++i) {
                 block[f][i] = static_cast<unsigned>(a.row(row0 + 16 * f + 8 * i + q)) *
-                                  static_cast<unsigned>(grid.superblocks) +
-                              begin;
+                                  row_blocks<C>(a, grid) +
+                              begin * kBlockStep<C>;
+                if constexpr (C::kShort) {
+                    if (begin + 1 == grid.superblocks) block[f][i] |= C::kTail;
+                }
                 head[f][i]    = C::head(a, c, block[f][i]);
                 runs[0][f][i] = C::run(a, c, block[f][i], 0, {});
             }
@@ -441,13 +489,13 @@ __global__ void __launch_bounds__(kWideThreads, 1)
         int left   = min(grid.part, end - begin);             // of its superblocks
         for (int s = begin;; ++s) {
             // To the superblock after this one; what is read past a piece's last one nobody uses.
-            const unsigned ahead = s + 1 < end ? 1U : 0U;
+            const unsigned ahead = s + 1 < end ? onward<C>(grid, s) : 0U;
             // Here once, or the compiler does it in every run.
             __syncwarp();
             if (kAsksAhead<C> && grid.ahead && s + 1 < end) {
                 prefetch_superblock<C>(a, static_cast<unsigned>(a.row(row0 + lane)) *
-                                                  static_cast<unsigned>(grid.superblocks) +
-                                              s + 1);
+                                                  row_blocks<C>(a, grid) +
+                                              (s + 1) * kBlockStep<C>);
             }
 #pragma unroll(kPairsOfRuns)
             for (int u0 = 0; u0 < 4; u0 += 2) {
@@ -543,7 +591,7 @@ __global__ void __launch_bounds__(kWideThreads, 1)
             for (int f = 0; f < kSixteens; ++f) {
 #pragma unroll
                 for (int i = 0; i < 2; ++i) {
-                    ++block[f][i];
+                    block[f][i] += onward<C>(grid, s);
                     const float wanted = unit_of<C>(head[f][i]), unit = sum.unit[f][i];
                     const bool more = wanted > kWideGrowth * unit;
                     sum.unit[f][i]  = closes || more ? wanted : unit;
@@ -584,17 +632,20 @@ __global__ void __launch_bounds__(kWideThreads, 1)
     a.store(row0, token0, total, x.scales, warp, lane);
 }
 
-// The outputs of the units that no CTA of the tile stores (WideGrid::own of 0), from their parts:
-// a warp for a warp's rows of a unit, so that all SMs read at once.
-template <int Columns, class Args>
+// The outputs of the units that no CTA of the tile stores (WideGrid::own of 0), from their parts.
+template <int Columns, class Args, int kGroups = wide_collect_groups(Columns)>
 __global__ void wide_collect_kernel(const Args a, const Activation x, const WideGrid grid) {
     pdl::trigger_dependents();
     pdl::wait_for_dependencies();
-    constexpr int kEights = Columns / 8, kTogether = 3;
+    static_assert(Columns % (16 * kGroups) == 0);
+    constexpr int kEights = Columns / (8 * kGroups), kTogether = 3;
     const int lane = threadIdx.x & 31;
     const int at   = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
-    if (at >= grid.collectors()) return;
-    const int unit = grid.whole + at / kWideWarps, warp = at % kWideWarps;
+    if (at >= grid.collectors() * kGroups) return;
+    const int unit = grid.whole + at / (kGroups * kWideWarps), warp = at % kWideWarps;
+    const int first = at / kWideWarps % kGroups * kEights;
+    const int token = grid.token_of(unit) + first * 8;
+    if (kGroups > 1 && token >= a.tokens) return;
     const uint4* const from = x.sums +
                               static_cast<std::size_t>(grid.handed_at(unit, 0)) *
                                   wide_sum_chunks(Columns) * kWideThreads +
@@ -607,8 +658,10 @@ __global__ void wide_collect_kernel(const Args a, const Activation x, const Wide
 #pragma unroll
         for (int i = 0; i < kTogether; ++i) {
             if (added + i < grid.parts) {
-                load_part(parts[i], from + static_cast<std::size_t>(added + i) *
-                                               wide_sum_chunks(Columns) * kWideThreads);
+                load_part<kEights, Columns / 8>(parts[i],
+                                                from + static_cast<std::size_t>(added + i) *
+                                                           wide_sum_chunks(Columns) * kWideThreads,
+                                                first);
             }
         }
 #pragma unroll
@@ -616,8 +669,9 @@ __global__ void wide_collect_kernel(const Args a, const Activation x, const Wide
             if (added + i < grid.parts) add_part(total, parts[i]);
         }
     }
-    a.store(grid.row_of(unit) + warp * kWideWarpRows, grid.token_of(unit), total, x.scales, warp,
-            lane);
+    // The local warp owns the scratch, even when two warps work on the same row set.
+    a.store(grid.row_of(unit) + warp * kWideWarpRows, token, total, x.scales,
+            kGroups == 1 ? warp : threadIdx.x >> 5, lane);
 }
 
 } // namespace ninferno::ops::detail::generic::wide

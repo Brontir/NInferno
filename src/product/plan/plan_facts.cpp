@@ -125,6 +125,9 @@ struct Geometry {
     std::uint32_t sliding_layers = 0, sliding_kv_total = 0, sliding_key = 0, sliding_value = 0;
     // Every layer that attends, its own KV or an earlier layer's (num_kv_shared_layers).
     std::uint32_t full_attending = 0, sliding_attending = 0;
+    // The projections and the feed-forward widths of the layers with keys and values of their own
+    // (PlanTargetShape::prompt_params): Gemma 4 E2B's other layers are twice as wide.
+    double own_attention_params = 0, own_ffn = 0;
     std::uint32_t window = 0;
     // Layers by kind for the parameter count: attention (a layer reading another's KV counts
     // here, with no KV of its own), recurrent mixers, feed-forward.
@@ -239,6 +242,7 @@ void add_attention(Geometry& g, bool sliding, bool own_kv, double heads, double 
     ++(sliding ? g.sliding_attending : g.full_attending);
     if (!own_kv || kv_heads <= 0) { return; } // reads an earlier layer's keys and values
     g.attention_params += g.hidden * kv_heads * (keys_are_values ? key : key + value);
+    g.own_attention_params += g.hidden * (heads * (key + value) + kv);
     if (sliding) {
         ++g.sliding_layers;
         g.sliding_kv_total += u32(kv_heads);
@@ -539,6 +543,10 @@ PlanSourceFacts finish(const Geometry& g, std::uint64_t weight_bytes, runtime::W
         }
         m.params += qwen4;
         s.active_params        = a + r * mixer + f * (dense + shared + taken) + table + qwen4;
+        // Gemma 4 E2B and E4B, whose every layer attends.
+        if (g.full_attending + g.sliding_attending > g.full_layers + g.sliding_layers && !moe) {
+            s.prompt_params = g.own_attention_params + gated * g.own_ffn + table;
+        }
         s.routed_expert_params = f * routed;
         // A looped schedule: a token runs each of its layers' linears once more a revisit (the
         // parameter counts above stay the weights', each once).
@@ -690,6 +698,7 @@ Geometry geometry_of_gguf(const json& md,
         if (kv[i] <= 0) { continue; } // a feed-forward-only layer (NemotronH MoE)
         const bool keys_are_values = has_tensor && has_tensor("blk." + std::to_string(i) + ".attn_k.weight") &&
                                      !has_tensor("blk." + std::to_string(i) + ".attn_v.weight");
+        if (i < first_shared) { g.own_ffn += ffn_i; }
         add_attention(g, sliding[i], i < first_shared, heads[i], kv[i],
                       sliding[i] ? key_swa : key, sliding[i] ? value_swa : value, keys_are_values);
     }
@@ -1302,7 +1311,8 @@ Geometry geometry_of_config(const json& config) {
     // Feed-forward: the dense width, and the experts (the artifact's moe object; the checkpoint's
     // num_experts / num_local_experts / n_routed_experts, gpt-oss's expert width being its
     // intermediate_size).
-    g.ffn = number(c, "intermediate_size");
+    g.ffn     = number(c, "intermediate_size");
+    g.own_ffn = g.ffn * static_cast<double>(std::count(own_kv.begin(), own_kv.end(), true));
     if (const auto moe = c.find("moe"); moe != c.end() && moe->is_object()) {
         g.experts      = number(*moe, "num_experts");
         g.experts_used = number(*moe, "num_experts_per_tok");
@@ -1620,6 +1630,16 @@ spec::MoePart moe_part_of(const std::string& name, const std::string& model_type
     return name.find("_shexp.") != std::string::npos ? spec::MoePart::Shared : spec::MoePart::None;
 }
 
+// The side of a hyper-connection mix a GGUF matrix is: "blk.0.hc_ffn_down_inject.weight" (or
+// "..._down.weight", its inject rows apart), "output_hc_up.weight".
+spec::MixPart mix_part_of(const std::string& name) {
+    if (name.find("hc_") == std::string::npos) { return spec::MixPart::None; }
+    if (name.ends_with("_down_inject.weight") || name.ends_with("_down.weight")) {
+        return spec::MixPart::Down;
+    }
+    return name.ends_with("_up.weight") ? spec::MixPart::Up : spec::MixPart::None;
+}
+
 // The bytes of a GGUF's tensor in the converted file. Two kinds take others than their own: what a
 // file keeps in F32 is written in BF16, matrices (the routers of a mixture of experts are the most
 // of them, 17 to 73 MB a model) and norms, but for Qwen4's norms and convolutions; and the rows of
@@ -1657,10 +1677,11 @@ void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool exper
                                 .head   = head,
                                 .expert = expert,
                                 .a16    = head,
-                                .moe    = moe};
+                                .moe    = moe,
+                                .mix    = mix_part_of(t.name)};
     const auto same = std::find_if(pass.linears.begin(), pass.linears.end(), [&](const auto& g) {
         return g.format == one.format && g.n == one.n && g.k == one.k && g.head == one.head &&
-               g.expert == one.expert && g.moe == one.moe;
+               g.expert == one.expert && g.moe == one.moe && g.mix == one.mix;
     });
     if (same != pass.linears.end()) {
         same->count += one.count;
@@ -2950,6 +2971,7 @@ json plan_facts_json(const PlanSourceFacts& facts) {
                                           {"base_model", t.base_models.empty() ? std::string() : t.base_models.front()}}}};
     if (m.host_table_bytes != 0) { out["host_table_bytes"] = m.host_table_bytes; }
     if (t.revisit_share != 0) { out["shape"]["revisit_share"] = t.revisit_share; }
+    if (t.prompt_params != 0) { out["shape"]["prompt_params"] = t.prompt_params; }
     return out;
 }
 
@@ -2994,6 +3016,7 @@ PlanSourceFacts plan_facts_of_json(const json& j) {
     t.active_params            = s.at("active_params").get<double>();
     t.routed_expert_params     = s.at("routed_expert_params").get<double>();
     t.revisit_share            = s.value("revisit_share", 0.0);
+    t.prompt_params            = s.value("prompt_params", 0.0);
     t.builtin_mtp              = s.at("builtin_mtp").get<bool>();
     t.weight_formats           = s.at("weight_formats").get<std::vector<std::string>>();
     if (const auto base = s.at("base_model").get<std::string>(); !base.empty()) {

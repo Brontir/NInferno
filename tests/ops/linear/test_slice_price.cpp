@@ -30,6 +30,8 @@
 #include "core/device_class.h"
 #include "core/weight.h"
 #include "core/weight_view.h"
+#include "ninferno/ops/prefill_routes.h"
+#include "ninferno/ops/segmented_projection.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_query.h"
@@ -44,6 +46,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -390,6 +393,40 @@ void check_r8_verify_gate() {
     }
 }
 
+// A projection of some consecutive slices of a parent is one call of their rows, and its query
+// holds that call's workspace at every width. On 70 SMs the wide tile takes more for 3,840 rows
+// than for the parent's 16,384 or for either slice's: a query by those left the call short at some
+// widths only, where it then took another tile, with other bytes for a token.
+void check_run_workspace() {
+    constexpr std::int32_t kColumns = 5120, kTokens = 1024;
+    const auto* board = std::ranges::find(generic::kFactsBoards, std::string_view("rtx5070ti"),
+                                          [](const auto& b) { return std::string_view(b.name); });
+    if (board == std::ranges::end(generic::kFactsBoards)) {
+        check(false, "run workspace: no rtx5070ti");
+        return;
+    }
+    const ScopedDeviceClass scoped(generic::board_device_class(*board));
+    const ops::ScopedPrefillRoutes prefill(true);
+    const Described parent(QType::Q8_G32_FP16, 16384, 0, 16384, kColumns);
+    const auto slice = [&](std::int32_t begin, std::int32_t rows) {
+        return ops::ProjectionSlice{parent.weight, begin, rows, LinearPolicy::A16Only};
+    };
+    const ops::SegmentedProjectionWeights some{{slice(0, 2816), slice(2816, 1024)}};
+    const auto of_rows = [&](std::int32_t rows, std::int32_t first, std::int32_t last) {
+        return generic::workspace_capacity_bytes(
+            {QType::Q8_G32_FP16, LinearPolicy::A16Only, rows, kColumns, generic::Epilogue::Store},
+            &parent.weight, first, last);
+    };
+    const std::size_t held = ops::segmented_projection_workspace_capacity_bytes(some, 1, kTokens);
+    std::size_t most       = 0;
+    for (std::int32_t t = 1; t <= kTokens; ++t) most = std::max(most, of_rows(3840, t, t));
+    check(held >= most, "run workspace: the query holds " + std::to_string(held) + " of " +
+                            std::to_string(most) + " bytes");
+    check(std::max({of_rows(2816, 1, kTokens), of_rows(1024, 1, kTokens),
+                    of_rows(16384, 1, kTokens)}) < most,
+          "run workspace: a slice's or the parent's rows take as much: the case is not met");
+}
+
 } // namespace
 
 int main() {
@@ -528,6 +565,7 @@ int main() {
     check_row_views();
     check_padded_view_replay();
     check_r8_verify_gate();
+    check_run_workspace();
     const bool device = !cuda_unavailable();
     check(moved == 0, std::to_string(moved) +
                           " selections where the slice takes another route than its own shape");

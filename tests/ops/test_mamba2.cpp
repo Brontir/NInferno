@@ -19,8 +19,10 @@
 // leave, and touches no other slot.
 
 #include "ninferno/ops/mamba2.h"
+#include "ninferno/ops/prefill_routes.h"
 
 #include "ops/op_tester.h"
+#include "core/device.h"
 #include "core/fnv.h"
 
 #include <cuda_fp16.h>
@@ -68,7 +70,8 @@ struct Result {
 Result run(const Case& c, const std::vector<float>& xbc, const std::vector<float>& dt,
            const std::vector<float>& dt_bias, const std::vector<float>& a_log,
            const std::vector<float>& d, const std::vector<float>& states0,
-           const std::vector<int>& slots, bool split, DType state_dtype = DType::FP32) {
+           const std::vector<int>& slots, bool split, DType state_dtype = DType::FP32,
+           int graph_columns = 0) {
     const auto& g   = c.g;
     const int rows  = g.heads * g.head_dim + 2 * g.groups * g.state;
     const int T     = c.batch * c.row_tokens;
@@ -96,8 +99,29 @@ Result run(const Case& c, const std::vector<float>& xbc, const std::vector<float
         Tensor tx(dx.p, DType::BF16, {rows, T});
         Tensor tdt(ddt.p, DType::BF16, {g.heads, T});
         Tensor ty(dy.p, DType::BF16, {inner, T});
-        ops::mamba2_scan(tx, tdt, tb, ta, td, ts, tslots, c.batch, g, ty, nullptr);
-        cuda_synchronize();
+        if (graph_columns) {
+            cuda_synchronize();
+            cudaStream_t stream;
+            cudaGraph_t graph;
+            cudaGraphExec_t executable;
+            CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+            CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+            for (int j = 0; j < T; j += graph_columns) {
+                Tensor out = ty.slice(1, j, graph_columns);
+                ops::mamba2_scan(tx.slice(1, j, graph_columns), tdt.slice(1, j, graph_columns), tb,
+                                 ta, td, ts, tslots, c.batch, g, out, stream);
+            }
+            CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
+            CUDA_CHECK(cudaGraphInstantiate(&executable, graph, nullptr, nullptr, 0));
+            CUDA_CHECK(cudaGraphLaunch(executable, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            CUDA_CHECK(cudaGraphExecDestroy(executable));
+            CUDA_CHECK(cudaGraphDestroy(graph));
+            CUDA_CHECK(cudaStreamDestroy(stream));
+        } else {
+            ops::mamba2_scan(tx, tdt, tb, ta, td, ts, tslots, c.batch, g, ty, nullptr);
+            cuda_synchronize();
+        }
         dy.copy_to_host(r.y.data(), r.y.size() * sizeof(std::uint16_t));
     } else {
         // Token j of every row, as a call of B columns (one per row).
@@ -135,6 +159,36 @@ Result run(const Case& c, const std::vector<float>& xbc, const std::vector<float
         dstates.copy_to_host(r.states.data(), r.states.size() * sizeof(float));
     }
     return r;
+}
+
+// Make each token write a distinct state entry. A later C reads it back, first
+// within a chunk, then from an earlier chunk. With unit steps, no decay and
+// small integers the tiled and scalar associations are exact, even at the tail.
+int check_chunk_transpose() {
+    constexpr int heads = 4, groups = 2, n = 128, inner = 64 * heads, tokens = 65;
+    constexpr int stride = inner + 2 * groups * n;
+    const Case c{{heads, 64, groups, n, 1.0F, 0.0F}, 1, tokens};
+    std::vector<float> xbc(stride * tokens), dt(heads * tokens), zero(heads), one(heads, 1.0F);
+    const std::vector<float> log_a(heads, -128.0F), state(2 * inner * n);
+    for (int j = 0; j < tokens; ++j) {
+        float* p = xbc.data() + j * stride;
+        for (int i = 0; i < inner; ++i) p[i] = static_cast<float>(1 + (j + i) % 97);
+        for (int g = 0; g < groups; ++g) {
+            const auto entry    = [g](int t) { return g * n + (31 * t + 43 * g) % n; };
+            p[inner + entry(j)] = 1.0F;
+            p[inner + groups * n + entry(j / 2)] = 1.0F;
+            // A second signed tap permutes all 32 input times of this chunk.
+            // Entries pointing into the future must be masked by the mix.
+            const int tap = (j / 32) * 32 + (29 * j + 3 * g) % 32;
+            p[inner + groups * n + entry(tap)] -= 1.0F;
+        }
+    }
+    const ops::ScopedPrefillRoutes prefill(true);
+    const Result rows = run(c, xbc, dt, zero, log_a, one, state, {1}, false);
+    const Result step = run(c, xbc, dt, zero, log_a, one, state, {1}, true);
+    if (rows.y == step.y && rows.states == step.states) return 0;
+    std::cout << "FAIL mamba2 chunk transpose changed a token or a state entry\n";
+    return 1;
 }
 
 double relative_l2(const std::vector<double>& a, const std::vector<double>& ref) {
@@ -242,30 +296,43 @@ int check_case(const Case& c, std::uint32_t seed) {
         }
     }
 
-    int failures = 0;
-    const Result one = run(c, xbc, dt, dt_bias, a_log, d, states0, slots, false);
-    std::int64_t bad = 0;
+    int failures       = 0;
     double worst = 0.0;
-    for (std::size_t i = 0; i < ref_y.size(); ++i) {
-        const double got = bf16_to_f32(one.y[i]);
-        const double err = std::fabs(got - ref_y[i]);
-        const double lim = std::ldexp(std::fabs(ref_y[i]), -8) + 1e-4 * mag_y[i] + 1e-6;
-        worst = std::max(worst, err / lim);
-        if (!(err <= lim) && bad++ < 3) {
-            std::printf("  %s: y[%zu] got %.6g ref %.6g (limit %.3g)\n", label.c_str(), i, got, ref_y[i], lim);
+    const auto compare = [&](const Result& got_all, const std::string& way) {
+        std::int64_t bad = 0;
+        worst            = 0.0;
+        for (std::size_t i = 0; i < ref_y.size(); ++i) {
+            const double got = bf16_to_f32(got_all.y[i]);
+            const double err = std::fabs(got - ref_y[i]);
+            const double lim = std::ldexp(std::fabs(ref_y[i]), -8) + 1e-4 * mag_y[i] + 1e-6;
+            worst            = std::max(worst, err / lim);
+            if (!(err <= lim) && bad++ < 3) {
+                std::printf("  %s: y[%zu] got %.6g ref %.6g (limit %.3g)\n", way.c_str(), i, got,
+                            ref_y[i], lim);
+            }
         }
-    }
-    for (std::size_t i = 0; i < ref_s.size(); ++i) {
-        const double err = std::fabs(one.states[i] - ref_s[i]);
-        const double lim = 2e-4 * std::fabs(ref_s[i]) + 1e-5;
-        if (!(err <= lim) && bad++ < 6) {
-            std::printf("  %s: state[%zu] got %.8g ref %.8g\n", label.c_str(), i, one.states[i], ref_s[i]);
+        for (std::size_t i = 0; i < ref_s.size(); ++i) {
+            const double err = std::fabs(got_all.states[i] - ref_s[i]);
+            const double lim = 2e-4 * std::fabs(ref_s[i]) + 1e-5;
+            if (!(err <= lim) && bad++ < 6) {
+                std::printf("  %s: state[%zu] got %.8g ref %.8g\n", way.c_str(), i,
+                            got_all.states[i], ref_s[i]);
+            }
         }
+        if (bad != 0) {
+            std::printf("FAIL %s: %lld values out of bounds\n", way.c_str(),
+                        static_cast<long long>(bad));
+            ++failures;
+        }
+    };
+    {
+        // A prompt's call: by chunks where the geometry and the chip have them (decision 443).
+        const ops::ScopedPrefillRoutes prefill(true);
+        compare(run(c, xbc, dt, dt_bias, a_log, d, states0, slots, false), label + " prefill");
+        std::printf("     %s prefill (worst y error %.2f of limit)\n", label.c_str(), worst);
     }
-    if (bad != 0) {
-        std::printf("FAIL %s: %lld values out of bounds\n", label.c_str(), static_cast<long long>(bad));
-        ++failures;
-    }
+    const Result one = run(c, xbc, dt, dt_bias, a_log, d, states0, slots, false);
+    compare(one, label);
     // The unused slot keeps its bytes (checked above against the untouched reference), the split
     // call and a second run give the same bytes.
     const Result again = run(c, xbc, dt, dt_bias, a_log, d, states0, slots, false);
@@ -278,6 +345,19 @@ int check_case(const Case& c, std::uint32_t seed) {
         if (split.y != one.y || std::memcmp(split.states.data(), one.states.data(), one.states.size() * sizeof(float)) != 0) {
             std::printf("FAIL %s: single-token calls differ from the %d-token call\n", label.c_str(), c.row_tokens);
             ++failures;
+        }
+    }
+    // Captured calls share a recurrent state. Exercise the dedicated step,
+    // general and complete-tile launchers without an intervening convolution.
+    if (g.heads == 64 && c.batch == 1 && c.row_tokens == 40) {
+        for (const int width : {1, 2, 5, 8}) {
+            const Result chain =
+                run(c, xbc, dt, dt_bias, a_log, d, states0, slots, false, DType::FP32, width);
+            if (chain.y != one.y || std::memcmp(chain.states.data(), one.states.data(),
+                                                one.states.size() * sizeof(float))) {
+                std::printf("FAIL %s: captured scans of width %d differ\n", label.c_str(), width);
+                ++failures;
+            }
         }
     }
     if (failures == 0) std::printf("ok   %s (worst y error %.2f of limit)\n", label.c_str(), worst);
@@ -320,7 +400,8 @@ std::vector<std::uint16_t> run_in_place(const Chain& c, Pools& pools, int slot, 
     Tensor tslot(dslot.p, DType::I32, {1});
     Tensor tout(dout.p, DType::BF16, {c.channels, count}), ty(dy.p, DType::BF16, {inner, count});
     ops::mamba2_conv(tx, tw, tb, tconv, tslot, 1, tout, nullptr);
-    ops::mamba2_scan(tout, tdt, tbias, talog, td, tssm, tslot, 1, g, ty, nullptr);
+    ops::mamba2_scan(tout, tdt, tbias, talog, td, tssm, tslot, 1, g, ty, nullptr, true, nullptr,
+                     true);
     cuda_synchronize();
     dconv.copy_to_host(pools.conv.data(), pools.conv.size() * sizeof(std::uint16_t));
     dssm.copy_to_host(pools.ssm.data(), pools.ssm.size() * sizeof(float));
@@ -374,7 +455,8 @@ int check_fold(const ops::Mamba2Geometry& g, int batch, int width, std::uint32_t
     Tensor tin_rec(din_rec.p, DType::BF16, {c.channels, T}), txbc_rec(dxbc_rec.p, DType::BF16, {c.channels, T});
     Tensor tdt_rec(ddt_rec.p, DType::BF16, {g.heads, T}), ty(dy.p, DType::BF16, {inner, T});
     ops::mamba2_conv(tx, tw, tb, tconv, tslots, batch, txbc_rec, nullptr, &tin_rec);
-    ops::mamba2_scan(txbc_rec, tdt, tbias, talog, td, tssm, tslots, batch, g, ty, nullptr, false, &tdt_rec);
+    ops::mamba2_scan(txbc_rec, tdt, tbias, talog, td, tssm, tslots, batch, g, ty, nullptr, false,
+                     &tdt_rec, true);
     cuda_synchronize();
     Pools after_verify{start.conv, start.ssm};
     dconv.copy_to_host(after_verify.conv.data(), after_verify.conv.size() * sizeof(std::uint16_t));
@@ -463,7 +545,9 @@ int check_fold(const ops::Mamba2Geometry& g, int batch, int width, std::uint32_t
 
 // NINFERNO_MAMBA2_BENCH=T: the NemotronH scan over one row of T tokens, timed, with an FNV hash of
 // y and the final state (equal hashes across builds: equal bytes).
+// NINFERNO_MAMBA2_PREFILL: as a prompt's call.
 int bench_scan(int T) {
+    const ops::ScopedPrefillRoutes prefill(std::getenv("NINFERNO_MAMBA2_PREFILL") != nullptr);
     const ops::Mamba2Geometry g{64, 64, 8, 128, 0.001F, 0.0F};
     const int rows  = g.heads * g.head_dim + 2 * g.groups * g.state;
     const int inner = g.heads * g.head_dim;
@@ -620,10 +704,28 @@ int main() {
                 for (const int width : {1, 3, 4}) failures += check_fold(g, batch, width, seed += 10);
             }
         }
+        failures += check_chunk_transpose();
+        // Chunks of 32 tokens: whole ones, a short last one, rows side by side.
+        for (const int l : {32, 64, 77}) {
+            for (const int batch : {1, 3}) {
+                const ops::Mamba2Geometry g{8, 64, 2, 128, 0.001F, l == 64 ? 0.1F : 0.0F};
+                failures += check_case(Case{g, batch, l}, seed += 10);
+            }
+        }
         failures += check_fold(geometries[1], 3, 19, seed += 10);
         failures += check_fold(geometries[0], 1, 16, seed += 10);
         failures += check_fold(geometries[0], 3, 8, seed += 10);
         failures += check_fold(geometries[2], 3, 10, seed += 10);
+        // The token-order scan of a prompt in the exact profile. check_case also
+        // checks its state and BF16 output byte for byte against single steps.
+        {
+            const ops::ScopedInvariantRoutes invariant(true);
+            const ops::ScopedPrefillRoutes prefill(true);
+            const ops::Mamba2Geometry g{8, 64, 2, 128, 0.001F, 0.1F};
+            for (const int tokens : {7, 8, 16, 24, 33, 64}) {
+                failures += check_case(Case{g, 3, tokens}, 7021U + tokens);
+            }
+        }
         failures += check_bf16_state(geometries[0], 1, 64, true, seed += 10);
         failures += check_bf16_state(geometries[0], 1, 8, true, seed += 10);
         failures += check_bf16_state(geometries[0], 3, 40, false, seed += 10);

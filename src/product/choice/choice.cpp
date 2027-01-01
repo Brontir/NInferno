@@ -500,6 +500,21 @@ double attention_eta(std::string_view generation, bool& transferred) noexcept {
     return kPrefillAttentionEta[0].eta;
 }
 
+// What a prompt's tokens run of the model's linears and of its attention, all but the last one
+// (ModelFacts::prompt_params): less than 1 for Gemma 4 E2B and E4B, 15 and 24 of whose 35 and 42
+// layers have keys of their own.
+double prompt_linears_share(const ModelFacts& model) noexcept {
+    return model.prompt_params > 0 && model.prompt_params < model.active_params
+               ? model.prompt_params / model.active_params
+               : 1;
+}
+
+double prompt_attention_share(const ModelFacts& model) noexcept {
+    const double own    = model.full_layers + model.sliding_layers;
+    const double attend = model.full_attending_layers + model.sliding_attending_layers;
+    return own > 0 && attend > own ? own / attend : 1;
+}
+
 // The seconds a prompt of n tokens spends in attention over itself: a token at position t attends
 // over t positions on the full layers and min(t, window) on the sliding ones, 2 flops each per
 // width, at the BF16 tensor rate.
@@ -710,25 +725,39 @@ namespace {
 
 // The request mix's time a candidate is weighed by: request_seconds at the asked streams, a
 // drafter's as plain decode's there over the mean of what the drafter saves at each load the server
-// runs up to them (server_loads, each weighing the same in ln: DECISIONS 117's price of one drafter
+// runs up to them (server_loads, by load_weight in ln: DECISIONS 117's price of one drafter
 // against another). Priced at the asked streams alone, a drafter that its load table turns plain
 // there weighed nothing and lost to plain decode for its memory, though it is the lighter loads
-// that it saves most at.
+// that it saves most at. `asked`, where given: the time at the asked streams alone.
 double weighed_seconds(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
-                       const Candidate& c, const Task& task, SpeedBasis* basis,
-                       PrefillRates* rates) {
-    if (c.drafter == 0) { return request_seconds(model, card, quant, c, task, basis, rates); }
+                       const Candidate& c, const Task& task, SpeedBasis* basis, PrefillRates* rates,
+                       double* asked = nullptr) {
+    if (c.drafter == 0) {
+        const double plainly = request_seconds(model, card, quant, c, task, basis, rates);
+        if (asked != nullptr) { *asked = plainly; }
+        return plainly;
+    }
     Candidate bare                         = c;
     bare.drafter                           = 0;
     const std::vector<std::uint32_t> loads = server_loads(task.concurrency);
     double plain = 0, saved = 0; // the last load's, the asked streams; ln over the loads
-    for (const std::uint32_t streams : loads) {
+    for (std::size_t i = 0; i < loads.size(); ++i) {
         Task at        = task;
-        at.concurrency = streams;
+        at.concurrency       = loads[i];
         plain          = request_seconds(model, card, quant, bare, at, nullptr, rates);
-        saved += std::log(plain / request_seconds(model, card, quant, c, at, basis, rates));
+        const double drafted = request_seconds(model, card, quant, c, at, basis, rates);
+        saved += load_weight(loads, i) * std::log(plain / drafted);
+        if (asked != nullptr) { *asked = drafted; }
     }
-    return plain / std::exp(saved / static_cast<double>(loads.size()));
+    return plain / std::exp(saved);
+}
+
+// Drafter `d`'s price over the server's loads and at the asked one, in ln (`d` 1-based).
+spec::OverLoads drafter_loads(const ModelFacts& model, std::size_t d) {
+    const double mean = std::log(model.drafter_load_price[d - 1]);
+    return {mean, model.drafter_asked_price.size() == model.drafters.size()
+                      ? std::log(model.drafter_asked_price[d - 1])
+                      : 0.0};
 }
 
 // Whether a start takes what of Auto's steps its choice holds: the context a drafter leaves is then
@@ -765,6 +794,27 @@ double context_wait(const ModelFacts& model, const CardFacts& card, const QuantO
     return std::max(turns, std::log(mean / each));
 }
 
+// The prefill chunk a scored candidate runs.
+std::uint32_t chunk_of(const Scored& s) noexcept {
+    return s.served_chunk != 0 ? s.served_chunk : s.candidate.chunk;
+}
+
+// What `s` loses of the request mix to a prefill chunk narrower than `wide`, in ln: a drafter's
+// price over the loads (drafter_loads) is of the decode alone, and one that only fits beside a
+// narrow chunk takes longer over every prompt.
+spec::OverLoads narrow_chunk_cost(const ModelFacts& model, const CardFacts& card,
+                                  const QuantOption& quant, const Scored& s, std::uint32_t wide,
+                                  const Task& task, PrefillRates& rates) {
+    if (chunk_of(s) >= wide) { return {}; }
+    Candidate c = s.candidate;
+    spec::OverLoads own, widest;
+    c.chunk     = chunk_of(s);
+    own.mean    = weighed_seconds(model, card, quant, c, task, nullptr, &rates, &own.asked);
+    c.chunk     = wide;
+    widest.mean = weighed_seconds(model, card, quant, c, task, nullptr, &rates, &widest.asked);
+    return {std::log(own.mean / widest.mean), std::log(own.asked / widest.asked)};
+}
+
 // `rates`: of the model on its card; `reference_rates`: of the reference model on its own.
 Scored score(const ModelFacts& model, const ModelFacts& reference_model, const CardFacts& card,
              const std::optional<Reference>& ref, const QuantOption& quant, const Candidate& c,
@@ -793,7 +843,7 @@ Scored score(const ModelFacts& model, const ModelFacts& reference_model, const C
     s.seconds      = weighed_seconds(model, card, quant, priced, task, nullptr, &rates);
     if (ref) {
         s.decision_seconds = weighed_seconds(reference_model, ref->card, quant, priced, task,
-                                             &s.decision_basis, &reference_rates);
+                                             &s.decision_basis, &reference_rates, &s.asked_seconds);
         s.worth = -std::log(s.decision_seconds) - task.accuracy_weight * s.accuracy.kld;
     }
     return s;
@@ -861,14 +911,17 @@ std::optional<QType> linear_format(const LinearShape& l, const QuantOption& quan
 
 // The kernel the selector runs a trunk linear's prefill call of `tokens` tokens on
 // (ModelFacts::prefill_routes, #613 PR-9); Unknown where none is asked: no query, an expert's bank
-// (its route is QuantOption::expert_banks), a quantization off the int8 route or NVFP4, exact
+// (its route is QuantOption::expert_banks), exact
 // activations (the 16-bit route, priced as such), Volta (its prefill is its CUTLASS route's,
 // volta_linears_seconds, DECISIONS 70), or a linear whose format neither the file nor the label
-// names.
+// names. Of an NVFP4 quantization and of one off the int8 route (BF16, FP8) the wide tile alone is
+// an answer (decisions 446, 448, 449), and none where NVFP4's prompts run W4A4, which the query
+// does not ask for: their other routes keep the shares' price.
 PrefillKernel selected_kernel(const ModelFacts& model, const QuantOption& quant,
                               const CardFacts& card, const LinearShape& l, double tokens,
                               ActivationMode activations) {
-    if (!model.prefill_routes || l.expert || !quant.int8_route || quant.nvfp4 ||
+    if (!model.prefill_routes || l.expert ||
+        (quant.nvfp4 && route_of(quant, activations, card) == Route::Fp4) ||
         activations == ActivationMode::Exact || tokens <= 0 ||
         (card.major == 7 && card.minor < 5)) {
         return PrefillKernel::Unknown;
@@ -879,7 +932,10 @@ PrefillKernel selected_kernel(const ModelFacts& model, const QuantOption& quant,
         if (!format) { return PrefillKernel::Unknown; }
         asked.format = std::string(format_facts(*format).name);
     }
-    return model.prefill_routes(asked, static_cast<std::uint32_t>(std::ceil(tokens)), activations);
+    const PrefillKernel kernel =
+        model.prefill_routes(asked, static_cast<std::uint32_t>(std::ceil(tokens)), activations);
+    const bool tile_alone = quant.nvfp4 || !quant.int8_route;
+    return tile_alone && kernel != PrefillKernel::Wide ? PrefillKernel::Unknown : kernel;
 }
 
 // The share of the trunk's linear weights (a token's: n x k x per_token) the selector runs on a
@@ -961,6 +1017,22 @@ double token_params(const ModelFacts& model) noexcept {
     return once + model.revisit_share * std::max(0.0, once - model.head_params);
 }
 
+// The row of a prompt's linears under exact activations on the 16-bit ring (kPrefillExactEta): null
+// where the ring does not run or nobody measured it.
+const PrefillExactEta* exact_prefill_row(const ModelFacts& model, const QuantOption& quant,
+                                         std::string_view generation) noexcept {
+    if (quant.nvfp4 ? model.moe() : quant.weights == WeightClass::Q8 || !quant.int8_route) {
+        return nullptr;
+    }
+    const ExactPrefill kind = quant.nvfp4   ? ExactPrefill::Nvfp4
+                              : model.moe() ? ExactPrefill::Moe
+                                            : ExactPrefill::Dense;
+    for (const PrefillExactEta& row : kPrefillExactEta) {
+        if (row.generation == generation && row.kind == kind) { return &row; }
+    }
+    return nullptr;
+}
+
 double linear_prefill_now(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
                           Route route, std::uint32_t filled, bool& transferred,
                           ActivationMode activations, bool tiles) {
@@ -977,9 +1049,17 @@ double linear_prefill_now(const ModelFacts& model, const CardFacts& card, const 
     const double params = token_params(model);
     if (params <= 0) { return 0; }
     const std::string_view gen = generation_of(card);
-    const double eta           = route == Route::Int8 && quant.weights == WeightClass::Q8 && !model.moe()
-                                     ? tiles_eta(card, model.hidden, transferred)
-                                     : prefill_eta(model.moe(), gen, route, transferred);
+    // Decode's compute bound (`tiles` off) stays with the register tiles' rows.
+    const PrefillExactEta* const exact = tiles && activations == ActivationMode::Exact
+                                             ? exact_prefill_row(model, quant, gen)
+                                             : nullptr;
+    if (exact != nullptr) {
+        transferred = transferred || exact->cards < 2 || !generation_known(card.major, card.minor);
+    }
+    const double eta = exact != nullptr ? exact->eta
+                       : route == Route::Int8 && quant.weights == WeightClass::Q8 && !model.moe()
+                           ? tiles_eta(card, model.hidden, transferred)
+                           : prefill_eta(model.moe(), gen, route, transferred);
     double rate = eta * peak(card, route) / (2 * params);
     if (tiles && route != Route::Bf16) {
         if (const double a16 = a16_weight_share(model, quant, card, filled, activations); a16 > 0) {
@@ -1101,7 +1181,7 @@ double wide_seconds(const LinearShape& l, const QuantOption& quant, const CardFa
                                        card.dram_bytes_per_s, card.clock_hz);
     // A pass at a time: each ends in a wave of its own.
     const auto pass = [&](int width) {
-        const int superblocks = std::max(static_cast<int>(l.k) / kWideStageK, 1);
+        const int superblocks = wide_superblocks(std::max(static_cast<int>(l.k), 1));
         return width > 0
                    ? wide_clocks(wide_grid(static_cast<int>(l.n), superblocks, width, board), board)
                    : 0;
@@ -1906,7 +1986,11 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     } else {
         kv_factor = kv_read_factor(gen, candidate.kv, transferred);
     }
-    const double row_bytes = context * kv * kv_factor + 2 * state + window_rows * ring;
+    // Past the keys a sparse attention selects, a row reads those alone, and the index whole.
+    const bool selects     = model.selected_keys > 0 && context > model.selected_keys;
+    const double keys      = selects ? model.selected_keys : context;
+    const double index     = selects ? context * model.index_bytes_per_token : 0;
+    const double row_bytes = keys * kv * kv_factor + index + 2 * state + window_rows * ring;
     // The exact route's compute beyond the fast route's (choice_constants.h kExactComputeEta).
     const double exact = route == Route::Bf16 ? rows * 2 * params /
                                                     (exact_eta(gen, transferred) * peak(card, Route::Int8))
@@ -2059,7 +2143,8 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     bool prefill_transferred = false;
     const std::uint32_t filled = prompt > 0 ? std::min(candidate.chunk, prompt) : candidate.chunk;
     out.prefill = linear_prefill(model, card, prefill_quant(quant, candidate.activations), route,
-                                 filled, prefill_transferred, candidate.activations, rates);
+                                 filled, prefill_transferred, candidate.activations, rates) /
+                  prompt_linears_share(model);
     if (prompt > 0 && out.prefill > 0) {
         // Exact activations run every route invariant (ScopedInvariantRoutes): attention on the grouped
         // kernels at every width, never the prompt kernel.
@@ -2068,7 +2153,7 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
                                        : tiled_attention(model, card, candidate.kv, prompt,
                                                          candidate.chunk, prefill_transferred, rates);
         const double attention = tiled > 0 ? tiled : attention_seconds(model, card, prompt, prefill_transferred);
-        out.prefill = prompt / (prompt / out.prefill + attention +
+        out.prefill = prompt / (prompt / out.prefill + attention * prompt_attention_share(model) +
                                 tail_calls_seconds(model, card, quant, candidate, prompt,
                                                    prefill_transferred, rates));
     }
@@ -2283,19 +2368,21 @@ double single_request_seconds(const ModelFacts& model, const CardFacts& card,
         candidate.activations == ActivationMode::Exact
             ? 0
             : tiled_attention(model, card, candidate.kv, prompt, chunk, transferred, rates);
-    double prefill_seconds =
-        tiled > 0 ? tiled : attention_seconds(model, card, prompt, transferred);
-    prefill_seconds +=
-        tail_calls_seconds(model, card, quant, candidate, prompt, transferred, rates);
+    double linears          = 0;
     const QuantOption banks = prefill_quant(quant, candidate.activations);
     if (whole > 0) {
-        prefill_seconds += whole / linear_prefill(model, card, banks, route, chunk, transferred,
-                                                  candidate.activations, rates);
+        linears += whole / linear_prefill(model, card, banks, route, chunk, transferred,
+                                          candidate.activations, rates);
     }
     if (rest > 0) {
-        prefill_seconds += rest / linear_prefill(model, card, banks, route, rest, transferred,
-                                                 candidate.activations, rates);
+        linears += rest / linear_prefill(model, card, banks, route, rest, transferred,
+                                         candidate.activations, rates);
     }
+    const double prefill_seconds =
+        linears * prompt_linears_share(model) +
+        (tiled > 0 ? tiled : attention_seconds(model, card, prompt, transferred)) *
+            prompt_attention_share(model) +
+        tail_calls_seconds(model, card, quant, candidate, prompt, transferred, rates);
     if (basis != nullptr && transferred) { *basis = widest(*basis, SpeedBasis::Transferred); }
     return prefill_seconds + task.answer / speed.decode_per_stream;
 }
@@ -2976,6 +3063,7 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
     const auto try_step = [&](std::uint32_t context, std::uint32_t request) {
         chosen.reset();
         out.drafter_by_load_out.clear();
+        out.drafter_by_asked_out.clear();
         bool drafts = false;
         Task at     = task;
         at.contexts = {context};
@@ -2998,7 +3086,8 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
         // A drafter that answers the request mix sooner than plain decode's best is served, over
         // whatever codec it has room for: speculation comes before the codec's error, as each
         // request's own context comes before both. Among several the one the load price ranks first
-        // (ModelFacts::drafter_load_price, DECISIONS 117), else the best worth.
+        // (ModelFacts::drafter_load_price, DECISIONS 117), else the best worth. None that loses
+        // at the streams asked for, to plain decode or to another drafter (DECISIONS 390).
         if (chosen && out.drafter_by_worth) {
             std::vector<std::optional<std::size_t>> best_of(model.drafters.size() + 1);
             for (const std::size_t i : holding) {
@@ -3016,27 +3105,48 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
                 const Scored& bare = out.scored[*best_of[0]];
                 plain_wait         = wait(bare, alone.value_or(held_of(bare)));
             }
-            std::size_t pick        = 0;
+            std::vector<std::size_t> ahead; // of plain decode
             for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
                 const auto& own = best_of[d];
-                const bool sooner =
-                    own && (!best_of[0] ||
-                            std::log(out.scored[*best_of[0]].decision_seconds /
-                                     out.scored[*own].decision_seconds) +
-                                    plain_wait - wait(out.scored[*own], held_of(out.scored[*own])) >
-                                kWorthTie);
-                if (!sooner) { continue; }
-                const bool first =
-                    pick == 0 ||
-                    (priced_loads
-                         ? model.drafter_load_price[d - 1] > model.drafter_load_price[pick - 1]
-                         : better(out.scored[*own], *own, out.scored[*best_of[pick]],
-                                  *best_of[pick]));
-                if (first) { pick = d; }
+                if (!own) { continue; }
+                if (best_of[0]) {
+                    const Scored &bare = out.scored[*best_of[0]], &s = out.scored[*own];
+                    const double waits = plain_wait - wait(s, held_of(s));
+                    if (std::log(bare.decision_seconds / s.decision_seconds) + waits <= kWorthTie ||
+                        std::log(bare.asked_seconds / s.asked_seconds) < -spec::kAskedLoadLoss) {
+                        continue;
+                    }
+                }
+                ahead.push_back(d);
+            }
+            const auto price_of = [&](std::size_t d) {
+                const spec::OverLoads gain = drafter_loads(model, d);
+                const spec::OverLoads cost =
+                    narrow_chunk_cost(reference_model, ref->card, quant, out.scored[*best_of[d]],
+                                      default_chunk, priced, reference_rates);
+                return spec::OverLoads{gain.mean - cost.mean, gain.asked - cost.asked};
+            };
+            std::size_t pick = 0;
+            if (priced_loads && !ahead.empty()) {
+                std::vector<spec::OverLoads> prices;
+                for (const std::size_t d : ahead) { prices.push_back(price_of(d)); }
+                pick = ahead[spec::first_over_loads(prices)];
+            } else {
+                for (const std::size_t d : ahead) {
+                    if (pick == 0 || better(out.scored[*best_of[d]], *best_of[d],
+                                            out.scored[*best_of[pick]], *best_of[pick])) {
+                        pick = d;
+                    }
+                }
             }
             if (priced_loads && pick != 0) {
+                const spec::OverLoads taken = price_of(pick);
                 for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
-                    if (d != pick && best_of[d]) { out.drafter_by_load_out.push_back(d); }
+                    if (d == pick || !best_of[d]) { continue; }
+                    const spec::OverLoads other = price_of(d);
+                    const bool slower =
+                        other.mean > taken.mean && other.asked < taken.asked - spec::kAskedLoadLoss;
+                    (slower ? out.drafter_by_asked_out : out.drafter_by_load_out).push_back(d);
                 }
             }
             if (best_of[pick]) {
@@ -3482,17 +3592,18 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     const auto ref                   = reference_of(card, gates);
     const ModelFacts reference_model = reference_view(model);
     const bool priced_loads          = model.drafter_load_price.size() == model.drafters.size();
+    const std::uint32_t default_chunk = pins.chunk.value_or(kDefaultChunk);
     PrefillRates rates, reference_rates;
 
     struct Start {
         std::size_t drafter;
-        double gain, worth; // in ln of the request mix's time
+        spec::OverLoads gain;  // in ln of the request mix's time
+        spec::OverLoads worth; // and less what it costs
         std::string text;
     };
 
     std::vector<Start> starts;
-    std::optional<Choice> best;
-    std::size_t taken = 0; // of `starts`
+    std::vector<Choice> own_starts; // theirs
     for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
         if (std::ranges::find(out.drafter_not_measured, d) != out.drafter_not_measured.end()) {
             continue;
@@ -3502,33 +3613,57 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         const Scored s =
             score(model, reference_model, card, ref, quant, own.scored[*own.chosen].candidate, task,
                   own_context, rates, reference_rates);
-        const double gain  = priced_loads ? std::log(model.drafter_load_price[d - 1])
-                                          : -std::log(s.decision_seconds);
-        const double worth = gain -
-                             context_wait(reference_model, ref->card, quant, s.candidate, task,
-                                          held_of(s), reference_rates) -
-                             task.accuracy_weight * s.accuracy.kld;
-        starts.push_back({d, gain, worth,
+        spec::OverLoads gain{-std::log(s.decision_seconds), -std::log(s.asked_seconds)};
+        if (priced_loads) {
+            const spec::OverLoads narrow = narrow_chunk_cost(reference_model, ref->card, quant, s,
+                                                             default_chunk, task, reference_rates);
+            gain                         = drafter_loads(model, d);
+            gain                         = {gain.mean - narrow.mean, gain.asked - narrow.asked};
+        }
+        const double cost = context_wait(reference_model, ref->card, quant, s.candidate, task,
+                                         held_of(s), reference_rates) +
+                            task.accuracy_weight * s.accuracy.kld;
+        starts.push_back({d,
+                          gain,
+                          {gain.mean - cost, gain.asked - cost},
                           s.drafter + " over KV " +
                               std::string(kv_cache_storage_name(s.candidate.kv)) + ", " +
                               std::to_string(s.longest != 0 ? s.longest : s.survival_context) +
                               " tokens in all"});
-        if (!best || worth > starts[taken].worth + kWorthTie) {
-            best  = std::move(own);
-            taken = starts.size() - 1;
+        own_starts.push_back(std::move(own));
+    }
+    if (starts.empty()) { return out; }
+    // Out is a start slower at the load asked for than one that is worth more there. One that only
+    // costs more, in context or by its codec's error, stays: the worth over the loads weighs that.
+    const auto slower_as_asked = [&](const Start& s) {
+        return std::ranges::any_of(starts, [&](const Start& other) {
+            return other.gain.asked - s.gain.asked > spec::kAskedLoadLoss &&
+                   other.worth.asked - s.worth.asked > spec::kAskedLoadLoss;
+        });
+    };
+    std::size_t taken = starts.size();
+    for (std::size_t i = 0; i < starts.size(); ++i) {
+        if (slower_as_asked(starts[i])) { continue; }
+        if (taken == starts.size() || starts[i].worth.mean > starts[taken].worth.mean + kWorthTie) {
+            taken = i;
         }
     }
-    if (!best) { return out; }
+    std::optional<Choice> best = std::move(own_starts[taken]);
     best->drafter_by_load_out.clear();
+    best->drafter_by_asked_out.clear();
     for (const Start& s : starts) {
         if (s.drafter == starts[taken].drafter) { continue; }
-        const double more = s.gain - starts[taken].gain;
+        const double more  = s.gain.mean - starts[taken].gain.mean;
+        const double asked = s.gain.asked - starts[taken].gain.asked;
         if (more > kWorthTie) {
-            best->drafter_by_context_out.push_back(s.drafter);
+            (asked < -spec::kAskedLoadLoss ? best->drafter_by_asked_out
+                                           : best->drafter_by_context_out)
+                .push_back(s.drafter);
         } else if (priced_loads) {
             best->drafter_by_load_out.push_back(s.drafter);
         }
-        best->why += "; weighed against " + s.text + ", x" + fixed(std::exp(more), 2) + " as fast";
+        best->why += "; weighed against " + s.text + ", x" + fixed(std::exp(more), 2) +
+                     " as fast (x" + fixed(std::exp(asked), 2) + " at the streams asked for)";
     }
     return std::move(*best);
 }
@@ -3692,6 +3827,11 @@ std::vector<Alternative> explain(const Choice& choice) {
                 alt.why_code = "less_context";
                 alt.why_not  = "it gains more, and not enough for the context it leaves the "
                                "requests or the rougher KV codec it needs";
+            } else if (axis == Axis::Drafter &&
+                       std::ranges::find(choice.drafter_by_asked_out, s.candidate.drafter) !=
+                           choice.drafter_by_asked_out.end()) {
+                alt.why_code = "slower_as_asked";
+                alt.why_not = "it gains more at fewer streams, and is slower at the ones asked for";
             } else if (!s.fits) {
                 alt.why_code = "no_fit";
                 alt.why_not  = "does not hold the asked context (" + std::to_string(s.own_context) + " each)";

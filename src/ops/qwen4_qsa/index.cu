@@ -257,17 +257,34 @@ inline constexpr int kScorePools = 64; // pools a step
 // one order, so a score's bytes follow its row and pool alone. Grid (ceil(blocks / (64 Steps)),
 // ceil(W / R), B): a CTA scores R rows against Steps tiles of 64 pools, one tile ahead in flight;
 // a warp takes 16 pools of a tile. The keys are the MMA's rows, two rows' four heads its columns.
-template <int R>
+template <int R, bool Split = false>
 __global__ void __launch_bounds__(kScorePools * 2)
     qsa_score_kernel(const float* __restrict__ query, RowsView rows, CacheView cache,
                      SelectionView sel, int steps) {
     static_assert(R % 2 == 0);
-    __shared__ __align__(16) uint4 qs[R * kHeads][kDim / 8], ks[2][kScorePools][kDim / 8];
+    // The short launches always take one step. Each warp scores exactly
+    // one physical page, so it can also stage that page with one lookup.
+#    if NINFERNO_BUILD_ARCH == 120
+    constexpr bool single = R <= 8;
+#    else
+    constexpr bool single = false;
+#    endif
+    static_assert(kPagePools == 16 && kDim == 128);
+    if constexpr (single) steps = 1;
+    __shared__ __align__(16) uint4 qs[R * kHeads][kDim / 8],
+        ks[single ? 1 : 2][kScorePools][kDim / 8];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, b = blockIdx.z;
     const int in = lane & 7, matrix = lane >> 3, gid = lane >> 2, lid = lane & 3;
     const int i0 = sel.row0 + blockIdx.y * R, first = rows.positions[b * rows.width];
+#    if NINFERNO_BUILD_ARCH == 120
+    const int stop = min(live_rows(rows, b), sel.row0 + sel.score_rows);
+    const int here = min(R, stop - i0);
+    // Keep the original tile's score footprint even across the all-pools boundary.
+    const int visible = (first + (Split ? stop : i0 + here)) / kPool;
+#    else
     const int here    = min(R, min(live_rows(rows, b), sel.row0 + sel.score_rows) - i0);
     const int visible = (first + i0 + here) / kPool; // by the tile's last live row
+#    endif
     int j0            = blockIdx.x * steps * kScorePools;
     // Up to 512 pools every one is selected.
     if (here <= 0 || visible <= kTopPools || j0 >= visible) return;
@@ -281,10 +298,25 @@ __global__ void __launch_bounds__(kScorePools * 2)
                          cache.pooled + pooled_row(table, min(from + p, end - 1)) + c * 8);
         }
     };
-    issue(0, j0);
-    cp_commit();
-    if (j0 + kScorePools < end) issue(1, j0 + kScorePools);
-    cp_commit();
+    if constexpr (single) {
+        const int from = j0 + warp * kPagePools;
+        // A trailing warp may have no live pools. Keep the table access
+        // inside the live prefix and finish the page with its last key.
+        const auto* page = cache.pooled + pooled_row(table, min(from, end - 1) & ~(kPagePools - 1));
+        const int last   = max(0, end - 1 - from);
+#    pragma unroll
+        for (int i = 0; i < kPagePools / 2; ++i) {
+            const int p = 2 * i + (lane >> 4), c = lane & 15;
+            cp_async<16>(&ks[0][warp * kPagePools + p][c ^ (p & 7)],
+                         page + min(p, last) * kDim + c * 8);
+        }
+        cp_commit();
+    } else {
+        issue(0, j0);
+        cp_commit();
+        if (j0 + kScorePools < end) issue(1, j0 + kScorePools);
+        cp_commit();
+    }
     const float* q = query + (static_cast<std::int64_t>(b) * rows.width + i0) * kHeads * kDim;
     for (int e = tid; e < R * kHeads * (kDim / 8); e += kScorePools * 2) {
         const int h = e / (kDim / 8), c = e % (kDim / 8);
@@ -298,7 +330,7 @@ __global__ void __launch_bounds__(kScorePools * 2)
                                         load_vec<unsigned>(v + 2), load_vec<unsigned>(v + 3));
     }
     for (int stage = 0; j0 < end; j0 += kScorePools, stage ^= 1) {
-        cp_wait<1>();
+        cp_wait<single ? 0 : 1>();
         __syncthreads();
         float acc[R / 2][4]{};
 #    pragma unroll
@@ -319,6 +351,11 @@ __global__ void __launch_bounds__(kScorePools * 2)
 #    pragma unroll
         for (int n = 0; n < R / 2; ++n) {
             const auto part = [](float dot0, float dot1) {
+                // Splitting the original eight-row tile must preserve its contraction.
+                // The two-row kernel can round the other product first on sm_120.
+                if constexpr (Split)
+                    return fmaf(fmaxf(dot0, 0.0F), kInvSqrtDim,
+                                __fmul_rn(fmaxf(dot1, 0.0F), kInvSqrtDim));
                 return fmaxf(dot0, 0.0F) * kInvSqrtDim + fmaxf(dot1, 0.0F) * kInvSqrtDim;
             };
             const float near = part(acc[n][0], acc[n][1]), far = part(acc[n][2], acc[n][3]);
@@ -330,13 +367,14 @@ __global__ void __launch_bounds__(kScorePools * 2)
                                sel.pools +
                            j] = j < (rank + 1) / kPool ? s : -INFINITY;
         }
+        if constexpr (single) break;
         __syncthreads();
         if (j0 + 2 * kScorePools < end) issue(stage, j0 + 2 * kScorePools);
         cp_commit();
     }
 }
 
-template <int R>
+template <int R, bool Split = false>
 void launch_score(const float* query, RowsView rows, CacheView cache, SelectionView sel,
                   cudaStream_t stream) {
     const int tile  = min(sel.score_rows, rows.width - sel.row0);
@@ -347,7 +385,8 @@ void launch_score(const float* query, RowsView rows, CacheView cache, SelectionV
         std::int64_t(tiles) * groups * rows.batch / (2 * std::max(device_class().sms, 1));
     const int steps = R > 8 ? static_cast<int>(std::clamp<std::int64_t>(waves, 1, 8)) : 1;
     const dim3 grid((tiles + steps - 1) / steps, groups, rows.batch);
-    qsa_score_kernel<R><<<grid, kScorePools * 2, 0, stream>>>(query, rows, cache, sel, steps);
+    qsa_score_kernel<R, Split>
+        <<<grid, kScorePools * 2, 0, stream>>>(query, rows, cache, sel, steps);
     CUDA_CHECK(cudaGetLastError());
 }
 #else
@@ -507,6 +546,7 @@ constexpr int kRadixBins     = 4096;
 
 // The CTA has exactly 32 warps. Each warp scans the same vector of 32 warp totals.
 // The callers separate successive uses of warp_totals with a block barrier.
+template <bool RegisterRows = false>
 __device__ __forceinline__ int block_inclusive_scan(int x, int* warp_totals, int& total) {
     static_assert(kSelectWarps == 32);
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -518,19 +558,28 @@ __device__ __forceinline__ int block_inclusive_scan(int x, int* warp_totals, int
     if (lane == 31) warp_totals[warp] = x;
     __syncthreads();
     int t = warp_totals[lane];
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    if constexpr (RegisterRows) {
+        total = __reduce_add_sync(0xffffffffU, t);
+        return x + __reduce_add_sync(0xffffffffU, lane < warp ? t : 0);
+    } else
+#endif
+    {
 #pragma unroll
-    for (int d = 1; d < 32; d *= 2) {
-        const int y = __shfl_up_sync(0xffffffffU, t, d);
-        if (lane >= d) t += y;
+        for (int d = 1; d < 32; d *= 2) {
+            const int y = __shfl_up_sync(0xffffffffU, t, d);
+            if (lane >= d) t += y;
+        }
+        total            = __shfl_sync(0xffffffffU, t, 31);
+        const int before = __shfl_sync(0xffffffffU, t, (warp + 31) & 31);
+        return x + (warp ? before : 0);
     }
-    total            = __shfl_sync(0xffffffffU, t, 31);
-    const int before = __shfl_sync(0xffffffffU, t, (warp + 31) & 31);
-    return x + (warp ? before : 0);
 }
 
 // Adjacent bins form a single vector load per thread. Only the owner of the
 // boundary inspects individual counts. If there are fewer votes than k the
 // caller handles zero scores without reading result.
+template <bool RegisterRows>
 __device__ __forceinline__ int find_bin(const int* hist, int bins, int k, int* warp_totals,
                                         int* result) {
     const int tid = threadIdx.x;
@@ -565,7 +614,51 @@ __device__ __forceinline__ int find_bin(const int* hist, int bins, int k, int* w
     }
     const int per = bins / kSelectThreads;
     const int top = bins - tid * per;
-    int local     = 0;
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    if constexpr (RegisterRows) {
+        int4 v;
+        if (per == 4) {
+            v = *reinterpret_cast<const int4*>(hist + top - 4);
+        } else {
+            const int2 z = *reinterpret_cast<const int2*>(hist + top - 2);
+            v            = make_int4(0, 0, z.x, z.y);
+        }
+        const int local = (v.x + v.y) + (v.z + v.w);
+        // Only the warp containing the requested rank needs its lane prefixes.
+        const int lane = tid & 31, warp = tid >> 5;
+        const int group = __reduce_add_sync(0xffffffffU, local);
+        if (lane == 0) warp_totals[warp] = group;
+        __syncthreads();
+        const int votes  = warp_totals[lane];
+        const int before = __reduce_add_sync(0xffffffffU, lane < warp ? votes : 0);
+        const int total  = __reduce_add_sync(0xffffffffU, votes);
+        if (before < k && k <= before + group) {
+            int incl = local;
+#    pragma unroll
+            for (int d = 1; d < 32; d *= 2) {
+                const int y = __shfl_up_sync(0xffffffffU, incl, d);
+                if (lane >= d) incl += y;
+            }
+            const int above = before + incl - local;
+            if (above < k && k <= before + incl) {
+                // Counts run from high to low as w, z, y, x.
+                // A two-bin load always resolves in the first pair.
+                int rem        = k - above;
+                const bool low = rem > v.w + v.z;
+                rem -= low ? v.w + v.z : 0;
+                const int hi_count = low ? v.y : v.w;
+                const int lo_count = low ? v.x : v.z;
+                const bool tail    = rem > hi_count;
+                result[0]          = top - 1 - int(tail) - 2 * int(low);
+                result[1]          = rem - (tail ? hi_count : 0);
+                result[2]          = tail ? lo_count : hi_count;
+            }
+        }
+        __syncthreads();
+        return total;
+    }
+#endif
+    int local = 0;
     if (per == 4) {
         const int4 v = *reinterpret_cast<const int4*>(hist + top - 4);
         local        = (v.x + v.y) + (v.z + v.w);
@@ -596,6 +689,7 @@ __device__ __forceinline__ int find_bin(const int* hist, int bins, int k, int* w
 
 // The histogram is dead. Use its first 1024 words to hold the equality bitmap
 // for one chunk of 32768 keys. bits already holds the strict winners.
+template <bool RegisterRows>
 __device__ __forceinline__ int fill_equal(unsigned* bits, const unsigned* equal, int words, int k,
                                           int* warp_totals) {
     const int tid = threadIdx.x, lane = tid & 31;
@@ -603,7 +697,7 @@ __device__ __forceinline__ int fill_equal(unsigned* bits, const unsigned* equal,
     const unsigned mask = tid < words ? equal[tid] : 0U;
     const int count     = __popc(mask);
     int total           = 0;
-    const int end       = block_inclusive_scan(count, warp_totals, total);
+    const int end       = block_inclusive_scan<RegisterRows>(count, warp_totals, total);
     const int take      = k - (end - count);
     unsigned selected   = take >= count ? mask : 0U;
     // At most one word needs clipping. Its warp ranks that word's bits in parallel.
@@ -627,7 +721,7 @@ __device__ __forceinline__ unsigned score_key(float s) { return __float_as_uint(
 // One CTA selects one row. The register capacity bounds the number of keys held by
 // a thread. Larger rows use the streaming path when the capacity is exhausted.
 // Ties are resolved in pool order, even when the equality bitmap needs several chunks.
-template <int kHeld, bool TieBallots = false>
+template <int kHeld, bool TieBallots = false, bool RegisterRows = (kHeld < 16)>
 __global__ void __launch_bounds__(kSelectThreads)
     qsa_select_kernel(RowsView rows, SelectionView sel) {
     extern __shared__ __align__(16) unsigned char select_smem[];
@@ -655,7 +749,12 @@ __global__ void __launch_bounds__(kSelectThreads)
     // Up to three radix passes (12, 11, 8 bits) find T, the 512th largest key, and how many
     // of the keys equal to T the selection takes. Up to kHeld keys per thread, the row's
     // keys stay in registers, loaded once for the passes.
+    // A register-only launch is bounded by the selection's full capacity.
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    const bool held = RegisterRows || nv <= kSelectThreads * kHeld;
+#else
     const bool held = nv <= kSelectThreads * kHeld;
+#endif
     unsigned keys[kHeld];
     if (held) {
 #pragma unroll
@@ -702,7 +801,7 @@ __global__ void __launch_bounds__(kSelectThreads)
             }
         }
         __syncthreads();
-        const int votes = find_bin(hist, bins, k, warp_totals, found);
+        const int votes = find_bin<RegisterRows>(hist, bins, k, warp_totals, found);
         if (pass == 0 && votes <= kTopPools) {
             // Exactly k positives means that even subnormals win. Otherwise
             // the zero bucket fills the remaining places in pool order.
@@ -788,7 +887,7 @@ __global__ void __launch_bounds__(kSelectThreads)
                 const int w = e * kSelectWarps + warp;
                 if (w < words) mark(w, e * kSelectThreads + tid, keys[e], bits);
             }
-            fill_equal(bits, equal, words, k, warp_totals);
+            fill_equal<RegisterRows>(bits, equal, words, k, warp_totals);
         } else {
             for (int base = 0; base < words; base += kSelectThreads) {
                 const int len = min(kSelectThreads, words - base);
@@ -796,7 +895,7 @@ __global__ void __launch_bounds__(kSelectThreads)
                     const int j = (base + w) * 32 + lane;
                     mark(w, j, j < nv ? score_key(__ldcg(s + j)) : 0U, bits + base);
                 }
-                k = fill_equal(bits + base, equal, len, k, warp_totals);
+                k = fill_equal<RegisterRows>(bits + base, equal, len, k, warp_totals);
                 __syncthreads();
             }
         }
@@ -992,10 +1091,19 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     const std::size_t shared = (kRadixBins + std::size_t(s.words)) * 4;
     static_assert(kRadixBins * 4 <= 48 * 1024);
     // Restrict short rows to the register count the full selection envelope needs.
-    const auto select = s.pools > kTopPools && s.pools <= kSelectThreads ? qsa_select_kernel<1>
-                        : s.pools > kSelectThreads && s.pools <= 2 * kSelectThreads
-                            ? qsa_select_kernel<2>
-                            : qsa_select_kernel<16>;
+    auto select = qsa_select_kernel<16>;
+    if (s.pools <= kSelectThreads)
+        select = qsa_select_kernel<1>;
+    else if (s.pools <= 2 * kSelectThreads)
+        select = qsa_select_kernel<2>;
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    else if (s.pools <= 4 * kSelectThreads)
+        select = qsa_select_kernel<4>;
+    else if (s.pools <= 8 * kSelectThreads)
+        select = qsa_select_kernel<8>;
+    else if (s.pools <= 16 * kSelectThreads)
+        select = qsa_select_kernel<16, false, true>;
+#endif
     if (shared > 48 * 1024) {
         CUDA_CHECK(cudaFuncSetAttribute(select, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                         static_cast<int>(shared)));
@@ -1004,12 +1112,25 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     for (s.row0 = 0; s.row0 < width; s.row0 += s.score_rows) {
         const int tile = std::min(s.score_rows, width - s.row0);
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
-        if (tile <= 2)
+        if (tile <= 2) {
             launch_score<2>(q, r, c, s, stream);
-        else if (tile <= 8)
+        } else if (tile <= 8) {
+#    if NINFERNO_BUILD_ARCH == 120
+            // Spend at most two CTAs per SM on extra reads of the same keys.
+            const auto grid = std::int64_t((s.blocks + kScorePools - 1) / kScorePools) * batch;
+            const auto fit  = device_class().wave(2);
+            if (grid * ((tile + 1) / 2) <= fit)
+                launch_score<2, true>(q, r, c, s, stream);
+            else if (tile <= 4 || grid * 2 <= fit)
+                launch_score<4, true>(q, r, c, s, stream);
+            else
+                launch_score<8>(q, r, c, s, stream);
+#    else
             launch_score<8>(q, r, c, s, stream);
-        else
+#    endif
+        } else {
             launch_score<16>(q, r, c, s, stream);
+        }
 #else
         // Trade per-lane accumulators for more warps on short query tiles.
         const int blocks = (s.blocks - 1) / 64 + 1;

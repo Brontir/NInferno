@@ -692,8 +692,7 @@ void test_attention_width() {
             const std::string name = std::string(kv_cache_storage_name(storage)) + " sm_" +
                                      std::to_string(arch) + ": the attention's width rule";
             check(family_attention_ignores_width(StateFamily::Qwen35, storage, arch) ==
-                      (arch >= 80 && storage != KvCacheStorage::Nvfp4Group16 &&
-                       storage != KvCacheStorage::Fp8KeyNvfp4Value),
+                      (arch >= 80),
                   name + " (Qwen 3.5)");
             for (const auto family : {StateFamily::Gemma4, StateFamily::DenseDecoder})
                 check(family_attention_ignores_width(family, storage, arch),
@@ -1758,6 +1757,25 @@ void test_dry_run_expert_file_layers() {
     o.expert_offload = ExpertOffload::Off;
     check(rt::dry_run_plan(facts, device, o).expert_bank_layers == 0,
           "without offload no bank is placed on the host");
+    // A host table stays on the disk where the host cannot pin it or the start asks for it: the
+    // rule a start's drafters are resolved by (spec::GpuKey::block_drafters), the plan's own.
+    facts.host_table_bytes = static_cast<std::uint64_t>(6.0 * kGiB);
+    facts.weight_bytes += facts.host_table_bytes;
+    for (const double limit : {5.0, 7.0}) {
+        device.host_pin_limit = static_cast<std::uint64_t>(limit * kGiB);
+        for (const auto asked :
+             {HostTablePlacement::Auto, HostTablePlacement::Host, HostTablePlacement::Disk}) {
+            o.host_table    = asked;
+            const bool disk = asked == HostTablePlacement::Disk ||
+                              (asked == HostTablePlacement::Auto && limit < 6);
+            check(rt::host_table_on_disk(facts, device, asked) == disk &&
+                      (rt::dry_run_plan(facts, device, o).host_table_placement == "disk") == disk,
+                  "a host table's place at a limit of " + std::to_string(limit) + " GiB");
+        }
+    }
+    facts.host_table_bytes = 0;
+    check(!rt::host_table_on_disk(facts, device, HostTablePlacement::Disk),
+          "a model without a host table has none on the disk");
 }
 
 // 18 GiB of experts in 40 layers beside 2 GiB of other weights, on a 16 GB board.

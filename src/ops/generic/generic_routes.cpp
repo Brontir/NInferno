@@ -5,6 +5,7 @@
 // staged_fits read the shared-byte sizes of generic_shared_bytes.h), from those, so it builds into
 // ninferno_ops_host with no CUDA runtime.
 
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -223,7 +224,8 @@ std::string route_name(Route route) {
     }
     case Family::Fp8BlockMma: {
         const auto s = fp8_block_schedule_info(route.schedule);
-        return "fp8b." + std::to_string(s.block_m) + "x" + std::to_string(s.block_n);
+        return (fp8_block_terms(route.schedule) == 2 ? "fp8b2." : "fp8b.") +
+               std::to_string(s.block_m) + "x" + std::to_string(s.block_n);
     }
     case Family::RingMma:
         return route.schedule == kRingSplit   ? "ring.rows"
@@ -439,8 +441,8 @@ std::optional<RouteTraffic> route_traffic(Route route, const Weight& weight, con
         x_bytes = 1.0 + 8.0 / 64.0;
         x_t     = i8_padded_tokens(tokens);
     } else if (route.family == Family::Fp8BlockMma) {
-        // An E4M3 code a value, an FP32 scale a 128 (a row-scaled weight's call: a token).
-        x_bytes = 1.0 + 4.0 / 128.0;
+        // An E4M3 code a value and term, an FP32 scale a 128 (a row-scaled weight's call: a token).
+        x_bytes = fp8_block_terms(route.schedule) * (1.0 + 4.0 / 128.0);
     }
     const double weight_reads = cdiv(t, tile->tokens);
     // The register MMA holds its operands in registers: each of a CTA's row warps loads the

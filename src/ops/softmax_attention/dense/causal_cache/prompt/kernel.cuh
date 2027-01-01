@@ -10,7 +10,8 @@
 //     and PV. The only CTA barriers publish a key tile.
 //   * A codec whose tile leaves room for two in shared memory has the next one's copy overlap a
 //     tile's math; where one fits, the next one comes in by parts, each into the place of its own
-//     that the math has just left.
+//     that the math has just left. 16-bit rows leave room for half a tile: the values come where
+//     the keys were (CausalPromptTurn).
 //   * PV runs FP16 MMA with FP16 accumulation over a tile's 64 keys, promoted into the FP32
 //     accumulator once per tile. Where a tile's largest value could take a partial past the FP16
 //     range, the codec divides its scales by an exact power of two in shared memory and the
@@ -23,6 +24,7 @@
 //     take a block each and causal_prompt_merge_kernel folds what they leave.
 
 #include "ops/kernel/paged_kv_address.cuh"
+#include "ops/kv_cache/hadamard_d256.cuh"
 #include "ops/softmax_attention/common/causal_epilogue.cuh"
 #include "ops/softmax_attention/common/causal_operands.h"
 #include "ops/softmax_attention/common/causal_softmax.cuh"
@@ -33,6 +35,7 @@
 #include <math_constants.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail {
 
@@ -49,6 +52,32 @@ using CausalPromptWeights = unsigned[kCausalPromptValueSteps][4]; // the A fragm
 // codec's (kInterleaved).
 using CausalPromptSums = float[kCausalPromptDimBlocks][2][4];
 
+// The scores of half the dimensions, summed in FP16: tensor cores take such a product at twice the
+// rate of one that accumulates in FP32 (DECISIONS 375). The first half's wait as they are, in the
+// place of two of the four scores; the second's are added to them in FP32.
+using CausalPromptHalfScores = unsigned[kCausalPromptScoreTiles][2];
+
+template <int To>
+__device__ __forceinline__ void causal_prompt_add_half(CausalPromptScores& score,
+                                                       const CausalPromptHalfScores& sum) {
+#pragma unroll
+    for (int nt = 0; nt < kCausalPromptScoreTiles; ++nt) {
+        if constexpr (To < 2) {
+            score[nt][0] = __uint_as_float(sum[nt][0]);
+            score[nt][1] = __uint_as_float(sum[nt][1]);
+            continue;
+        }
+        const unsigned low[2] = {__float_as_uint(score[nt][0]), __float_as_uint(score[nt][1])};
+#pragma unroll
+        for (int r = 0; r < 2; ++r) {
+            const float2 h       = __half22float2(load_vec<__half2>(&sum[nt][r]));
+            const float2 l       = __half22float2(load_vec<__half2>(&low[r]));
+            score[nt][2 * r]     = h.x + l.x;
+            score[nt][2 * r + 1] = h.y + l.y;
+        }
+    }
+}
+
 // The parts of a tile that come to shared memory by themselves: the keys and the values, each in
 // two halves of the dimensions.
 enum CausalPromptPart : unsigned {
@@ -61,27 +90,85 @@ enum CausalPromptPart : unsigned {
     kPromptWholeTile  = 15
 };
 
+// How a tile comes to shared memory where a CTA holds one.
+enum class CausalPromptTurn {
+    Parts,          // keys and values have a place each, filled by asynchronous copies
+    ValuesOverKeys, // half the dimensions at a time: values by copies, where keys were; those
+                    // through a thread's registers
+    HeldOverKeys,   // the same, both through registers
+    HeldValues      // two places in turn: the keys by copies, then each half of the values through
+                    // registers
+};
+
 // A CTA of `Warps` warps with `Stages` key tiles in shared memory. Parallel: it takes one block of
 // a KV head's rows, not its rows over every block.
 template <class CodecType, int Warps, int Stages, bool Parallel>
 struct CausalPromptShape {
     static_assert(Warps == 2 || Warps == 4 || Warps == 8);
     static_assert(Stages == 1 || Stages == 2);
-    using Codec                       = CodecType;
-    static constexpr bool kParallel   = Parallel;
-    static constexpr int kWarps       = Warps;
-    static constexpr int kStages      = Stages;
-    static constexpr int kThreads     = Warps * 32;
+    using Codec                     = CodecType;
+    static constexpr bool kParallel = Parallel;
+    static constexpr int kWarps     = Warps;
+    static constexpr int kStages    = Stages;
+    // With few K8V4 rows, six more warps help bring in keys and values.
+    static constexpr bool kStaging =
+        Parallel && Warps == 2 && Codec::kTurn == CausalPromptTurn::HeldValues;
+    static constexpr int kThreads     = (kStaging ? 8 : Warps) * 32;
     static constexpr int kQueryRows   = Warps * 16;
     static constexpr int kQBytes      = kQueryRows * Codec::kQueryBytes;
     static constexpr int kSharedBytes = kQBytes + Stages * Codec::kStageBytes;
-    // The parts that the one tile in shared memory comes in. More of them give each more time to
-    // come in and cost barriers. BF16, four against two: a sweep, which waits for its memory, takes
-    // 4 % less on the RTX 4070 Ti SUPER, 1 to 6 on the RTX 3090 and 1 on the RTX 5090, a parallel
-    // launch 3 to 8 % more.
-    static constexpr int kTileParts = Parallel ? 2 : 4;
     // The CTAs that an SM's shared memory holds.
     static constexpr int kMinBlocks = Stages == 1 && Warps == 4 ? Codec::kCtas.paired : 1;
+};
+
+// Both row codecs can assign two warps per group of 16 query rows.
+// Each keeps half of PV. The scratch following K and V exchanges
+// either 32 FP16 sums or 16 FP32 scores per thread.
+template <class Tile>
+struct CausalPromptPairShape : CausalPromptShape<Tile, 2, 1, true> {
+    static constexpr int kThreads     = 128;
+    static constexpr int kSharedBytes = CausalPromptShape<Tile, 2, 1, true>::kSharedBytes +
+                                        kThreads * sizeof(CausalPromptHalfScores);
+
+    __device__ __forceinline__ static void exchange_half(CausalPromptScores& score,
+                                                         unsigned char* tile, int tid, bool live) {
+        auto* exchange = reinterpret_cast<uint2*>(tile + Tile::kStageBytes);
+        if (live) {
+#pragma unroll
+            for (int i = 0; i < kCausalPromptScoreTiles; ++i)
+                store_vec(exchange + i * kThreads + tid, load_vec<uint2>(&score[i][0]));
+        }
+        // Both warps have identical rows and hence the same live flag.
+        // The existing turn barrier follows these reads before reuse.
+        __syncthreads();
+        if (!live) return;
+        CausalPromptHalfScores high;
+#pragma unroll
+        for (int i = 0; i < kCausalPromptScoreTiles; ++i) {
+            const auto own  = load_vec<uint2>(&score[i][0]);
+            const auto peer = load_vec<uint2>(exchange + i * kThreads + (tid ^ 32));
+            store_vec(&high[i][0], (tid & 32) ? own : peer);
+            store_vec(&score[i][0], (tid & 32) ? peer : own);
+        }
+        causal_prompt_add_half<2>(score, high);
+    }
+};
+
+// A codec can provide two warps per group of 16 query rows for
+// short parallel launches. The shape specifies both halves of QK and PV.
+template <class Codec>
+struct CausalPromptPair;
+
+// What a thread holds of a tile's values from one tile to the next, for the codecs whose rows come
+// so.
+template <class Codec, int Threads, bool Held>
+struct CausalPromptHeld {
+    struct type {};
+};
+
+template <class Codec, int Threads>
+struct CausalPromptHeld<Codec, Threads, true> {
+    using type = typename Codec::template Held<Threads>;
 };
 
 // What the CTAs of a parallel launch leave for causal_prompt_merge_kernel: a row's means of a block
@@ -224,11 +311,15 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
     __nv_bfloat16* __restrict__ out, std::int32_t width, CausalPromptBlocks blocks) {
     using Codec                 = typename Shape::Codec;
     constexpr bool Parallel     = Shape::kParallel;
-    constexpr int Warps         = Shape::kWarps;
+    constexpr int Warps         = Shape::kWarps; // groups of 16 query rows
+    constexpr bool Paired       = std::is_same_v<Shape, CausalPromptPair<Codec>>;
+    constexpr int GroupShift    = Paired ? 6 : 5;
+    static_assert(!Paired || (Parallel && Shape::kStages == 1 && !Codec::kRotatedValues &&
+                              Codec::kTurn == CausalPromptTurn::Parts));
     constexpr int Threads       = Shape::kThreads;
     constexpr int Br            = Shape::kQueryRows;
     constexpr int Bc            = kCausalPromptTileKeys;
-    constexpr int DBlocks       = kCausalPromptDimBlocks;
+    constexpr int DBlocks       = kCausalPromptDimBlocks / (Paired ? 2 : 1);
     constexpr int QKNt          = kCausalPromptScoreTiles;
     constexpr unsigned FullMask = 0xffffffffu;
     static_assert(Geometry::kHeadDim == kCausalHeadDim && kCausalHeadDim == 256);
@@ -237,7 +328,7 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
 
     // Longest-first issue order: the first CTAs take the last rows, of every head.
     const auto rows_of = [&](int tid) -> CausalPromptRows<Geometry, Parallel> {
-        const int warp   = tid >> 5;
+        const int warp   = tid >> GroupShift;
         const int slots  = static_cast<int>(gridDim.x);
         const int linear = static_cast<int>(blockIdx.x + blockIdx.y * gridDim.x);
         if constexpr (Parallel) {
@@ -265,7 +356,8 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
     };
 
     const int tid  = static_cast<int>(threadIdx.x);
-    const int warp = tid >> 5;
+    const int warp = tid >> GroupShift;
+    const int side = Paired ? (tid >> 5) & 1 : 0;
     const int lane = tid & 31;
     const int gid  = lane >> 2;
     const int lid  = lane & 3;
@@ -299,21 +391,34 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
                              ? min(blocks.cuts.begin(own_block + 1, kv_head), key_blocks)
                              : first_tile;
 
-    // Each warp brings its own 16 rows to shared memory, keeping what the MMA C layout's two rows
+    // Each group brings its 16 rows to shared memory, keeping what the MMA C layout's two rows
     // of a lane need in registers.
     typename Codec::Queries queries;
     constexpr int kQueryUnroll = Parallel ? 4 : 16;
+    if (!Shape::kStaging || warp < Warps) {
 #pragma unroll(kQueryUnroll)
-    for (int r = 0; r < 16; ++r) {
-        const int token = rows.token(r);
-        Codec::template query<Geometry>(smem_raw, q, rows.query_head(r), token, token < row_end,
-                                        warp * 16 + r, lane, queries);
+        for (int i = 0; i < (Paired ? 8 : 16); ++i) {
+            const int r     = i + side * 8;
+            const int token = rows.token(r);
+            Codec::template query<Geometry>(smem_raw, q, rows.query_head(r), token, token < row_end,
+                                            warp * 16 + r, lane, queries);
+        }
     }
-    if constexpr (Codec::kQueriesCopied) cp_commit();
 
+    if constexpr (Paired && requires { Shape::share_scales(smem_raw, 0, 0, lane, queries); }) {
+        Shape::share_scales(smem_raw, warp * 16, side, lane, queries);
+    }
     const auto stage_base = [&](int kb) {
         return smem_raw + Shape::kQBytes +
                (Shape::kStages == 1 ? 0 : (kb & 1) * Codec::kStageBytes);
+    };
+
+    // Of a tile's part, 0: the keys, 1 and 2: the halves of the values.
+    const auto part_at = [&](int kb, int part) {
+        if constexpr (Codec::kTurn == CausalPromptTurn::HeldValues)
+            return stage_base(kb) + ((kb + part) & 1) * Codec::kPlaceBytes;
+        else
+            return stage_base(kb);
     };
 
     // One tile is one physical page of this KV head, contiguous in the cache. Keys past the CTA's
@@ -321,12 +426,12 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
     const auto issue = [&]<unsigned Parts>(int kb) {
         const int page  = block_table[kb];
         const int valid = min(Bc, max_query_abs + 1 - kb * Bc);
-        Codec::template issue<Geometry, Parts, Threads>(stage_base(kb), cache, page, kv_head, valid,
+        Codec::template issue<Geometry, Parts, Threads>(part_at(kb, 0), cache, page, kv_head, valid,
                                                         tid);
     };
 
     // Rows this warp owns, for warp-uniform tile skipping and mask elision.
-    const bool warp_active  = rows.token(0) < row_end;
+    const bool warp_active  = (!Shape::kStaging || warp < Warps) && rows.token(0) < row_end;
     const int warp_min_qabs = base_pos + rows.token(0);
     const int warp_max_qabs = base_pos + min(rows.token(15), row_end - 1);
     const int qabs0         = rows.token(gid) < row_end ? base_pos + rows.token(gid) : -1;
@@ -375,8 +480,14 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
     const auto qk_softmax = [&]<int From, int To>(int kb) {
         const int k0 = kb * Bc;
         if constexpr (From == 0) { tile_live = warp_active && k0 <= warp_max_qabs; }
-        if (!tile_live) { return; }
-        Codec::template scores<From, To>(score, smem_raw, stage_base(kb), queries, warp * 16, lane);
+        if constexpr (Paired) {
+            Shape::scores(score, smem_raw, part_at(kb, 0), queries, tid, tile_live);
+            if (!tile_live) { return; }
+        } else {
+            if (!tile_live) { return; }
+            Codec::template scores<From, To>(score, smem_raw, part_at(kb, 0), queries, warp * 16,
+                                             lane);
+        }
         if constexpr (To < 2) { return; }
 
         const bool full_tile = k0 + Bc - 1 <= warp_min_qabs;
@@ -436,8 +547,12 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
     const auto pv = [&]<int From, int To>(int kb) {
         if constexpr (From == 0) { settle_shift(kb); }
         if (!tile_live) { return; }
-        Codec::template values<From, To>(acc, pa, stage_base(kb), value_scales, tile_alpha0,
-                                         tile_alpha1, lane);
+        if constexpr (Paired) {
+            Shape::values(acc, pa, part_at(kb, 1), tile_alpha0, tile_alpha1, lane, side);
+        } else {
+            Codec::template values<From, To>(acc, pa, part_at(kb, 1 + From), value_scales,
+                                             tile_alpha0, tile_alpha1, lane);
+        }
     };
 
     // A lane's four values of a row in a 16-dimension block, in the order of their dimensions: the
@@ -472,6 +587,59 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
         }
     };
 
+    // kRotatedValues: a row's output back from the cache's basis, `v` its four values of each block
+    // as lane_values has them. The stages go by the bits of a dimension's number, 3 to 7, then 0
+    // to 2, as causal_prompt_merge_kernel's do: the same bytes.
+    const auto turn_back = [&](float4(&v)[DBlocks]) {
+        const auto cross = [](float& low, float& high) {
+            const float a = low, b = high;
+            low  = __fadd_rn(a, b);
+            high = __fsub_rn(a, b);
+        };
+#pragma unroll
+        for (float4& x : v) {
+            cross(x.x, x.z);
+            cross(x.y, x.w);
+        }
+#pragma unroll
+        for (int span = 1; span < DBlocks; span <<= 1) {
+#pragma unroll
+            for (int b = 0; b < DBlocks; ++b) {
+                if (b & span) { continue; }
+                cross(v[b].x, v[b + span].x);
+                cross(v[b].y, v[b + span].y);
+                cross(v[b].z, v[b + span].z);
+                cross(v[b].w, v[b + span].w);
+            }
+        }
+#pragma unroll
+        for (float4& x : v) {
+            cross(x.x, x.y);
+            cross(x.z, x.w);
+        }
+        const int t         = threadIdx.x & 31;
+        const unsigned quad = 0xfU << (t & ~3);
+#pragma unroll
+        for (int span = 1; span < 4; span <<= 1) {
+            const float sign   = t & span ? -1.0f : 1.0f;
+            const auto between = [&](float& x) {
+                const float peer = __shfl_xor_sync(quad, x, span);
+                x                = __fadd_rn(__fmul_rn(sign, x), peer);
+            };
+#pragma unroll
+            for (float4& x : v) {
+                between(x.x);
+                between(x.y);
+                between(x.z);
+                between(x.w);
+            }
+        }
+#pragma unroll
+        for (float4& x : v) {
+            x = make_float4(x.x * 0x1p-4f, x.y * 0x1p-4f, x.z * 0x1p-4f, x.w * 0x1p-4f);
+        }
+    };
+
     // Two stages: every warp publishes one tile per barrier, and the next tile's copy overlaps this
     // tile's math. One: each part of a tile makes place for the next tile's as soon as every warp
     // has used it (turn), so that it has the time of the other parts to come in.
@@ -479,19 +647,49 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
         if (kb < end_tile) { issue.template operator()<Parts>(kb); }
         cp_commit();
     };
+    // What comes through a thread's registers.
+    // A worker CTA stores four aligned vectors per V pair. Exchange bits
+    // 1 and 3 of its task index so eight workers span two pairs in each
+    // of four keys. Each store then visits all eight 16-byte bank groups.
+    const int held_tid =
+        Shape::kStaging ? ((tid & ~10) | ((tid & 2) << 2) | ((tid & 8) >> 2)) : tid;
+    const auto ask = [&]<int High, bool Values = false>(auto& held, int kb) {
+        if constexpr (Codec::kTurn != CausalPromptTurn::Parts) {
+            if (kb >= end_tile) { return; }
+            Codec::template ask<Geometry, Values, High, Threads>(
+                held, cache, block_table[kb], kv_head, min(Bc, max_query_abs + 1 - kb * Bc),
+                held_tid);
+        }
+    };
+    const auto land = [&]<int High, bool Values = false>(const auto& held, int kb) {
+        if constexpr (Codec::kTurn != CausalPromptTurn::Parts) {
+            if (kb >= end_tile) { return; }
+            constexpr int kAt = Values ? Codec::kValuesAt : 0;
+            Codec::template land<High, Threads>(part_at(kb, Values ? 1 + High : 0) + kAt, held,
+                                                held_tid);
+        }
+    };
+    constexpr CausalPromptTurn kTurn = Codec::kTurn;
+    typename CausalPromptHeld<Codec, Threads, kTurn == CausalPromptTurn::HeldValues>::type
+        held_values;
     if constexpr (Shape::kStages == 2) {
         issue_part.template operator()<kPromptWholeTile>(first_tile);
-    } else if constexpr (Shape::kTileParts == 2) {
+    } else if constexpr (kTurn == CausalPromptTurn::HeldValues) {
+        issue_part.template operator()<kPromptKeys>(first_tile);
+        ask.template operator()<0, true>(held_values, first_tile);
+        cp_wait<0>();
+        __syncthreads();
+    } else if constexpr (kTurn == CausalPromptTurn::Parts) {
         issue_part.template operator()<kPromptKeys>(first_tile);
         issue_part.template operator()<kPromptValues>(first_tile);
         cp_wait<1>();
         __syncthreads();
     } else {
-        issue_part.template operator()<kPromptKeysLow>(first_tile);
-        issue_part.template operator()<kPromptKeysHigh>(first_tile);
-        issue_part.template operator()<kPromptValuesLow>(first_tile);
-        issue_part.template operator()<kPromptValuesHigh>(first_tile);
-        cp_wait<3>();
+        typename Codec::template Held<Threads> low, high;
+        ask.template operator()<0>(low, first_tile);
+        ask.template operator()<1>(high, first_tile);
+        land.template operator()<0>(low, first_tile);
+        land.template operator()<1>(high, first_tile);
         __syncthreads();
     }
     const auto take_tiles = [&](int begin, int end) {
@@ -503,7 +701,23 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
                 issue_part.template operator()<kPromptWholeTile>(kb + 1);
                 qk_softmax.template operator()<0, 2>(kb);
                 pv.template operator()<0, 2>(kb);
-            } else if constexpr (Shape::kTileParts == 2) {
+            } else if constexpr (kTurn == CausalPromptTurn::HeldValues) {
+                // What takes a place comes in while the other place's part is used.
+                const auto low = held_values;
+                ask.template operator()<1, true>(held_values, kb);
+                land.template operator()<0, true>(low, kb);
+                qk_softmax.template operator()<0, 2>(kb);
+                __syncthreads();
+                const auto high = held_values;
+                ask.template operator()<0, true>(held_values, kb + 1);
+                land.template operator()<1, true>(high, kb);
+                pv.template operator()<0, 1>(kb);
+                __syncthreads();
+                issue_part.template operator()<kPromptKeys>(kb + 1);
+                pv.template operator()<1, 2>(kb);
+                cp_wait<0>();
+                __syncthreads();
+            } else if constexpr (kTurn == CausalPromptTurn::Parts) {
                 // The next tile's part is on its way before this one's other has to be there.
                 const auto turn = [&]<unsigned Used>() {
                     __syncthreads();
@@ -515,27 +729,53 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
                 turn.template operator()<kPromptKeys>();
                 pv.template operator()<0, 2>(kb);
                 turn.template operator()<kPromptValues>();
-            } else {
-                // A barrier says both that a part is used and that the next one is there.
-                const auto turn = [&]<unsigned Used>() {
-                    cp_wait<2>();
-                    __syncthreads();
-                    issue_part.template operator()<Used>(kb + 1);
-                };
+            } else if constexpr (kTurn == CausalPromptTurn::HeldOverKeys) {
+                // As below, with the values through registers too.
+                typename Codec::template Held<Threads> held;
+                ask.template operator()<0, true>(held, kb);
                 qk_softmax.template operator()<0, 1>(kb);
-                turn.template operator()<kPromptKeysLow>();
+                __syncthreads();
+                land.template operator()<0>(held, kb);
+                ask.template operator()<1, true>(held, kb);
                 qk_softmax.template operator()<1, 2>(kb);
-                turn.template operator()<kPromptKeysHigh>();
+                __syncthreads();
+                land.template operator()<1>(held, kb);
+                ask.template operator()<0>(held, kb + 1);
                 pv.template operator()<0, 1>(kb);
-                turn.template operator()<kPromptValuesLow>();
+                __syncthreads();
+                land.template operator()<0>(held, kb + 1);
+                ask.template operator()<1>(held, kb + 1);
                 pv.template operator()<1, 2>(kb);
-                turn.template operator()<kPromptValuesHigh>();
+                __syncthreads();
+                land.template operator()<1>(held, kb + 1);
+            } else {
+                // A barrier says both that a part is used and that the next one is there; the one
+                // after that takes its place. The next keys wait in registers while the values are
+                // summed: the scores leave theirs free.
+                qk_softmax.template operator()<0, 1>(kb);
+                __syncthreads();
+                issue_part.template operator()<kPromptValuesLow>(kb);
+                qk_softmax.template operator()<1, 2>(kb);
+                cp_wait<0>();
+                __syncthreads();
+                issue_part.template operator()<kPromptValuesHigh>(kb);
+                typename Codec::template Held<Threads> keys;
+                ask.template operator()<0>(keys, kb + 1);
+                pv.template operator()<0, 1>(kb);
+                cp_wait<0>();
+                __syncthreads();
+                land.template operator()<0>(keys, kb + 1);
+                ask.template operator()<1>(keys, kb + 1);
+                pv.template operator()<1, 2>(kb);
+                __syncthreads();
+                land.template operator()<1>(keys, kb + 1);
             }
         }
     };
 
     if constexpr (Parallel) {
         take_tiles(first_tile, end_tile);
+        if (Shape::kStaging && warp >= Warps) { return; }
         const float sums[2]   = {warp_sum<4>(running_l0, FullMask),
                                  warp_sum<4>(running_l1, FullMask)};
         const float maxima[2] = {running_m0, running_m1};
@@ -544,13 +784,32 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
             const int row = gid + 8 * r, token = rows.token(row), q_head = rows.query_head(row);
             const float to_mean = causal_prompt_mean_scale(sums[r], acc_shift);
             if (blocks.partial.values && token >= row_end) { continue; }
-            if (blocks.partial.values && lid == 0) {
+            if constexpr (Codec::kRotatedValues) {
+                if (!blocks.partial.values) { // a call of one block
+                    float4 whole[DBlocks];
+#pragma unroll
+                    for (int b = 0; b < DBlocks; ++b) {
+                        const float4 v = lane_values(b, r);
+                        const float2 m0 =
+                            causal_prompt_halves(make_float2(v.x * to_mean, v.y * to_mean));
+                        const float2 m1 =
+                            causal_prompt_halves(make_float2(v.z * to_mean, v.w * to_mean));
+                        whole[b] = make_float4(m0.x, m0.y, m1.x, m1.y);
+                    }
+                    turn_back(whole);
+#pragma unroll
+                    for (int b = 0; b < DBlocks; ++b) store_row(rows, row, b, whole[b]);
+                    continue;
+                }
+            }
+            if (blocks.partial.values && lid == 0 && side == 0) {
                 const auto stat = causal_stat_index<Geometry>(q_head, token, split, width);
                 store_vec(&blocks.partial.stats[stat], make_float2(maxima[r], sums[r]));
             }
 #pragma unroll
-            for (int b = 0; b < DBlocks; ++b) {
-                const float4 v    = lane_values(b, r);
+            for (int i = 0; i < DBlocks; ++i) {
+                const int b       = i + side * DBlocks;
+                const float4 v    = lane_values(i, r);
                 const unsigned v0 = pack_f16x2(v.x * to_mean, v.y * to_mean);
                 const unsigned v1 = pack_f16x2(v.z * to_mean, v.w * to_mean);
                 if (!blocks.partial.values) { // a call of one block
@@ -634,6 +893,15 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
 #pragma unroll
                 for (int r = 0; r < 2; ++r) {
                     if (qabs[r] >= end * Bc || (block > 0 && qabs[r] < begin * Bc)) { continue; }
+                    if constexpr (Codec::kRotatedValues) {
+                        float4 whole[DBlocks];
+#pragma unroll
+                        for (int b = 0; b < DBlocks; ++b) whole[b] = lane_values(b, r);
+                        turn_back(whole);
+#pragma unroll
+                        for (int b = 0; b < DBlocks; ++b) store_row(at, gid + 8 * r, b, whole[b]);
+                        continue;
+                    }
 #pragma unroll
                     for (int b = 0; b < DBlocks; ++b)
                         store_row(at, gid + 8 * r, b, lane_values(b, r));
@@ -676,7 +944,8 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
 // The rows of a parallel launch: a warp folds one row's `blocks` partials in order, as a sweep's
 // CTA does, into the state the launch before left in partial `state` (`first`: none did), and
 // leaves it there again or writes the row out (`last`).
-template <class G, bool Scan = false>
+// Rotated: the partials are in the cache's Hadamard basis, and the row is turned back.
+template <class G, bool Scan = false, bool Rotated = false>
 __global__ __launch_bounds__(256) void causal_prompt_merge_kernel(
     CausalPromptPartials partial, CausalPromptMetadata metadata, std::int32_t width,
     std::int32_t blocks, std::int32_t state, bool first, bool last, float scale,
@@ -803,6 +1072,7 @@ __global__ __launch_bounds__(256) void causal_prompt_merge_kernel(
         }
     }
     if (last) {
+        if constexpr (Rotated) normalized_hadamard_d256_inplace(values, lane);
 #pragma unroll
         for (int k = 0; k < 8; ++k) values[k] *= kCausalPromptStateUnit;
         store_vec(reinterpret_cast<uint4*>(out + causal_q_index<G>(head, lane * 8, token)),

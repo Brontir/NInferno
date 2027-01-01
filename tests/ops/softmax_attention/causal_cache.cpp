@@ -110,6 +110,16 @@ constexpr ReductionCriterion kAttentionBf16Criterion{
     /*gross_relative_to_max_reference*/ 2.7e-3,
 };
 
+// The prompt kernel sums a score's products in FP16, eight steps of 16 in each half of the head
+// (DECISIONS 375). The scores of the RMS1.8 fixtures reach a few hundred there, where a step rounds
+// by up to 1/16 to 1/8: a row's output then moves by 0.2 % on the mean and by 0.5 % at most (a
+// simulation of 60 rows over 3000 keys).
+constexpr ReductionCriterion kAttentionBf16PromptCriterion{
+    /*relative_l2*/ 8.0e-3,
+    /*gross_absolute*/ 1.0e-3,
+    /*gross_relative_to_max_reference*/ 1.0e-2,
+};
+
 constexpr ReductionCriterion kAttentionInt8Criterion{
     /*relative_l2*/ 2.0e-2,
     /*gross_absolute*/ 1.1e-3,
@@ -1791,7 +1801,12 @@ const char* cache_name(KvCacheStorage storage) {
     return "unknown";
 }
 
-ReductionCriterion attention_criterion(KvCacheStorage storage) {
+// `tokens`: of a one-row call, which may take the prompt kernel.
+ReductionCriterion attention_criterion(KvCacheStorage storage, int tokens = 0) {
+    if (storage == KvCacheStorage::BFloat16 && tokens > 0 &&
+        ops::detail::causal_prompt_takes(storage, 1, tokens,
+                                         ops::detail::bf16_kv_grouped_max_width(1)))
+        return kAttentionBf16PromptCriterion;
     if (storage == KvCacheStorage::BFloat16) return kAttentionBf16Criterion;
     if (storage == KvCacheStorage::Int8Group64) return kAttentionInt8Criterion;
     if (storage == KvCacheStorage::Fp8E4M3Row256) return kAttentionFp8Criterion;
@@ -2004,7 +2019,7 @@ int run_a1_case(DeviceExecutionView execution, const Geometry& geometry, KvCache
                    verify_attention(label,
                                     bf16_bits_to_double(select_query_columns(
                                         output_bits, kHeadDim * geometry.q_heads, oracle_queries)),
-                                    reference, attention_criterion(storage));
+                                    reference, attention_criterion(storage, test_case.tokens));
     failures += verify_cache(label, cache.snapshot(), expected);
     if (storage == KvCacheStorage::Nvfp4Group16 || storage == KvCacheStorage::Fp8KeyNvfp4Value) {
         DeviceCache standalone(initial, mapping, max_context);
@@ -2089,7 +2104,7 @@ int run_a3_case(DeviceExecutionView execution, const Geometry& geometry, KvCache
     int failures = verify_attention(label,
                                     bf16_bits_to_double(select_query_columns(
                                         output_bits, kHeadDim * geometry.q_heads, oracle_queries)),
-                                    reference, attention_criterion(storage));
+                                    reference, attention_criterion(storage, test_case.tokens));
     failures += verify_cache(label + " cache unchanged", cache.snapshot(), cache_host);
     failures += verify_input(label + " q unchanged", dq, q_bits);
     failures += verify_positions(label + " positions unchanged", dp, positions);
@@ -2894,6 +2909,16 @@ int run_nvfp4_slab_cases(DeviceExecutionView execution) {
 
 int run_k8v4_cases(DeviceExecutionView execution) {
     int failures = 0;
+    // The grouped append writes the same rotated rows as standalone append.
+    // Exercise one and two score tiles, a split page and an inactive lane.
+    failures += run_a1_case(execution, kGeometries[1], KvCacheStorage::Fp8KeyNvfp4Value,
+                            {2, 63, 193, 857u}, MappingPattern::Fragmented);
+    failures += run_batch_case(
+        execution, kGeometries[1], KvCacheStorage::Fp8KeyNvfp4Value,
+        {4, {62, 127, 0, 2047}, {4, 3, 0, 4}, {2, 0, 3, 1}, MappingPattern::Fragmented, 858u});
+    // Four warp pairs serve eight tokens in two turns.
+    failures += run_a1_case(execution, kGeometries[3], KvCacheStorage::Fp8KeyNvfp4Value,
+                            {8, 61, 129, 859u}, MappingPattern::Fragmented);
     // The first tiled width and the last compact grid plus one token.
     for (const Geometry& g : kGeometries) {
         for (int width : {81, 4096 / g.q_heads, 4096 / g.q_heads + 1}) {
@@ -3606,8 +3631,12 @@ int run_prompt_schedule_cases(KvCacheStorage storage) {
         ops::CausalPromptSchedule schedule{};
     };
 
-    const std::array<const char*, 5> kinds{"in turn", "at once", "in parts", "both ways",
-                                           "in turn, half CTAs"};
+    const std::array<const char*, 6> kinds{"in turn",
+                                           "at once",
+                                           "in parts",
+                                           "both ways",
+                                           "in turn, half CTAs",
+                                           "at once, SMs to spare"};
     int failures = 0;
     for (const auto& geometry : kGeometries) {
         for (const int context : {2900, 12000, 40000}) {
@@ -3628,9 +3657,14 @@ int run_prompt_schedule_cases(KvCacheStorage storage) {
                                                     width, keys, kMultiprocessors, scratch);
                     if (run.swept == 0 && run.at_once == 0) continue; // no room
                     const std::array<bool, kinds.size()> of_kind{
-                        run.swept == width, run.swept == 0 && run.at_once == blocks,
-                        run.at_once > 0 && run.at_once < blocks, run.swept > 0 && run.swept < width,
-                        run.half_slots > 1};
+                        run.swept == width,
+                        run.swept == 0 && run.at_once == blocks,
+                        run.at_once > 0 && run.at_once < blocks,
+                        run.swept > 0 && run.swept < width,
+                        run.half_slots > 1,
+                        run.at_once > 0 && ops::causal_prompt_few(
+                                               ctas, geometry.q_heads, geometry.kv_heads,
+                                               width - run.swept, run.at_once, kMultiprocessors)};
                     for (std::size_t kind = 0; kind < kinds.size(); ++kind) {
                         if (!of_kind[kind]) continue;
                         widest[kind] = {width, scratch, run};
@@ -3641,6 +3675,47 @@ int run_prompt_schedule_cases(KvCacheStorage storage) {
             ShapedCaches caches(geometry, storage, context);
             const auto wide = shaped_request_output(geometry, storage, context,
                                                     {.width = 1024, .valid = 1024}, caches);
+            // The paired prompt path needs one SM per 32-row CTA. Cross
+            // that boundary without changing the query or the key cuts.
+            if (context == 2900 &&
+                (storage == KvCacheStorage::BFloat16 || storage == KvCacheStorage::Fp8E4M3Row256)) {
+                for (int width : {17, 64}) {
+                    const int rows = geometry.q_heads / geometry.kv_heads * width;
+                    const int wave = (rows + 31) / 32 * geometry.kv_heads * blocks;
+                    for (int sms : {wave - 1, wave}) {
+                        failures += verify_shape_prefix(
+                            name + "paired W=" + std::to_string(width) +
+                                " SM=" + std::to_string(sms),
+                            shaped_request_output(geometry, storage, context,
+                                                  {.width   = width,
+                                                   .valid   = width,
+                                                   .scratch = ops::causal_prompt_partial_bytes(
+                                                       geometry.q_heads, width, blocks),
+                                                   .multiprocessors = sms},
+                                                  caches),
+                            wide);
+                    }
+                }
+            }
+            if (storage == KvCacheStorage::Fp8KeyNvfp4Value && context == 2900) {
+                // A short continued turn on either side of one CTA per SM.
+                // Keep the key cuts and workspace fixed.
+                constexpr int width = 17;
+                const int groups    = geometry.q_heads / geometry.kv_heads;
+                const int wave      = ((groups * width + 31) / 32) * geometry.kv_heads * blocks;
+                for (int sms : {wave - 1, wave}) {
+                    failures += verify_shape_prefix(
+                        name + "short turn on " + std::to_string(sms) + " SMs",
+                        shaped_request_output(geometry, storage, context,
+                                              {.width   = width,
+                                               .valid   = width,
+                                               .scratch = ops::causal_prompt_partial_bytes(
+                                                   geometry.q_heads, width, blocks),
+                                               .multiprocessors = sms},
+                                              caches),
+                        wide);
+                }
+            }
             if (blocks >= 16) {
                 const int limit = 256 / geometry.q_heads;
                 for (int width : {limit, limit + 1}) {
@@ -3657,8 +3732,9 @@ int run_prompt_schedule_cases(KvCacheStorage storage) {
                 }
             }
             for (std::size_t kind = 0; kind < kinds.size(); ++kind) {
-                // Half-height CTAs only end a wave that full ones would leave idle.
-                if (widest[kind].width == 0 && kind != 4) {
+                // Half-height CTAs only end a wave that full ones would leave idle, and the last
+                // kind is a codec's with few_rows, over few blocks.
+                if (widest[kind].width == 0 && kind < 4) {
                     std::cerr << name << "no call runs " << kinds[kind] << "\n";
                     ++failures;
                 }
@@ -3983,6 +4059,17 @@ int run_unwritten_poison_cases() {
                 }
                 failures += run_unwritten_poison_case(geometry, storage, c);
             }
+            // A prompt's call: all of its columns live, and its last key inside a key tile (1 and
+            // 63 of 64 keys, or a part), from an empty cache, within a page and across one.
+            for (const int width : {17, 65, 127, 300, 513})
+                for (const int context : {0, 61, 2045})
+                    failures += run_unwritten_poison_case(
+                        geometry, storage,
+                        {width,
+                         {context},
+                         {width},
+                         {width - 1},
+                         static_cast<std::uint32_t>(4300 + 17 * width + context)});
         }
     }
     return failures;

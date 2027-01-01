@@ -96,6 +96,9 @@ struct DrafterAxis {
     bool by_load = false;
     // Each option's load_price at `concurrency` (nullopt: not priced), beside `options`.
     std::vector<std::optional<double>> load_price;
+    // The same at `concurrency` alone: a drafter that loses more than spec::kAskedLoadLoss there
+    // to another one is not the default, whatever it wins below (DECISIONS 390).
+    std::vector<std::optional<double>> asked_price;
 };
 
 //
@@ -129,11 +132,15 @@ struct ServedChoice {
     // Each option's price over the server's loads (DrafterAxis::load_price), the profile's own
     // option and the axis's default (1-based; 0: plain).
     std::vector<std::optional<double>> drafter_load_price;
+    std::vector<std::optional<double>> drafter_asked_price; // DrafterAxis::asked_price
     std::size_t profile_drafter = 0;
     std::size_t default_drafter = 0;
     choice::QuantOption quant; // the quantization planned
     choice::Task task;
     choice::Choice choice;
+    // Where that drafts under --spec auto, the same choice without a drafter: what plain decode
+    // runs where a start puts it in the drafter's place.
+    std::optional<choice::Choice> plain;
     // The depth the quant table's estimates take (a quarter of the asked context or of Auto's
     // first step), and the chosen candidate's decode there.
     std::uint32_t depth         = 0;
@@ -191,6 +198,10 @@ struct StartAxes {
     // The speculation mode the choice took (None: plain decode), where it chose a drafter: a
     // --spec auto start serves its profile chosen again for that mode (subject_of_mode).
     std::optional<spec::Mode> drafter;
+    // What plain decode runs where the start puts it in that drafter's place (ServedChoice::plain):
+    // the start of --spec none, but for the activations, which stay: the weights may be loading for
+    // them.
+    std::optional<PlainAxes> plain;
 };
 [[nodiscard]] StartAxes start_axes(const ServedChoice& served, const ChoicePins& pins);
 

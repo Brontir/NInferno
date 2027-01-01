@@ -560,17 +560,18 @@ void test_seams() {
         check(top_chunk(moe, pinned) == 1024, "an explicit chunk is kept");
         check(top_chunk(qwen27b(15 * kGiB), serve_like(32768, 1)) == 1024,
               "a dense model keeps 1024");
-        // Nemotron-H (128 experts, 6 a token: 4096 by the shares) has not been started wide yet:
-        // its configured chunk stays the top (plan_family_widens).
+        // Nemotron-H (128 experts, 6 a token) takes the widest like Qwen's; NemoChonk has not been
+        // started wide yet: its configured chunk stays the top (plan_family_widens).
         rt::PlanModelFacts nemotron = nemotron30b(10 * kGiB);
         nemotron.experts            = 128;
         nemotron.experts_used       = 6;
         check(rt::plan_widest_chunk(128, 6) == 4096 &&
-                  top_chunk(nemotron, serve_like(32768, 1)) == 1024 &&
-                  !rt::plan_family_widens("inkling2_text") &&
+                  top_chunk(nemotron, serve_like(32768, 1)) == 4096 &&
+                  rt::plan_family_widens("inkling2_text") &&
+                  rt::plan_family_widens("moe_decoder") && !rt::plan_family_widens("nemochonk") &&
                   rt::plan_family_widens("qwen3_5_moe_text") &&
                   rt::plan_family_widens("gemma4_text"),
-              "Nemotron-H and Inkling 2 keep their configured chunk until started wide");
+              "an MoE widens, but a family not started wide yet keeps its configured chunk");
         // A dense model's configured 512 is not widened to 1024.
         EngineOptions narrow = serve_like(32768, 1);
         narrow.prefill_chunk = 512;
@@ -4057,6 +4058,91 @@ void test_cached_quants() {
     fs::remove_all(root);
 }
 
+// Another program takes memory after the choice and the drafter gives way: plain decode is then the
+// start --spec none makes, not one on the KV codec, the state and the chunk the choice took to make
+// room for a drafter (#2376). Where that start does not fit, the drafter's axes may still, and the
+// context a user asked for holds either way.
+void test_plain_decode_takes_its_own_axes() {
+    std::string error;
+    int turned = 0, moved = 0;
+    // The context given: 0 is the automatic one.
+    for (const std::uint32_t context : {0U, 16384U}) {
+        for (const auto& [board, weights, lanes] : {std::tuple{"RTX 5070 Ti", 12500000000ULL, 2U},
+                                                    {"RTX 5070 Ti", 13000000000ULL, 2U},
+                                                    {"RTX 5070 Ti", 13000000000ULL, 4U},
+                                                    {"RTX 4070 Ti", 9500000000ULL, 2U},
+                                                    {"RTX 3060", 9500000000ULL, 2U},
+                                                    {"RTX 2080 Ti", 8500000000ULL, 2U}}) {
+            const auto device = pr::plan_device_of_board(board, &error);
+            check(device.has_value(), error);
+            if (!device) { continue; }
+            pr::PlanSourceFacts facts;
+            facts.model                   = qwen27b(weights);
+            facts.shape.hidden_size       = 5120;
+            facts.shape.num_hidden_layers = 64;
+            facts.shape.vocab_size        = 248320;
+            facts.shape.builtin_mtp       = true;
+            facts.shape.active_params     = 27e9;
+            pr::DryRunInputs inputs;
+            inputs.device                        = *device;
+            inputs.gpu                           = pr::gpu_key_of(*device);
+            inputs.gpu.streams                   = lanes;
+            const pr::SpeculationSubject subject = pr::planned_subject(
+                pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true},
+                inputs.gpu);
+            inputs.subject = &subject;
+            const pr::LaunchPlanOptions o =
+                pr::launch_options({.max_context = context, .max_concurrency = lanes});
+            inputs.options        = o.options;
+            inputs.ask            = o.ask;
+            const auto served     = pr::choose_at_weights(facts, inputs, inputs.pins);
+            pr::DryRunInputs bare = inputs;
+            bare.ask              = pr::launch_options(
+                           {.max_context = context, .max_concurrency = lanes, .spec = "none"})
+                           .ask;
+            const auto plain = pr::choose_at_weights(facts, bare, bare.pins);
+            if (!served || !served->choice.chosen || !plain || !plain->choice.chosen) { continue; }
+            const auto& own          = plain->choice.scored[*plain->choice.chosen].candidate;
+            const std::uint64_t idle = rt::plan_idle_free_bytes(inputs.device);
+            for (std::uint64_t taken = 0; taken <= 3 * kGiB; taken += 128 * kMiB) {
+                const auto now = pr::plan_now(facts, inputs, &*served, inputs.pins, idle - taken);
+                const bool gave_way = std::any_of(
+                    now.speculation.fallbacks.begin(), now.speculation.fallbacks.end(),
+                    [](const auto& at) {
+                        return at.served && (at.step == "pool_plain" || at.step == "plain");
+                    });
+                const auto alone = pr::plan_now(facts, bare, &*plain, bare.pins, idle - taken);
+                const rt::DryRunRung *a = now.plan.chosen(), *b = alone.plan.chosen();
+                check(a != nullptr || b == nullptr, "a start --spec none makes is made");
+                if (a == nullptr || !gave_way) { continue; }
+                ++turned;
+                const bool same = b == nullptr
+                                      ? a->rung.max_context >= context
+                                      : now.plan.kv_cache == alone.plan.kv_cache &&
+                                            now.plan.recurrent == alone.plan.recurrent &&
+                                            a->rung.prefill_chunk == b->rung.prefill_chunk &&
+                                            a->rung.max_context == b->rung.max_context &&
+                                            a->rung.kv_pages == b->rung.kv_pages;
+                moved += !same;
+                check(same,
+                      std::string(board) + ", " + std::to_string(lanes) + " requests, context " +
+                          std::to_string(context) + ", " + std::to_string(taken / kMiB) +
+                          " MiB taken: " + std::to_string(a->rung.max_context) +
+                          " tokens at chunk " + std::to_string(a->rung.prefill_chunk) + " and KV " +
+                          std::to_string(static_cast<int>(now.plan.kv_cache)) +
+                          ", without a drafter " +
+                          (b == nullptr ? std::string("no start")
+                                        : std::to_string(b->rung.max_context) + " at " +
+                                              std::to_string(b->rung.prefill_chunk) + " and KV " +
+                                              std::to_string(static_cast<int>(own.kv))));
+            }
+        }
+    }
+    std::cout << "plain decode in a drafter's place: " << turned << " starts, " << moved
+              << " not the start --spec none makes\n";
+    check(turned > 0, "a drafter gave way");
+}
+
 // What a start right now would get (product::plan_now): the idle card's plan at the free memory
 // now; all of it free gives the idle plan, a share held elsewhere less context or no start.
 void test_plan_now() {
@@ -4466,6 +4552,7 @@ int main() {
     test_kv_options();
     test_spec_not_run();
     test_expert_offload_not_run();
+    test_plain_decode_takes_its_own_axes();
     test_plan_now();
     test_moe_routes();
     test_speed_why_json();

@@ -183,10 +183,11 @@ __global__ void depth_mix_sums_kernel(MixParams p, float* part) {
     }
 }
 
+template <int Live>
 __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
     constexpr int S = kInkling2MaxMixStates, Q = kInkling2MaxMixQueries;
     __shared__ float total[kMixSums];
-    __shared__ float weight[Q][S];
+    __shared__ float weight[Q][Live];
     const int chunk = blockIdx.x, chunks = gridDim.x, t = blockIdx.y;
     if (threadIdx.x < kMixSums) {
         float sum = 0.0F;
@@ -207,20 +208,23 @@ __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
         const float e     = lane < p.count ? expf(score - m) : 0.0F;
         float z           = 0.0F;
 #pragma unroll
-        for (int st = 0; st < S; ++st) { z += __shfl_sync(0xffffffffU, e, st); }
-        if (lane < S) { weight[query][lane] = lane < p.count ? e / z * inv : 0.0F; }
+        for (int st = 0; st < Live; ++st) { z += __shfl_sync(0xffffffffU, e, st); }
+        if (lane < Live) { weight[query][lane] = lane < p.count ? e / z * inv : 0.0F; }
     }
     __syncthreads();
     const int h = chunk * kMixThreads + threadIdx.x;
     if (h >= p.hidden) { return; }
     const std::int64_t base = static_cast<std::int64_t>(t) * p.hidden;
-    float x[S];
+    float x[Live];
 #pragma unroll
-    for (int st = 0; st < S; ++st) { x[st] = st < p.count ? bf(p.states[st], base + h) : 0.0F; }
+    for (int st = 0; st < Live; ++st) { x[st] = st < p.count ? bf(p.states[st], base + h) : 0.0F; }
     for (int r = 0; r < p.queries; ++r) {
         float a = 0.0F;
 #pragma unroll
-        for (int st = 0; st < S; ++st) { a += weight[r][st] * x[st]; }
+        for (int st = 0; st < Live; ++st) { a += weight[r][st] * x[st]; }
+        // Trailing zero-weight terms are all +0. Keep one for the sign of a
+        // rounded negative zero in the last live state.
+        if constexpr (Live < S) { a = __fadd_rn(a, 0.0F); }
         p.out[r][base + h] = __float2bfloat16(a);
     }
 }
@@ -229,6 +233,24 @@ __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
 // short convolution
 
 constexpr int kConvThreads = 256;
+
+int conv_threads(bool dynamic, int tokens) {
+    return !dynamic && tokens > 1 && tokens < 8 ? 128 : kConvThreads;
+}
+
+// With two to seven static columns, read every input before the first
+// in-place store. One column keeps the original launch.
+template <class Launch>
+void launch_static_conv(int tokens, const Launch& launch) {
+    if (tokens == 1)
+        launch.template operator()<1>();
+    else if (tokens <= 4)
+        launch.template operator()<4>();
+    else if (tokens < 8)
+        launch.template operator()<7>();
+    else
+        launch.template operator()<8>();
+}
 
 // One batch row's ring of inputs (Inkling2ConvState), a channel at a time.
 struct ConvRing {
@@ -320,7 +342,9 @@ __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* 
             u1 = u2;
             u2 = xt;
         }
-        if (Tile || tokens - start <= kStep) { break; }
+        // launch_static_conv covers the entire short sequence. Dynamic taps
+        // still advance one step at a time, and long calls use steps of eight.
+        if (Tile || kStep == 4 || kStep == 7 || tokens - start <= kStep) { break; }
         start += kStep;
     }
     if (ring.whole) { return; }
@@ -672,17 +696,56 @@ struct AttnParams {
 
 constexpr int kAttnPart = 2 + 128; // m, z, acc[128]
 
+__device__ __forceinline__ void unpack_attn4(uint2 w, float (&x)[4]) {
+    const __nv_bfloat162 a = reinterpret_cast<const __nv_bfloat162&>(w.x);
+    const __nv_bfloat162 b = reinterpret_cast<const __nv_bfloat162&>(w.y);
+    x[0] = __low2float(a), x[1] = __high2float(a), x[2] = __low2float(b), x[3] = __high2float(b);
+}
+
 __device__ __forceinline__ void load4(const __nv_bfloat16* row, int i, int d, float (&x)[4]) {
     if (i + 3 < d) {
-        const uint2 w          = *reinterpret_cast<const uint2*>(row + i);
-        const __nv_bfloat162 a = *reinterpret_cast<const __nv_bfloat162*>(&w.x);
-        const __nv_bfloat162 b = *reinterpret_cast<const __nv_bfloat162*>(&w.y);
-        x[0] = __low2float(a), x[1] = __high2float(a), x[2] = __low2float(b),
-        x[3] = __high2float(b);
+        const uint2 w = *reinterpret_cast<const uint2*>(row + i);
+        unpack_attn4(w, x);
     } else {
 #pragma unroll
         for (int j = 0; j < 4; ++j) { x[j] = i + j < d ? __bfloat162float(row[i + j]) : 0.0F; }
     }
+}
+
+// Stage a whole pair in its BF16 representation. Adjacent keys normally need one
+// table lookup or one remainder. A pair may straddle a page, a wrap or the last key.
+struct AttnPair {
+    uint2 k[2], v[2];
+    float bias[2];
+};
+
+__device__ __forceinline__ AttnPair fetch_attn_pair(const AttnParams& p, int binding,
+                                                    std::int64_t base, int key, int k1, int pos,
+                                                    int lane) {
+    AttnPair pair;
+    const bool two  = key + 1 < k1;
+    const int first = detail::gemma4_kv_slot(p.kv, binding, key);
+#pragma unroll
+    for (int u = 0; u < 2; ++u) {
+        const int kk = u == 0 || two ? key + u : key;
+        int slot     = first;
+        if (u && two) {
+            if (!p.kv.tables) {
+                slot = first + 1 == p.kv.capacity ? 0 : first + 1;
+            } else {
+                constexpr int mask = (1 << detail::kGemma4PageTokensLog2) - 1;
+                slot = (key & mask) == mask ? detail::gemma4_kv_slot(p.kv, binding, kk) : first + 1;
+            }
+        }
+        const std::int64_t row = base + static_cast<std::int64_t>(slot) * 128 + 4 * lane;
+        pair.k[u]              = *reinterpret_cast<const uint2*>(p.k + row);
+        pair.v[u]              = *reinterpret_cast<const uint2*>(p.v + row);
+        const int dist         = pos - kk;
+        pair.bias[u]           = dist < p.extent && lane < p.dr
+                                     ? p.bias[static_cast<std::int64_t>(dist) * p.dr + lane]
+                                     : 0.0F;
+    }
+    return pair;
 }
 
 // The batch row's keys through its binding (kv_address.h: a ring image or a page table row). Lane
@@ -715,20 +778,41 @@ __global__ void attention_kernel(AttnParams p) {
         rv[hh] = lane < p.dr ? __bfloat162float(p.r[qh * p.dr + lane]) : 0.0F;
         m[hh] = -INFINITY, z[hh] = 0.0F;
     }
-    for (int key = k0 + 2 * warp; key < k1; key += 2 * kAttnWarps) {
+    // Three 128-channel query heads share each KV row in Inkling 2 Mini. Stage the next
+    // pair while reducing this one. An odd tail loads its last valid row twice, as before.
+    constexpr bool pipeline = Wide && G == 3;
+    int key                 = k0 + 2 * warp;
+    AttnPair lead;
+    if constexpr (pipeline) {
+        if (key < k1) { lead = fetch_attn_pair(p, binding, base, key, k1, pos, lane); }
+    }
+    for (; key < k1; key += 2 * kAttnWarps) {
         const bool two = key + 1 < k1;
         float kx[2][4], vx[2][4], s[2][G];
+        AttnPair active;
+        if constexpr (pipeline) {
+            active         = lead;
+            const int next = key + 2 * kAttnWarps;
+            if (next < k1) { lead = fetch_attn_pair(p, binding, base, next, k1, pos, lane); }
+        }
 #pragma unroll
         for (int u = 0; u < 2; ++u) {
-            const int kk = u == 0 || two ? key + u : key;
-            const std::int64_t row =
-                base + static_cast<std::int64_t>(detail::gemma4_kv_slot(p.kv, binding, kk)) * D;
-            load4(p.k + row, i, D, kx[u]);
-            load4(p.v + row, i, D, vx[u]);
-            const int dist   = pos - kk;
-            const float bias = dist < p.extent && lane < p.dr
-                                   ? p.bias[static_cast<std::int64_t>(dist) * p.dr + lane]
-                                   : 0.0F;
+            float bias;
+            if constexpr (pipeline) {
+                unpack_attn4(active.k[u], kx[u]);
+                unpack_attn4(active.v[u], vx[u]);
+                bias = active.bias[u];
+            } else {
+                const int kk = u == 0 || two ? key + u : key;
+                const std::int64_t row =
+                    base + static_cast<std::int64_t>(detail::gemma4_kv_slot(p.kv, binding, kk)) * D;
+                load4(p.k + row, i, D, kx[u]);
+                load4(p.v + row, i, D, vx[u]);
+                const int dist = pos - kk;
+                bias           = dist < p.extent && lane < p.dr
+                                     ? p.bias[static_cast<std::int64_t>(dist) * p.dr + lane]
+                                     : 0.0F;
+            }
 #pragma unroll
             for (int hh = 0; hh < G; ++hh) {
                 float t = rv[hh] * bias;
@@ -1023,20 +1107,26 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
         CUDA_CHECK(cudaGetLastError());
         return;
     }
-    if (p.count <= S / 2) {
+    // Only the live state count changes. Scratch rows always hold all 60 totals.
+    auto launch = [&]<int Live>() {
         if (p.queries == 1) {
-            depth_mix_sums_kernel<S / 2, 1><<<grid, kMixThreads, 0, stream>>>(p, part);
+            depth_mix_sums_kernel<Live, 1><<<grid, kMixThreads, 0, stream>>>(p, part);
         } else {
-            depth_mix_sums_kernel<S / 2, Q><<<grid, kMixThreads, 0, stream>>>(p, part);
+            depth_mix_sums_kernel<Live, Q><<<grid, kMixThreads, 0, stream>>>(p, part);
         }
-    } else if (p.queries == 1) {
-        depth_mix_sums_kernel<S, 1><<<grid, kMixThreads, 0, stream>>>(p, part);
+        CUDA_CHECK(cudaGetLastError());
+        depth_mix_out_kernel<Live><<<grid, kMixThreads, 0, stream>>>(p, part);
+        CUDA_CHECK(cudaGetLastError());
+    };
+    if (p.count <= 2) {
+        launch.operator()<2>();
+    } else if (p.count <= 4) {
+        launch.operator()<4>();
+    } else if (p.count <= S / 2) {
+        launch.operator()<S / 2>();
     } else {
-        depth_mix_sums_kernel<S, Q><<<grid, kMixThreads, 0, stream>>>(p, part);
+        launch.operator()<S>();
     }
-    CUDA_CHECK(cudaGetLastError());
-    depth_mix_out_kernel<<<grid, kMixThreads, 0, stream>>>(p, part);
-    CUDA_CHECK(cudaGetLastError());
 }
 
 namespace {
@@ -1079,9 +1169,9 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
     const int channels = x.ne[0], tokens = x.ne[1], batch = x.ne[2];
     const bool dynamic = taps.data != nullptr;
     const float scale  = 1.0F / std::sqrt(4.0F * (dynamic ? 2.0F : 1.0F) + 1.0F);
+    const int threads  = conv_threads(dynamic, tokens);
     const auto launch  = [&](auto kernel, int tiles = 1) {
-        kernel<<<dim3((channels + kConvThreads - 1) / kConvThreads, batch, tiles), kConvThreads, 0,
-                  stream>>>(
+        kernel<<<dim3((channels + threads - 1) / threads, batch, tiles), threads, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(x.data), static_cast<const float*>(weight.data),
             dynamic ? static_cast<const __nv_bfloat16*>(taps.data) : nullptr, dynamic ? heads : 1,
             state, static_cast<__nv_bfloat16*>(out.data), channels, tokens, scale,
@@ -1091,16 +1181,13 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
         constexpr int tile = 4;
         if (tokens >= 8 && tokens <= tile * 65535 && !overlaps(x, out)) {
             launch(conv_kernel<tile, false, true, true>, (tokens + tile - 1) / tile);
-        } else if (tokens < 8)
-            launch(conv_kernel<1, false, true>);
-        else
-            launch(conv_kernel<8, false, true>);
+        } else {
+            launch_static_conv(tokens, [&]<int N>() { launch(conv_kernel<N, false, true>); });
+        }
     } else if (dynamic) {
         launch(conv_kernel<1, true>);
-    } else if (tokens < 8) {
-        launch(conv_kernel<1, false>);
     } else {
-        launch(conv_kernel<8, false>);
+        launch_static_conv(tokens, [&]<int N>() { launch(conv_kernel<N, false>); });
     }
     CUDA_CHECK(cudaGetLastError());
 }
@@ -1141,16 +1228,15 @@ void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key
         CUDA_CHECK(cudaGetLastError());
         return;
     }
-    const dim3 grid((channels + kConvThreads - 1) / kConvThreads, batch, 2);
+    const int threads = conv_threads(dynamic, tokens);
+    const dim3 grid((channels + threads - 1) / threads, batch, 2);
     const auto launch = [&](auto kernel) {
-        kernel<<<grid, kConvThreads, 0, stream>>>(k, v, channels, tokens, heads, scale);
+        kernel<<<grid, threads, 0, stream>>>(k, v, channels, tokens, heads, scale);
     };
     if (dynamic)
         launch(conv_pair_kernel<1, true>);
-    else if (tokens < 8)
-        launch(conv_pair_kernel<1, false>);
     else
-        launch(conv_pair_kernel<8, false>);
+        launch_static_conv(tokens, [&]<int N>() { launch(conv_pair_kernel<N, false>); });
     CUDA_CHECK(cudaGetLastError());
 }
 

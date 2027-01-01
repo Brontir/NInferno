@@ -744,6 +744,59 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
     return failures;
 }
 
+// At 24/8 heads 1025 tokens fill 200 CTAs of 128 rows, enough for the wide launch.
+// A key's weight is one or zero. The sink contributes one. A blocked key has
+// q.k / sqrt(128) below -180 or a bias of -128, so its exponential rounds to zero.
+// V counts the surviving keys by residue. Check the right boundary of the bias
+// and multiple turns through the two tiles without a quadratic dot product oracle.
+int attention_wide() {
+    constexpr int t = 1025, prior = 1087, keys = prior + t, d = 128, dr = 16;
+    constexpr int hq = 24, hkv = 8, extent = 1024;
+    std::vector<int> pos(t);
+    std::vector<float> q(t * hq * d), r(t * hq * dr), sink(t * hq), b(extent * dr);
+    std::vector<float> k(keys * hkv * d), v(k.size());
+    for (int i = 0; i < t; ++i) pos[i] = i + prior;
+    for (int i = 0; i < t * hq; ++i) q[i * d] = r[i * dr] = 1.0F;
+    for (int i = 0; i < extent; ++i) b[i * dr] = i % 7 == 3 ? -128.0F : 0.0F;
+    for (int g = 0; g < hkv; ++g) {
+        for (int j = 0; j < keys; ++j) {
+            const int at = (g * keys + j) * d;
+            k[at]        = j % 11 == 2 ? -2048.0F : 0.0F;
+            for (int c = 0; c < d; ++c) v[at + c] = (j + g) % 16 == c % 16 ? 1.0F : 0.0F;
+        }
+    }
+    auto dq = to_device_bf16(q), drs = to_device_bf16(r), ds = to_device_bf16(sink);
+    auto dk = to_device_bf16(k), dv = to_device_bf16(v), db = to_device_f32(b),
+         dp = to_device_i32(pos);
+    ops::Gemma4KvLayer cache;
+    cache.k = Tensor(dk.p, DType::BF16, {d, keys, hkv});
+    cache.v = Tensor(dv.p, DType::BF16, {d, keys, hkv});
+    Tensor tq(dq.p, DType::BF16, {d, hq, t, 1}), tr(drs.p, DType::BF16, {dr, hq, t, 1});
+    Tensor ts(ds.p, DType::BF16, {hq, t, 1}), tb(db.p, DType::FP32, {dr, extent});
+    Tensor tp(dp.p, DType::I32, {t, 1});
+    DeviceBuffer result(q.size() * 2);
+    Tensor to(result.p, DType::BF16, {d, hq, t, 1});
+    ops::inkling2_attention(tq, tr, ts, tb, cache, tp, extent, {}, to, nullptr);
+    cuda_synchronize();
+    std::vector<double> expected(q.size());
+    for (int i = 0; i < t; ++i) {
+        int count[16]{}, total = 1;
+        for (int j = 0; j <= pos[i]; ++j) {
+            const int distance = pos[i] - j;
+            if (j % 11 == 2 || (distance < extent && distance % 7 == 3)) continue;
+            ++count[j % 16];
+            ++total;
+        }
+        for (int h = 0; h < hq; ++h) {
+            for (int c = 0; c < d; ++c) {
+                expected[(i * hq + h) * d + c] = double(count[(c + 16 - h / 3) % 16]) / total;
+            }
+        }
+    }
+    return verify_pointwise("inkling2_attention wide", from_device_bf16(result, q.size()), expected,
+                            kBf16Out);
+}
+
 } // namespace
 
 int main() {
@@ -766,6 +819,14 @@ int main() {
     failures += depth_mix_case(2304, 2, 12, 4, 31u);
     failures += depth_mix_case(1032, 9, 2, 2, 32u);
     failures += depth_mix_case(2304, 8, 3, 4, 33u);
+    failures += depth_mix_case(2304, 3, 2, 1, 37u);
+    failures += depth_mix_case(2304, 4, 4, 1, 38u);
+    // Two live bank states and four message queries in a repeated core visit.
+    failures += depth_mix_case(2304, 4, 2, 4, 34u);
+    // Only eight output channels live in the last CTA. The other warps must
+    // still contribute all query weights before the output guard.
+    failures += depth_mix_case(264, 3, 12, 4, 35u);
+    failures += depth_mix_case(8, 1, 5, 3, 36u);
     failures += conv_case(1024, 8, false, 41u);
     failures += conv_case(1024, 8, true, 51u);
     failures += conv_case(2304, 1, false, 61u);
@@ -777,7 +838,7 @@ int main() {
     failures += control_case(1032, 5, 66u);
     failures += control_case(4096, 2, 67u);
     failures += control_case(4104, 2, 68u);
-    for (int t : {1, 4, 8, 9, 21, 128}) {
+    for (int t : {1, 2, 3, 4, 5, 6, 7, 8, 9, 21, 128}) {
         for (const int rows : {4, 16}) {
             failures += conv_add_case(t, false, rows);
             failures += conv_add_case(t, true, rows);
@@ -818,8 +879,18 @@ int main() {
     failures += attention_case(9, 9, 155u, KvLayout::Images, 2, 24, 64);
     // More columns than a launch of the invariant profile takes.
     failures += attention_case(0, 40, 156u, KvLayout::Paged, 50);
+    // Decode, G3 D128. At T9, row zero starts at position 142. A window of 128
+    // starts at key 15, with the last virtual key of page zero paired with the first
+    // of page one. These pages are scattered. The bias also starts at key 64.
+    failures += attention_case(128, 79, 163u, KvLayout::Paged, 9);
+    // Capacity 23. Key 45 wraps into 46 inside an odd-width window.
+    failures += attention_case(19, 13, 164u, KvLayout::Images, 5);
+    // A full layer with 22 columns per request covers repeated pairs per warp
+    // and odd tails while staying below the prompt path.
+    failures += attention_case(0, 83, 165u, KvLayout::Paged, 22);
     // A prompt's tiles: the window's edge and the bias's inside one, page pools, fewer rows than a
     // tile's, one to four query heads a key head.
+    failures += attention_wide();
     failures += attention_case(37, 37, 157u, KvLayout::Images, 45);
     failures += attention_case(70, 33, 158u, KvLayout::Ring, 61);
     failures += attention_case(0, 200, 159u, KvLayout::Paged, 140);

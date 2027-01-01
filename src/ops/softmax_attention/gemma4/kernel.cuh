@@ -51,6 +51,7 @@
 #include "ops/common/memory.cuh"
 #include "ops/common/mma.cuh"
 #include "ops/common/warp.cuh"
+#include "ops/softmax_attention/gemma4/fp16_prompt.h"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 #include "ops/softmax_attention/gemma4/launch.h"
@@ -59,6 +60,7 @@
 #include <math_constants.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops {
 
@@ -218,7 +220,8 @@ struct Gemma4Tile {
         Volta ? (VoltaPartBytes > VoltaOutBytes ? VoltaPartBytes : VoltaOutBytes) : 0;
     static constexpr int SmemBytes  = 2 * PlaneBytes + RedBytes + ScaleBytes + Warps * VoltaWarpBytes;
     static_assert(Bc % 16 == 0 && (Bc * Geo::D / 8) % Threads == 0);
-    static_assert(!Fp8 || (Bc * Geo::D / 16) % Threads == 0);
+    // A tile of more threads than chunks of codes leaves the threads past them idle.
+    static_assert(!Fp8 || (Bc * Geo::D / 16) % Threads == 0 || Bc * Geo::D / 16 < Threads);
 };
 
 struct Gemma4AttentionArgs {
@@ -362,6 +365,38 @@ __device__ __forceinline__ void gemma4_store_release(std::int32_t* p, int v) {
     asm volatile("st.release.gpu.global.s32 [%0], %1;" ::"l"(p), "r"(v) : "memory");
 }
 
+// A one-byte cache row, already widened to BF16 with its scale. Convert once, rounding
+// subnormals to nearest as bf16x2_to_f16x2 does. Even the largest finite E4M3 code, 448,
+// times 128 still fits. Only larger scales can require the finite-overflow correction.
+__device__ __forceinline__ void gemma4_prompt_halves(uint2& a, uint2& b, uint2& c, uint2& e,
+                                                     float scale) {
+    const auto pair = [](unsigned w) {
+        return pack_f16x2(__uint_as_float(w << 16), __uint_as_float(w & 0xffff0000u));
+    };
+    const auto halves = [&](uint2 w) { return make_uint2(pair(w.x), pair(w.y)); };
+    uint2 aa = halves(a), bb = halves(b), cc = halves(c), ee = halves(e);
+    if (!(fabsf(scale) <= 128.0f)) {
+        // The BF16 magnitudes [0x4780,0x7f80) alone round to FP16 infinity from a
+        // finite value. Subtract one from that half's bits to reach signed 65504.
+        // Neither test add carries into the other half. Infinities and NaNs stay.
+        const auto overflow = [](unsigned w) {
+            const unsigned v = w & 0x7fff7fff;
+            return (((v + 0x38803880u) & ~(v + 0x00800080u)) & 0x80008000u) >> 15;
+        };
+        const auto clip = [&](uint2 w, uint2 h) {
+            return make_uint2(h.x - overflow(w.x), h.y - overflow(w.y));
+        };
+        aa = clip(a, aa);
+        bb = clip(b, bb);
+        cc = clip(c, cc);
+        ee = clip(e, ee);
+    }
+    a = aa;
+    b = bb;
+    c = cc;
+    e = ee;
+}
+
 // Chain (prefill of a full causal layer): a persistent grid takes units from a ticket counter. A
 // unit is one span of chain_tiles key tiles of one row block. Units are handed out span by span, so
 // a unit's predecessor (its row block's previous span) holds a smaller ticket and has started
@@ -374,9 +409,13 @@ __device__ __forceinline__ void gemma4_store_release(std::int32_t* p, int v) {
 // the state hand-off) costs about two tiles, and 16-tile spans lost 13-16 % at base 0 (RTX
 // 5090, 26B/31B T=1024..2048, where the plain launch's triangle balanced itself).
 inline constexpr int kGemma4ChainMinTiles = 64;
+// Of the tall tile of 64 keys and 256 rows (fp16_prompt.cu). RTX 5090, gpt-oss, 768 tokens after
+// 4,096, us: spans of 64 tiles 409, of 32 335, of 16 304; 2,048 after 4,096: 804, 826, 861.
+inline constexpr int kGemma4TallChainMinTiles = 32;
 
 // thin_decode.cu compiles the kernel a second time, under a name and a register bound of its own,
-// and side_decode.cu the D = 128 decode tiles, with the columns beside the chain.
+// side_decode.cu the D = 128 decode tiles, with the columns beside the chain, and fp16_prompt.cu
+// the prompt tiles of heads of one warp column, with their products summed in FP16.
 #if defined(NINFERNO_GEMMA4_THIN_DECODE)
 template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false,
           bool Compact = false>
@@ -386,6 +425,11 @@ template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain 
           bool Compact = false>
 __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     void gemma4_attention_side_kernel(const Gemma4AttentionArgs args) {
+#elif defined(NINFERNO_GEMMA4_FP16_SUMS)
+template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false,
+          bool Compact = false>
+__launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
+    void gemma4_attention_fp16_kernel(const Gemma4AttentionArgs args) {
 #else
 template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false,
           bool Compact = false>
@@ -413,7 +457,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     constexpr int RowChunks  = D / 8;
     constexpr int StageIters = Bc * RowChunks / Threads;
     constexpr int CodeChunks = D / 16; // 16-byte code chunks of an FP8 row
-    constexpr int CodeIters  = Fp8 ? Bc * CodeChunks / Threads : 1;
+    constexpr int CodeIters                  = Fp8 ? div_up(Bc * CodeChunks, Threads) : 1;
+    [[maybe_unused]] constexpr bool CodeIdle = Fp8 && Bc * CodeChunks < Threads;
     // FP8 K reaches the score MMA straight from its codes (score_tile) at D >= 256: every row warp
     // widens its own copy there, which the wide rows pay for (RTX 5090, T=2048 at 32K: 26B full
     // 21.2 -> 19.5 ms, 31B full 39.9 -> 37.2, sliding 272 -> 262 us), while D = 64 (gpt-oss)
@@ -436,6 +481,24 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     static_assert(!Volta || NINFERNO_HMMA884, "the Volta route compiles only where m8n8k4 does");
 #endif
     const float NegInf       = -CUDART_INF_F;
+    // Rows staged in FP16, and the products of a tile summed in it (fp16_prompt.cu).
+#if defined(NINFERNO_GEMMA4_FP16_SUMS)
+    constexpr bool Sum16 = true;
+    static_assert(!Partial && !Volta && Geo::Parts == 1 && !KDirect && !VDirect);
+#else
+    constexpr bool Sum16 = false;
+#endif
+
+    // More than one tile of keys and values in shared memory: while the warps work on one, each
+    // thread writes its chunks of the next, which it asked for a tile earlier, so one barrier a
+    // tile is left. Every warp folds its tiles in the same order, so the bytes are the same.
+    constexpr int Tiles       = Sum16 ? detail::kGemma4PromptTiles<Geo, Bc, kGemma4BuildArch> : 1;
+    constexpr bool Ring       = Tiles > 1;
+    constexpr bool BytePrompt = Fp8 && Ring;
+    // NINFERNO-SPECIAL(arch:sm100,sm110,sm120): ptxas folds the rescale into the tile add
+    // on Blackwell. Keep its one rounding across the scale branch, two on older boards.
+    constexpr bool FusedPV = BytePrompt && kGemma4BuildArch >= 100;
+    [[maybe_unused]] float factor[2];
 
     extern __shared__ __align__(128) unsigned char gemma4_smem[];
     float4* red = reinterpret_cast<float4*>(gemma4_smem + 2 * Tile::PlaneBytes);
@@ -473,7 +536,13 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     const int G          = group.size();
     const int tokens     = args.tokens;
     const int rows_total = tokens * G;
-    const int window     = args.window;
+    // tall_same_bytes admits 256 rows only on a full layer. gemma4_attention
+    // requires every visible row in this cache and forbids call_rows there.
+    // The chained byte tile is faster with the original addressing.
+    constexpr bool FullPage = Ring && WR == detail::kGemma4TallerWarpRows && Geo::Pow2 &&
+                              (Br >> Geo::GLog2) <= Bc &&
+                              Bc == (1 << detail::kGemma4PageTokensLog2) && !(Chain && Fp8);
+    const int window     = FullPage ? 0 : args.window;
     const int capacity   = args.capacity;
     // Prefill row blocks hold whole tokens: Br / G of them, Br rows for a power-of-two group, and
     // the rows past block_rows of the CTA (fewer than G) are idle for any other group. Decode row
@@ -498,7 +567,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             // keys).
             const int last_tiles = div_up(gemma4_call_end(row_.positions, tokens), Bc);
             const int per_span   = args.chain_blocks * args.kv_heads;
-            chain_tiles          = max(kGemma4ChainMinTiles, div_up(last_tiles, args.chain_spans));
+            chain_tiles          = max(Sum16 ? kGemma4TallChainMinTiles : kGemma4ChainMinTiles,
+                              div_up(last_tiles, args.chain_spans));
             span                 = unit / per_span;
             if (span >= div_up(last_tiles, chain_tiles)) { break; }
             chain_block = unit - span * per_span;
@@ -540,6 +610,9 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         // Q A fragments of this warp's 16 rows over its head-dim slice, as the MMA reads them
         // (mma_a_bf16). They do not depend on the positions, so their loads overlap the positions
         // load.
+        const auto a_fragment = [](unsigned v) {
+            return Sum16 ? bf16x2_to_f16x2_rz(v) : mma_a_bf16(v);
+        };
         unsigned qf[KS][4];
         // Volta: the lane's row of A (8 * (vq & 1) + vj) over each 16-dim step, four m8n8k4
         // fragments of 4 dims (two f16x2 each).
@@ -580,8 +653,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
         for (int ks = 0; ks < KS; ++ks) {
             qf[ks][r] =
-                mma_a_bf16(valid ? __ldg(reinterpret_cast<const unsigned*>(src + ks * 16)) : 0u);
-            qf[ks][2 + r] = mma_a_bf16(
+                a_fragment(valid ? __ldg(reinterpret_cast<const unsigned*>(src + ks * 16)) : 0u);
+            qf[ks][2 + r] = a_fragment(
                 valid ? __ldg(reinterpret_cast<const unsigned*>(src + ks * 16 + kHi)) : 0u);
         }
     }
@@ -681,7 +754,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // tile (DECISIONS 361). So they ask for its chunks before they work on the tile in hand (stage:
     // into `ahead`), and store them once every warp is done with the plane (land). A plane at a
     // time: 32 registers a thread.
-    constexpr bool Ahead = (Volta || kStagedF16) && !Partial && !Fp8;
+    constexpr bool Ahead = (Volta || kStagedF16 || Sum16) && !Fp8 && !Ring;
     [[maybe_unused]] uint4 ahead[Ahead ? StageIters : 1];
     // Where the four values of a row lie that begin at a dim. Volta: the rows of a plane begin 8
     // (K) or 32 bytes (V) further apart than they are long, so that the 16 rows a warp reads of the
@@ -722,8 +795,16 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             }
         }
     };
+    // Ring: this thread's chunks of both planes, asked for ahead, and the scales of their rows.
+    constexpr int RingValues = Fp8 ? 16 : 8; // in a chunk of 16 bytes
+    constexpr int RingChunks = D / RingValues;
+    constexpr int RingIters  = div_up(Bc * RingChunks, Threads);
+    [[maybe_unused]] uint4 ring_rows[2][Ring ? RingIters : 1];
+    [[maybe_unused]] float ring_scales[2][Ring && Fp8 ? RingIters : 1];
     const auto stage = [&](bool value_plane, int k0, int dead_rows) {
         const int valid_rows = min(Bc, range_hi - k0);
+        // Here k0 is an absolute page boundary and the tile fits on this page.
+        const int page = FullPage && table != nullptr ? detail::gemma4_kv_page_slot(table, k0) : k0;
         // The tile's rows from this one on are the call's own, in their own storage.
         const int own_from  = !Partial && args.call_k != nullptr ? p0 - k0 : Bc;
         // A decode tile spans at most two pages. Resolve its two
@@ -750,10 +831,36 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         // A row's elements in the storage it lies in: `ring` and `own` are the two planes' starts.
         const std::int64_t own_plane = static_cast<std::int64_t>(kv_head) * args.call_capacity * D;
         const auto row_at            = [&](const auto* ring, const auto* own, int row, int width) {
+            if constexpr (FullPage) {
+                return ring + plane / (D / width) + static_cast<std::int64_t>(page + row) * width;
+            }
             return (row >= own_from ? own + own_plane / (D / width) : ring + plane / (D / width)) +
                    static_cast<std::int64_t>(slot_of(row)) * width;
         };
-        if constexpr (!Fp8) {
+        if constexpr (Ring) {
+            using Element = std::conditional_t<Fp8, std::uint8_t, __nv_bfloat16>;
+            const auto* ring =
+                static_cast<const Element*>(value_plane ? args.cache_v : args.cache_k);
+            const auto* own = static_cast<const Element*>(value_plane ? args.call_v : args.call_k);
+#pragma unroll
+            for (int i = 0; i < RingIters; ++i) {
+                const int chunk = tid + i * Threads;
+                const int row   = chunk / RingChunks;
+                uint4& to       = ring_rows[value_plane][i];
+                to              = make_uint4(0, 0, 0, 0);
+                if constexpr (Fp8) { ring_scales[value_plane][i] = 0.0f; }
+                // A chunk past the tile's rows is none of the valid ones.
+                if (row < valid_rows && row >= dead_rows) {
+                    to = __ldcg(reinterpret_cast<const uint4*>(
+                        row_at(ring, own, row, D) + (chunk - row * RingChunks) * RingValues));
+                    if constexpr (Fp8) {
+                        ring_scales[value_plane][i] = __ldcg(
+                            row_at(value_plane ? args.v_scale : args.k_scale,
+                                   value_plane ? args.call_v_scale : args.call_k_scale, row, 1));
+                    }
+                }
+            }
+        } else if constexpr (!Fp8) {
             __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(
                 gemma4_smem + (value_plane ? Tile::PlaneBytes : 0));
             const auto* ring =
@@ -804,6 +911,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
             for (int i = 0; i < CodeIters; ++i) {
                 const int chunk  = tid + i * Threads;
+                if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
                 const int row    = chunk / CodeChunks;
                 const int col    = chunk - row * CodeChunks;
                 unsigned char* d =
@@ -829,6 +937,38 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         }
     };
 
+    // Ring: the chunks of `stage` as FP16 into the tile `at` bytes up, which no warp reads.
+    [[maybe_unused]] const auto put = [&](bool value_plane, unsigned at) {
+        if constexpr (Ring) {
+            __half* dst =
+                reinterpret_cast<__half*>(gemma4_smem + at + (value_plane ? Tile::PlaneBytes : 0));
+#pragma unroll
+            for (int i = 0; i < RingIters; ++i) {
+                const int chunk = tid + i * Threads;
+                if (chunk >= Bc * RingChunks) { break; }
+                const int row = chunk / RingChunks;
+                const int col = chunk - row * RingChunks;
+                const uint4 v = ring_rows[value_plane][i];
+                if constexpr (Fp8) {
+                    const float scale = ring_scales[value_plane][i];
+                    uint2 a           = detail::gemma4_fp8x4_to_bf16(v.x, scale);
+                    uint2 b           = detail::gemma4_fp8x4_to_bf16(v.y, scale);
+                    uint2 c           = detail::gemma4_fp8x4_to_bf16(v.z, scale);
+                    uint2 e           = detail::gemma4_fp8x4_to_bf16(v.w, scale);
+                    gemma4_prompt_halves(a, b, c, e, scale);
+                    store_vec(dst + row * D + (((2 * col) ^ (row & 7)) << 3),
+                              make_uint4(a.x, a.y, b.x, b.y));
+                    store_vec(dst + row * D + (((2 * col + 1) ^ (row & 7)) << 3),
+                              make_uint4(c.x, c.y, e.x, e.y));
+                } else {
+                    store_vec(dst + row * D + ((col ^ (row & 7)) << 3),
+                              make_uint4(bf16x2_to_f16x2_rz(v.x), bf16x2_to_f16x2_rz(v.y),
+                                         bf16x2_to_f16x2_rz(v.z), bf16x2_to_f16x2_rz(v.w)));
+                }
+            }
+        }
+    };
+
     // FP8: the landed codes of one plane's tile, widened in place to the BF16 tile (scale * code).
     // Every thread first reads its chunks, so no write can overtake another thread's read.
     const auto widen = [&](bool value_plane) {
@@ -840,6 +980,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
             for (int i = 0; i < CodeIters; ++i) {
                 const int chunk = tid + i * Threads;
+                if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
                 const int row   = chunk / CodeChunks;
                 const int col   = chunk - row * CodeChunks;
                 codes[i]        = *reinterpret_cast<const uint4*>(src + row * D + col * 16);
@@ -849,6 +990,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
             for (int i = 0; i < CodeIters; ++i) {
                 const int chunk   = tid + i * Threads;
+                if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
                 const int row     = chunk / CodeChunks;
                 const int col     = chunk - row * CodeChunks;
                 const float scale = scale_src[row];
@@ -857,7 +999,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 uint2 c           = detail::gemma4_fp8x4_to_bf16(codes[i].z, scale);
                 uint2 e           = detail::gemma4_fp8x4_to_bf16(codes[i].w, scale);
                 // The BF16 widening, then f16 as a BF16 row is staged.
-                if constexpr (Volta || kStagedF16) {
+                if constexpr (Volta || kStagedF16 || Sum16) {
                     const auto f16 = [](uint2 w) {
                         return make_uint2(bf16x2_to_f16x2(w.x), bf16x2_to_f16x2(w.y));
                     };
@@ -890,6 +1032,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                             static_cast<unsigned>(wc * Geo::Slice * 2);
     const int v_hi         = (lane >> 4) & 1;
     const float scale_log2 = args.scale_log2;
+    [[maybe_unused]] unsigned tile_at = 0; // Ring: where the tile in hand lies in shared memory
 
     float acc[PVN][4];
 #pragma unroll
@@ -971,7 +1114,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             return;
         }
 #endif
-        const unsigned base = k_lane;
+        const unsigned base = Ring ? k_lane + tile_at : k_lane;
         // FP8: the K codes stay codes in shared memory. One ldmatrix.x4 reads, as 8x8 b16
         // matrices, keys (n-tiles 2*nt2, 2*nt2+1) x (k-steps ks, ks+1); a lane's word of each is
         // four codes of key gid, widened in registers exactly as the shared-memory widening did
@@ -1038,6 +1181,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                     }
                 }
             }
+            [[maybe_unused]] unsigned half[Sum16 ? QKN : 1][2] = {};
 #pragma unroll
             for (int ks = j * PartKS; ks < (j + 1) * PartKS && !KDirect; ++ks) {
                 const unsigned col = static_cast<unsigned>(((2 * ks + k_hi) ^ swz) << 4);
@@ -1046,11 +1190,31 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                     unsigned b0, b1, b2, b3;
                     ldmatrix_x4(b0, b1, b2, b3,
                                 base + static_cast<unsigned>(nt2 * 16 * RowBytes) + col);
+                    if constexpr (Sum16) {
+                        unsigned (&even)[2] = half[2 * nt2];
+                        unsigned (&odd)[2]  = half[2 * nt2 + 1];
+                        mma_f16_acc16(even[0], even[1], qf[ks][0], qf[ks][1], qf[ks][2], qf[ks][3],
+                                      b0, b1);
+                        mma_f16_acc16(odd[0], odd[1], qf[ks][0], qf[ks][1], qf[ks][2], qf[ks][3],
+                                      b2, b3);
+                        continue;
+                    }
                     mma_bf16_staged(s[2 * nt2][0], s[2 * nt2][1], s[2 * nt2][2], s[2 * nt2][3],
                                     qf[ks][0], qf[ks][1], qf[ks][2], qf[ks][3], b0, b1);
                     mma_bf16_staged(s[2 * nt2 + 1][0], s[2 * nt2 + 1][1], s[2 * nt2 + 1][2],
                                     s[2 * nt2 + 1][3], qf[ks][0], qf[ks][1], qf[ks][2], qf[ks][3],
                                     b2, b3);
+                }
+            }
+            if constexpr (Sum16) {
+#pragma unroll
+                for (int nt = 0; nt < QKN; ++nt) {
+                    const float2 top    = f16x2_floats(half[nt][0]);
+                    const float2 bottom = f16x2_floats(half[nt][1]);
+                    s[nt][0]            = top.x;
+                    s[nt][1]            = top.y;
+                    s[nt][2]            = bottom.x;
+                    s[nt][3]            = bottom.y;
                 }
             }
             if constexpr (Parts > 1) {
@@ -1097,16 +1261,37 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 s[nt][3]       = v.w;
             }
         }
-        float bm0 = NegInf;
-        float bm1 = NegInf;
-#pragma unroll
-        for (int nt = 0; nt < QKN; ++nt) {
+        // A whole interior tile is visible to both rows of every lane. At either
+        // edge use the individual mask, including inactive and repeated positions.
+        const auto mask_pair = [&](int nt) {
 #pragma unroll
             for (int j = 0; j < 2; ++j) {
                 const int key = k0 + nt * 8 + 2 * tig + j;
                 s[nt][j]      = sees[0](key) ? s[nt][j] : NegInf;
                 s[nt][2 + j]  = sees[1](key) ? s[nt][2 + j] : NegInf;
             }
+        };
+        if constexpr (FullPage && (Fp8 || Chain)) {
+            // The absolute query block divides and aligns within a page. Every
+            // preceding page is visible to the entire block. Keep individual tests
+            // on its final page and on both incomplete ends of the query grid.
+            if (range_hi - k0 <= Bc || row_base < 0 || row_end - row_base < block_rows) {
+#pragma unroll
+                for (int nt = 0; nt < QKN; ++nt) mask_pair(nt);
+            }
+        } else if constexpr (Ring) {
+            const int low  = max(sees[0].lo, sees[1].lo);
+            const int high = min(sees[0].hi, sees[1].hi) - (Bc - 1);
+            if (__any_sync(0xffffffffu, k0 < low || k0 > high)) {
+#pragma unroll
+                for (int nt = 0; nt < QKN; ++nt) mask_pair(nt);
+            }
+        }
+        float bm0 = NegInf;
+        float bm1 = NegInf;
+#pragma unroll
+        for (int nt = 0; nt < QKN; ++nt) {
+            if constexpr (!Ring) { mask_pair(nt); }
             bm0 = fmaxf(bm0, fmaxf(s[nt][0], s[nt][1]));
             bm1 = fmaxf(bm1, fmaxf(s[nt][2], s[nt][3]));
         }
@@ -1138,6 +1323,9 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 // P rows gid, gid + 8 at keys nt * 8 + 2 tig, + 1, as value_tile's A reads them.
                 *reinterpret_cast<unsigned*>(vp + gid * Bc + nt * 8 + 2 * tig)       = pack_f16x2(p00, p01);
                 *reinterpret_cast<unsigned*>(vp + (gid + 8) * Bc + nt * 8 + 2 * tig) = pack_f16x2(p10, p11);
+            } else if constexpr (Sum16) {
+                pa[nt >> 1][(nt & 1) * 2]     = pack_f16x2(p00, p01);
+                pa[nt >> 1][(nt & 1) * 2 + 1] = pack_f16x2(p10, p11);
             } else {
                 pa[nt >> 1][(nt & 1) * 2]     = mma_a_bf16(pack_bf16x2(p00, p01));
                 pa[nt >> 1][(nt & 1) * 2 + 1] = mma_a_bf16(pack_bf16x2(p10, p11));
@@ -1153,12 +1341,18 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             __syncwarp();
             return;
         }
+        if constexpr (FusedPV) {
+            factor[0] = alpha0;
+            factor[1] = alpha1;
+            return;
+        }
+        const auto rescale = [](float x, float a) { return BytePrompt ? __fmul_rn(x, a) : x * a; };
 #pragma unroll
         for (int n = 0; n < PVN; ++n) {
-            acc[n][0] *= alpha0;
-            acc[n][1] *= alpha0;
-            acc[n][2] *= alpha1;
-            acc[n][3] *= alpha1;
+            acc[n][0] = rescale(acc[n][0], alpha0);
+            acc[n][1] = rescale(acc[n][1], alpha0);
+            acc[n][2] = rescale(acc[n][2], alpha1);
+            acc[n][3] = rescale(acc[n][3], alpha1);
         }
     };
 
@@ -1214,7 +1408,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             return;
         }
 #endif
-        const unsigned base = v_lane;
+        const unsigned base = Ring ? v_lane + tile_at : v_lane;
         if constexpr (VDirect) {
             // FP8: V stays codes in shared memory. One ldmatrix.x4.trans reads, as 8x8 b16
             // matrices of (key, dim pair), keys (lo 8, hi 8) of the step x dim chunks (c, c+1); a
@@ -1262,6 +1456,38 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                                       pa[pk][3], o1.x, o1.y);
                 }
             }
+        } else if constexpr (Sum16) {
+            unsigned half[PVN][2] = {};
+#pragma unroll
+            for (int pk = 0; pk < PVK; ++pk) {
+#pragma unroll
+                for (int n2 = 0; n2 < PVN / 2; ++n2) {
+                    unsigned b0, b1, b2, b3;
+                    ldmatrix_x4_t(b0, b1, b2, b3,
+                                  base + static_cast<unsigned>(pk * 16 * RowBytes) +
+                                      static_cast<unsigned>(((2 * n2 + v_hi) ^ swz) << 4));
+                    mma_f16_acc16(half[2 * n2][0], half[2 * n2][1], pa[pk][0], pa[pk][1], pa[pk][2],
+                                  pa[pk][3], b0, b1);
+                    mma_f16_acc16(half[2 * n2 + 1][0], half[2 * n2 + 1][1], pa[pk][0], pa[pk][1],
+                                  pa[pk][2], pa[pk][3], b2, b3);
+                }
+            }
+#pragma unroll
+            for (int n = 0; n < PVN; ++n) {
+                const float2 top    = f16x2_floats(half[n][0]);
+                const float2 bottom = f16x2_floats(half[n][1]);
+                if constexpr (FusedPV) {
+                    acc[n][0] = __fmaf_rn(acc[n][0], factor[0], top.x);
+                    acc[n][1] = __fmaf_rn(acc[n][1], factor[0], top.y);
+                    acc[n][2] = __fmaf_rn(acc[n][2], factor[1], bottom.x);
+                    acc[n][3] = __fmaf_rn(acc[n][3], factor[1], bottom.y);
+                } else {
+                    acc[n][0] += top.x;
+                    acc[n][1] += top.y;
+                    acc[n][2] += bottom.x;
+                    acc[n][3] += bottom.y;
+                }
+            }
         } else {
             // BF16 V (the other branch of VDirect: an `else`, so FP8's instances hold no
             // unreachable loop, nvcc #128).
@@ -1283,7 +1509,47 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         }
     };
 
-    if (t1 > t0) {
+    if constexpr (Ring) {
+        // With three tiles every second warp of a scheduler adds the values of a tile up a step
+        // late, before it scores the next: some warps want the tensor cores then while the others
+        // work on exponents.
+        const bool late     = Tiles > 2 && ((warp >> 2) & 1) != 0;
+        const auto place_of = [&](int kb) {
+            return static_cast<unsigned>((kb - t0) % Tiles) * Tile::SmemBytes;
+        };
+        const auto ask = [&](int kb) {
+            if (kb >= t1) { return; }
+            const int k0   = range_lo + kb * Bc;
+            const int dead = kb == t0 || kWideBlock ? max(0, first_dead - (k0 - range_lo)) : 0;
+            stage(false, k0, dead);
+            stage(true, k0, dead);
+        };
+        const auto write = [&](int kb) {
+            if (kb >= t1) { return; }
+            put(false, place_of(kb));
+            put(true, place_of(kb));
+        };
+        unsigned pa[PVK][4];
+        ask(t0);
+        write(t0);
+        ask(t0 + 1);
+        __syncthreads();
+        for (int kb = t0; kb < t1; ++kb) {
+            write(kb + 1); // over a tile that every warp has left
+            ask(kb + 2);
+            float s[QKN][4];
+            if (late && kb > t0) {
+                tile_at = place_of(kb - 1);
+                value_tile(pa);
+            }
+            tile_at = place_of(kb);
+            score_tile(s);
+            softmax_tile(range_lo + kb * Bc, s, pa);
+            if (!late) { value_tile(pa); }
+            __syncthreads();
+        }
+        if (late && t1 > t0) { value_tile(pa); }
+    } else if (t1 > t0) {
         stage(false, range_lo + t0 * Bc, first_dead);
         if constexpr (Ahead) { land(false); }
         cp_commit();
@@ -1291,7 +1557,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         if constexpr (Ahead) { land(true); }
         cp_commit();
     }
-    for (int kb = t0; kb < t1; ++kb) {
+    for (int kb = t0; kb < t1 && !Ring; ++kb) {
         const int k0 = range_lo + kb * Bc;
         cp_wait<1>(); // K(kb) landed; V(kb) may still be in flight
         __syncthreads();

@@ -25,6 +25,14 @@
 namespace ninferno::ops::detail::generic {
 
 inline constexpr int kWideStageK = 256; // K of a superblock
+// A row may end inside a superblock, at a whole quarter of it, where a codec's blocks have scales
+// of their own (wide::ShortRows): the rest is zeros.
+inline constexpr int kWideQuarterK = kWideStageK / 4;
+
+// The superblocks of a row, the last of which it may not fill.
+[[nodiscard]] NINFERNO_WIDE_HD constexpr int wide_superblocks(int k) noexcept {
+    return (k + kWideStageK - 1) / kWideStageK;
+}
 
 // A CTA's eight warps take 32 of the rows each and all of the tokens. Their registers fill an SM.
 // They read one activation: two CTAs of four would hide each other's pauses, but ask the L2 for it
@@ -51,8 +59,9 @@ enum class WideOrder : std::uint8_t {
     Nibbles,  // block 2c, its values j and 16 + j together, then block 2c + 1
     Pairs,    // the same blocks, a byte's two nibbles, values j and 16 + j, side by side
     Straight, // blocks 2c and 2c + 1, as their values follow one another
+    Lines,    // 16 values of each of the four quarters in turn: four lanes, 64 together
 };
-inline constexpr int kWideOrders = 6;
+inline constexpr int kWideOrders = 7;
 
 // The first of the four values lane column c multiplies at step 0 .. 15 of a superblock. The others
 // follow it; of Pairs they are the 16th past it and the two after these.
@@ -67,6 +76,7 @@ inline constexpr int kWideOrders = 6;
                4 * odd;
     }
     if (order == WideOrder::Straight) return 64 * c + 4 * step;
+    if (order == WideOrder::Lines) return 64 * run + 16 * c + 4 * (step & 3);
     if (order == WideOrder::Pairs) return 64 * c + 32 * (run >> 1) + 8 * (run & 1) + 2 * (step & 3);
     return 64 * c + 32 * (run >> 1) + 16 * second + 8 * (run & 1) + 4 * odd;
 }
@@ -134,7 +144,7 @@ struct WideGrid {
         return whole + helpers + (own > 0 ? shared() : 0);
     }
 
-    // The warps of wide_collect_kernel: each has a warp's rows of a unit.
+    // The warp-sized sets of rows left for the second kernel, counted at the full width.
     [[nodiscard]] NINFERNO_WIDE_HD constexpr int collectors() const noexcept {
         return own > 0 ? 0 : shared() * kWideWarps;
     }
@@ -195,10 +205,32 @@ inline constexpr int kWideAheadSuperblocks = 4; // of one column of units, at le
     return columns / 8 + 1;
 }
 
-// The warps of a CTA of wide_collect_kernel: as few as a CTA an SM leaves.
+// A CTA of full-width collectors, as priced in wide_clocks. Keep the producer plan and
+// the number of parts independent of how the second kernel divides the columns.
 [[nodiscard]] constexpr int wide_collect_warps(const WideGrid& g, int sms) noexcept {
     const int warps = (g.collectors() + sms - 1) / sms;
     return warps < 1 ? 1 : warps < kWideWarps ? warps : kWideWarps;
+}
+
+// Give several warps the same 32 rows, each taking one or two groups of sixteen tokens.
+// Keep the original full-width collector when the extra warps would need a second wave.
+[[nodiscard]] constexpr int wide_collect_groups(int columns) noexcept {
+    return columns == 32 ? 2 : columns / 32;
+}
+
+struct WideCollectLaunch {
+    int groups, warps, ctas;
+};
+
+[[nodiscard]] constexpr WideCollectLaunch wide_collect_launch(const WideGrid& g, int sms) noexcept {
+    const int groups  = wide_collect_groups(g.columns);
+    const int readers = g.collectors() * groups;
+    if (readers <= kWideWarps * sms && readers > 0) {
+        const int warps = (readers + sms - 1) / sms;
+        return {groups, warps, (readers + warps - 1) / warps};
+    }
+    const int warps = wide_collect_warps(g, sms);
+    return {1, warps, (g.collectors() + warps - 1) / warps};
 }
 
 // A CTA's sums of a part, in bytes.

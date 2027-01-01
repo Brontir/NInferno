@@ -28,6 +28,9 @@ GemmArgs weight_args(const Weight& w) {
     a.high   = static_cast<const std::uint8_t*>(w.qhigh);
     a.scales = static_cast<const std::uint8_t*>(w.scales);
     switch (w.qtype) {
+    case QType::BF16:
+        a.scales = reinterpret_cast<const std::uint8_t*>(w.peak); // wide::Bf16
+        break;
     case QType::Q4_G64_FP16:
     case QType::Q5_G64_FP16:
     case QType::Q6_G64_FP16:
@@ -393,8 +396,11 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
     // tile starts at any row), and quantizes x in 8-byte reads of a token stride of whole 4-value
     // runs (fp8_block_a8_shape); another call runs the prefill band's A16 route.
     if (route.family == Family::Fp8BlockMma) {
-        const int tile  = fp8_block_schedule_info(route.schedule).block_n;
-        const int align = call.epilogue == Epilogue::SwiGlu ? tile / 2 : tile;
+        const auto s    = fp8_block_schedule_info(route.schedule);
+        const int align = call.epilogue == Epilogue::SwiGlu ? s.block_n / 2
+                          : fp8_block_terms(route.schedule) == 2
+                              ? 1 // the last tile may be part empty
+                              : s.block_n;
         const bool cut  = !fp8_row_scaled(w.qtype) &&
                          ((call.row_begin % align) != 0 ||
                           (call.epilogue == Epilogue::SwiGlu && (call.up_offset % align) != 0));

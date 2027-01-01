@@ -410,9 +410,9 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             }
         }
         if (a.stats != nullptr) {
-            // A call the cache admits from (decode, verify) apart from a wider one (prefill), whose
+            // A call the cache admits from (a decode's) apart from a prompt's wide one, whose
             // misses are not admitted and so are no measure of the cache.
-            unsigned long long* s = a.stats + (a.assignments <= c.admit_assignments ? 0 : 4);
+            unsigned long long* s = a.stats + (a.admits ? 0 : 4);
             s[0] += 1;
             s[1] += static_cast<unsigned long long>(n);
             s[2] += static_cast<unsigned long long>(missed - cpu + s_prestaged);
@@ -587,7 +587,7 @@ __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageA
         __shared__ int totals[kStageThreads / 32];
         const int counts = stage_prefix((missed << 16) | touched, totals);
         if (tid == kStageThreads - 1) {
-            auto* stats = a.stats + (a.assignments <= a.cache.admit_assignments ? 0 : 4);
+            auto* stats = a.stats + (a.admits ? 0 : 4);
             ++stats[0];
             stats[1] += counts & 0xffff;
             stats[2] += counts >> 16;
@@ -809,9 +809,7 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     // Programmatic dependents where the device has them (sm_90+): each kernel lets its consumer
     // be scheduled at its start, so the plan, the copy and the expert GEMM after them do not each
     // wait out a launch (#1572).
-    const bool independent =
-        args.mailbox == nullptr &&
-        (args.cache.slots == 0 || args.assignments > args.cache.admit_assignments);
+    const bool independent = args.mailbox == nullptr && (args.cache.slots == 0 || !args.admits);
     if (independent && args.prestage != nullptr && args.prestage_slot_of != nullptr &&
         args.staging_slots == 0 && args.fetch == nullptr && args.out[0] != nullptr &&
         args.out[1] != nullptr) {
@@ -819,7 +817,7 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
                                consume_prestaged_kernel, args));
         return;
     }
-    const bool admit = args.cache.slots > 0 && args.assignments <= args.cache.admit_assignments;
+    const bool admit = args.cache.slots > 0 && args.admits;
     const auto plan  = independent ? stage_plan_kernel<true>
                        : admit     ? stage_plan_kernel<false, true>
                                    : stage_plan_kernel<false, false>;

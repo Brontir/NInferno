@@ -34,7 +34,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <mutex>
@@ -130,9 +129,12 @@ void launch_r8_gemm(generic::WeightCodec codec, bool frag, Stage stage, int sche
 
 namespace {
 
-// The two route choices tests compare against their alternatives (set_mx8, set_fused_combine).
+// The route choices tests compare against their alternatives (set_mx8, set_fused_combine,
+// set_staged_router).
 std::atomic<bool> g_mx8{true};
 std::atomic<bool> g_fused_combine{true};
+std::atomic<int> g_mx8_wide_slots{kMoeMx8WideSlots};
+std::atomic<bool> g_staged_router{true};
 std::atomic<int> g_w4a8_ctas{-1}; // a sweep's (set_w4a8_ctas)
 
 } // namespace
@@ -595,6 +597,12 @@ Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int
     return w;
 }
 
+// Whether a call admits its misses into the layer's device cache: a decode's round at any width,
+// for the next one routes to most of the same experts; a prompt's where it is short.
+bool call_admits(const MoeDeviceCache& cache, int assignments) {
+    return !cache.lent && (!prefill_routes_active() || assignments <= cache.admit_assignments);
+}
+
 // What a staged copy of `w`'s experts reads of the layer: its tables, its cache and an expert's
 // planes. Whether each plane is whole 16-byte chunks, which the copies move.
 bool stage_layer(StageArgs& s, const MoeWeights& w, int experts) {
@@ -776,10 +784,36 @@ bool mx8_banks(const MoeWeights& w) {
            generic::codec_of(w.down) == generic::WeightCodec::Mxfp4;
 }
 
+// NVFP4 expert banks take the FP4 block-scaled MMA with the activation in two NVFP4 rows instead of
+// the int8 W4A8 where the build has it (launch_moe_a4x2): a K of whole 64s, jobs of up to 128
+// slots. Experts of few slots take it too, though a call of 64 tokens is 2 to 5 % slower than on
+// the int8 tile of 16: a token's bytes do not ride on where its prompt was cut (decision 421).
+bool a4x2_banks(const MoeWeights& w) {
+    const auto whole = [](const Weight& b) {
+        return generic::codec_of(b) == generic::WeightCodec::Nvfp4 && b.k % 64 == 0;
+    };
+    return kNativeNvfp4 && !halves(w) && whole(w.gate_up) && whole(w.down) &&
+           w.gate_up.k == w.router.k;
+}
+
+bool a4x2_plan(const MoeWeights& w, const MoePlan& p) { return p.w4a8() && a4x2_banks(w); }
+
+// MXFP4 banks take the same tile of 128 slots (Codes::Mx) where an expert has enough of them to
+// fill it, and the W4A8's of 64 below. The bytes are the same, so a prompt's cut may change it.
+bool mx8_wide_plan(const MoeWeights& w, const MoePlan& p, std::int64_t assignments, int experts) {
+    return p.w4a8_gate_up && p.w4a8_down && mx8_banks(w) && !halves(w) && w.gate_up.k % 64 == 0 &&
+           w.down.k % 64 == 0 && w.gate_up.k == w.router.k &&
+           assignments >= static_cast<std::int64_t>(experts) *
+                              g_mx8_wide_slots.load(std::memory_order_relaxed);
+}
+
 } // namespace
 
 bool w4a8_tile_admitted(const MoeWeights& w, int columns) {
-    const bool whole = mx8_banks(w) || w.gate_up_experts != nullptr || w.down_experts != nullptr;
+    // Relocated experts and the block-scaled MMA of MXFP4 banks know the tile of 64 slots alone,
+    // the FP4 MMA its own of 128.
+    const bool whole =
+        mx8_banks(w) || a4x2_banks(w) || w.gate_up_experts != nullptr || w.down_experts != nullptr;
     return moe_w4a8_tile(columns) && (columns == kJobColumns || !whole);
 }
 
@@ -922,8 +956,13 @@ bool shared_in_ring_passes(const MoeWeights& w, std::int32_t tokens) {
 
 } // namespace detail::moe
 
-std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
-                                std::int32_t min_tokens, std::int32_t max_tokens) {
+bool moe_short_prompt_tier(const MoeWeights& weights) { return detail::moe::a4x2_banks(weights); }
+
+namespace {
+
+// Under the profile in force.
+std::size_t profile_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
+                                    std::int32_t min_tokens, std::int32_t max_tokens) {
     using namespace detail::moe;
     const Geometry g = validate(weights, config);
     if (min_tokens < 1 || max_tokens < min_tokens) {
@@ -934,7 +973,7 @@ std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& conf
         WorkspaceLayoutBuilder layout;
         (void)layout.alloc(DType::I32, {config.top_k, max_tokens});
         (void)layout.alloc(DType::FP32, {config.top_k, max_tokens});
-        const std::size_t tile = moe_workspace_bytes(weights, config, 1, kMoeOffloadTile);
+        const std::size_t tile = profile_workspace_bytes(weights, config, 1, kMoeOffloadTile);
         (void)layout.alloc_bytes(
             std::max(tile, sizeof(float) * static_cast<std::size_t>(g.experts) * kMoeOffloadTile),
             256);
@@ -981,10 +1020,24 @@ std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& conf
     return bytes;
 }
 
+} // namespace
+
+std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
+                                std::int32_t min_tokens, std::int32_t max_tokens) {
+    const std::size_t asked = profile_workspace_bytes(weights, config, min_tokens, max_tokens);
+    if (!weights.prompt_a8) return asked;
+    // The bound holds under either profile: a prompt has a tier of its own, and a round may send
+    // the shared expert where a prompt does not (the ring tile).
+    const ScopedPrefillRoutes other(!prefill_routes_active());
+    return std::max(asked, profile_workspace_bytes(weights, config, min_tokens, max_tokens));
+}
+
 namespace detail::moe {
 
 BankRefusal w4a8_bank_refusal(const MoeWeights& w, const Weight& b) {
-    if (!allows_a8(w.expert_policy)) { return BankRefusal::Policy; }
+    const LinearPolicy policy =
+        w.prompt_a8 && prefill_routes_active() ? LinearPolicy::AllowA8 : w.expert_policy;
+    if (!allows_a8(policy)) { return BankRefusal::Policy; }
     if (!generic::w4a8_supports(b.qtype)) { return BankRefusal::Format; }
     // The bank's K and the activation the stage quantizes in whole 32-value blocks
     // (core/moe_w4a8_blocks.h, the rule product/plan reads too): the gate/up stage quantizes x at
@@ -993,7 +1046,7 @@ BankRefusal w4a8_bank_refusal(const MoeWeights& w, const Weight& b) {
     if (!moe_w4a8_whole_blocks(b.k, &b == &w.gate_up || &b == &w.up ? w.router.k : b.k)) {
         return BankRefusal::KGroup;
     }
-    if (b.qtype == QType::NVFP4 && !generic::nvfp4_prefill_a8_policy(b.qtype, w.expert_policy)) {
+    if (b.qtype == QType::NVFP4 && !generic::nvfp4_prefill_a8_policy(b.qtype, policy)) {
         return BankRefusal::Nvfp4A4;
     }
     if (is_frag(b) && !(ggml_frag_format(b.qtype) && w4a8_frag_admits(b.qtype))) {
@@ -1141,7 +1194,9 @@ MoeStageRoutes stage_routes(const MoeWeights& weights, const MoePlan& plan) {
             // Two plain MXFP4 banks on an sm_120a build run the block-scaled MMA with MXFP8
             // activations (launch_moe_w4a8_mx) in the tier's place.
             s.kernel = MoeStageKernel::W4a8;
-            s.name   = mx8_banks(weights) ? "w4a8.mx8" : "w4a8";
+            s.name   = a4x2_plan(weights, plan) ? "w4a8.a4x2"
+                       : mx8_banks(weights)     ? "w4a8.mx8"
+                                                : "w4a8";
         } else if (r8_schedule >= 0) {
             s.kernel   = MoeStageKernel::R8;
             s.schedule = r8_schedule;
@@ -1542,6 +1597,12 @@ void launch_wide_router(MoeRouterKernel router, const MoeWeights& w, const Geome
                               stream);
         return;
     }
+    if (p.router_schedule == kPrefillSchedule &&
+        generic::codec_of(w.router) == generic::WeightCodec::Bf16 &&
+        g_staged_router.load(std::memory_order_relaxed) &&
+        launch_router_staged(args, device_class().sms, stream)) {
+        return;
+    }
     const int tile      = router_tile(g, p.router_schedule, t);
     const auto schedule = schedule_info(tile);
     launch_gemm(
@@ -1631,6 +1692,7 @@ StagedCall stage_call(const MoeWeights& w, const MoeConfig& c, const Geometry& g
         }
         s.ids         = static_cast<const int*>(ids.data);
         s.assignments = a;
+        s.admits      = call_admits(s.cache, a);
         for (int bank = 0; bank < s.planes / 3; ++bank) {
             s.out[bank] = w.call_tables + static_cast<std::size_t>(3 * bank) * g.experts;
         }
@@ -1783,7 +1845,12 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         ws.weights = routed->weights;
     }
     const std::int32_t a = t * c.top_k;
-    const std::int32_t jobs = max_jobs(a, g.experts, p.job_columns);
+    // The list of jobs is the shorter the more slots a CTA has; the workspace holds the longer one.
+    const bool mx8_wide     = mx8_wide_plan(w, p, a, g.experts);
+    const int job_columns   = mx8_wide || (p.w4a8_gate_up && p.w4a8_down && a4x2_plan(w, p))
+                                  ? kMoeA4x2Slots
+                                  : p.job_columns;
+    const std::int32_t jobs = max_jobs(a, g.experts, job_columns);
 
     // The shared expert, through the generic projection path: x and its own buffers only, and
     // its routes' workspace (A8 activation planes, Volta's FP16 copy) in `arena`. On the branch it
@@ -1886,7 +1953,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         plan.assignments  = a;
         plan.top_k        = c.top_k;
         plan.experts      = g.experts;
-        plan.job_columns  = p.job_columns;
+        plan.job_columns  = job_columns;
         plan.packed_token = static_cast<int*>(ws.packed_token.data);
         plan.slot_of      = static_cast<int*>(ws.slot_of.data);
         plan.job_expert   = static_cast<int*>(ws.job_expert.data);
@@ -2014,7 +2081,13 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.w4a8_columns = p.job_columns;
             args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
             set_sm_memory(args, bank);
-            if (mx) {
+            if (a4x2_plan(w, p)) {
+                launch_moe_a4x2_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
+                launch_moe_a4x2(first, false, args, xq.view(), jobs, stream);
+            } else if (mx8_wide) {
+                launch_moe_mx8_wide_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
+                launch_moe_a4x2(first, true, args, xq.view(), jobs, stream);
+            } else if (mx) {
                 launch_moe_mx8_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
                 if (!launch_moe_w4a8_mx(generic::codec_of(bank), first, args, xq.view(), grid,
                                         stream)) {
@@ -2076,7 +2149,13 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.w4a8_columns = p.job_columns;
             args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
             set_sm_memory(args, w.down);
-            if (mx8_banks(w)) {
+            if (a4x2_plan(w, p)) {
+                launch_moe_a4x2_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
+                launch_moe_a4x2(Stage::Down, false, args, mq.view(), jobs, stream);
+            } else if (mx8_wide) {
+                launch_moe_mx8_wide_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
+                launch_moe_a4x2(Stage::Down, true, args, mq.view(), jobs, stream);
+            } else if (mx8_banks(w)) {
                 launch_moe_mx8_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
                 if (!launch_moe_w4a8_mx(generic::codec_of(w.down), Stage::Down, args, mq.view(),
                                         grid, stream)) {
@@ -2191,7 +2270,11 @@ MoeRouterKernel moe_router_kernel(const MoeWeights& weights, const MoeConfig& co
 
 void set_mx8(bool enabled) { g_mx8.store(enabled, std::memory_order_relaxed); }
 
+void set_mx8_wide_slots(int slots) { g_mx8_wide_slots.store(slots, std::memory_order_relaxed); }
+
 void set_fused_combine(bool enabled) { g_fused_combine.store(enabled, std::memory_order_relaxed); }
+
+void set_staged_router(bool enabled) { g_staged_router.store(enabled, std::memory_order_relaxed); }
 
 void set_w4a8_ctas(int ctas) { g_w4a8_ctas.store(ctas, std::memory_order_relaxed); }
 
@@ -2448,11 +2531,12 @@ bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, 
     detail::moe::StageArgs s;
     if (!detail::moe::stage_layer(s, w, g.experts)) { return false; }
     if (g.experts > detail::moe::kStageMaxExperts ||
-        assignments > w.device_cache->admit_assignments) {
+        !detail::moe::call_admits(*w.device_cache, assignments)) {
         return false;
     }
     s.ids         = ids;
     s.assignments = assignments;
+    s.admits      = true;
     s.plan        = w.prefetch_plan;
     detail::moe::launch_prefetch(s, ctas > 0 ? ctas : std::max(16, device_class().sms / 4), stream);
     return true;

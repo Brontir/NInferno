@@ -4,7 +4,9 @@
 //     the shape (fp8_shape_kernels, fp8_narrow_generic);
 //   - an FP32 multiplier no BF16 word holds is applied whole. The other tests' bounds are wider
 //     than the error of rounding it to BF16, so here every token has one nonzero value: its output
-//     is one product, which has to be the BF16 value nearest to the exact one.
+//     is one product, which has to be the BF16 value nearest to the exact one. A prompt's tile of
+//     FP16 products (generic_wide.h) may be off by that format's roundings besides, which are
+//     finer than a BF16 multiplier's.
 #include "core/weight.h"
 #include "ninferno/ops/attn_input_proj.h"
 #include "ninferno/ops/gdn_input_proj.h"
@@ -12,6 +14,7 @@
 #include "ninferno/ops/linear_add.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_wide.h"
 #include "ops/linear/fp8/fp8_policy.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
@@ -192,8 +195,12 @@ struct Exactness {
 };
 
 Exactness check_exact(const Case& c, const std::vector<float>& row_scales,
-                      const std::vector<std::uint16_t>& got, std::int32_t tokens) {
+                      const std::vector<std::uint16_t>& got, std::int32_t tokens, bool halves) {
     Exactness out;
+    // A few FP32 roundings lie between the sum and the output. In FP16 three more do, of the
+    // multiplier, the weight and the product, for a gate and for its up half.
+    const double slack =
+        std::ldexp(1.0, -19) + (halves ? std::ldexp(c.op == Op::SwiGlu ? 6.0 : 3.0, -11) : 0.0);
     for (const auto [first, count] : parts(c)) {
         for (std::int32_t token = 0; token < tokens; ++token) {
             const double input =
@@ -209,8 +216,7 @@ Exactness check_exact(const Case& c, const std::vector<float>& row_scales,
                     exact *= up * input;
                     rounded *= to_bf16_value(up) * input;
                 }
-                // A few FP32 roundings lie between the sum and the output.
-                const double bound = half_unit(exact) + std::ldexp(exact, -19);
+                const double bound = half_unit(exact) + slack * exact;
                 out.telling += std::abs(to_bf16_value(static_cast<float>(rounded)) - exact) > bound;
                 const double value = bf16_to_f32(column[row]);
                 if (std::abs(value - exact) <= bound) continue;
@@ -249,22 +255,37 @@ int check(const Case& c) {
                     std::string(c.name) + " [" + std::to_string(c.n) + "," + std::to_string(c.k) +
                     "] " + (policy == ops::LinearPolicy::A16Only ? "a16" : "a8") +
                     (prefill ? " prefill" : "") + " T=" + std::to_string(tokens);
-                const bool one_kernel = ops::detail::fp8_shape_kernels(kF32Scales) &&
-                                        !ops::detail::fp8_narrow_generic(kF32Scales, c.k, tokens);
-                if (one_kernel && run(c, bf16.weight, dense, tokens, policy) !=
-                                      run(c, same.weight, dense, tokens, policy)) {
-                    std::cerr << label << ": FP32 words of BF16 multipliers change the output\n";
-                    ++failures;
-                }
-                const auto exact =
-                    check_exact(c, full, run(c, f32.weight, one_value, tokens, policy), tokens);
-                if (exact.wrong != 0) {
-                    std::cerr << label << ": " << exact.wrong << " outputs are not the nearest, "
-                              << exact.first << '\n';
-                    ++failures;
-                }
-                if (exact.telling == 0) {
-                    std::cerr << label << ": no output tells a rounded multiplier apart\n";
+                try {
+                    const bool one_kernel =
+                        ops::detail::fp8_shape_kernels(kF32Scales) &&
+                        !ops::detail::fp8_narrow_generic(kF32Scales, c.k, tokens);
+                    if (one_kernel && run(c, bf16.weight, dense, tokens, policy) !=
+                                          run(c, same.weight, dense, tokens, policy)) {
+                        std::cerr << label
+                                  << ": FP32 words of BF16 multipliers change the output\n";
+                        ++failures;
+                    }
+                    namespace generic = ops::detail::generic;
+                    const bool gated  = c.op == Op::SwiGlu;
+                    const bool halves =
+                        prefill && !one_kernel &&
+                        generic::wide_capacity_bytes(
+                            {kF32Scales, policy, gated ? c.n / 2 : c.n, c.k,
+                             gated ? generic::Epilogue::SwiGlu : generic::Epilogue::Store},
+                            &f32.weight, tokens, tokens) > 0;
+                    const auto exact = check_exact(
+                        c, full, run(c, f32.weight, one_value, tokens, policy), tokens, halves);
+                    if (exact.wrong != 0) {
+                        std::cerr << label << ": " << exact.wrong
+                                  << " outputs are not the nearest, " << exact.first << '\n';
+                        ++failures;
+                    }
+                    if (exact.telling == 0) {
+                        std::cerr << label << ": no output tells a rounded multiplier apart\n";
+                        ++failures;
+                    }
+                } catch (const std::exception& e) {
+                    std::cerr << label << ": " << e.what() << '\n';
                     ++failures;
                 }
             }

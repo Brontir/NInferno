@@ -437,6 +437,8 @@ int main(int argc, char** argv) {
         // GPU (product/plan/plan_choice.h), as ninferno-serve's start takes it, the drafter with
         // them under --spec auto.
         std::optional<ninferno::spec::Mode> chosen_drafter;
+        // What plain decode runs where it serves in that drafter's place (StartAxes::plain).
+        std::optional<ninferno::product::PlainAxes> plain_axes;
         // --activations given that the model's family does not run: refused before any load.
         if (cli.activations_given) {
             ninferno::product::refuse_unrun_activations_at_start(cli.artifact_path,
@@ -470,6 +472,7 @@ int main(int argc, char** argv) {
                         const auto axes = ninferno::product::start_axes(*served, pins);
                         ninferno::product::apply_start_axes(engine_options, axes);
                         chosen_drafter = axes.drafter;
+                        plain_axes     = axes.plain;
                     }
                 } else if (!why.empty()) {
                     logger->info("choice | not planned: {}", why);
@@ -490,6 +493,8 @@ int main(int argc, char** argv) {
                 gpu.activations            = engine_options.activations;
                 gpu.stop_chains            = engine_options.speculative.stop_chains;
                 gpu.thinks = ninferno::product::chats_think(cli.artifact_path, cli.enable_thinking);
+                gpu.block_drafters = ninferno::product::plan_host_table(engine_options) !=
+                                     ninferno::HostTablePlacement::Disk;
                 subject = ninferno::product::speculation_subject(cli.artifact_path, gpu,
                                                                  cli.spec_profile);
                 if (chosen_drafter) {
@@ -573,6 +578,15 @@ int main(int argc, char** argv) {
                                                return fits(candidate.engine, candidate.source);
                                            })) {
                     return std::move(*built);
+                }
+                // On plain decode's own axes, else on the drafter's, which may take less.
+                if (product::plain_axes_differ(engine_options, plain_axes)) {
+                    const product::PlainAxes drafting = product::plain_axes_of(engine_options);
+                    product::apply_plain_axes(engine_options, *plain_axes);
+                    if (fits(ninferno::SpeculativeOptions{}, "plain decode")) {
+                        return std::move(*built);
+                    }
+                    product::apply_plain_axes(engine_options, drafting);
                 }
                 if (fits(ninferno::SpeculativeOptions{}, "plain decode")) {
                     return std::move(*built);

@@ -6,6 +6,7 @@
 #include "core/weight_view.h"
 #include "models/common/weight_use.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ninferno/ops/segmented_projection.h"
 #include "ninferno/types.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ring.h"
@@ -32,6 +33,8 @@ namespace {
 
 namespace generic = ops::detail::generic;
 namespace ra      = ops::route_analyzer;
+
+static_assert(kControlRows == ops::kSegmentedFusedControlMaxTokens);
 
 // The card's board as the dispatch reads it: a class of no device of this process, whose duels are
 // that device's. By its PCI id, as the ranker knows the boards it was fitted on (their chip and
@@ -134,6 +137,16 @@ double kernel_ns(const CardRates& card, const LinearGroup& group, QType format, 
     const auto board = ra::card_of(card.compute_capability, card.sms, card.clock_hz * 1e-6,
                                    card.dram_bytes_per_s * 1e-9);
     if (!board) { return 0.0; }
+    // The mix's own kernels, where the analyzer counts them (Volta's); on the other boards a side
+    // is priced as the call of its shape.
+    if (group.mix != MixPart::None) {
+        const auto side = group.mix == MixPart::Down ? ra::MixSide::Down : ra::MixSide::Up;
+        if (const auto ns =
+                ra::mix_ns(*board, side, format, std::int32_t(group.n), std::int32_t(group.k), rows,
+                           ra::Settings{.launch = ra::LaunchMode::Graph})) {
+            return *ns;
+        }
+    }
     const ra::Call call{format, generic::Epilogue::Store, std::int32_t(group.n),
                         std::int32_t(group.k), rows};
     const auto policy = models::effective_policy(

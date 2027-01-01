@@ -11,7 +11,7 @@
 // quantizers and for the host.
 //
 // A sample of the cases with a fixed seed, seconds on a board. NINFERNO_RING_EXACT_ALL=1: every
-// width with every epilogue.
+// width with every epilogue. NINFERNO_RING_EXACT_SEED=<n>: another sample.
 #include "ops/linear/ring_exact_board.h"
 #include "ops/linear/ring_exact_reference.h"
 
@@ -139,24 +139,28 @@ std::size_t place(int i, int pair, int order) {
 void check_quantizers(std::mt19937& original) {
     std::mt19937 edges(501473U);
     std::size_t codes = 0;
-    for (int c = 0; c < 148; ++c) {
+    for (int c = 0; c < 172; ++c) {
         // Keep the original stream of test inputs. Additional one-plane
         // launches exercise both sides of the signal budget and equality.
-        const bool extra = c >= 96;
-        auto& rng        = extra ? edges : original;
-        const int planes = extra ? 1 : 1 + c % 2;
-        const int k      = kStage * (c % 16 >= 14 ? pick(rng, 60, 90) : pick(rng, 2, 24));
-        const int tokens = pick(rng, 1, 64 / planes), columns = (planes * tokens + 7) / 8 * 8;
-        // The last cases keep the input dense and vary the number of
+        // Add 16-bit packets on the 33-48 token tiles. Supply one
+        // signal per packet, and the lengths on either side of it.
+        const bool wide_tail = c >= 148, extra = c >= 96;
+        auto& rng         = extra ? edges : original;
+        const int planes  = wide_tail ? 2 : extra ? 1 : 1 + c % 2;
+        const int k       = kStage * (c % 16 >= 14 ? pick(rng, 60, 90) : pick(rng, 2, 24));
+        const int tokens  = wide_tail ? 33 + (c - 148) % 16 : pick(rng, 1, 64 / planes),
+                  columns = (planes * tokens + 7) / 8 * 8;
+        // Cases 132-147 keep the input dense and vary the number of
         // signal words on either side of one thread per eight inputs.
-        const bool contiguous = c >= 132;
+        const bool contiguous = c >= 132 && !wide_tail;
         const int row         = contiguous ? k : k + 16 * pick(rng, 0, 4),
-                  parts       = contiguous ? k * tokens / 2 + c % 3 - 1
-                                           : (extra ? k * tokens + c % 3 - 1 : pick(rng, 0, 20000));
+                  parts       = wide_tail    ? k * tokens / 8 + c % 3 - 1
+                                : contiguous ? k * tokens / 2 + c % 3 - 1
+                                             : (extra ? k * tokens + c % 3 - 1 : pick(rng, 0, 20000));
         const int pair        = contiguous ? 1 : 1 + c / 2 % 2,
                   order       = contiguous ? 1 : (pair == 1 ? c / 4 % 2 : 0),
                   mins        = contiguous ? 0 : 8 * (c / 8 % 3);
-        const Bits x = activation(rng, tokens, k, row);
+        const Bits x          = activation(rng, tokens, k, row);
         const ring_exact::Planes got =
             ring_exact::quantized(planes, x, row, k, tokens, columns, pair, order, mins, parts);
         std::size_t off_codes = 0, off_scales = 0, off_sums = 0, off_parts = 0;
@@ -331,11 +335,14 @@ void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937&
             static_cast<std::size_t>(generic::ring_shared_bytes(l.codec, l.tile)) + 1024;
     }
     const ScopedDeviceClass substitute(board);
-    // A tile that no CTA shares gives a loose output for what it is.
+    // The outputs that may be NaNs. A tile that no CTA shares gives a loose one for what it is.
+    const bool cuts       = planned().grid.ctas > 1;
+    const auto may_be_nan = [&](std::size_t at) {
+        return s.values.bounded[at] || (cuts && s.values.loose[at]);
+    };
     std::vector<bool> loose(count);
-    for (std::size_t i = 0; planned().grid.ctas > 1 && i < count; ++i) {
-        loose[i] =
-            s.values.loose[index(i, 0)] || (op == Op::SwiGlu && s.values.loose[index(i, rows)]);
+    for (std::size_t i = 0; i < count; ++i) {
+        loose[i] = may_be_nan(index(i, 0)) || (op == Op::SwiGlu && may_be_nan(index(i, rows)));
     }
     // A tile that quantizes its activation itself (ring_direct) takes the arena's signals, or sets
     // its own.
@@ -466,25 +473,34 @@ qw::PackedWeight loudest(QType qtype, int n, int k, double mean) {
 }
 
 // The reference against the product in FP64, of the first tokens that are no special ones: the
-// calls say only that the board computes the same.
+// calls say only that the board computes the same. Off by a thousandth of the outputs at most, or,
+// where a row's products cancel, to nothing where as many values of one size have either sign, by a
+// millionth of what they are without their signs.
 void check_reference(const Sample& s, const Bits& x) {
     const int n = s.packed->weight.n;
     for (const int t : {0, 2, 3}) {
-        double error = 0.0, size = 0.0;
+        double error = 0.0, size = 0.0, unsigned_size = 0.0;
         for (int r = 0; r < n; ++r) {
-            if (s.values.loose[static_cast<std::size_t>(t) * n + r]) continue;
-            double y = 0.0;
+            const std::size_t at = static_cast<std::size_t>(t) * n + r;
+            if (s.values.loose[at] || s.values.bounded[at]) continue;
+            double y = 0.0, parts = 0.0;
             for (int i = 0; i < s.k; ++i) {
-                y += qw::logical_weight_fp64(*s.packed, r, i) *
-                     static_cast<double>(bf16_to_f32(x[static_cast<std::size_t>(t) * s.k + i]));
+                const double part =
+                    qw::logical_weight_fp64(*s.packed, r, i) *
+                    static_cast<double>(bf16_to_f32(x[static_cast<std::size_t>(t) * s.k + i]));
+                y += part;
+                parts += std::fabs(part);
             }
-            const double off = s.values.at[static_cast<std::size_t>(t) * n + r] - y;
+            const double off = s.values.at[at] - y;
             error += off * off;
             size += y * y;
+            unsigned_size += parts * parts;
         }
-        if (!(error <= 1e-6 * size)) {
-            fail(s.label + ": the reference is off by " + std::to_string(std::sqrt(error / size)) +
-                 " of token " + std::to_string(t));
+        if (!(error <= std::max(1e-6 * size, 1e-12 * unsigned_size))) {
+            fail(s.label + ": the reference is off by " + std::to_string(std::sqrt(error)) +
+                 " of token " + std::to_string(t) + ", whose outputs are " +
+                 std::to_string(std::sqrt(size)) + " and " +
+                 std::to_string(std::sqrt(unsigned_size)) + " without the products' signs");
         }
     }
 }
@@ -516,9 +532,9 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
     }
 }
 
-// Calls of many passes, whose activation one launch quantizes for several (ring_batch_passes): the
-// reference's bytes too, so those of the calls of one pass. Of each kind of the last pass and of
-// the passes before it: a batch cut short, whole ones, one pass between two launches.
+// Calls of many passes, several to a launch (RingLaunch::passes): the reference's bytes too, so
+// those of the calls of one pass. Of each kind of the last pass and of the passes before it: a
+// launch cut short, whole ones, one pass between two launches.
 void check_long_calls(const std::string& name, const qw::PackedWeight& packed, const Bits& x,
                       int tokens, int turn, std::mt19937& rng) {
     const int n = packed.weight.n, k = packed.weight.k;
@@ -532,7 +548,8 @@ void check_long_calls(const std::string& name, const qw::PackedWeight& packed, c
              .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
-    for (const int t : {64, 96, 128, 305, 500, tokens}) {
+    for (const int t : {63, 64, 65, 95, 96, 97, 128, 256, 305, 500, tokens}) {
+        if (t > tokens) break;
         check_call(s, static_cast<Op>(turn % 3), pick(rng, 0, tokens - t), t, cut_of(turn, rng),
                    rng);
         ++turn;
@@ -557,7 +574,15 @@ void check_arena_kept(const std::string& name, const qw::PackedWeight& packed, c
              .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
-    const Cut whole    = cut_of(0, rng);
+    const Cut whole = cut_of(0, rng);
+    // An arena for one token more also holds the whole passes of these calls, which go together.
+    for (const int t : {64, 96, 128}) {
+        const auto capacity =
+            generic::ring_workspace_bytes(generic::kRingExact, generic::codec_of(s.weight), k, n,
+                                          generic::Epilogue::Store, t + 1);
+        DeviceArena held(capacity);
+        check_call(s, Op::Store, 0, t, whole, rng, &held);
+    }
     const int widths[] = {tokens, 5, 96, 40, 80, 1, 64, tokens, 32, 17, 80, tokens};
     std::size_t bytes  = 0; // the last pass's tile may ask for more than a longer call's
     for (const int t : widths) {
@@ -669,7 +694,10 @@ int main() {
         }
     }
     const bool all = std::getenv("NINFERNO_RING_EXACT_ALL") != nullptr;
-    std::mt19937 rng(20261223U);
+    const char* const asked = std::getenv("NINFERNO_RING_EXACT_SEED");
+    const unsigned seed =
+        asked != nullptr ? static_cast<unsigned>(std::strtoul(asked, nullptr, 10)) : 20261223U;
+    std::mt19937 rng(seed);
     check_quantizers(rng);
     int turn = 0;
     for (const QType q : kFormats) {
@@ -689,6 +717,15 @@ int main() {
             const Bits x = activation(rng, kLong, kLongK, kLongK);
             check_long_calls(name, weight_of(q, 2 * pick(rng, 20, 60), kLongK, rng()), x, kLong,
                              turn, rng);
+            // And of a K past 12288, whose passes quantize their activation themselves on an
+            // RTX 40.
+            if (q == QType::GGML_Q4_K || q == QType::Q8_G32_FP16) {
+                constexpr int kWideTokens = 305, kWideK = 49 * kStage;
+                std::mt19937 wide(20270101U);
+                check_long_calls(name, weight_of(q, 2 * pick(wide, 70, 130), kWideK, wide()),
+                                 activation(wide, kWideTokens, kWideK, kWideK), kWideTokens, turn,
+                                 wide);
+            }
             // Rows enough for tiles that CTAs share on every board.
             check_arena_kept(name, weight_of(q, 1024, kLongK, rng()),
                              activation(rng, 160, kLongK, kLongK), 160, rng);
@@ -719,6 +756,10 @@ int main() {
         }
         std::cout << name << ": " << (failures == 0 ? "the reference's bytes" : "FAILED") << '\n';
     }
-    if (failures > 0) std::cerr << "ring exact: " << failures << " failures\n";
+    if (failures > 0) {
+        std::cerr << "ring exact: " << failures
+                  << " failures; the same sample again: NINFERNO_RING_EXACT_SEED=" << seed
+                  << (all ? " NINFERNO_RING_EXACT_ALL=1" : "") << '\n';
+    }
     return failures == 0 ? 0 : 1;
 }
