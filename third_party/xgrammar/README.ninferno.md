@@ -129,8 +129,6 @@ local change": a choice whose every alternative is one character or one characte
 class. Upstream keeps `(.|\n){20,80}` as a counted rule, which every token of two characters leaves, so
 each mask tries the vocabulary at run time: 40 to 300 ms. When updating, re-apply it and run
 `ninferno_structured_output_test` (`character_choices_contract`).
-||||||| bab3fde94
-
 
 Local change: `cpp/grammar_matcher.cc`, `FillNextTokenBitmask`, `MaskTriesManyTokens` and `SignState`,
 and `cpp/compiled_grammar_impl.h`, `TokenMaskMemo`, marked "NInferno local change": a mask that tries a
