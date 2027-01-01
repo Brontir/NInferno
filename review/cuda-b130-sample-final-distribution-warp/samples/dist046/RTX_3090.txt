@@ -1,0 +1,8 @@
+RTX_3090 sm_86
+Cuda compilation tools, release 12.8, V12.8.93
+distribution checks=32256 mismatched lanes=0
+G regs=34 local=0 shared=16392
+Y regs=36 local=0 shared=16136
+M regs=40 local=0 shared=16264
+YM regs=40 local=0 shared=16008
+PASS checks=648 seed=81807 reps=11

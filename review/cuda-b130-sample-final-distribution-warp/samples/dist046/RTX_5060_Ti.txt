@@ -1,0 +1,8 @@
+RTX_5060_Ti sm_120a
+Cuda compilation tools, release 13.4, V13.4.59
+distribution checks=32256 mismatched lanes=0
+G regs=43 local=0 shared=16392
+Y regs=55 local=0 shared=16136
+M regs=39 local=0 shared=16264
+YM regs=55 local=0 shared=16008
+PASS checks=648 seed=81807 reps=11

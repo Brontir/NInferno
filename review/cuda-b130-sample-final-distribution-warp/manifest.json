@@ -1,0 +1,271 @@
+[
+  {
+    "run": "sw037",
+    "gpu": "RTX_3090",
+    "kit": "sam995",
+    "arch": "86",
+    "seed": 69127,
+    "rounds": 7,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "W",
+      "X",
+      "Y",
+      "Z"
+    ],
+    "pass": "PASS checks=730 seed=69127 reps=7"
+  },
+  {
+    "run": "sw037",
+    "gpu": "RTX_4070_Ti",
+    "kit": "sam995",
+    "arch": "89",
+    "seed": 69127,
+    "rounds": 7,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "W",
+      "X",
+      "Y",
+      "Z"
+    ],
+    "pass": "PASS checks=730 seed=69127 reps=7"
+  },
+  {
+    "run": "sw037",
+    "gpu": "RTX_4090",
+    "kit": "sam995",
+    "arch": "89",
+    "seed": 69127,
+    "rounds": 7,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "W",
+      "X",
+      "Y",
+      "Z"
+    ],
+    "pass": "PASS checks=730 seed=69127 reps=7"
+  },
+  {
+    "run": "sw037",
+    "gpu": "RTX_5060_Ti",
+    "kit": "sam995",
+    "arch": "120a",
+    "seed": 69127,
+    "rounds": 7,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "W",
+      "X",
+      "Y",
+      "Z"
+    ],
+    "pass": "PASS checks=730 seed=69127 reps=7"
+  },
+  {
+    "run": "sw037",
+    "gpu": "RTX_5080",
+    "kit": "sam995",
+    "arch": "120a",
+    "seed": 69127,
+    "rounds": 7,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 640,
+    "arms": [
+      "W",
+      "X",
+      "Y",
+      "Z"
+    ],
+    "pass": "PASS checks=730 seed=69127 reps=7"
+  },
+  {
+    "run": "dist046",
+    "gpu": "RTX_2080_Ti",
+    "kit": "sam1006",
+    "arch": "75",
+    "seed": 81807,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "Y",
+      "M",
+      "YM"
+    ],
+    "pass": "PASS checks=648 seed=81807 reps=11"
+  },
+  {
+    "run": "dist046",
+    "gpu": "RTX_3090",
+    "kit": "sam1006",
+    "arch": "86",
+    "seed": 81807,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "Y",
+      "M",
+      "YM"
+    ],
+    "pass": "PASS checks=648 seed=81807 reps=11"
+  },
+  {
+    "run": "dist046",
+    "gpu": "RTX_4070_Ti",
+    "kit": "sam1006",
+    "arch": "89",
+    "seed": 81807,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "Y",
+      "M",
+      "YM"
+    ],
+    "pass": "PASS checks=648 seed=81807 reps=11"
+  },
+  {
+    "run": "dist046",
+    "gpu": "RTX_4090",
+    "kit": "sam1006",
+    "arch": "89",
+    "seed": 81807,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "Y",
+      "M",
+      "YM"
+    ],
+    "pass": "PASS checks=648 seed=81807 reps=11"
+  },
+  {
+    "run": "dist046",
+    "gpu": "RTX_5060_Ti",
+    "kit": "sam1006",
+    "arch": "120a",
+    "seed": 81807,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "Y",
+      "M",
+      "YM"
+    ],
+    "pass": "PASS checks=648 seed=81807 reps=11"
+  },
+  {
+    "run": "dist046",
+    "gpu": "RTX_5070_Ti",
+    "kit": "sam1006",
+    "arch": "120a",
+    "seed": 81807,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "Y",
+      "M",
+      "YM"
+    ],
+    "pass": "PASS checks=648 seed=81807 reps=11"
+  },
+  {
+    "run": "dist046",
+    "gpu": "RTX_5080",
+    "kit": "sam1006",
+    "arch": "120a",
+    "seed": 81807,
+    "rounds": 11,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "stage",
+      "arm"
+    ],
+    "cells": 576,
+    "arms": [
+      "Y",
+      "M",
+      "YM"
+    ],
+    "pass": "PASS checks=648 seed=81807 reps=11"
+  }
+]
