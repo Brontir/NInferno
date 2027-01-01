@@ -7,7 +7,7 @@ namespace ninferno::ops::detail {
 // The tile of a full layer whose products are summed in FP16, and of one on Volta: twice the rows
 // of the other one's, half the reads of the keys. With sums in FP32 it is up to 25 % slower on an
 // RTX 5070 Ti, so the invariant routes keep PrefillConfig's (launch.cu).
-inline constexpr int kGemma4TallWarpRows = 8;
+inline constexpr int kGemma4TallWarpRows = NINFERNO_BUILD_ARCH >= 89 ? 16 : 8;
 inline constexpr int kGemma4TallKeys     = 64;
 
 // Whether a layer's window is wide enough for it, as Glimmer's of 2048 keys is: its 128 rows see
