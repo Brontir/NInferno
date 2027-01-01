@@ -2,10 +2,16 @@
 // form and the dispatching decoder this build uses must each equal CUDA's own conversion for every
 // finite code (signed zeros and subnormals included). On a GPU without the hardware conversion
 // CUDA's result comes from its software fallback. The NaN codes (S.1111.111) are skipped: the bit
-// form widens them to +-480, and no saturating writer stores them.
+// form widens them to +-480, and no saturating writer stores them. Beside it the encoder
+// (ops/common/e4m3_encode.cuh) and, below sm_89, the prompt kernel's widening of adjacent codes.
 
+#include "ops/common/e4m3_encode.cuh"
 #include "ops/common/fp8_e4m3.cuh"
 #include "ops/linear/fp8/fp8_a16_gemv.cuh"
+
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+#    include "ops/softmax_attention/dense/causal_cache/fp8/prompt_codec.cuh"
+#endif
 
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -38,6 +44,29 @@ __global__ void widen_all(std::uint32_t* bits, std::uint32_t* dispatched, std::u
                        __float_as_uint(got.y) == __float_as_uint(want.y);
 }
 
+// Every upper half of a float's bits, which holds the ones between two codes, and the floats beside
+// each: CUDA's code. And every pair of codes as the prompt kernel widens it: sign, exponent and
+// fraction in place in a half, the reserved codes too.
+__global__ void encode_all(std::uint32_t* matches) {
+    using namespace ninferno::ops::detail;
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    bool same        = true;
+    for (int delta = -1; delta <= 1; ++delta) {
+        const float x = __uint_as_float((i << 16) + delta);
+        same &= float_to_e4m3(x) == __nv_cvt_float_to_fp8(x, __NV_SATFINITE, __NV_E4M3);
+    }
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+    const auto halves = [](unsigned pair) {
+        const auto half = [](unsigned c) { return ((c & 128u) << 8) | ((c & 127u) << 7); };
+        return half(pair & 255u) | (half(pair >> 8) << 16);
+    };
+    const unsigned codes = i | ((i ^ 0xffffu) << 16);
+    same &= fp8_prompt_pair<0x9180>(codes) == halves(i);
+    same &= fp8_prompt_pair<0xb3a2>(codes) == halves(i ^ 0xffffu);
+#endif
+    matches[i] = same;
+}
+
 bool nan_code(std::uint32_t code) { return (code & 0x7fU) == 0x7fU; }
 
 } // namespace
@@ -49,10 +78,11 @@ int main() {
     }
     constexpr std::uint32_t kPairs = 1U << 16;
     std::uint32_t* device          = nullptr;
-    if (cudaMalloc(&device, 4 * kPairs * sizeof(std::uint32_t)) != cudaSuccess) return 1;
+    if (cudaMalloc(&device, 5 * kPairs * sizeof(std::uint32_t)) != cudaSuccess) return 1;
     widen_all<<<kPairs / 256, 256>>>(device, device + kPairs, device + 2 * kPairs,
                                      device + 3 * kPairs);
-    std::vector<std::uint32_t> host(4 * kPairs);
+    encode_all<<<kPairs / 256, 256>>>(device + 4 * kPairs);
+    std::vector<std::uint32_t> host(5 * kPairs);
     if (cudaMemcpy(host.data(), device, host.size() * sizeof(std::uint32_t),
                    cudaMemcpyDeviceToHost) != cudaSuccess) {
         std::printf("FAIL: kernel or copy\n");
@@ -64,6 +94,7 @@ int main() {
     int failures          = 0;
     std::uint32_t checked = 0;
     for (std::uint32_t pair = 0; pair < kPairs; ++pair) {
+        if (!host[4 * kPairs + pair] && failures++ < 16) std::printf("FAIL encoder 0x%04x\n", pair);
         if (nan_code(pair & 0xffU) || nan_code(pair >> 8)) continue;
         ++checked;
         if (!host[3 * kPairs + pair] && failures++ < 16)

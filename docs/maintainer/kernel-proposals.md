@@ -7932,6 +7932,117 @@ also improved in every case. These are isolated kernel results.
   scalar dots read original GGUF codes for sampled values. The proof
   exercises the guarded kernel directly. Full-model performance and
   the linked public Op regression are pending.
+## K8V4 parallel prompts, spare warps on small grids
+
+A 17-token turn after 2,048 keys at 24/4 needs eight parallel CTAs
+per key block, 24 in all on a 170-SM RTX 5090. The four warps in
+each CTA fetch a 16 KiB FP8 tile and decode both halves of a 16,384
+element NVFP4 tile as well as running a query, softmax and PV.
+Let additional warps help with staging and decoding so each thread
+handles one paired chunk instead of two per half. These warps own
+no query, skip the warp-local dot work and join every CTA barrier.
+Test 64, 32 and 16 real queries per CTA, forcing full and underfilled
+grids to identify the crossover. Do not change the key split, MMA
+order or merge. Expect 5–15% when each CTA lands alone on its SM,
+a loss on grids that now need a second wave. Require identical bytes
+including partially active rows and ≥5% on multiple boards with a
+structural dispatch. Controls are A stock and B bank only. C 64/8
+warps, D 32/2, E 32/4, F 32/8, G 16/4, H 16/8 and I 64/8 with bank.
+
+## K8V4 short-grid confirmation
+
+Pilot H had one query warp plus seven workers. Admit it only when
+the 16-row CTAs all fit at once, one per SM. A second wave of the
+taller paired schedule still fits concurrently so there is no
+two-wave exception here. Expect 5–12% on admitted grids, with no
+change in output or workspace, and same speed on skipped ones.
+Original 64 A, its bank permutation B, proposed C, proposed plus
+bank D. Compare Qwen's 24/4 and 16/2 dimensions, lengths straddling
+the wave limit and independent seed, with padded tail checks and
+full workspace byte comparison. Include negative controls and
+preserve the same block cuts and merge.
+
+## Admit the K8V4 worker tile after scheduling only
+
+Changing few_rows in the host cost model changed 23 of 1,843,200
+sweep/merge schedules in a CPU grid. Keep the original scheduler
+unchanged and choose the worker tile only after the key blocks and
+sweep are fixed. Require the admitted 16-row CTAs to fit a single
+wave at one CTA per SM. Use the bank permutation only for these
+workers. Expect 5–12% on covered calls and identical code paths for
+other shapes. Compare A current and B bank-only to C the new
+production path, with full scratch, outputs and padded-tail checks
+including the mixed schedule at W655 and 4096 preceding keys.
+
+## Check the same K8V4 workers with the Ampere prompt conversions
+
+Use the identical one-wave guard and worker kernel on top of the
+software E4M3 conversion patch. A is the optimized Ampere baseline,
+B adds only the bank permutation, C adds staging workers with that
+permutation on the one-wave grids, leaving skipped grids as A.
+Expect 5–12% on covered grids. Keep all byte checks, multiple Ampere
+boards, and report any crossover where the faster query changes the
+balance. This is a separate integration test, with no retuning.
+
+## Where a 32-row K8V4 CTA also fits
+
+Use the same eight staging warps with one or two active query warps
+and the same V bank permutation in both. The smaller variant tied
+or won on the pilot intersection before the permutation, but the
+larger variant can reach extra grids. Require the larger grid to
+fit one CTA per SM before counting a variant as an available
+alternative. Compare both against 64 rows, 32 with no staging help,
+32 assisted by two more warps and 64 with four more. Check identical
+outputs and scratch. Expect within 3% of each other and 5–12% over
+the shipped launch when admitted. Report any wider scope missed.
+These are alternative settings of the same mechanism.
+
+## Two query warps on the one-wave worker CTA
+
+The crossover screen's 32/8 worker variant reached 23 additional
+grids on 4090, 5070 Ti and 5090. The grid for 32 rows must still
+fit a single wave of one CTA per SM. One shape, two query warps
+and six staging-only warps, keeps the same 256-thread tile and
+bank assignment. Expect 5–15% over current when admitted and
+1–2% less on the overlap with 16/8 in exchange for wider reach.
+Check both vanilla and software E4M3 optimized sources. Keep all
+padded and mixed-tail tests, exact scratch and untouched scheduler.
+Choose the single variant with the greater savings across the
+common grid. Do not retain a second specialization.
+
+The initial standalone tests used CUDA 12.8 and -rdc=true with
+shuffled synthetic KV pages. Changing the host cost model moved
+23 of 1,843,200 schedules. The final launch chooses after scheduling
+and preserves the original costs and cuts. Forcing 32/8 on the 48
+grids beyond one wave gave 0.6512× vs current. On the 102 that fit,
+1.0979×, or 1.1408× vs ordinary 32/2. It trailed 16/8 by 1.1% over
+the 79 that fit both. With fallback on misses, summing once per
+shape over all 150 shapes, 32/8 saved 358 µs against 264 µs for
+16/8. Keep only 32/8. The 16/8 launcher itself averaged 1.1054×
+on 352 admitted shapes and 1.1841× on 123 with Ampere conversions.
+With 32/8 the launcher measured 1.0984× over 431 admitted shapes,
+1.1659× on 101 with Ampere conversions.
+
+## Check the compiler mode of the attention target
+
+The standalone comparison used relocatable device code. The attention
+object library uses whole-program compilation. Retest the original
+source, seeds and thresholds with -rdc=false for all arms. Expect
+the same output and scratch bytes and retained acceleration. Report
+losses and use this replay as the primary measurement.
+
+CUDA 12.8 with -rdc=false. Production launch including merge, 431
+admitted shapes on 6 RTX cards. Geometric mean 48.27 → 44.20 µs.
+Median per shape of nine random-order and reverse paired ratios,
+then geometric mean 1.0922×. 1 medians below current, 383 at least
+5% faster. Against the faster of current or just the V bank
+permutation, 1.0753× with a minimum of 0.9821×. The 169 other
+shapes took the original launch, 0.99988×. With the independent
+Ampere software E4M3 changes, 1.1420× on 167 admitted shapes.
+All scratch, outputs and guards matched. No serving claim.
+
+**Kept, decision 410.** In the tree, on five boards.
+
 ## Pack the Q8 up projection of Qwen4's invariant hyper-connection mix
 
 - Regime. The four-stream, rank-256 mix on native BF16 tensor cores without dependent launches.
@@ -7965,6 +8076,195 @@ also improved in every case. These are isolated kernel results.
   and board combinations sampled, 110 cleared 5 % against stock and 102 against the best
   control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
   4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.
+
+## D256 prompt QK, software E4M3 widening on sm_80 through sm_88
+
+Gap-map regime of decision 375, FP8 and K8V4 under fast. Before sm_89
+a warp widens eight query steps of four packed words plus eight pairs
+of key words each, 320 half2 conversions even with all query reuse.
+Each pair takes a zero-fill byte permute, a shift and two masks with
+an OR. Sign-extend both bytes with selectors 0x9180 or 0xb3a2, then
+shift by seven and AND 0xbf80bf80, dropping one integer instruction
+per pair. This is the contiguous low/high pair of Q and K operands,
+different from the even/odd V pairs of #2434. The same f16 MMA order,
+codes, scale fold, masks, schedule and merge remain. Compare adjacent
+x4 key matrix loads as a secondary control, 32 instead of 64.
+
+Base 6a3f5211a. Compare A current and B #2434 applied to that base,
+C signed QK, D both, E and F C and D with adjacent x4 loads too.
+Expect 4–10% for signed QK in long prompts, another 0–3% for x4,
+with pressure on registers the main risk. Prefer a simple common
+change. Require exact raw-code expansion for all 65,536 low/high
+pairs including sign combinations, identical BF16 results on direct
+and padded calls, and ≥5% over the strongest relevant control on
+multiple boards for the affected path. Include full launch and
+merge. No CUDA execution on other families changes.
+
+## Ampere D256 query preparation, round directly from binary32
+
+The previous signed QK screen still used CUDA's software E4M3 conversion
+of 128 values per thread per CTA, before the first tile. Before sm_89
+the toolkit fallback goes through binary64, even for an in-range
+normalized query. Round normals once with an integer bias of one less
+than half an ULP plus the retained low bit, then rebase and saturate.
+For magnitudes below 2^-6 add 2^14 in binary32, whose ULP is 2^-9,
+giving the exact same tie-to-even result by construction. Preserve
+signed zero, inverse-scale-zero, infinity and CUDA's canonical NaN.
+
+Expect 5–20% over signed QK on one to four key tiles and 1–5% over
+16 or more. Reject unless all 2^32 float bit patterns match CUDA and
+direct output, scratch and guard comparisons hold. A current, B #2434
+on this base, C signed QK alone, D compact query alone, E C+D, F
+C+D plus #2434 as a separate overlapping control. Target ≥5% vs
+the strongest existing route on multiple Ampere boards. No code change
+for sm_89 or later.
+
+## Ampere confirmation on production sources
+
+Carry forward C+D from the compact screen (arm E), without the
+overlapping #2434 value change. Test the production helper and direct
+launcher against A at 6a3f5211a and B at #2434 applied to that base.
+Keep all 2^32 float patterns and every low/high code pair, full scratch
+and output checks. Expect 5–15% over current on long calls, 10–40%
+on shorter calls. Require at least 5% over the faster control on
+multiple boards for each storage type. Report all losses, including
+any padded-column mismatch.
+
+Measured on CUDA 12.8 with synthetic shuffled KV pages. Signed QK alone
+in the first screen gave 1.0634× for FP8 and 1.0542× for K8V4, but a
+K8V4 cell dropped to 0.8008×. Adjacent x4 reads were inconsistent.
+In the next screen the two changes alone gave 1.0602× and 1.1954×
+for FP8, 1.0560× and 1.1703× for K8V4. Together they gave 1.2755×
+and 1.2370×. Also applying #2434 gave 1.3176× and 1.2378×.
+
+The production launcher and merge on RTX 3060, 3070 and 3080 with
+all four D256 head pairs across the set gave 555.28 → 428.09 µs
+for FP8 (1.2963×) and 613.63 → 491.80 for K8V4 (1.2464×).
+The empty-prefix cases exceeded the predicted gain at 1.6073×
+and 1.4730×. At least 1,024 tokens after 12,288 or 24,576 keys
+gave 1.1115× and 1.0951×. All 384 timed cases beat the faster
+of current and #2434 applied to this base by over 5% (minimum
+1.0574×). Per case, median of nine paired ratios averaging
+random order and its reverse, then geometric mean. The reserved
+NaN codes keep the existing QK bit layout. All float bit patterns,
+code pairs, BF16 outputs and scratch matched. No serving claim.
+
+**Kept, decision 408,** with the encoder in the FP8 row codec, so that
+the rounds and the cache writers have it too.
+
+### Split short grouped prompt rows by dimension
+
+- Short turns with a populated cache give few independent CTAs.
+  For 16 query heads, four KV heads, D256 and 17 queries, the
+  grouped 64-row tile has just two CTAs per head and key block,
+  of four warps each. At 2048 preceding keys, three blocks give
+  only 24 CTAs. A warp works through both 128-dimensional FP16
+  QK halves and all 256 PV dimensions for its sixteen rows.
+- Before testing, pair warps for a 16-row group. Each computes
+  one of the original FP16 sums, trades it in shared memory and
+  adds upper plus lower in FP32. Both use the same lane ordering
+  for max and normalization and keep different halves of the PV
+  accumulator. Hold the query fragments in registers and reuse
+  their shared memory as the mailbox. One warp writes the row
+  statistics. Preserve cuts, block order, partial layout, FP16
+  rounding, signed zero, masking and final merge exactly.
+- The critical path saves half the MMAs and BF16 key conversions
+  in each warp plus half the accumulators. It adds 16 words per
+  thread through shared memory, a synchronization point, and
+  duplicates softmax. Try overlapping the following key fetch
+  with softmax after the exchange. Compare the original whole
+  kernel and a smaller group of rows, including the full merge.
+  A two-warp-per-row-group body with only two groups per CTA may
+  fill more SMs at the cost of reading pages more often.
+- Predict 10 to 30 percent more speed for BF16 cache T17 and T64
+  at 2048 and 8192 preceding keys when all CTAs fit together.
+  A gain for FP8 is less certain as conversion and staging differ.
+  Reject any changed output bytes, changed key cuts, or consistent
+  regressions over two percent in the admitted region. Use the
+  current scheduling decision to pick the launch, avoid model and
+  device names, and test the original grouping as a control.
+
+### Let the existing BF16 codec compute one half for a warp
+
+- The short BF16 pilot kept a query half in registers and used
+  the query area to exchange scores. Two pairs per CTA with the
+  next keys issued after the exchange barrier won by at least 28
+  percent on four boards where the 32-row CTAs all fit at once.
+  Additional waves can erase the benefit. The guard will count
+  the actual grid against the number of SMs, leaving cuts and
+  scheduler decisions alone. Keep the original route otherwise.
+- Before a second screen. A 32-row CTA needs 16 KiB of queries
+  and a whole 64 KiB tile. Add 8 KiB for 128 threads to trade
+  their FP16 sums. Then the existing scores<0,1> can take the row
+  at either 128-dimension offset and the original values<0,1>
+  can take the corresponding half. Look for roughly the same
+  speed, with less register pressure and much less new code.
+  Try both 128-bit and 64-bit mailbox accesses, issuing the next
+  keys at the barrier or at the existing turn. Time the original
+  route, an ordinary 32-row route and the register-held pilot.
+
+### Confirm paired BF16 where one wave holds all 32-row CTAs
+
+- Before confirmation. In the first pilot at 16/4 heads, 17 tokens
+  and a prefix of 2048, the paired 32-row tile improved speed by
+  39 to 52 percent over the current route. Keeping 64 rows was
+  slower on two boards. Splitting past a full wave was costly,
+  e.g. 32 tokens after 8192 on a 3090. Require every CTA to fit
+  at once. Keep the ordinary few-row gate, merge and schedule.
+- Select the shared version with one uint2 per n8 fragment, which
+  uses the existing codec for both halves, and the original next
+  key issue order. Expect 20 to 50 percent at 17 and 64 tokens
+  when admitted. Check against the original implementation, an
+  ordinary 32-row variant and the paired code with register queries.
+  Include all geometries, the partial workspace, paged reads,
+  multiple launch chunks, valid-token tails and signed zeros.
+
+### Split short FP8 queries without changing the existing reduction
+
+- Before testing. Keep schedule, key cuts, query conversion,
+  scale arithmetic, PV and the final reduction. Where the codec
+  accumulates two independent FP16 sums, give one to each warp,
+  exactly as for BF16. Where the existing FP32 sum spans all
+  dimensions, split the independent key columns instead. Each
+  warp then keeps the original eight MMAs of four n8 tiles,
+  and exchanges sixteen FP32 scores. The mailbox has the same
+  size. Synchronize before issuing the next key scales. Keep
+  one common order of softmax and two disjoint PV halves.
+- At T=17 and T=64 over populated caches 32 logical rows and
+  four physical warps should use spare SMs and reduce the latency
+  of FP8 value decode enough to recover the score exchange.
+  Expect 10 to 30 percent over the one-wave region, with no
+  predicted gain on wider launches. Also compare 16 and 64 rows
+  and a plain 32-row control. Require exact output and scratch
+  equality to latest FP8 and retain the #2437 control.
+
+### Confirm short FP8 prompts with the paired shape
+
+- Before confirmation. In the first screen the 32-row paired
+  shape with ordinary key turns won by at least 44 percent in
+  the single-wave region. Retain the original key turn, cuts,
+  schedule, partials and merge. Test the latest exact code and
+  the overlay with faster E4M3 conversion on Ampere, PRMT on
+  SM120 and the K8V4 workers branch. Expect 20 to 50 percent,
+  and insist on zero mismatches of outputs and scratch.
+
+### Observed paired short prompts
+
+- On the final held-out seed, BF16 gained 46.6 percent and FP8
+  58.8 percent over the strongest measured controls, by geometric
+  mean across 255 and 255 admitted cases respectively. The FP8
+  comparison includes the concurrent Ampere and SM120 conversion
+  changes. All four head pairs used widths 17, 33, 64 and 96
+  with visible capacity equal to prefix plus width. Widths 17
+  and 64 used both metadata forms. The comparison includes the
+  unmodified final merge.
+- Larger grids keep the previous route. For 16/4 heads, 64 queries
+  after 8192 keys need 288 CTAs and did not switch. The initial
+  pilot lost over 30 percent outside a single wave. Tests include
+  all output and scratch bytes, inactive positions, negative zero,
+  incomplete final tiles and launches over subsets of the blocks.
+
+**Kept, decision 409.**
 
 - **Measured in the engine.** `exact`, a whole mix at 5 to 8 columns: 17 to 22 % less time on an RTX
   5090, 14 % on an RTX 5070 Ti. Served, Qwen4 35B UD-IQ3_XXS on the RTX 5090: +0.7 % at one chat,
