@@ -246,8 +246,8 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
     const std::int64_t src = max(source_of(slot), std::int64_t{0});
     const auto* x_scale =
         reinterpret_cast<const std::uint8_t*>(act.scales) + src * (act.ld / (kMx ? 32 : 8));
-    const auto weight_of   = [&](int r) { return local(r) < a.rows ? weight_row(r) : -1; };
-    const int steps        = (w.k + kStepK - 1) / kStepK;
+    const auto weight_of = [&](int r) { return local(r) < a.rows ? weight_row(r) : -1; };
+    const int steps      = (w.k + kStepK - 1) / kStepK;
 
     struct Piece {
         int row, piece;
@@ -280,7 +280,7 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
                static_cast<std::uintptr_t>(row) * static_cast<unsigned>(w.k / 32);
     };
     const std::uintptr_t mx_from = mx_scales(max(s_from, 0));
-    const auto stage = [&](int step) {
+    const auto stage             = [&](int step) {
         Step& to = shared.step[step % kStages];
 #    pragma unroll
         for (int i = 0; i < kTasks; ++i) {
@@ -349,34 +349,35 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
         __syncthreads();
         if constexpr (!kMx) {
 #    pragma unroll
-        for (int k = 0; k < 2; ++k) {
-            if (!busy) { break; } // a short job leaves warps without a slot
-            unsigned b[kMmaN][2], bs[kMmaN];
+            for (int k = 0; k < 2; ++k) {
+                if (!busy) { break; } // a short job leaves warps without a slot
+                unsigned b[kMmaN][2], bs[kMmaN];
 #    pragma unroll
-            for (int n = 0; n < kMmaN; ++n) {
-                const int r = tile_row(n);
-                ldmatrix_x2(b[n][0], b[n][1],
-                            smem_addr(&tile.b[r + b_row][placed(r + b_row, k * 2 + b_part)]));
-                bs[n] = tile.b_scale[k][r + b_scale_row];
-            }
+                for (int n = 0; n < kMmaN; ++n) {
+                    const int r = tile_row(n);
+                    ldmatrix_x2(b[n][0], b[n][1],
+                                smem_addr(&tile.b[r + b_row][placed(r + b_row, k * 2 + b_part)]));
+                    bs[n] = tile.b_scale[k][r + b_scale_row];
+                }
 #    pragma unroll
-            for (int term = 0; term < kTerms; ++term) {
+                for (int term = 0; term < kTerms; ++term) {
 #    pragma unroll
-                for (int m = 0; m < kMmaM; ++m) {
-                    const int s = warp_m * (kSlots / kWarpsM) + m * 16;
-                    unsigned v[4];
-                    ldmatrix_x4(
-                        v[0], v[1], v[2], v[3],
-                        smem_addr(&tile.a[term][s + a_row][placed(s + a_row, k * 2 + a_part)]));
-                    const unsigned as = scales[s + a_scale_row][step % kScaleSteps * 2 + k][term];
+                    for (int m = 0; m < kMmaM; ++m) {
+                        const int s = warp_m * (kSlots / kWarpsM) + m * 16;
+                        unsigned v[4];
+                        ldmatrix_x4(
+                            v[0], v[1], v[2], v[3],
+                            smem_addr(&tile.a[term][s + a_row][placed(s + a_row, k * 2 + a_part)]));
+                        const unsigned as =
+                            scales[s + a_scale_row][step % kScaleSteps * 2 + k][term];
 #    pragma unroll
-                    for (int n = 0; n < kMmaN; ++n) {
-                        mma_nvfp4_e4m3(acc[m][n][0], acc[m][n][1], acc[m][n][2], acc[m][n][3], v[0],
-                                       v[1], v[2], v[3], b[n][0], b[n][1], as, bs[n]);
+                        for (int n = 0; n < kMmaN; ++n) {
+                            mma_nvfp4_e4m3(acc[m][n][0], acc[m][n][1], acc[m][n][2], acc[m][n][3],
+                                           v[0], v[1], v[2], v[3], b[n][0], b[n][1], as, bs[n]);
+                        }
                     }
                 }
             }
-        }
         } else if (busy) {
             // Of a last step of 64 values the two exponents that are not the row's may be any.
             const unsigned of_row = (step + 1) * kStepK <= w.k ? 0xffffffffU : 0xffffU;
