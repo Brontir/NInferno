@@ -16,6 +16,7 @@
 #include "ops/generic/route_authorities.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include "ops/common/bf16_vector.cuh"
 #include "ops/common/dflash_rope.cuh"
 #include "ops/common/qkv_blocks.h"
@@ -301,6 +302,28 @@ __global__ void gelu_tanh_mul2_kernel(const __nv_bfloat16* __restrict__ gate,
             *reinterpret_cast<const __nv_bfloat162*>(up + column * up_stride + row));
         *reinterpret_cast<__nv_bfloat162*>(out + element) =
             __floats2bfloat162_rn(gelu_tanh(g.x) * u.x, gelu_tanh(g.y) * u.y);
+    }
+}
+
+// Stream a thin GeGLU plane across token boundaries. The gate and
+// destination are dense. Only the per-layer multiplier has a stride.
+__global__ void gelu_tanh_mul_slices_kernel(const Bf16x4Pack* __restrict__ gate,
+                                            const Bf16x4Pack* __restrict__ up,
+                                            std::int64_t up_stride, Bf16x4Pack* __restrict__ out,
+                                            int shift, std::int64_t count) {
+    const unsigned mask = (1u << shift) - 1;
+    const auto stride   = std::int64_t(blockDim.x) * gridDim.x;
+    for (auto i = std::int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < count; i += stride) {
+        const auto g = gate[i];
+        const auto u = up[(i >> shift) * up_stride + (static_cast<unsigned>(i) & mask)];
+        Bf16x4Pack result;
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const float2 a = __bfloat1622float2(g.pair[j]);
+            const float2 b = __bfloat1622float2(u.pair[j]);
+            result.pair[j] = __floats2bfloat162_rn(gelu_tanh(a.x) * b.x, gelu_tanh(a.y) * b.y);
+        }
+        out[i] = result;
     }
 }
 
@@ -1456,6 +1479,18 @@ void gelu_tanh_mul(const Tensor& gate, const Tensor& up, Tensor& out, cudaStream
     // across token boundaries. Short full tiles avoid per-lane division.
     if (width >= 512 || (width % 256 == 0 && tokens <= 64)) {
         launch_gelu_tanh_mul(gate.data, gate.nb[1] / 4, up.data, up.nb[1] / 4, out, stream);
+        return;
+    }
+    if (tokens > 64 && width >= 64 && std::has_single_bit(unsigned(width)) &&
+        gate.nb[1] == 2 * width && up.nb[1] % 8 == 0 && aligned_to(gate.data, 8) &&
+        aligned_to(up.data, 8) && aligned_to(out.data, 8)) {
+        const auto count = std::int64_t(width / 4) * tokens;
+        const int blocks = static_cast<int>(std::min<std::int64_t>(4096, (count + 127) / 128));
+        gelu_tanh_mul_slices_kernel<<<blocks, 128, 0, stream>>>(
+            static_cast<const Bf16x4Pack*>(gate.data), static_cast<const Bf16x4Pack*>(up.data),
+            up.nb[1] / 8, static_cast<Bf16x4Pack*>(out.data), std::countr_zero(unsigned(width / 4)),
+            count);
+        CUDA_CHECK(cudaGetLastError());
         return;
     }
     const std::int64_t pairs = static_cast<std::int64_t>(width) * tokens / 2;

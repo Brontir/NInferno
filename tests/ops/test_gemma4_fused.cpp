@@ -1313,6 +1313,14 @@ int main() {
     failures += run_geglu("geglu single", 704, 1);
     failures += run_geglu("geglu partial pack", 516, 19);
     failures += run_geglu("geglu long slice", 8, 65536);
+    // The thin plane switches to four adjacent values at T65, including the
+    // real E2B and E4B strides. A non-power-of-two width stays on the pair path.
+    failures += run_geglu_planes("geglu last short slice", 256, 3, 1, 64);
+    failures += run_geglu_planes("geglu E2B prompt slice", 256, 35, 17, 65);
+    failures += run_geglu_planes("geglu E4B prompt slice", 256, 42, 41, 257);
+    failures += run_geglu_planes("geglu thin 64", 64, 3, 1, 65);
+    failures += run_geglu_planes("geglu thin 128", 128, 3, 1, 127);
+    failures += run_geglu_planes("geglu thin pairs", 258, 3, 1, 129);
     failures += run_geglu_planes("geglu narrow slice", 384, 3, 1, 257);
     failures += run_geglu_planes("geglu pair-aligned slice", 514, 3, 1, 23);
     failures += run_geglu_planes("geglu packed slice", 1024, 3, 1, 23);
