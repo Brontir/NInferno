@@ -600,6 +600,7 @@ struct Grid {
     static constexpr WideOrder kOrder = WideOrder::Straight;
     static constexpr int kTable       = 8 * Entries;
     static constexpr bool kAhead      = true;
+    static constexpr bool kShort      = false;
     static constexpr bool kAllRuns    = true;
 
     __device__ __forceinline__ static void tables(int thread) {
