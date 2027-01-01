@@ -803,7 +803,7 @@ void launch_moe_mx8_wide_quantize(const void* x, int ldx, int k, int rows,
                                   const MoeW4a8Buffers& out, cudaStream_t stream);
 // A stage of a prompt's call in FP16, sums too (moe_wide.cu): the copy of `tokens` rows of args.x
 // into `values` (rows of K in whole 256s; args.x's own place will do) with a factor a token in
-// `scales`, then `jobs` jobs of at most 64 slots. NVFP4, Q4_K (either layout) and Q5_K.
+// `scales`, then `jobs` jobs of at most 64 slots. The formats of moe_wide_step, in either layout.
 inline constexpr int kMoeWideMostK = 4096; // sixteen superblocks, each of them a sum of its own
 void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const GemmArgs& args,
                      int tokens, int jobs, void* values, float* scales, cudaStream_t stream);

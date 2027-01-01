@@ -6,7 +6,7 @@ namespace ninferno::ops::detail::moe {
 
 // What the K of a routed bank in `format` has to be a multiple of for the FP16 tile of a prompt's
 // experts (moe_wide.cu); 0: the tile is not for that format. Every format here took less time on
-// it, a layer's two stages together, in calls of 32 to 4,096 tokens (decisions 447, 465). Q8_0,
+// it, a layer's two stages together, in calls of 32 to 4,096 tokens (decisions 447, 470). Q8_0,
 // Q6_K, IQ4_NL and IQ4_XS lose in short ones. `fp4`: a board with FP4 products (RTX 50), whose
 // tiles for the formats of four and five bits are the faster ones. The prefill estimate asks this
 // too (product/choice).
