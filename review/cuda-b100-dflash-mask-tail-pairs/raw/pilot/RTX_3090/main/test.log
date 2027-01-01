@@ -1,0 +1,103 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi5120ELi4ELi3EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi5120ELi4ELi3EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 71 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 17.575 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi5120ELi4ELi2EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi5120ELi4ELi2EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 71 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 16.487 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi5120ELi4ELi1EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi5120ELi4ELi1EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 71 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 16.470 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi5120ELi2ELi3EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi5120ELi2ELi3EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 8.877 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi5120ELi2ELi2EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi5120ELi2ELi2EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 8.937 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi5120ELi2ELi1EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi5120ELi2ELi1EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 9.055 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi5120ELi1ELi3EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi5120ELi1ELi3EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 33 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 5.749 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi5120ELi1ELi2EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi5120ELi1ELi2EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 33 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 5.882 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi5120ELi1ELi1EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi5120ELi1ELi1EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 31 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 5.971 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24rmsnorm_pack_tail_kernelILi512ELi5120EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops24rmsnorm_pack_tail_kernelILi512ELi5120EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 7.868 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi2048ELi4ELi3EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi2048ELi4ELi3EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 8.478 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi2048ELi4ELi2EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi2048ELi4ELi2EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 8.530 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi2048ELi4ELi1EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi2048ELi4ELi1EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 8.665 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi2048ELi2ELi3EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi2048ELi2ELi3EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 5.722 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi2048ELi2ELi2EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi2048ELi2ELi2EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 5.866 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi2048ELi2ELi1EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi2048ELi2ELi1EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 25 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 5.904 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi2048ELi1ELi3EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi2048ELi1ELi3EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 4.210 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi2048ELi1ELi2EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi2048ELi1ELi2EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 4.298 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6packedILi2048ELi1ELi1EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6packedILi2048ELi1ELi1EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 4.423 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24rmsnorm_pack_tail_kernelILi512ELi2048EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops24rmsnorm_pack_tail_kernelILi512ELi2048EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 29 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 6.356 ms
+OK 2048 elements 760 exact calls
+OK 5120 elements 760 exact calls
