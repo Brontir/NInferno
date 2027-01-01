@@ -3,8 +3,9 @@
 // row, each plane at an unaligned offset), each byte a function of its plane, row and column;
 // gather() must return every asked row's bytes whatever the cache holds: rows that straddle a page,
 // a row asked twice in one call, a cache much smaller than the rows (eviction), none at all, one
-// I/O thread or many. Its hits are counted; a row outside the table and a layout past the file's
-// end are refused. No GPU.
+// I/O thread or many, and whether the table lies in one file or in two cut in the middle of a row,
+// as an artifact split at its largest file does (#2532). Its hits are counted; a row outside the
+// table and a layout past the file's end are refused. No GPU.
 
 #include "artifact/table_rows.h"
 
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -59,6 +61,22 @@ fs::path write_table() {
     return path;
 }
 
+// The same table over two files cut at byte `cut` of `from`: the second starts after a header.
+TableRowsLayout cut_table(const fs::path& from, const std::string& name, std::uint64_t cut) {
+    std::ifstream in(from, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const fs::path first = from.string() + name + ".0", second = from.string() + name + ".1";
+    const std::string header(4096, 'h');
+    std::ofstream(first, std::ios::binary) << bytes.substr(0, cut);
+    std::ofstream(second, std::ios::binary) << header << bytes.substr(cut);
+    // The table's own bytes start at its first plane.
+    return {first,
+            kRows,
+            {{0, kRowBytes[0]}, {kOffset[1] - kOffset[0], kRowBytes[1]}},
+            {{first, kOffset[0], cut - kOffset[0]},
+             {second, header.size(), kOffset[1] + kRows * kRowBytes[1] - cut}}};
+}
+
 struct Planes {
     std::vector<std::byte> codes, scales;
 };
@@ -84,36 +102,18 @@ Planes gather(TableRowReader& reader, const std::vector<std::int32_t>& rows) {
     return out;
 }
 
-} // namespace
-
-int main() {
-    const fs::path path = write_table();
-    const TableRowsLayout layout{
-        path, kRows, {{kOffset[0], kRowBytes[0]}, {kOffset[1], kRowBytes[1]}}};
-
-    // Rows that straddle a page boundary in either plane: the row whose bytes cross 4096 * k.
-    std::vector<std::int32_t> straddling;
-    for (int p = 0; p < 2; ++p) {
-        int found = 0;
-        for (std::uint64_t page = 1; found < 6; ++page) {
-            const std::uint64_t boundary = page * 4096;
-            if (boundary <= kOffset[p]) { continue; }
-            const std::uint64_t row = (boundary - kOffset[p]) / kRowBytes[p];
-            if ((boundary - kOffset[p]) % kRowBytes[p] != 0 && row < kRows) {
-                straddling.push_back(static_cast<std::int32_t>(row));
-                ++found;
-            }
-        }
-    }
+// Every arm over one layout; `chosen`: rows on the edges of pages and files.
+void reads_exactly(const TableRowsLayout& layout, const std::vector<std::int32_t>& chosen,
+                   const std::string& where) {
     std::mt19937 rng(7);
     std::uniform_int_distribution<std::int32_t> any(0, static_cast<std::int32_t>(kRows - 1));
 
     for (const std::uint32_t threads : {1U, 8U}) {
-        const std::string arm = " (" + std::to_string(threads) + " I/O threads)";
-        // No cache: every row is read, straddling ones and duplicates included.
+        const std::string arm = " (" + std::to_string(threads) + " I/O threads, " + where + ")";
+        // No cache: every row is read, chosen ones and duplicates included.
         {
             TableRowReader reader(layout, 0, threads);
-            std::vector<std::int32_t> rows = straddling;
+            std::vector<std::int32_t> rows = chosen;
             rows.push_back(0);
             rows.push_back(static_cast<std::int32_t>(kRows - 1));
             rows.push_back(rows[0]); // a row asked twice in one call
@@ -125,7 +125,7 @@ int main() {
         // A cache that holds them: the second call is all hits and still exact.
         {
             TableRowReader reader(layout, 4096, threads);
-            std::vector<std::int32_t> rows = straddling;
+            std::vector<std::int32_t> rows = chosen;
             for (int i = 0; i < 300; ++i) { rows.push_back(any(rng)); }
             require(rows_match(rows, gather(reader, rows)), "first call exact" + arm);
             const auto before = reader.stats();
@@ -153,6 +153,40 @@ int main() {
                     "a small cache serves some rows" + arm);
         }
     }
+}
+
+} // namespace
+
+int main() {
+    const fs::path path = write_table();
+    const TableRowsLayout layout{
+        path, kRows, {{kOffset[0], kRowBytes[0]}, {kOffset[1], kRowBytes[1]}}, {}};
+    // Cut 21 bytes into the codes of row 30000, and 3 into the scales of row 777.
+    constexpr std::int32_t kCutRow[2] = {30000, 777};
+    const TableRowsLayout cut[2]      = {cut_table(path, ".codes", kOffset[0] + 30000 * 64 + 21),
+                                         cut_table(path, ".scales", kOffset[1] + 777 * 8 + 3)};
+
+    // Rows that straddle a page boundary in either plane: the row whose bytes cross 4096 * k.
+    std::vector<std::int32_t> straddling;
+    for (int p = 0; p < 2; ++p) {
+        int found = 0;
+        for (std::uint64_t page = 1; found < 6; ++page) {
+            const std::uint64_t boundary = page * 4096;
+            if (boundary <= kOffset[p]) { continue; }
+            const std::uint64_t row = (boundary - kOffset[p]) / kRowBytes[p];
+            if ((boundary - kOffset[p]) % kRowBytes[p] != 0 && row < kRows) {
+                straddling.push_back(static_cast<std::int32_t>(row));
+                ++found;
+            }
+        }
+    }
+    reads_exactly(layout, straddling, "one file");
+    for (int p = 0; p < 2; ++p) {
+        std::vector<std::int32_t> rows = straddling;
+        for (const std::int32_t near : {-1, 0, 1}) { rows.push_back(kCutRow[p] + near); }
+        reads_exactly(cut[p], rows,
+                      p == 0 ? "two files cut in the codes" : "two files cut in the scales");
+    }
 
     // Refusals.
     {
@@ -170,15 +204,29 @@ int main() {
         bool threw = false;
         try {
             TableRowReader reader(
-                TableRowsLayout{
-                    path, kRows + 100, {{kOffset[0], kRowBytes[0]}, {kOffset[1], kRowBytes[1]}}},
+                TableRowsLayout{path,
+                                kRows + 100,
+                                {{kOffset[0], kRowBytes[0]}, {kOffset[1], kRowBytes[1]}},
+                                {}},
                 0, 1);
         } catch (const std::invalid_argument&) { threw = true; }
         require(threw, "a layout past the file's end is refused");
     }
+    {
+        TableRowsLayout longer = cut[0];
+        longer.parts[1].bytes += 1;
+        bool threw = false;
+        try {
+            TableRowReader reader(longer, 0, 1);
+        } catch (const std::invalid_argument&) { threw = true; }
+        require(threw, "a part past its file's end is refused");
+    }
 
     std::error_code ec;
     fs::remove(path, ec);
+    for (const TableRowsLayout& two : cut) {
+        for (const auto& part : two.parts) { fs::remove(part.path, ec); }
+    }
     if (failures) {
         std::cerr << failures << " failure(s)\n";
         return 1;
