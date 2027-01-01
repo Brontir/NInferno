@@ -76,6 +76,16 @@ MoePart moe_part_of(std::string_view parameter, std::string_view model_type) {
     return parameter.find("/shared") != std::string_view::npos ? MoePart::Shared : MoePart::None;
 }
 
+// The side of a hyper-connection mix a matrix is: ".../hc_ffn/down_inject" (or "down", its inject
+// rows apart), ".../hc_ffn/up".
+MixPart mix_part_of(std::string_view parameter) {
+    if (parameter.find("/hc_") == std::string_view::npos) { return MixPart::None; }
+    if (parameter.ends_with("/down_inject") || parameter.ends_with("/down")) {
+        return MixPart::Down;
+    }
+    return parameter.ends_with("/up") ? MixPart::Up : MixPart::None;
+}
+
 // ".../experts/<digits>/...": one routed expert's matrix.
 bool is_routed_expert(std::string_view parameter) {
     constexpr std::string_view mark = "/experts/";
@@ -113,7 +123,8 @@ struct Sums {
 // `published`: the matrix it is a slice of (published_matrix). The columns of its matrix, 0 where
 // every slice was counted before.
 std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, bool head, bool a16,
-                  MoePart moe, const std::string& published, std::set<Slice>& seen, Sums& sums) {
+                  MoePart moe, MixPart mix, const std::string& published, std::set<Slice>& seen,
+                  Sums& sums) {
     std::uint64_t columns = 0;
     for (const auto& part : binding.parts) {
         const TensorObject& t     = dir.tensor(part.object);
@@ -154,7 +165,8 @@ std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, boo
                                                .head   = head,
                                                .expert = expert,
                                                .a16    = a16,
-                                               .moe    = moe});
+                                               .moe    = moe,
+                                               .mix    = mix});
         }
     }
     return columns;
@@ -188,7 +200,7 @@ PassFacts pass_of(const Sums& s, const Json& config, const Json* fallback = null
     for (const LinearGroup& g : s.linears) {
         const auto same = std::find_if(p.linears.begin(), p.linears.end(), [&](const auto& o) {
             return o.format == g.format && o.n == g.n && o.k == g.k && o.head == g.head &&
-                   o.expert == g.expert && o.a16 == g.a16 && o.moe == g.moe;
+                   o.expert == g.expert && o.a16 == g.a16 && o.moe == g.moe && o.mix == g.mix;
         });
         if (same != p.linears.end()) {
             same->count += g.count;
@@ -231,11 +243,12 @@ void collect(const Directory& dir, std::string_view model_type, std::map<std::st
         const bool output_head = is_output_head(parameter);
         const bool a16         = use.activation_policy == artifact::ActivationPolicy::A16Only;
         if (output_head) {
-            add(dir, binding->second, false, true, a16, MoePart::None, {}, head_seen, head);
+            add(dir, binding->second, false, true, a16, MoePart::None, MixPart::None, {}, head_seen,
+                head);
         }
         Sums& own          = sums[reader];
         const auto columns = add(dir, binding->second, is_routed_expert(parameter), output_head,
-                                 a16, moe_part_of(parameter, model_type),
+                                 a16, moe_part_of(parameter, model_type), mix_part_of(parameter),
                                  published_matrix(parameter, model_type), seen[reader], own);
         if (is_recurrent_output(parameter)) { own.recurrent += double(columns); }
     }

@@ -96,6 +96,15 @@ def moe_part(name: str, meta: dict) -> str:
     return "router" if ROUTER.search(name) else "shared" if SHARED.search(name) else ""
 
 
+# The two sides of a hyper-connection mix (round_cost.h MixPart), which has kernels of its own.
+MIX_SIDE = re.compile(r"(?:hc_|hyper_connection\w*\.)[\w.]*?(down|up)(?:_inject)?\.weight$")
+
+
+def mix_part(name: str) -> str:
+    side = MIX_SIDE.search(name)
+    return side.group(1) if side else ""
+
+
 def is_gguf(table: dict) -> bool:
     return any(n.startswith("blk.") for n in table["tensors"])
 
@@ -255,10 +264,10 @@ CONVERTED = {"q8": (34 / 32, "conv:q8", False), "q4": (34 / 64, "conv:q4_g64", T
 def linears(table: dict, wanted: tuple[str, ...], quant: str = "", head_rows: int = 0,
             kept: re.Pattern | None = None) -> list[dict]:
     """The linears of a table's classes in `wanted` grouped as {format, n, k, count, head, expert},
-    "a16" where they keep BF16 activations (an output head always does) and "moe" (moe_part): a pass's matrices as
-    published (a tied head: the input table's), in the converter's encoding where it re-encodes them
-    (as_converted; `kept`: the names it leaves), a head over at most `head_rows` rows. Empty
-    without shapes."""
+    "a16" where they keep BF16 activations (an output head always does) and "moe" (moe_part) and
+    "mix" (mix_part): a pass's matrices as published (a tied head: the input table's), in the
+    converter's encoding where it re-encodes them (as_converted; `kept`: the names it leaves), a head
+    over at most `head_rows` rows. Empty without shapes."""
     shapes = table.get("shapes")
     if not shapes:
         return []
@@ -287,11 +296,11 @@ def linears(table: dict, wanted: tuple[str, ...], quant: str = "", head_rows: in
             n = min(n, head_rows)
         routed = c in ("experts", "mtp_experts")
         part = "" if routed else moe_part(name, table.get("meta", {}))
-        key = (fmt, n, k, c == "head", routed, a16, part)
+        key = (fmt, n, k, c == "head", routed, a16, part, mix_part(name))
         groups[key] = groups.get(key, 0) + count
     return [dict(format=f, n=n, k=k, count=count, head=h, expert=x, **({"a16": True} if a else {}),
-                 **({"moe": part} if part else {}))
-            for (f, n, k, h, x, a, part), count in sorted(groups.items(), key=lambda g: (g[0][3], g[0][4], g[0]))]
+                 **({"moe": part} if part else {}), **({"mix": mix} if mix else {}))
+            for (f, n, k, h, x, a, part, mix), count in sorted(groups.items(), key=lambda g: (g[0][3], g[0][4], g[0]))]
 
 
 # The output projection of a recurrent layer (gated delta net, Mamba2), whose input columns are the
