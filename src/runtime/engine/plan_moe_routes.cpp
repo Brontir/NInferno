@@ -21,6 +21,7 @@ PlanExpertKernel kernel_of(moe::MoeStageKernel kernel) {
     case moe::MoeStageKernel::R8:
         return PlanExpertKernel::R8;
     case moe::MoeStageKernel::RegisterMma:
+    case moe::MoeStageKernel::Fp16: // a prompt's; the query is a round's
         return PlanExpertKernel::RegisterMma;
     case moe::MoeStageKernel::W4a8:
         return PlanExpertKernel::W4a8;

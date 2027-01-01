@@ -10258,6 +10258,21 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
 
+## A prompt's experts in FP16 (447)
+
+- **Seen.** The experts are 63 % of a prompt of Inkling 2 Mini UD-Q4_K_M on an RTX 3090 and 59 % on a
+  4090. Its NVFP4 banks run on the 16-bit register MMA, those of Q4_K and Q5_K on int8.
+- **Idea.** The dense wide tile's arithmetic on the grouped jobs: FP16 products and sums of weights
+  below a power of two a row and activations below one a token, 256 values of K summed apart. The
+  activation is prepared once a token, and a job gathers its tokens from that copy.
+- **Prediction.** 30 to 45 % less a call than today's kernels, 11 to 15 % more prompt tokens a second.
+- **Traps.** The file compiles without RDC: with it ptxas spills around every warp barrier. The
+  activation loops over its outputs: spelt out, they overflowed the instruction cache and cost 15 %.
+  An NVFP4 row's factor is found once: its division saves every register of the loop around it.
+  A wide call pays 5 % for a load that helps a short one.
+- **Measured.** At 2,048 and 4,096 tokens 25 to 41 % less a call in NVFP4, 31 % in Q4_K's gate and up
+  and 8 to 14 % in its Down. Prompts of Inkling 2 Mini and Qwen3.6 11 to 21 % faster. Decision 447.
+
 ## Three columns of the vector kernel bounded to 72 registers on Volta (454)
 
 - **Seen.** `ggml_vec`, the runtime-K plain instance, sm_70: 35.6 us a kernel at three columns and 30.0
