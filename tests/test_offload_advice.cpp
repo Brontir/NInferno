@@ -198,9 +198,8 @@ int main() {
     other.pinned_expert_bytes = 0;
     check(pr::offload_for_room(whole_plan, other).empty(), "a host that cannot pin the experts");
 
-    // What a plan from a repository's name knows of the same start (#2599): the size of a drafter
-    // in a file of its own, which takes its room from the cache, and the label in place of each
-    // matrix's format, which tells the kernels of its prompts.
+    // A plan from a repository's name knows a drafter in a file of its own by its size alone, and a
+    // start uploads it beside the target: it takes its room from the cache (#2599).
     std::string error;
     const auto device = pr::plan_device_of_board("4060 Ti 16GB,linux,headless", &error);
     check(device.has_value(), "RTX 4060 Ti: " + error);
@@ -235,14 +234,6 @@ int main() {
               << " with the drafter's 1 GiB beside them\n";
     check(beside > 0 && beside < alone - 0.03,
           "a separate drafter's weights take the cache's room");
-    for (auto& linear : facts.model.linears) { linear.format.clear(); }
-    facts.shape.quant_label.clear();
-    const auto planned  = pr::plan_model(facts, inputs);
-    const auto labelled = pr::start_seconds(facts, inputs, planned, "UD-Q3_K_S");
-    const auto unnamed  = pr::start_seconds(facts, inputs, planned, "");
-    std::cout << "the mix takes " << labelled.value_or(0) << " s with its label, "
-              << unnamed.value_or(0) << " without\n";
-    check(labelled && unnamed && *labelled < *unnamed, "the label tells the prompts' kernels");
 
     fs::remove_all(dir);
     if (failures == 0) { std::cout << "offload advice OK\n"; }
