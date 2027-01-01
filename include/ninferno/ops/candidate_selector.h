@@ -53,8 +53,11 @@ struct SelectorNoise {
  * positive temperature t draws nothing of its own: it takes edge[c] - w * t * log(E[c]) for its
  * edges, E[c] the noise the target draws with there for candidate c (sampling.h: key
  * base_positions[b]+i, purpose decode), and goes on as a row of temperature 0. Its q are then no
- * distribution a draft was drawn from (speculative_accept_sparse_drafts). The Op ignores all other
- * SamplingConfig fields and never updates token_counts.
+ * distribution a draft was drawn from (speculative_accept_sparse_drafts).
+ *
+ * Where a row's config has penalties or a bias, a candidate's score first takes what sample() would
+ * add to its logit, from the counts as they stand (the row's committed tokens, none of its drafts),
+ * -80 at the least. The Op ignores all other SamplingConfig fields and never updates token_counts.
  *
  * drafts is contiguous I32 [K,B] and proposal_q is contiguous FP32 [16,K,B]. Both outputs are
  * completely overwritten. Inputs, outputs, codebooks, and the config array must be pairwise
