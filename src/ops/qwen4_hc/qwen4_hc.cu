@@ -2728,7 +2728,8 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 //
 // A policy that admits int8 activations, and any but the invariant profile over BF16 weights: the
 // int8 form where it runs, in a prompt and in a round, so that an answer's tokens have the bytes a
-// prompt would give them. It is level with the better of the others at one column and 1.05 to 2
+// prompt would give them, but for the rounding of a prompt's residual to FP16
+// (qwen4_hc_half_residual). It is level with the better of the others at one column and 1.05 to 2
 // times as fast from two on (decisions 162, 194 and 281 have the boards).
 //
 // A prompt's calls over weights it does not take, ggml's K-quants for down: the fused form where
