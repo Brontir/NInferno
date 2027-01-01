@@ -818,10 +818,10 @@ bool a4x2_plan(const MoeWeights& w, const MoePlan& p) { return p.w4a8() && a4x2_
 
 // Whether a grouped stage over `b` takes the FP16 tile (launch_moe_wide) in a prompt's calls: by
 // the bank and the generation alone, at every width, or a token's bytes would ride on its call's.
-bool fp16_bank(const Weight& b, const Tensor& bias, bool down) {
+bool fp16_bank(const Weight& b, const Tensor& bias) {
     const DeviceClass& d = device_class();
     const bool fp4       = d.major == 12;
-    const int step       = moe_wide_step(b.qtype, fp4, down);
+    const int step       = moe_wide_step(b.qtype, fp4);
     return build_features().mma_bf16_native &&
            (fp4 || (d.major == 8 && (d.minor == 6 || d.minor == 9))) && step > 0 &&
            b.k % step == 0 && b.k <= kMoeWideMostK && bias.data == nullptr;
@@ -829,18 +829,15 @@ bool fp16_bank(const Weight& b, const Tensor& bias, bool down) {
 
 // That of the gate and up, which may be two banks of two formats (MoeWeights::up).
 bool fp16_gate_up(const MoeWeights& w) {
-    return fp16_bank(w.gate_up, w.gate_up_bias, false) &&
-           (!halves(w) || fp16_bank(w.up, w.gate_up_bias, false));
+    return fp16_bank(w.gate_up, w.gate_up_bias) && (!halves(w) || fp16_bank(w.up, w.gate_up_bias));
 }
 
-bool fp16_layer(const MoeWeights& w) {
-    return fp16_gate_up(w) || fp16_bank(w.down, w.down_bias, true);
-}
+bool fp16_layer(const MoeWeights& w) { return fp16_gate_up(w) || fp16_bank(w.down, w.down_bias); }
 
 // `plan` of a prompt's call with each stage on the FP16 tile whose bank takes it.
 MoePlan with_fp16(MoePlan p, const MoeWeights& w) {
     p.fp16_gate_up = fp16_gate_up(w);
-    p.fp16_down    = fp16_bank(w.down, w.down_bias, true);
+    p.fp16_down    = fp16_bank(w.down, w.down_bias);
     p.w4a8_gate_up = p.w4a8_gate_up && !p.fp16_gate_up;
     p.w4a8_down    = p.w4a8_down && !p.fp16_down;
     return p;
@@ -1488,15 +1485,12 @@ std::optional<MoeAnswer> prefill_schedule_authority(const MoeCall& c) {
 }
 
 // A prompt's call with a stage on the FP16 tile. The other stage, and with it the jobs' width, is
-// as the two rules above have it; two FP16 stages take jobs of 64 slots, or of 16 where the
-// experts have few.
+// as the two rules above have it; two FP16 stages take jobs of 64 slots.
 std::optional<MoeAnswer> prefill_fp16_authority(const MoeCall& c) {
     if (!c.prefill_band() || !fp16_layer(c.weights)) { return std::nullopt; }
     const auto other = c.w4a8_prefill() ? prefill_w4a8_authority(c) : prefill_schedule_authority(c);
     MoePlan p        = with_fp16(other->plan, c.weights);
-    if (p.fp16_gate_up && p.fp16_down) {
-        p.job_columns = c.slots() <= kMoeNarrowTileSlots ? 16 : kJobColumns;
-    }
+    if (p.fp16_gate_up && p.fp16_down) { p.job_columns = kJobColumns; }
     return MoeAnswer{p, MoeAuthority::PrefillFp16, by_rule("prefill-fp16")};
 }
 
@@ -2178,7 +2172,6 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                             stream);
             }
         } else if (p.fp16_gate_up) {
-            args.w4a8_columns = p.job_columns;
             launch_moe_wide(generic::codec_of(bank), is_frag(bank), first, args, t, jobs,
                             ws.x_fp16.data, static_cast<float*>(ws.x_fp16_scales.data), stream);
         } else if (p.gate_up_r8 >= 0) {
@@ -2248,7 +2241,6 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                             mq.view(), grid, stream);
             }
         } else if (p.fp16_down) {
-            args.w4a8_columns = p.job_columns;
             launch_moe_wide(generic::codec_of(w.down), is_frag(w.down), Stage::Down, args, a, jobs,
                             ws.mid.data, static_cast<float*>(ws.mid_fp16_scales.data), stream);
         } else if (p.down_r8 >= 0) {

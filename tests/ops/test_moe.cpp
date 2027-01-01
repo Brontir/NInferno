@@ -4023,10 +4023,9 @@ int check_fp16() {
     const auto& d    = device_class();
     const bool older = d.major == 8 && (d.minor == 6 || d.minor == 9);
     // Of four bits and more RTX 50 takes the published int4 alone, and RTX 30 and 40 the others.
-    const auto takes = [&](Q q, bool down) {
+    const auto takes = [&](Q q) {
         if (q == Q::NVFP4 || q == Q::GGML_Q4_K || q == Q::GGML_Q5_K) return older;
         if (u4_zp_group(q) != 0) return d.major == 12;
-        if (q == Q::GGML_IQ3_S && !down) return older;
         return older || d.major == 12;
     };
     Case base;
@@ -4046,19 +4045,11 @@ int check_fp16() {
         const ops::ScopedPrefillRoutes profile(true);
         const Layer l   = make_layer(c, seed);
         const auto plan = ops::detail::moe::select_plan(l.weights, c.config, 130, true);
-        if (plan.fp16_gate_up != takes(c.gate_up, false) ||
-            plan.fp16_down != (down && takes(c.down, true))) {
+        if (plan.fp16_gate_up != takes(c.gate_up) || plan.fp16_down != (down && takes(c.down))) {
             std::cerr << c.label << ": took " << ops::detail::moe::plan_name(plan) << '\n';
             ++failures;
         }
-        // Experts of few tokens take jobs of 16 slots, which have a tile of their own.
-        const auto few = ops::detail::moe::select_plan(l.weights, c.config, 30, true);
-        if (plan.fp16_gate_up && plan.fp16_down &&
-            (few.job_columns != 16 || plan.job_columns != 64)) {
-            std::cerr << c.label << ": jobs of " << few.job_columns << " and " << plan.job_columns
-                      << " slots\n";
-            ++failures;
-        }
+        // At 17 and 30 tokens most jobs have at most 8 and 16 slots, which narrow_tile takes.
         failures += check_case(c, seed, {1, 17, 30, 90, 130, 400});
         failures += check_invariance(c, seed);
         // The expert offload does not move the published int4 banks (moe_expert_plane_bytes).

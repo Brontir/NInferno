@@ -490,21 +490,11 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     }
 }
 
-// A CTA of jobs of at most 16 slots. One of a gate and up fills an SM. A Down's has half the warps,
-// and an SM holds three, so that one starts while another writes its outputs: its rows are short.
-// A gate and up of long rows gains nothing by that. Three CTAs of 128 rows each, with two
-// superblocks of every row on their way, want more lines than L1 has, and where superblocks share
-// sectors (IQ2_S) those are fetched again: 13 to 31 % longer (sm_86, sm_89, sm_120a).
-template <Stage S>
-inline constexpr int kNarrowThreads =
-    S == Stage::Down ? generic::kWideThreads / 2 : generic::kWideThreads;
-template <Stage S>
-inline constexpr int kNarrowRows = kNarrowThreads<S>;
-
 // wide_tile for a job of one or two eights. A superblock's products are so few that its weights are
 // late if a run asks for the next one's, and the lines that two runs share have left L1 by then: a
 // whole superblock is on its way while the one before it is multiplied. The sums of the superblocks
-// before stay in registers.
+// before stay in registers. One CTA fills an SM here too: with several, the superblocks on their
+// way want more lines than L1 has.
 template <class C, Stage S, int Eights>
 __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::GemmArgs& w,
                                             int first_row, const std::uint8_t* values,
@@ -514,7 +504,7 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, q = lane >> 2, c = lane & 3;
     const int superblocks = generic::wide_superblocks(w.k);
     const int local0 =
-        static_cast<int>(blockIdx.x) * kNarrowRows<S> + warp * generic::kWideWarpRows;
+        static_cast<int>(blockIdx.x) * generic::kWideRows + warp * generic::kWideWarpRows;
     // As in wide_tile.
     const auto output_row = [&](int f, int i) {
         return kGated ? local0 / 2 + 8 * f + q : local0 + 16 * f + 8 * i + q;
@@ -661,7 +651,11 @@ __global__ void __launch_bounds__(generic::kWideThreads, 1)
         __syncthreads();
     }
     const auto run = [&](const generic::GemmArgs& w, int first_row) {
-        if (count > 32) {
+        if (count <= 8) {
+            narrow_tile<C, S, 1>(a, w, first_row, values, scales, col0, count);
+        } else if (count <= 16) {
+            narrow_tile<C, S, 2>(a, w, first_row, values, scales, col0, count);
+        } else if (count > 32) {
             wide_tile<C, S, 8>(a, w, first_row, values, scales, col0, count);
         } else {
             wide_tile<C, S, 4>(a, w, first_row, values, scales, col0, count);
@@ -674,44 +668,10 @@ __global__ void __launch_bounds__(generic::kWideThreads, 1)
     }
 }
 
-// The same over jobs of at most 16 slots.
+// One kernel's launch over `grid`.
 template <class C, Stage S, bool kRelocated>
-__global__ void __launch_bounds__(kNarrowThreads<S>, S == Stage::Down ? 3 : 1)
-    moe_narrow_kernel(GemmArgs a, const std::uint8_t* values, const float* scales) {
-    const int job = blockIdx.y;
-    if (job >= *a.job_total) return;
-    const int count = a.job_count[job], col0 = a.job_begin[job], expert = a.job_expert[job];
-    if constexpr (C::kTable > 0) {
-        C::tables(threadIdx.x);
-        if constexpr (S == Stage::Down) C::tables(threadIdx.x + kNarrowThreads<S>);
-        __syncthreads();
-    }
-    const auto run = [&](const generic::GemmArgs& w, int first_row) {
-        if (count > 8) {
-            narrow_tile<C, S, 2>(a, w, first_row, values, scales, col0, count);
-        } else {
-            narrow_tile<C, S, 1>(a, w, first_row, values, scales, col0, count);
-        }
-    };
-    if constexpr (kRelocated) {
-        run(moe_expert_planes<true>(a, expert), 0);
-    } else {
-        run(a.w, expert * a.expert_rows);
-    }
-}
-
-// One kernel's launch over `jobs` jobs by `rows` rows of the grid.
-template <class C, Stage S, bool kRelocated>
-void launch_tile(const GemmArgs& a, const std::uint8_t* values, const float* scales, int rows,
-                 int jobs, cudaStream_t stream) {
-    if (a.w4a8_columns == 16) {
-        constexpr int kShared = C::kTable > 0 ? generic::kWideOutputBytes + C::kTable : 0;
-        const dim3 grid((rows + kNarrowRows<S> - 1) / kNarrowRows<S>, jobs);
-        CUDA_CHECK(pdl::launch({grid, dim3(kNarrowThreads<S>), kShared, stream}, false, false,
-                               moe_narrow_kernel<C, S, kRelocated>, a, values, scales));
-        return;
-    }
-    const dim3 grid((rows + generic::kWideRows - 1) / generic::kWideRows, jobs);
+void launch_tile(const GemmArgs& a, const std::uint8_t* values, const float* scales, dim3 grid,
+                 cudaStream_t stream) {
     constexpr int kShared = kKeptAt<C> + kKeptBytes;
     const auto kernel     = moe_wide_kernel<C, S, kRelocated>;
     if constexpr (C::kTable > 0) {
@@ -724,15 +684,15 @@ void launch_tile(const GemmArgs& a, const std::uint8_t* values, const float* sca
 
 template <class C, bool kRelocated>
 void launch_stage(Stage stage, const GemmArgs& a, const std::uint8_t* values, const float* scales,
-                  int rows, int jobs, cudaStream_t stream) {
+                  dim3 grid, cudaStream_t stream) {
     if (stage == Stage::GateUp) {
-        launch_tile<C, Stage::GateUp, kRelocated>(a, values, scales, rows, jobs, stream);
+        launch_tile<C, Stage::GateUp, kRelocated>(a, values, scales, grid, stream);
     } else if (stage == Stage::Up) {
-        launch_tile<C, Stage::Up, kRelocated>(a, values, scales, rows, jobs, stream);
+        launch_tile<C, Stage::Up, kRelocated>(a, values, scales, grid, stream);
     } else if (stage == Stage::Half) {
-        launch_tile<C, Stage::Half, kRelocated>(a, values, scales, rows, jobs, stream);
+        launch_tile<C, Stage::Half, kRelocated>(a, values, scales, grid, stream);
     } else {
-        launch_tile<C, Stage::Down, kRelocated>(a, values, scales, rows, jobs, stream);
+        launch_tile<C, Stage::Down, kRelocated>(a, values, scales, grid, stream);
     }
 }
 
@@ -747,10 +707,11 @@ void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* 
                     false, false, moe_wide_prepare<C>, static_cast<const __nv_bfloat16*>(a.x),
                     a.ldx, a.w.k, tokens, values, scales));
     const int rows = stage == Stage::GateUp ? 2 * a.rows : a.rows;
+    const dim3 grid((rows + generic::kWideRows - 1) / generic::kWideRows, jobs);
     if (a.expert_codes != nullptr) {
-        launch_stage<C, true>(stage, a, values, scales, rows, jobs, stream);
+        launch_stage<C, true>(stage, a, values, scales, grid, stream);
     } else {
-        launch_stage<C, false>(stage, a, values, scales, rows, jobs, stream);
+        launch_stage<C, false>(stage, a, values, scales, grid, stream);
     }
 }
 
