@@ -547,14 +547,19 @@ void RequestConstraint::fill_round(std::span<const TokenId> drafts, std::uint32_
     mask_host_ns_ += elapsed; // telemetry only (stats().mask_host_seconds)
 }
 
-std::string RequestConstraint::joint(std::string_view text) {
+std::string RequestConstraint::joint(std::string_view text, bool dictated) {
     if (text.empty() || matcher_.terminated()) { return {}; }
     if (matcher_.accept_bytes("x")) { // inside a string: its text is the model's
         matcher_.rollback(1);
         return {};
     }
+    // Whitespace after whitespace of its own it does not write: a grammar that takes any takes it
+    // again after each, and the chain would be a row of spaces.
+    const bool spaced   = dictated && blank(text.substr(text.size() - 1));
     const auto admitted = [&](std::string_view run) {
-        if (run.empty() || !matcher_.accept_bytes(run)) { return false; }
+        if (run.empty() || (spaced && blank(run.substr(0, 1))) || !matcher_.accept_bytes(run)) {
+            return false;
+        }
         matcher_.rollback(1);
         return true;
     };
@@ -593,11 +598,8 @@ std::string RequestConstraint::dictated_text(std::string text, std::string force
                                              std::size_t bytes) {
     std::string out;
     std::uint32_t steps = 0;
-    bool joined         = false; // the last piece was a joint
     while (true) {
-        // One joint at a time: a grammar that takes any whitespace takes it again after each.
-        joined = forced.empty() && !joined;
-        if (joined) { forced = joint(text); }
+        if (forced.empty()) { forced = joint(text, !out.empty()); }
         if (forced.empty() || !matcher_.accept_bytes(forced)) { break; }
         ++steps;
         out += forced;
