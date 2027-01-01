@@ -721,9 +721,12 @@ void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* 
             launch_stage<C, false, kFew>(stage, a, values, scales, grid, stream);
         }
     };
-    // At most 64 slots an expert on average, by max_jobs. In a call of more the branch to
-    // narrow_tile gains nothing and makes the other jobs up to 4 % longer.
-    if (jobs <= 2 * a.table_experts) {
+    // At most 64 slots an expert on average, by max_jobs: in a call of more the branch to
+    // narrow_tile gains nothing and makes the other jobs up to 4 % longer. In NVFP4 it gains
+    // nothing on RTX 40 at any length, and prompts of Qwen3.6 35B lost 1 to 6 % under 430 tokens
+    // (RTX 4090).
+    const bool spared = C::kRowNumbers && device_class().minor == 9;
+    if (jobs <= 2 * a.table_experts && !spared) {
         with.template operator()<true>();
     } else {
         with.template operator()<false>();
