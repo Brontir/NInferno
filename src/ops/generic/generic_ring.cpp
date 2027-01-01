@@ -79,7 +79,7 @@ std::array<std::int32_t, 3> plane_bytes_of(WeightCodec codec) {
 
 RingCodec ring_codec(WeightCodec codec) {
     const RingCompiledCodec& c = compiled_of(codec);
-    return {c.row_bytes, c.mins, c.table_bytes};
+    return {c.row_bytes, c.mins, c.table_bytes, {c.group, c.decode}};
 }
 
 RingWork ring_work(WeightCodec codec) {
@@ -155,7 +155,7 @@ RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int
     }
     out.block_bytes = ring_block_bytes(out.codec, ring_work(codec), out.tile, board, out.grid.ctas);
     // A 16-bit tile's form is its architecture's (RingExactForm).
-    out.direct = ring_direct(out.tile) &&
+    out.direct = ring_direct(out.codec, out.tile) &&
                  (out.tile.planes == 2 ||
                   ring_hides_quantizer(out.codec, ring_work(codec), out.tile, board));
     return out;
@@ -177,7 +177,7 @@ RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k) {
     const RingTile& tile = launch.tile;
     const auto columns   = static_cast<std::size_t>(tile.columns);
     // Of the columns; a 16-bit tile that quantizes its own activation has no launch before it.
-    const auto stages = tile.planes == 2 && ring_direct(tile)
+    const auto stages = tile.planes == 2 && ring_direct(launch.codec, tile)
                             ? std::size_t{0}
                             : static_cast<std::size_t>(k / kRingStageK) * columns *
                                   static_cast<std::size_t>(launch.passes);
@@ -202,7 +202,7 @@ std::size_t ring_signal_bytes() {
                 for (const int k : {2 * kRingStageK, kRingAnyK}) {
                     RingLaunch full{.codec = ring_codec(c.codec)};
                     full.tile = ring_schedule_tile(full.codec, schedule, columns, k);
-                    if (!ring_direct(full.tile)) continue;
+                    if (!ring_direct(full.codec, full.tile)) continue;
                     full.grid.ctas =
                         ring_most_ctas(full.codec, {c.group, c.decode}, full.tile, board);
                     most = std::max(most, ring_planes(full, 0).parts);

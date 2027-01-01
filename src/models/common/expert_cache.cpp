@@ -169,7 +169,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t keys_
         any_remote ? static_cast<std::size_t>(widest)
                    : std::min(kExpertStagingSlots, static_cast<std::size_t>(widest));
     staging_                 = DeviceBuffer(staged * largest);
-    stats_                   = DeviceBuffer(8 * sizeof(unsigned long long));
+    stats_                   = DeviceBuffer(2 * kStageCounters * sizeof(unsigned long long));
     stage_plan_              = DeviceBuffer(ops::kMoeStagePlanBytes);
     prefetch_plan_           = DeviceBuffer(ops::kMoeStagePlanBytes);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
@@ -390,6 +390,11 @@ ExpertCache::~ExpertCache() {
     if (prestage_stream_ != nullptr) { (void)cudaStreamDestroy(prestage_stream_); }
 }
 
+void ExpertCache::count_drafter(ops::MoeWeights& layer) {
+    if (stats_host_ == nullptr) { return; } // no call is staged (place_banks)
+    layer.stage_stats = static_cast<unsigned long long*>(stats_.p) + kStageCounters;
+}
+
 // The bytes of every expert's planes.
 std::size_t ExpertCache::planes_bytes() const noexcept {
     std::size_t bytes = 0;
@@ -563,7 +568,7 @@ void ExpertCache::between_rounds(cudaStream_t stream) {
         prestage_.pending = nullptr;
     }
     ++round_;
-    // The counters' snapshot (32 bytes) every 64 rounds, so /metrics is current on a fresh
+    // The counters' snapshot (128 bytes) every 64 rounds, so /metrics is current on a fresh
     // server too; describe() logs it every 1024, 40 rounds after a snapshot has landed.
     if ((round_ & 63U) == 0) {
         CUDA_CHECK(
@@ -583,6 +588,12 @@ std::string ExpertCache::describe() const {
           << static_cast<int>(1000.0 * (d - stats_host_[2] - stats_host_[3]) / d) / 10.0
           << " %, PCIe " << static_cast<int>(1000.0 * stats_host_[2] / d) / 10.0 << " %, CPU "
           << static_cast<int>(1000.0 * stats_host_[3] / d) / 10.0 << " %";
+    }
+    if (stats_host_ != nullptr && stats_host_[kStageCounters + 1] > 0) {
+        const unsigned long long* own = stats_host_ + kStageCounters;
+        const double d                = static_cast<double>(own[1]);
+        o << "; the drafter's calls " << own[0] << ": per call " << d / static_cast<double>(own[0])
+          << " distinct experts, PCIe " << static_cast<int>(1000.0 * own[2] / d) / 10.0 << " %";
     }
     if (stats_host_ != nullptr && stats_host_[5] > 0) {
         const double d = static_cast<double>(stats_host_[5]);
@@ -608,14 +619,19 @@ void ExpertCache::report(RuntimeStats& out) const noexcept {
     out.expert_cache       = true;
     out.expert_cache_slots = slot_count_;
     if (stats_host_ == nullptr) { return; }
-    out.expert_cache_staged_calls         = stats_host_[0];
-    out.expert_cache_call_experts         = stats_host_[1];
-    out.expert_cache_pcie_experts         = stats_host_[2];
-    out.expert_cache_cpu_experts          = stats_host_[3];
-    out.expert_cache_prefill_staged_calls = stats_host_[4];
-    out.expert_cache_prefill_call_experts = stats_host_[5];
-    out.expert_cache_prefill_pcie_experts = stats_host_[6];
-    out.expert_cache_prefill_cpu_experts  = stats_host_[7];
+    // The drafter's calls are in both: the whole and its own part.
+    const unsigned long long* own         = stats_host_ + kStageCounters;
+    out.expert_cache_staged_calls         = stats_host_[0] + own[0];
+    out.expert_cache_call_experts         = stats_host_[1] + own[1];
+    out.expert_cache_pcie_experts         = stats_host_[2] + own[2];
+    out.expert_cache_cpu_experts          = stats_host_[3] + own[3];
+    out.expert_cache_prefill_staged_calls = stats_host_[4] + own[4];
+    out.expert_cache_prefill_call_experts = stats_host_[5] + own[5];
+    out.expert_cache_prefill_pcie_experts = stats_host_[6] + own[6];
+    out.expert_cache_prefill_cpu_experts  = stats_host_[7] + own[7];
+    out.expert_cache_drafter_staged_calls = own[0];
+    out.expert_cache_drafter_call_experts = own[1];
+    out.expert_cache_drafter_pcie_experts = own[2];
 }
 
 } // namespace ninferno::models

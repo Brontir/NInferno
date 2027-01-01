@@ -1353,6 +1353,7 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
             p.gate_up_r8   = p.down_r8 = -1;
             p.w4a8_gate_up = gate_up;
             p.w4a8_down    = !gate_up;
+            p.fp16_gate_up = p.fp16_down = false;
             p.volta_hmma   = false;
             const Run run  = run_op(c, l, x, 0, wide, residual, &p);
             failures +=
@@ -1935,7 +1936,8 @@ int check_table_plans() {
         const Layer l = make_layer(k.c, k.seed);
         const auto plan = ops::detail::moe::plan_name(
             ops::detail::moe::select_plan(l.weights, k.c.config, k.tokens, k.prefill));
-        if (plan != k.plan) {
+        // A prompt's NVFP4 experts take the FP16 tile on RTX 30 and 40, whatever a table measured.
+        if (plan != k.plan && plan.find("|fp16") == std::string::npos) {
             std::cerr << k.c.label << " T=" << k.tokens << (k.prefill ? " of a prompt" : "")
                       << ": the table is not steering (" << plan << ")\n";
             ++failures;
@@ -2666,20 +2668,22 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
 
     struct Call {
         std::int32_t t;
-        bool w4a8;
+        bool w4a8;          // both stages forced onto it
+        bool prompt = w4a8; // under the prefill profile
     };
 
     std::vector<Call> calls;
     for (const std::int32_t t : widths) calls.push_back({t, false});
+    const auto prompts = moe::select_plan(l.weights, c.config, wide, true);
+    if (prompts.fp16_gate_up || prompts.fp16_down) calls.push_back({wide, false, true});
     // The grouped W4A8 path cannot read fragment-order IQ2_S or
     // IQ3_XXS. Test those banks on the selected R8 and RMMA paths.
-    if (!c.frag_experts && (moe::select_plan(l.weights, c.config, wide, true).w4a8() ||
-                            ops::detail::generic::w4a8_supports(c.gate_up))) {
+    if (!c.frag_experts && (prompts.w4a8() || ops::detail::generic::w4a8_supports(c.gate_up))) {
         calls.push_back({wide, true});
     }
     const auto plan_of = [&](const Call& call) {
-        if (!call.w4a8 && forced) return moe::parse_plan(forced, c.hidden).value();
-        auto p = moe::select_plan(l.weights, c.config, call.t, call.w4a8);
+        if (!call.prompt && forced) return moe::parse_plan(forced, c.hidden).value();
+        auto p = moe::select_plan(l.weights, c.config, call.t, call.prompt);
         if (call.w4a8) {
             p.w4a8_gate_up = p.w4a8_down = true;
             p.volta_hmma                 = false;
@@ -2689,7 +2693,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     };
     std::vector<Run> reference;
     for (const Call& call : calls) {
-        const ops::ScopedPrefillRoutes profile(call.w4a8);
+        const ops::ScopedPrefillRoutes profile(call.prompt);
         const auto p = plan_of(call);
         reference.push_back(run_op(c, l, x, 0, call.t, residual, &p));
     }
@@ -2714,7 +2718,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         }
     }
     for (std::size_t i = 0; i < calls.size(); ++i) {
-        const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+        const ops::ScopedPrefillRoutes profile(calls[i].prompt);
         const auto p  = plan_of(calls[i]);
         const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
         if (c.frag_experts && (calls[i].t == 5 || calls[i].t == 8)) {
@@ -2742,7 +2746,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     l.weights.call_tables   = static_cast<const std::uint8_t**>(call_tables.p);
     l.weights.stage_plan    = stage_plan.p;
     for (std::size_t i = 0; i < calls.size(); ++i) {
-        const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+        const ops::ScopedPrefillRoutes profile(calls[i].prompt);
         const auto p  = plan_of(calls[i]);
         const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
         if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
@@ -2840,7 +2844,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         l.weights.stage_stats  = static_cast<unsigned long long*>(stats.p);
         for (int pass = 0; pass < 2; ++pass) {
             for (std::size_t i = 0; i < calls.size(); ++i) {
-                const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+                const ops::ScopedPrefillRoutes profile(calls[i].prompt);
                 const auto p  = plan_of(calls[i]);
                 const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
                 if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
@@ -2883,7 +2887,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             const auto p     = plan_of(call);
             std::size_t want = 0;
             for (std::size_t i = 0; i < calls.size(); ++i) {
-                if (calls[i].t == wide && !calls[i].w4a8) want = i;
+                if (calls[i].t == wide && !calls[i].prompt) want = i;
             }
             // The kernel warm-up records the first's call, and a prompt's chunk may end there: the
             // recording ends all the same, twice, and the second's call takes none of its copies.
@@ -2945,7 +2949,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             // Nor does a short call between the wide ones take them: it admits nothing.
             dc.lent = true;
             for (std::size_t i = 0; i < calls.size(); ++i) {
-                const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+                const ops::ScopedPrefillRoutes profile(calls[i].prompt);
                 const auto p  = plan_of(calls[i]);
                 const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
                 if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
@@ -3146,7 +3150,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         l.weights.fetch_state   = static_cast<unsigned*>(fetch_state.p);
         for (int pass = 0; pass < 2; ++pass) {
             for (std::size_t i = 0; i < calls.size(); ++i) {
-                const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+                const ops::ScopedPrefillRoutes profile(calls[i].prompt);
                 const auto p  = plan_of(calls[i]);
                 const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
                 if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
@@ -3942,6 +3946,67 @@ int check_prompt_a8(Case c, std::uint32_t seed) {
     return failures;
 }
 
+// The FP16 tile of a prompt's experts (MoePlan::fp16_gate_up, fp16_down): on RTX 30 and 40 every
+// format it reads, rows that end inside a superblock of 256, both row orders, one up row alone, a
+// divisor per expert, and jobs on either side of its two widths; then the byte rule.
+int check_fp16() {
+    const auto& d    = device_class();
+    const bool takes = d.major == 8 && (d.minor == 6 || d.minor == 9);
+    Case base;
+    base.experts       = 12;
+    base.top_k         = 4;
+    base.shared_inter  = 0;
+    base.config.top_k  = base.top_k;
+    base.expert_policy = ops::LinearPolicy::AllowA8;
+    base.router_bias = base.expert_bias = base.expert_scale = base.shared_gate = false;
+    base.selection_bias                                                        = true;
+    base.epilogue       = ops::MoeEpilogue::Store;
+    base.config.scoring = ops::MoeScoring::Sigmoid;
+    std::uint32_t seed  = 4470;
+    int failures        = 0;
+    const auto run      = [&](Case c, const char* what, bool down = true) {
+        c.label = std::string("FP16 experts ") + what;
+        const ops::ScopedPrefillRoutes profile(true);
+        const Layer l   = make_layer(c, seed);
+        const auto plan = ops::detail::moe::select_plan(l.weights, c.config, 130, true);
+        if (plan.fp16_gate_up != takes || plan.fp16_down != (takes && down)) {
+            std::cerr << c.label << ": took " << ops::detail::moe::plan_name(plan) << '\n';
+            ++failures;
+        }
+        failures += check_case(c, seed, {1, 17, 90, 130, 400});
+        failures += check_invariance(c, seed);
+        failures += check_relocation(c, seed, {1, 17, 90});
+        seed += 10;
+    };
+    using Q           = QType;
+    using Act         = ops::MoeActivation;
+    const auto shaped = [&](Q gate_up, Q down, int hidden, int inter, Act act) {
+        Case c              = base;
+        c.gate_up           = gate_up;
+        c.down              = down;
+        c.hidden            = hidden;
+        c.inter             = inter;
+        c.config.activation = act;
+        return c;
+    };
+    run(shaped(Q::NVFP4, Q::NVFP4, 512, 320, Act::SwiGlu), "nvfp4 F320");
+    run(shaped(Q::NVFP4, Q::NVFP4, 448, 192, Act::GeGluTanh), "nvfp4 H448 F192");
+    Case c                  = shaped(Q::NVFP4, Q::NVFP4, 256, 512, Act::SwiGlu);
+    c.split_divisors        = true;
+    c.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+    run(c, "nvfp4 interleaved, a divisor an expert");
+    run(shaped(Q::NVFP4, Q::GGML_Q5_K, 512, 256, Act::Relu2), "nvfp4 relu2, q5k");
+    c           = shaped(Q::NVFP4, Q::NVFP4, 448, 256, Act::SwiGlu);
+    c.input_pad = 64;
+    run(c, "nvfp4 padded");
+    run(shaped(Q::GGML_Q4_K, Q::GGML_Q5_K, 768, 512, Act::SwiGlu), "q4k, q5k");
+    c              = shaped(Q::GGML_Q4_K, Q::GGML_Q4_K, 512, 256, Act::GeGluTanh);
+    c.frag_experts = true;
+    run(c, "q4k in fragment order");
+    run(shaped(Q::GGML_Q4_K, Q::GGML_Q6_K, 512, 256, Act::SwiGlu), "q4k beside q6k on int8", false);
+    return failures;
+}
+
 // Rounds of a layer with prompt_a8, each in the workspace its width asks for: the shared expert of
 // a round may take a tile that a prompt does not.
 int check_prompt_a8_rounds(Case c, std::uint32_t seed) {
@@ -4010,6 +4075,15 @@ int check_fp4() {
         failures += check_w4a8(half, seed++, {17, 130});
         failures += check_relocation(half, seed++, {1, 2, 5, 8, 24, 40});
         if (activation == ops::MoeActivation::Relu2) failures += check_prompt_a8_rounds(c, seed++);
+        if (activation == ops::MoeActivation::Situ) {
+            // Different counts of 16-value groups in the two quantizer calls.
+            Case mixed    = c;
+            mixed.hidden  = 2304;
+            mixed.inter   = 1152;
+            mixed.experts = 4;
+            mixed.label += " paired residuals";
+            failures += check_w4a8(mixed, 473U, {17, 65});
+        }
     }
     return failures;
 }
@@ -4047,10 +4121,11 @@ int check_mx8_wide(const Case& base, std::uint32_t seed) {
 int main(int argc, char** argv) {
     const std::string part = argc == 3 && std::string_view(argv[1]) == "--part" ? argv[2] : "";
     if (argc != 1 && part != "random0" && part != "random1" && part != "random2" &&
-        part != "layers" && part != "mx8" && part != "fp4" && part != "int8" && part != "streams" &&
-        part != "halves" && part != "cache") {
-        std::cerr << "usage: ninferno_moe_test "
-                     "[--part random0|random1|random2|layers|mx8|fp4|int8|streams|halves|cache]\n";
+        part != "layers" && part != "mx8" && part != "fp4" && part != "fp16" && part != "int8" &&
+        part != "streams" && part != "halves" && part != "cache") {
+        std::cerr
+            << "usage: ninferno_moe_test "
+               "[--part random0|random1|random2|layers|mx8|fp4|fp16|int8|streams|halves|cache]\n";
         return 2;
     }
     if (part == "fp4") {
@@ -4073,6 +4148,23 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::cout << "moe fp4: OK\n";
+        return 0;
+    }
+    if (part == "fp16") {
+        if (!cuda_available()) return 77;
+        int failures = 0;
+        try {
+            failures += check_fp16();
+        } catch (const std::exception& e) {
+            std::cerr << "fp16: " << e.what() << '\n';
+            ++failures;
+        }
+        if (!filter_matched(part)) return 1;
+        if (failures != 0) {
+            std::cerr << "moe fp16: " << failures << " failure(s)\n";
+            return 1;
+        }
+        std::cout << "moe fp16: OK\n";
         return 0;
     }
     if (part == "halves") {

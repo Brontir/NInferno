@@ -45,22 +45,22 @@ void Parameters::attach_expert_cache() {
             layers.push_back(&m->weights);
         }
     }
-    const std::size_t target = layers.size();
+    ops::MoeWeights* drafter = nullptr;
     if (mtp) {
-        if (auto* m = std::get_if<GenericMoeParameters>(&mtp->ffn)) {
-            layers.push_back(&m->weights);
-        }
+        if (auto* m = std::get_if<GenericMoeParameters>(&mtp->ffn)) { drafter = &m->weights; }
     }
     if (qwen4_mtp) {
         if (auto* m = std::get_if<GenericMoeParameters>(&qwen4_mtp->base.ffn)) {
-            layers.push_back(&m->weights);
+            drafter = &m->weights;
         }
     }
+    if (drafter != nullptr) { layers.push_back(drafter); }
     if (layers.empty()) { return; }
     // An MTP block's prompt columns leave their keys (TextContext::mtp_prefill_chunk).
-    const std::size_t keys_only = layers.size() - target;
+    const std::size_t keys_only = drafter != nullptr ? 1 : 0;
     expert_cache = make_expert_cache(std::move(layers), keys_only, expert_offload_load(options),
                                      model.backing());
+    if (drafter != nullptr) { expert_cache->count_drafter(*drafter); }
 }
 
 Parameters::Parameters(const Model& source)
