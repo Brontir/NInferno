@@ -843,9 +843,6 @@ const std::vector<NotRule>& not_rules() {
          "the shared memory a board gives a block (a device limit)"},
         {"generic_ring_shape.h", "kRingCompanionBytes", 1,
          "the shared memory padded CTAs leave a kernel beside them (that kernel's need)"},
-        {"generic_ring_shape.h", "kRingShortDecode", 1,
-         "the decode under which a wide tile leaves its loop more of them, by the compiler's code "
-         "(a form of the kernel)"},
         {"generic_ring_shape.h", "kRingSpareColumns", 1,
          "the width from which a tile leaves its units' loop some registers, by the compiler's "
          "code "
