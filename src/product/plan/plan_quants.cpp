@@ -352,7 +352,10 @@ offload_price_of(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
         if (options.expert_offload != ExpertOffload::Auto) { return options.expert_cache_mib; }
         EngineOptions planned = options;
         planned.speculative   = speculative;
-        const auto plan       = runtime::dry_run_plan(facts.model, inputs.device, planned);
+        runtime::PlanModelFacts model = facts.model;
+        attach_drafter(model, inputs.subject, speculative, inputs.drafter_bytes,
+                       inputs.drafter_state);
+        const auto plan = runtime::dry_run_plan(model, inputs.device, planned);
         if (!plan.expert_cache_mib) { throw std::runtime_error("no routed experts to offload"); }
         return *plan.expert_cache_mib;
     };
