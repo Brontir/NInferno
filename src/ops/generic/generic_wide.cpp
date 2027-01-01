@@ -28,12 +28,10 @@ bool wide_on_device() {
 
 bool on_16_bytes(const void* p) { return (reinterpret_cast<std::uintptr_t>(p) & 15U) == 0; }
 
-bool wide_k(std::int32_t k) { return k >= kWideStageK && k % kWideStageK == 0; }
-
 // The tile counts a plane's bytes in 32 bits (plane_load); no plane has more than Q8_0's, one a
 // value.
-bool wide_extent(std::int64_t n, std::int32_t k) {
-    return wide_k(k) && n * k <= std::numeric_limits<std::uint32_t>::max();
+bool wide_extent(QType qtype, std::int64_t n, std::int32_t k) {
+    return wide_takes_k(qtype, k) && n * k <= std::numeric_limits<std::uint32_t>::max();
 }
 
 std::size_t pass_bytes(std::int32_t k, std::int32_t rows, Epilogue epilogue, std::int32_t tokens) {
@@ -63,6 +61,12 @@ bool wide_supports(QType qtype) {
     return codec.has_value() && wide_compiled(*codec);
 }
 
+bool wide_takes_k(QType qtype, std::int32_t k) {
+    const auto codec = format_facts(qtype).codec;
+    if (!codec || !wide_compiled(*codec) || k < kWideStageK) return false;
+    return k % (wide_short_rows(*codec) ? kWideQuarterK : kWideStageK) == 0;
+}
+
 int wide_schedule_count() noexcept { return 1; }
 
 ScheduleRefusal wide_refusal(int index, const Weight& w) {
@@ -72,13 +76,13 @@ ScheduleRefusal wide_refusal(int index, const Weight& w) {
     if (!on_16_bytes(w.qdata) || !on_16_bytes(w.qhigh) || !on_16_bytes(w.scales)) {
         return ScheduleRefusal::Alignment;
     }
-    return wide_extent(w.n, w.k) ? ScheduleRefusal::None : ScheduleRefusal::Extent;
+    return wide_extent(w.qtype, w.n, w.k) ? ScheduleRefusal::None : ScheduleRefusal::Extent;
 }
 
 WideGrid wide_launch_grid(std::int32_t k, std::int32_t rows, Epilogue epilogue,
                           std::int32_t tokens) {
     const DeviceClass& d = device_class();
-    return wide_grid(epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, k / kWideStageK,
+    return wide_grid(epilogue == Epilogue::SwiGlu ? (rows + 7) / 8 * 16 : rows, wide_superblocks(k),
                      tokens,
                      wide_board(d.sms, static_cast<double>(class_l2_bytes(d)),
                                 d.facts.dram_bytes_per_s(), d.facts.reference_clock_hz()));
@@ -95,9 +99,9 @@ std::size_t wide_workspace_bytes(std::int32_t k, std::int32_t rows, Epilogue epi
 std::size_t wide_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t min_tokens,
                                 std::int32_t max_tokens) {
     if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens) return 0;
-    const bool takes = weight != nullptr
-                           ? wide_refusal(0, *weight) == ScheduleRefusal::None
-                           : wide_supports(p.qtype) && wide_extent(p.n, p.k) && wide_on_device();
+    const bool takes = weight != nullptr ? wide_refusal(0, *weight) == ScheduleRefusal::None
+                                         : wide_supports(p.qtype) &&
+                                               wide_extent(p.qtype, p.n, p.k) && wide_on_device();
     if (!takes) return 0;
     if (min_tokens == max_tokens) { return wide_workspace_bytes(p.k, p.n, p.epilogue, max_tokens); }
     // By steps of the units' columns: what the CTAs leave one another need not grow with the call.

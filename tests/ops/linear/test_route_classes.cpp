@@ -390,7 +390,10 @@ bool other_old_rule(generic::Family family, int index, const Weight& w, LinearPo
     case generic::Family::WideMma: // any policy: 16-bit activations
         return index == 0 && generic::wide_supports(w.qtype) && features.mma_bf16_native &&
                aligned(w.qdata, 16) && (w.qhigh == nullptr || aligned(w.qhigh, 16)) &&
-               (w.scales == nullptr || aligned(w.scales, 16)) && w.k % 256 == 0;
+               (w.scales == nullptr || aligned(w.scales, 16)) &&
+               (w.k % 256 == 0 ||
+                (w.k > 256 && w.k % 64 == 0 && // a scale a block: the last superblock unfilled
+                 (w.qtype == QType::Q8_G32_FP16 || w.qtype == QType::GGML_Q4_0)));
     default:
         return false;
     }

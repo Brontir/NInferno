@@ -1,7 +1,7 @@
 #pragma once
 
 // What the loads a server runs say of a choice made once for all of them: its drafter, or a start
-// with a drafter against one without (DECISIONS 117, 352).
+// with a drafter against one without (DECISIONS 117, 352, 390).
 
 #include <algorithm>
 #include <cstddef>
