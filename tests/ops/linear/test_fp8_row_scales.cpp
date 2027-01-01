@@ -303,8 +303,8 @@ int check_largest_sums(const Case& c) {
     Stored full = store(c, kF32Scales, std::vector<float>(static_cast<std::size_t>(c.n), 0x1p-9F));
     std::memset(full.host.payload.data(), 0x7e, static_cast<std::size_t>(c.n) * c.k);
     full.payload.copy_from_host(full.host.payload.data(), full.host.payload.size());
-    const DeviceBuffer ones = to_device(std::vector<std::uint16_t>(
-        static_cast<std::size_t>(c.k) * kWidest, f32_to_bf16(1.0F)));
+    const DeviceBuffer ones = to_device(
+        std::vector<std::uint16_t>(static_cast<std::size_t>(c.k) * kWidest, f32_to_bf16(1.0F)));
     const std::uint16_t want = f32_to_bf16(static_cast<float>(c.k) * 0.875F);
     int failures             = 0;
     for (const std::int32_t tokens : {17, 64, 128, 192, 256, 512, 1024, 1025}) {
@@ -313,8 +313,8 @@ int check_largest_sums(const Case& c) {
         if (off == 0) continue;
         std::cerr << c.name << " [" << c.n << "," << c.k << "] T=" << tokens << ": " << off
                   << " of the largest sums are not exact, the first "
-                  << bf16_to_f32(*std::find_if(got.begin(), got.end(),
-                                               [&](auto v) { return v != want; }))
+                  << bf16_to_f32(
+                         *std::find_if(got.begin(), got.end(), [&](auto v) { return v != want; }))
                   << " for " << bf16_to_f32(want) << '\n';
         ++failures;
     }

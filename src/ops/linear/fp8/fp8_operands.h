@@ -17,10 +17,10 @@ struct Fp8A16Operands {
     int rows, k, tokens;
 };
 
-// How many products of 32 values an E4M3 tile sums in FP16 before it adds them in FP32: on an RTX 40
-// a product that adds to FP32 runs at half the rate. None where it does not (RTX 50's block-scaled
-// form) or where there is no such product (before sm_89). One number for every tile, so a token's
-// bytes do not depend on the call's width.
+// How many products of 32 values an E4M3 tile sums in FP16 before it adds them in FP32: on an RTX
+// 40 a product that adds to FP32 runs at half the rate. None where it does not (RTX 50's
+// block-scaled form) or where there is no such product (before sm_89). One number for every tile,
+// so a token's bytes do not depend on the call's width.
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 89
 inline constexpr int kFp8HalfSteps = 4;
 #else
