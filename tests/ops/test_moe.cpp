@@ -3942,6 +3942,31 @@ int check_prompt_a8(Case c, std::uint32_t seed) {
     return failures;
 }
 
+// Rounds of a layer with prompt_a8, each in the workspace its width asks for: the shared expert of
+// a round may take a tile that a prompt does not.
+int check_prompt_a8_rounds(Case c, std::uint32_t seed) {
+    c.hidden        = 2048;
+    c.shared_inter  = 4096;
+    c.shared_format = QType::NVFP4;
+    c.shared_policy = ops::LinearPolicy::A16Only;
+    c.label += " rounds beside a shared expert";
+    if (filtered_out(c.label)) return 0;
+    Layer l             = make_layer(c, seed);
+    l.weights.prompt_a8 = true;
+    int failures        = 0;
+    for (const std::int32_t t : {1, 2, 5, 8, 17, 33, 64}) {
+        const auto x = random_bf16(static_cast<std::size_t>(t) * c.hidden, seed + 31, -1.0, 1.0);
+        const std::vector<std::uint16_t> residual(x.size());
+        try {
+            (void)run_op(c, l, x, 0, t, residual);
+        } catch (const std::exception& e) {
+            std::cerr << c.label << " T=" << t << ": " << e.what() << '\n';
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 // NVFP4 experts on the FP4 MMA, the activation in two NVFP4 rows (moe_a4x2.cu): every activation
 // and both row orders, biases, a divisor per matrix, rows that end inside a CTA's 128, K steps of
 // 128 to more than are in flight, and relocated experts.
@@ -3984,6 +4009,7 @@ int check_fp4() {
         half.label  = c.label + " half a step";
         failures += check_w4a8(half, seed++, {17, 130});
         failures += check_relocation(half, seed++, {1, 2, 5, 8, 24, 40});
+        if (activation == ops::MoeActivation::Relu2) failures += check_prompt_a8_rounds(c, seed++);
     }
     return failures;
 }

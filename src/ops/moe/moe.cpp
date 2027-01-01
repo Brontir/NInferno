@@ -958,22 +958,22 @@ bool shared_in_ring_passes(const MoeWeights& w, std::int32_t tokens) {
 
 bool moe_short_prompt_tier(const MoeWeights& weights) { return detail::moe::a4x2_banks(weights); }
 
-std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
-                                std::int32_t min_tokens, std::int32_t max_tokens) {
+namespace {
+
+// Under the profile in force.
+std::size_t profile_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
+                                    std::int32_t min_tokens, std::int32_t max_tokens) {
     using namespace detail::moe;
     const Geometry g = validate(weights, config);
     if (min_tokens < 1 || max_tokens < min_tokens) {
         throw std::invalid_argument("moe workspace: invalid token interval");
     }
-    // The bound holds under either profile: a prompt's tier of its own (prompt_a8) is in it
-    // whichever one the caller asks under.
-    const ScopedPrefillRoutes prompts(prefill_routes_active() || weights.prompt_a8);
     if (weights.offloaded && max_tokens > kMoeOffloadTile) {
         // run_tiles: the routing of every token beside the logits, then the buffers, of a tile.
         WorkspaceLayoutBuilder layout;
         (void)layout.alloc(DType::I32, {config.top_k, max_tokens});
         (void)layout.alloc(DType::FP32, {config.top_k, max_tokens});
-        const std::size_t tile = moe_workspace_bytes(weights, config, 1, kMoeOffloadTile);
+        const std::size_t tile = profile_workspace_bytes(weights, config, 1, kMoeOffloadTile);
         (void)layout.alloc_bytes(
             std::max(tile, sizeof(float) * static_cast<std::size_t>(g.experts) * kMoeOffloadTile),
             256);
@@ -1018,6 +1018,18 @@ std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& conf
         bytes                          = std::max(bytes, bound(r8_tokens, r8));
     }
     return bytes;
+}
+
+} // namespace
+
+std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
+                                std::int32_t min_tokens, std::int32_t max_tokens) {
+    const std::size_t asked = profile_workspace_bytes(weights, config, min_tokens, max_tokens);
+    if (!weights.prompt_a8) return asked;
+    // The bound holds under either profile: a prompt has a tier of its own, and a round may send
+    // the shared expert where a prompt does not (the ring tile).
+    const ScopedPrefillRoutes other(!prefill_routes_active());
+    return std::max(asked, profile_workspace_bytes(weights, config, min_tokens, max_tokens));
 }
 
 namespace detail::moe {
