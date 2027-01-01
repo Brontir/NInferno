@@ -443,7 +443,40 @@ std::vector<double> quantized_mx8(const std::vector<double>& v) {
     return out;
 }
 
-std::vector<double> quantized_a8(const std::vector<double>& v, bool mx = false) {
+// The activation of the NVFP4 banks' FP4 MMA (launch_moe_a4x2_quantize): the row times a power of
+// two that brings its largest value to [1024, 2048), then per 16 values an E4M3 scale, a sixth of
+// the largest, and E2M1 codes, and the same again of what those left over.
+std::vector<double> quantized_a4x2(const std::vector<double>& v) {
+    float most = 0.0F;
+    for (const double x : v) most = std::max(most, std::fabs(static_cast<float>(x)));
+    std::vector<double> out(v.size(), 0.0);
+    if (most == 0.0F) return out;
+    int e = 0;
+    std::frexp(most, &e); // most = m * 2^e, m in [0.5, 1)
+    const float factor = std::ldexp(1.0F, std::min(126, 11 - e));
+    for (std::size_t base = 0; base + 16 <= v.size(); base += 16) {
+        std::array<float, 16> left{};
+        for (std::size_t i = 0; i < 16; ++i) left[i] = static_cast<float>(v[base + i]) * factor;
+        for (int term = 0; term < 2; ++term) {
+            float amax = 0.0F;
+            for (const float x : left) amax = std::max(amax, std::fabs(x));
+            const auto scale = static_cast<float>(e4m3_rne(amax * (1.0F / 6.0F)));
+            if (scale == 0.0F) break;
+            for (std::size_t i = 0; i < 16; ++i) {
+                // E2M1: 0, 0.5, 1, 1.5, 2, 3, 4, 6, to the nearest, a tie to the even code.
+                const float a = std::min(6.0F, std::fabs(left[i] * (1.0F / scale)));
+                const float step = a < 2.0F ? 0.5F : a < 4.0F ? 1.0F : 2.0F;
+                const float q    = std::copysign(std::nearbyint(a / step) * step, left[i]);
+                out[base + i] += static_cast<double>(q) * scale / factor;
+                left[i] = std::fma(-q, scale, left[i]);
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<double> quantized_a8(const std::vector<double>& v, bool mx = false, bool fp4 = false) {
+    if (fp4) return quantized_a4x2(v);
     if (mx) return quantized_mx8(v);
     std::vector<double> out(v.size());
     for (std::size_t base = 0; base + 32 <= v.size(); base += 32) {
@@ -463,7 +496,14 @@ std::vector<double> quantized_a8(const std::vector<double>& v, bool mx = false) 
 struct A8Stages {
     bool gate_up = false, down = false;
     bool mx = false; // both quantize as MXFP8 (--part mx8 on MXFP4 banks)
+    bool fp4 = false; // both as two NVFP4 rows (fp4_banks)
 };
+
+// Whether the build runs the case's W4A8 stages on its FP4 MMA (moe.cpp a4x2_banks).
+bool fp4_banks(const Case& c) {
+    return ops::detail::kNativeNvfp4 && c.gate_up == QType::NVFP4 && c.down == QType::NVFP4 &&
+           !c.up && c.input_pad == 0 && c.hidden % 128 == 0 && c.inter % 128 == 0;
+}
 
 // Whether the grouped W4A8 of MXFP4 banks quantizes MXFP8 (the block-scaled MMA): by default on
 // sm_120a builds except under --part int8; --part mx8 forces it.
@@ -474,7 +514,8 @@ bool g_mx8 = false;
 A8Stages a8_stages(const Case& c, const ops::detail::moe::MoePlan& p) {
     if (p.w4a8()) {
         return {p.w4a8_gate_up, p.w4a8_down, g_mx8 && p.w4a8_gate_up && p.w4a8_down &&
-                                                 c.gate_up == QType::MXFP4 && c.down == QType::MXFP4};
+                                                 c.gate_up == QType::MXFP4 && c.down == QType::MXFP4,
+                fp4_banks(c)};
     }
     return {p.gate_up_r8 >= 0, p.down_r8 >= 0};
 }
@@ -486,7 +527,7 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
     // widened with zeros to a padded bank's K.
     std::vector<double> xw = x;
     xw.resize(static_cast<std::size_t>(H + c.input_pad), 0.0);
-    const std::vector<double> xe = a8.gate_up ? quantized_a8(xw, a8.mx) : xw;
+    const std::vector<double> xe = a8.gate_up ? quantized_a8(xw, a8.mx, a8.fp4) : xw;
     std::vector<double> logit(E), score(E), rank(E);
     for (int e = 0; e < E; ++e) {
         logit[e] = dot(l.router, e, x) + (l.has_router_bias ? l.router_bias.values[e] : 0.0);
@@ -536,7 +577,7 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
             const double u = dot(l.gate_up, ur, xe) + (l.has_expert_bias ? l.gate_up_bias.values[ur] : 0.0);
             mid[i] = round_bf16(act(c.config, g, u));
         }
-        if (a8.down) mid = quantized_a8(mid, a8.mx);
+        if (a8.down) mid = quantized_a8(mid, a8.mx, a8.fp4);
         expert[k].resize(static_cast<std::size_t>(H));
         for (int h = 0; h < H; ++h) {
             const int row = e * H + h;
@@ -1226,6 +1267,48 @@ int check_r8(const Case& base, std::uint32_t seed, const std::vector<std::int32_
 
 const char* qname(QType q);
 
+// NVFP4 experts on the FP4 MMA, the activation in two NVFP4 rows (moe_a4x2.cu): every activation
+// and both row orders, biases, a divisor per matrix, rows that end inside a CTA's 128, K steps of
+// 128 to more than are in flight, and relocated experts.
+int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths);
+int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths,
+                     const char* forced = nullptr);
+int check_fp4() {
+    Case c;
+    c.experts = 16;
+    c.top_k = c.config.top_k = 4;
+    c.hidden                 = 640;
+    c.inter                  = 384;
+    c.shared_inter           = 0;
+    c.gate_up = c.down       = QType::NVFP4;
+    c.config.scoring         = ops::MoeScoring::Sigmoid;
+    c.router_bias = c.expert_scale = c.expert_bias = c.shared_gate = false;
+    c.selection_bias                                               = true;
+    c.epilogue                                                     = ops::MoeEpilogue::Store;
+    std::uint32_t seed                                             = 400;
+    int failures                                                   = 0;
+    for (const auto activation : {ops::MoeActivation::SwiGlu, ops::MoeActivation::GeGlu,
+                                  ops::MoeActivation::Situ, ops::MoeActivation::Relu2}) {
+        c.config.activation = activation;
+        c.config.alpha      = 0.25F; // Situ's caps, small enough to bind
+        c.config.limit      = 0.75F;
+        c.label             = "fp4 " + std::to_string(static_cast<int>(activation));
+        failures += check_w4a8(c, seed++, {17, 70, 130, 257});
+        Case hard           = c;
+        hard.expert_bias    = true;
+        hard.split_divisors = true;
+        hard.hidden         = 256;
+        hard.inter          = 128;
+        if (activation == ops::MoeActivation::SwiGlu) {
+            hard.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+        }
+        hard.label = c.label + " biased, a divisor per matrix";
+        failures += check_w4a8(hard, seed++, {17, 96});
+        failures += check_relocation(hard, seed++, {8, 40, 96}, nullptr);
+    }
+    return failures;
+}
+
 // The grouped W4A8 (MoePlan::w4a8): the prefill plan with both expert stages on the int8 tier,
 // against the oracle with both stages' activations quantized per 32 values, and each token's bytes
 // those of the widest call at any T and position and on every tile the layer admits (no K split; a
@@ -1236,7 +1319,8 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
     Case c                  = base;
     c.expert_policy         = ops::LinearPolicy::AllowA8;
     const Layer l           = make_layer(c, seed);
-    const A8Stages a8{true, true, g_mx8 && c.gate_up == QType::MXFP4 && c.down == QType::MXFP4};
+    const A8Stages a8{true, true, g_mx8 && c.gate_up == QType::MXFP4 && c.down == QType::MXFP4,
+                      fp4_banks(c)};
     const std::int32_t wide = widths.back();
     const auto x = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
@@ -1285,7 +1369,8 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
             p.w4a8_down    = !gate_up;
             p.volta_hmma   = false;
             const Run run  = run_op(c, l, x, 0, wide, residual, &p);
-            failures += compare_run(c, l, x, residual, 0, wide, run, {gate_up, !gate_up},
+            failures += compare_run(c, l, x, residual, 0, wide, run,
+                                    {gate_up, !gate_up, false, a8.fp4},
                                     c.label + " " + moe::plan_name(p) + " T=" + std::to_string(wide));
         }
     }
@@ -2482,7 +2567,7 @@ int check_iq3_block(const Case& c, std::uint32_t seed,
 // (R8 at decode widths, the register MMA wider) and, at the widest, the forced grouped W4A8.
 // Where the ups are a bank of their own (MoeWeights::up) it moves as the other two do.
 int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths,
-                     const char* forced = nullptr) {
+                     const char* forced) {
     if (filtered_out(base.label + " relocated")) return 0;
     namespace moe             = ops::detail::moe;
     Case c                    = base;
@@ -3778,11 +3863,33 @@ int check_own_scale_tiles() {
 int main(int argc, char** argv) {
     const std::string part = argc == 3 && std::string_view(argv[1]) == "--part" ? argv[2] : "";
     if (argc != 1 && part != "random0" && part != "random1" && part != "random2" &&
-        part != "layers" && part != "mx8" && part != "int8" && part != "streams" &&
+        part != "layers" && part != "mx8" && part != "fp4" && part != "int8" && part != "streams" &&
         part != "halves" && part != "cache") {
         std::cerr << "usage: ninferno_moe_test "
-                     "[--part random0|random1|random2|layers|mx8|int8|streams|halves|cache]\n";
+                     "[--part random0|random1|random2|layers|mx8|fp4|int8|streams|halves|cache]\n";
         return 2;
+    }
+    if (part == "fp4") {
+        // The FP4 MMA: sm_120a family builds only.
+        if (!ops::detail::kNativeNvfp4) {
+            std::cout << "no FP4 MMA in this build; skipping fp4\n";
+            return 77;
+        }
+        if (!cuda_available()) return 77;
+        int failures = 0;
+        try {
+            failures += check_fp4();
+        } catch (const std::exception& e) {
+            std::cerr << "fp4: " << e.what() << '\n';
+            ++failures;
+        }
+        if (!filter_matched(part)) return 1;
+        if (failures != 0) {
+            std::cerr << "moe fp4: " << failures << " failure(s)\n";
+            return 1;
+        }
+        std::cout << "moe fp4: OK\n";
+        return 0;
     }
     if (part == "halves") {
         if (!cuda_available()) return 77;
