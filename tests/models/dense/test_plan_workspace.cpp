@@ -1210,7 +1210,8 @@ int main() {
             inkling2_step_is_the_census(inkling());
             {
                 const art::Directory directory = inkling();
-                const auto model               = ink::Model::describe(directory, ink::ActivationProfile::Artifact);
+                const auto model =
+                    ink::Model::describe(directory, ink::ActivationProfile::Artifact);
                 same_experts("Inkling-2-Mini", directory, rt::expert_facts(model->config()));
                 check(rt::expert_facts(model->config()).routed == 128,
                       "Inkling-2-Mini: a start reports its 128 routed experts");

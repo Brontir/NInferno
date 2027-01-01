@@ -464,7 +464,7 @@ std::vector<double> quantized_a4x2(const std::vector<double>& v) {
             if (scale == 0.0F) break;
             for (std::size_t i = 0; i < 16; ++i) {
                 // E2M1: 0, 0.5, 1, 1.5, 2, 3, 4, 6, to the nearest, a tie to the even code.
-                const float a = std::min(6.0F, std::fabs(left[i] * (1.0F / scale)));
+                const float a    = std::min(6.0F, std::fabs(left[i] * (1.0F / scale)));
                 const float step = a < 2.0F ? 0.5F : a < 4.0F ? 1.0F : 2.0F;
                 const float q    = std::copysign(std::nearbyint(a / step) * step, left[i]);
                 out[base + i] += static_cast<double>(q) * scale / factor;
@@ -513,8 +513,9 @@ bool g_mx8 = false;
 // block-scaled MMA takes MXFP4 banks), which the speed profile runs from 64 tokens.
 A8Stages a8_stages(const Case& c, const ops::detail::moe::MoePlan& p) {
     if (p.w4a8()) {
-        return {p.w4a8_gate_up, p.w4a8_down, g_mx8 && p.w4a8_gate_up && p.w4a8_down &&
-                                                 c.gate_up == QType::MXFP4 && c.down == QType::MXFP4,
+        return {p.w4a8_gate_up, p.w4a8_down,
+                g_mx8 && p.w4a8_gate_up && p.w4a8_down && c.gate_up == QType::MXFP4 &&
+                    c.down == QType::MXFP4,
                 fp4_banks(c)};
     }
     return {p.gate_up_r8 >= 0, p.down_r8 >= 0};
@@ -1327,9 +1328,9 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
             p.w4a8_down    = !gate_up;
             p.volta_hmma   = false;
             const Run run  = run_op(c, l, x, 0, wide, residual, &p);
-            failures += compare_run(c, l, x, residual, 0, wide, run,
-                                    {gate_up, !gate_up, false, a8.fp4},
-                                    c.label + " " + moe::plan_name(p) + " T=" + std::to_string(wide));
+            failures +=
+                compare_run(c, l, x, residual, 0, wide, run, {gate_up, !gate_up, false, a8.fp4},
+                            c.label + " " + moe::plan_name(p) + " T=" + std::to_string(wide));
         }
     }
     // An A16 expert policy refuses the plan.
@@ -3828,8 +3829,8 @@ int check_fp4() {
     c.hidden                 = 640;
     c.inter                  = 384;
     c.shared_inter           = 0;
-    c.gate_up = c.down       = QType::NVFP4;
-    c.config.scoring         = ops::MoeScoring::Sigmoid;
+    c.gate_up = c.down = QType::NVFP4;
+    c.config.scoring   = ops::MoeScoring::Sigmoid;
     c.router_bias = c.expert_scale = c.expert_bias = c.shared_gate = false;
     c.selection_bias                                               = true;
     c.epilogue                                                     = ops::MoeEpilogue::Store;

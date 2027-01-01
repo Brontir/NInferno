@@ -12,9 +12,9 @@
 namespace ninferno::runtime {
 
 // `family` the checkpoint's text model_type; `whose` the matrices ("the attention's").
-[[nodiscard]] inline std::string
-prompt_activations_note(std::optional<models::PromptInt8> rule, const std::string& family,
-                        const std::string& whose) {
+[[nodiscard]] inline std::string prompt_activations_note(std::optional<models::PromptInt8> rule,
+                                                         const std::string& family,
+                                                         const std::string& whose) {
     if (!rule) { return {}; }
     if (*rule == models::PromptInt8::Unmeasured) {
         return "prompts keep the publisher's 16 bits on " + whose +

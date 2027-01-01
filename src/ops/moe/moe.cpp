@@ -795,7 +795,8 @@ bool a4x2_banks(const MoeWeights& w) {
 } // namespace
 
 bool w4a8_tile_admitted(const MoeWeights& w, int columns) {
-    const bool whole = mx8_banks(w) || a4x2_banks(w) || w.gate_up_experts != nullptr || w.down_experts != nullptr;
+    const bool whole =
+        mx8_banks(w) || a4x2_banks(w) || w.gate_up_experts != nullptr || w.down_experts != nullptr;
     return moe_w4a8_tile(columns) && (columns == kJobColumns || !whole);
 }
 
@@ -1159,9 +1160,7 @@ MoeStageRoutes stage_routes(const MoeWeights& weights, const MoePlan& plan) {
             // Two plain MXFP4 banks on an sm_120a build run the block-scaled MMA with MXFP8
             // activations (launch_moe_w4a8_mx) in the tier's place.
             s.kernel = MoeStageKernel::W4a8;
-            s.name   = a4x2_banks(weights)  ? "w4a8.a4x2"
-                       : mx8_banks(weights) ? "w4a8.mx8"
-                                            : "w4a8";
+            s.name   = a4x2_banks(weights) ? "w4a8.a4x2" : mx8_banks(weights) ? "w4a8.mx8" : "w4a8";
         } else if (r8_schedule >= 0) {
             s.kernel   = MoeStageKernel::R8;
             s.schedule = r8_schedule;

@@ -6,8 +6,8 @@
 //     first left over, so an activation keeps about as much as eight bits keep.
 //   * A CTA is a job of up to 128 slots against 256 weight rows, on 4 x 4 warps: what bounds the
 //     call is the bytes that the SMs take from L2, and a CTA reads its rows and slots once for all
-//     their products. The weights of a K step of 128 are staged once and multiplied with both rows of
-//     the activation. Of a gated expert the 256 rows are 128 gate and 128 up rows, and a warp
+//     their products. The weights of a K step of 128 are staged once and multiplied with both rows
+//     of the activation. Of a gated expert the 256 rows are 128 gate and 128 up rows, and a warp
 //     has both of its output rows.
 //   * Every sum runs over K in one order, first row before second, whatever the job.
 #include "core/device.h"
@@ -31,10 +31,10 @@ constexpr int kWarpsM = 4, kWarpsN = 4, kThreads = kWarpsM * kWarpsN * 32;
 constexpr int kMmaM = kSlots / kWarpsM / 16, kMmaN = kTileRows / kWarpsN / 8;
 constexpr int kTerms      = 2;
 constexpr int kStepK      = 128;
-constexpr int kStages     = 2;            // K steps in shared memory: one multiplied, one on its way
-constexpr int kCodeBytes  = kStepK / 2;   // a row's codes of one K step
+constexpr int kStages     = 2;          // K steps in shared memory: one multiplied, one on its way
+constexpr int kCodeBytes  = kStepK / 2; // a row's codes of one K step
 constexpr int kPieces     = kCodeBytes / 16;
-constexpr int kScaleSteps = 2;            // the K steps that 32 bytes of a slot's scales serve
+constexpr int kScaleSteps = 2; // the K steps that 32 bytes of a slot's scales serve
 
 // ---- the activation ----------------------------------------------------------------------------
 
@@ -42,25 +42,26 @@ constexpr int kScaleSteps = 2;            // the K steps that 32 bytes of a slot
 constexpr unsigned kDoubled0 = 0x03020100U, kDoubled1 = 0x0c080604U;
 
 __device__ __forceinline__ float e2m1_value(unsigned code) {
-    const float v =
-        0.5F * static_cast<float>(__byte_perm(kDoubled0, kDoubled1, code & 7U) & 0xffU);
+    const float v = 0.5F * static_cast<float>(__byte_perm(kDoubled0, kDoubled1, code & 7U) & 0xffU);
     return (code & 8U) != 0 ? -v : v;
 }
 
 // Sixteen values as codes and a scale; `values` keeps what they leave over.
 __device__ __forceinline__ Nvfp4QuantizedK16 take_term(float2 (&values)[8]) {
     float most = 0.0F;
-#pragma unroll
-    for (int p = 0; p < 8; ++p) { most = fmaxf(most, fmaxf(fabsf(values[p].x), fabsf(values[p].y))); }
+#    pragma unroll
+    for (int p = 0; p < 8; ++p) {
+        most = fmaxf(most, fmaxf(fabsf(values[p].x), fabsf(values[p].y)));
+    }
     Nvfp4QuantizedK16 out{};
     out.scale = __nv_cvt_float_to_fp8(most * (1.0F / 6.0F), __NV_SATFINITE, __NV_E4M3);
     if (out.scale == 0) { return out; }
     const float scale = decode_nvfp4_e4m3(out.scale), inverse = __frcp_rn(scale);
     float2 scaled[8];
-#pragma unroll
+#    pragma unroll
     for (int p = 0; p < 8; ++p) { scaled[p] = {values[p].x * inverse, values[p].y * inverse}; }
     pack_nvfp4_e2m1x16(scaled, out.codes_lo, out.codes_hi);
-#pragma unroll
+#    pragma unroll
     for (int p = 0; p < 8; ++p) {
         const unsigned codes = (p < 4 ? out.codes_lo : out.codes_hi) >> ((p & 3) * 8);
         values[p].x          = fmaf(-e2m1_value(codes & 15U), scale, values[p].x);
@@ -82,22 +83,22 @@ __global__ __launch_bounds__(256) void moe_a4x2_quantize_kernel(const __nv_bfloa
         const __nv_bfloat16* from = x + row * ldx + group * 16;
         const uint4 a = load_vec<uint4>(from), b = load_vec<uint4>(from + 8);
         const unsigned words[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
-#pragma unroll
+#    pragma unroll
         for (int p = 0; p < 8; ++p) { v[p] = bf16x2_bits_to_float2(words[p]); }
     };
     float most = 0.0F;
     float2 v[8];
-#pragma unroll 1
+#    pragma unroll 1
     for (int g = tid; g < groups; g += 256) {
         load(g, v);
-#pragma unroll
+#    pragma unroll
         for (int p = 0; p < 8; ++p) { most = fmaxf(most, fmaxf(fabsf(v[p].x), fabsf(v[p].y))); }
     }
-#pragma unroll
+#    pragma unroll
     for (int s = 16; s > 0; s >>= 1) { most = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, s)); }
     if ((tid & 31) == 0) { part[warp] = most; }
     __syncthreads();
-#pragma unroll
+#    pragma unroll
     for (int w = 0; w < 8; ++w) { most = fmaxf(most, part[w]); }
     // The largest value to [1024, 2048): its scale, a sixth, stays below E4M3's 448.
     const int exponent  = static_cast<int>(__float_as_uint(most) >> 23);
@@ -105,15 +106,16 @@ __global__ __launch_bounds__(256) void moe_a4x2_quantize_kernel(const __nv_bfloa
     const float factor  = __uint_as_float(static_cast<unsigned>(up) << 23);
     const float inverse = __uint_as_float(static_cast<unsigned>(254 - up) << 23);
     const int stride    = ld / 32;
-#pragma unroll 1
+#    pragma unroll 1
     for (int g = tid; g < groups; g += 256) {
         load(g, v);
-#pragma unroll
+#    pragma unroll
         for (int p = 0; p < 8; ++p) { v[p] = {v[p].x * factor, v[p].y * factor}; }
-#pragma unroll
+#    pragma unroll
         for (int term = 0; term < kTerms; ++term) {
             const Nvfp4QuantizedK16 q = take_term(v);
-            store_vec(codes + row * ld + term * (ld / 2) + g * 8, make_uint2(q.codes_lo, q.codes_hi));
+            store_vec(codes + row * ld + term * (ld / 2) + g * 8,
+                      make_uint2(q.codes_lo, q.codes_hi));
             // The scales of a K step lie together, both rows', for a CTA to fetch whole sectors.
             scales[row * stride * 4 + (g / 4) * 8 + term * 4 + g % 4] = q.scale;
         }
@@ -140,10 +142,9 @@ __device__ __forceinline__ int placed(int row, int segment) {
 }
 
 template <Stage St, bool kRelocated>
-__global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a,
-                                                                    MoeW4a8Activation act) {
+__global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4a8Activation act) {
     constexpr bool kGated = St == Stage::GateUp, kFirst = St != Stage::Down;
-    constexpr int kOut    = kGated ? kTileRows / 2 : kTileRows; // output rows of a CTA
+    constexpr int kOut = kGated ? kTileRows / 2 : kTileRows; // output rows of a CTA
     extern __shared__ __align__(16) unsigned char storage[];
     Tile& shared = *reinterpret_cast<Tile*>(storage);
 
@@ -162,7 +163,7 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a,
         kRelocated ? std::int64_t{0} : static_cast<std::int64_t>(expert) * a.expert_rows;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int warp_m = warp / kWarpsN, warp_n = warp % kWarpsN;
-    const int first  = static_cast<int>(blockIdx.x) * kOut;
+    const int first = static_cast<int>(blockIdx.x) * kOut;
     // The tile's rows: of a gated expert 128 gate rows, then the same rows' up.
     const auto local      = [&](int r) { return first + (kGated ? r % kOut : r); };
     const auto weight_row = [&](int r) {
@@ -177,35 +178,37 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a,
     // What this thread fetches: 16 bytes of codes of two of the slots' activation rows and of two
     // weight rows, and the four scales of a weight row's 64 values. The copies go past L1, so four
     // neighbours take the 64 bytes of a row together.
-    constexpr int kTasks   = kTileRows * kPieces / kThreads;
-    const int slot         = tid >> 2;
-    const bool slot_ok     = slot < count;
-    const auto source_of   = [&](int at) {
+    constexpr int kTasks = kTileRows * kPieces / kThreads;
+    const int slot       = tid >> 2;
+    const bool slot_ok   = slot < count;
+    const auto source_of = [&](int at) {
         return at >= count ? std::int64_t{-1}
                            : std::int64_t{kFirst ? a.packed_token[col0 + at] : col0 + at};
     };
     const std::int64_t src = max(source_of(slot), std::int64_t{0});
     const auto* x_scale    = reinterpret_cast<const std::uint8_t*>(act.scales) + src * (act.ld / 8);
-    const auto weight_of = [&](int r) { return local(r) < a.rows ? weight_row(r) : -1; };
-    const int steps      = w.k / kStepK;
+    const auto weight_of   = [&](int r) { return local(r) < a.rows ? weight_row(r) : -1; };
+    const int steps        = w.k / kStepK;
+
     struct Piece {
         int row, piece;
         const std::uint8_t* from;
     };
+
     Piece of_a[kTasks], of_b[kTasks];
-#pragma unroll
+#    pragma unroll
     for (int i = 0; i < kTasks; ++i) {
         const int row = tid / kPieces + i * (kThreads / kPieces), piece = tid % kPieces;
         const std::int64_t from = source_of(row / kTerms);
-        of_a[i] = {row, piece,
+        of_a[i]                 = {row, piece,
                    from < 0 ? nullptr
-                            : reinterpret_cast<const std::uint8_t*>(act.codes) + from * act.ld +
+                                            : reinterpret_cast<const std::uint8_t*>(act.codes) + from * act.ld +
                                   row % kTerms * (act.ld / 2) + piece * 16};
-        const int weight = weight_of(row);
-        of_b[i]          = {row, piece,
-                            weight < 0 ? nullptr
-                                       : w.codes + static_cast<std::int64_t>(weight) * (w.k / 2) +
-                                    piece * 16};
+        const int weight        = weight_of(row);
+        of_b[i]                 = {row, piece,
+                   weight < 0
+                                       ? nullptr
+                                       : w.codes + static_cast<std::int64_t>(weight) * (w.k / 2) + piece * 16};
     }
     // The four scales: rows r, r + 32, r + 64 and r + 96 lie together in an NVFP4 plane.
     const int s_warp = warp & 7, s_k = warp >> 3;
@@ -213,71 +216,71 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a,
     const int s_from = weight_of(s_row);
     const auto stage = [&](int step) {
         Step& to = shared.step[step % kStages];
-#pragma unroll
+#    pragma unroll
         for (int i = 0; i < kTasks; ++i) {
             const auto& u = of_a[i];
             const auto& v = of_b[i];
-            cp_async_zfill<16>(&to.a[u.row % kTerms][u.row / kTerms][placed(u.row / kTerms, u.piece)],
-                               (u.from != nullptr ? u.from : w.codes) + step * kCodeBytes,
-                               u.from != nullptr ? 16 : 0);
+            cp_async_zfill<16>(
+                &to.a[u.row % kTerms][u.row / kTerms][placed(u.row / kTerms, u.piece)],
+                (u.from != nullptr ? u.from : w.codes) + step * kCodeBytes,
+                u.from != nullptr ? 16 : 0);
             cp_async_zfill<16>(&to.b[v.row][placed(v.row, v.piece)],
                                (v.from != nullptr ? v.from : w.codes) + step * kCodeBytes,
                                v.from != nullptr ? 16 : 0);
         }
-        cp_async_zfill<4>(
-            &to.b_scale[s_k][s_row],
-            w.scales + generic::nvfp4_scale_offset(w, max(s_from, 0), step * 8 + s_k * 4),
-            s_from >= 0 ? 4 : 0);
+        cp_async_zfill<4>(&to.b_scale[s_k][s_row],
+                          w.scales +
+                              generic::nvfp4_scale_offset(w, max(s_from, 0), step * 8 + s_k * 4),
+                          s_from >= 0 ? 4 : 0);
     };
     const auto stage_scales = [&](int part) {
         const int from = part * 4 + (tid & 1) * 2; // in steps of 64
         if ((tid & 3) < 2) {
-            cp_async_zfill<16>(&shared.a_scale[part & 1][slot][(tid & 1) * 2][0], x_scale + from * 8,
-                               slot_ok && from < w.k / 64 ? 16 : 0);
+            cp_async_zfill<16>(&shared.a_scale[part & 1][slot][(tid & 1) * 2][0],
+                               x_scale + from * 8, slot_ok && from < w.k / 64 ? 16 : 0);
         }
     };
 
     stage_scales(0);
     stage_scales(1);
-#pragma unroll
+#    pragma unroll
     for (int s = 0; s < kStages; ++s) {
         if (s < steps) { stage(s); }
         cp_commit();
     }
     float acc[kMmaM][kMmaN][4] = {};
-    const bool busy             = warp_m * (kSlots / kWarpsM) < count;
+    const bool busy            = warp_m * (kSlots / kWarpsM) < count;
     const int a_row = (lane & 7) + ((lane >> 3) & 1) * 8, a_part = lane >> 4;
     const int a_scale_row = ((lane & 1) << 3) | (lane >> 2);
     const int b_row = lane & 7, b_part = (lane >> 3) & 1, b_scale_row = lane >> 2;
-#pragma unroll 1
+#    pragma unroll 1
     for (int step = 0; step < steps; ++step) {
-        const Step& tile = shared.step[step % kStages];
-        const auto& scales  = shared.a_scale[(step / kScaleSteps) & 1];
+        const Step& tile   = shared.step[step % kStages];
+        const auto& scales = shared.a_scale[(step / kScaleSteps) & 1];
         cp_wait<kStages - 1>();
         __syncthreads();
-#pragma unroll
+#    pragma unroll
         for (int k = 0; k < 2; ++k) {
             if (!busy) { break; } // a short job leaves warps without a slot
             unsigned b[kMmaN][2], bs[kMmaN];
-#pragma unroll
+#    pragma unroll
             for (int n = 0; n < kMmaN; ++n) {
                 const int r = tile_row(n);
                 ldmatrix_x2(b[n][0], b[n][1],
                             smem_addr(&tile.b[r + b_row][placed(r + b_row, k * 2 + b_part)]));
                 bs[n] = tile.b_scale[k][r + b_scale_row];
             }
-#pragma unroll
+#    pragma unroll
             for (int term = 0; term < kTerms; ++term) {
-#pragma unroll
+#    pragma unroll
                 for (int m = 0; m < kMmaM; ++m) {
                     const int s = warp_m * (kSlots / kWarpsM) + m * 16;
                     unsigned v[4];
                     ldmatrix_x4(
                         v[0], v[1], v[2], v[3],
                         smem_addr(&tile.a[term][s + a_row][placed(s + a_row, k * 2 + a_part)]));
-                    const unsigned as =
-                        scales[s + a_scale_row][step % kScaleSteps * 2 + k][term];
-#pragma unroll
+                    const unsigned as = scales[s + a_scale_row][step % kScaleSteps * 2 + k][term];
+#    pragma unroll
                     for (int n = 0; n < kMmaN; ++n) {
                         mma_nvfp4_e4m3(acc[m][n][0], acc[m][n][1], acc[m][n][2], acc[m][n][3], v[0],
                                        v[1], v[2], v[3], b[n][0], b[n][1], as, bs[n]);
@@ -294,9 +297,9 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a,
 
     // Slots g and g + 8 of an m-tile, rows 2t and 2t + 1 of an n-tile.
     const int g = lane >> 2, t = lane & 3;
-#pragma unroll
+#    pragma unroll
     for (int m = 0; m < kMmaM; ++m) {
-#pragma unroll
+#    pragma unroll
         for (int h = 0; h < 2; ++h) {
             const int slot = warp_m * (kSlots / kWarpsM) + m * 16 + g + h * 8;
             if (slot >= count) { continue; }
@@ -304,16 +307,16 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a,
             const float inverse     = act.sums[from * (act.ld / 32)];
             auto* const out         = static_cast<__nv_bfloat16*>(a.out_bf16) +
                               static_cast<std::int64_t>(col0 + slot) * a.ldo;
-#pragma unroll
+#    pragma unroll
             for (int n = 0; n < (kGated ? kMmaN / 2 : kMmaN); ++n) {
-#pragma unroll
+#    pragma unroll
                 for (int c = 0; c < 2; ++c) {
                     const int r = tile_row(n) + 2 * t + c, l = local(r);
                     if (l >= a.rows) { continue; }
                     const int row0 = weight_row(r);
-                    const float v0 = acc[m][n][2 * h + c] * inverse *
-                                         generic::Nvfp4Decoder::row_scale(w, row0) +
-                                     moe_bias(a, moe_bias_row<kRelocated>(a, expert, row0));
+                    const float v0 =
+                        acc[m][n][2 * h + c] * inverse * generic::Nvfp4Decoder::row_scale(w, row0) +
+                        moe_bias(a, moe_bias_row<kRelocated>(a, expert, row0));
                     float value = v0;
                     if constexpr (kGated) {
                         const int row1 = row0 + a.up_offset;
@@ -367,7 +370,8 @@ void launch_moe_a4x2([[maybe_unused]] Stage stage, [[maybe_unused]] const GemmAr
                      [[maybe_unused]] cudaStream_t stream) {
 #ifndef NINFERNO_WITHOUT_NVFP4
     const int rows = stage == Stage::GateUp ? kTileRows / 2 : kTileRows;
-    const dim3 grid(static_cast<unsigned>((args.rows + rows - 1) / rows), static_cast<unsigned>(jobs));
+    const dim3 grid(static_cast<unsigned>((args.rows + rows - 1) / rows),
+                    static_cast<unsigned>(jobs));
     switch (stage) {
     case Stage::GateUp:
         return launch_tile<Stage::GateUp>(args, act, grid, stream);

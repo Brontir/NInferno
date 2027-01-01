@@ -936,8 +936,9 @@ PlanWorkspaceAnswer inkling2_workspace(const PlanModelFacts& m, const EngineOpti
     std::string why;
     const auto model = described_model<models::inkling2::Model>(
         m.artifact_directory,
-        options.activations == ActivationMode::Exact ? models::inkling2::ActivationProfile::A16
-                                                     : models::inkling2::ActivationProfile::Artifact,
+        options.activations == ActivationMode::Exact
+            ? models::inkling2::ActivationProfile::A16
+            : models::inkling2::ActivationProfile::Artifact,
         why);
     if (!model) { return {std::nullopt, why}; }
     const auto tokens = static_cast<std::int32_t>(m.tokenizer_tokens);
