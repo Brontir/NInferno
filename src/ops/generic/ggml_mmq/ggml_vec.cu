@@ -1310,9 +1310,9 @@ void vec_launch_ks(const VecArgs& args, cudaStream_t stream) {
         const auto rounds    = [&](int n) { return (groups + n - 1) / n; };
         // Conservative on purpose: see kVecHasBoundedTwin. At 3 columns only where every group runs
         // at once: from three rounds to two a decode step of Qwen3.5 4B lost more (454).
-        const bool saves = rounds(twin_slots) < rounds(slots) && (T == 4 || groups <= twin_slots);
-        const bool take  = g_vec_instance == VecInstance::Twin ||
-                          (g_vec_instance == VecInstance::Auto && twin_slots > 0 && saves);
+        const bool take = g_vec_instance == VecInstance::Twin ||
+                          (g_vec_instance == VecInstance::Auto && twin_slots > 0 &&
+                           rounds(twin_slots) < rounds(slots) && (T == 4 || groups <= twin_slots));
         if (take) {
             // Forced onto a twin that spilled: its grid is the plain one's.
             return vec_launch_grid<type, T, KS, Gated, true>(
