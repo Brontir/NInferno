@@ -778,8 +778,8 @@ StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
     return out;
 }
 
-std::optional<StartPlan> start_at_least_memory(const PlanSourceFacts& facts,
-                                               const DryRunInputs& inputs, const ChoicePins& pins) {
+StartPlan start_at_least_memory(const PlanSourceFacts& facts, const DryRunInputs& inputs,
+                                const ChoicePins& pins) {
     DryRunInputs least = inputs;
     EngineOptions& o   = least.options;
     if (!pins.kv) {
@@ -806,44 +806,51 @@ std::optional<StartPlan> start_at_least_memory(const PlanSourceFacts& facts,
         o.speculative                = {};
     }
     PlannedSpeculation planned = plan_model(facts, least);
-    if (!planned.plan.planned) { return std::nullopt; }
-    StartPlan out       = start_plan(facts, least, std::move(planned));
-    out.at_least_memory = true;
+    const bool known           = planned.plan.planned;
+    StartPlan out              = start_plan(facts, least, std::move(planned));
+    if (!known) { out.fits = out.holds_requests = true; } // nothing is said against it
     return out;
 }
 
-std::string offload_reason(const StartPlan& whole, const StartPlan& offloaded) {
-    // How much faster the offload is to be priced (log): the price of one start against the
-    // other, of pairs served, was 17 % too good for the offload at worst (DECISIONS 469).
-    constexpr double kOffloadPriceMargin = 0.2;
+namespace {
+
+// The words of a start that keeps the experts in system RAM by itself; "" where it would not.
+std::string offload_words(const StartPlan& offloaded, const std::string& why) {
     if (!offloaded.fits || offloaded.pinned_expert_bytes == 0 || offloaded.every_expert_held) {
         return "";
     }
-    const auto tell = [](const StartPlan& plan) {
-        return runtime::describe_plan_rung(plan.rung, plan.concurrency);
-    };
-    char text[96];
-    std::string why;
-    if (!whole.fits) {
-        why = "the whole model does not fit";
-    } else if (!whole.holds_requests &&
-               (offloaded.holds_requests || offloaded.rung.kv_pages > whole.rung.kv_pages)) {
-        why = "the whole model leaves the requests too little context, " +
-              std::string(whole.at_least_memory ? "at most " : "") + tell(whole);
-    } else if (whole.at_least_memory) {
-        return "";
-    } else {
-        const auto alone = whole.seconds ? whole.seconds() : std::nullopt;
-        const auto other = alone && offloaded.seconds ? offloaded.seconds() : std::nullopt;
-        if (!other || std::log(*alone / *other) <= kOffloadPriceMargin) { return ""; }
-        std::snprintf(text, sizeof text,
-                      "the requests are priced faster so, %.2f s for the mix against %.2f", *other,
-                      *alone);
-        why = text;
-    }
-    std::snprintf(text, sizeof text, "%.1f GiB of experts in pinned system RAM",
+    char pinned[64];
+    std::snprintf(pinned, sizeof pinned, "%.1f GiB of experts in pinned system RAM",
                   static_cast<double>(offloaded.pinned_expert_bytes) / 1073741824.0);
-    return std::string(text) + " and the most used on the card, as --expert-offload auto: " + why;
+    return std::string(pinned) + " and the most used on the card, as --expert-offload auto: " + why;
+}
+
+} // namespace
+
+std::string offload_for_room(const StartPlan& least, const StartPlan& offloaded) {
+    if (!least.fits) { return offload_words(offloaded, "the whole model does not fit"); }
+    if (least.holds_requests ||
+        (!offloaded.holds_requests && offloaded.rung.kv_pages <= least.rung.kv_pages)) {
+        return "";
+    }
+    return offload_words(offloaded,
+                         "the whole model leaves the requests too little context, at most " +
+                             runtime::describe_plan_rung(least.rung, least.concurrency));
+}
+
+std::string offload_for_price(const StartPlan& whole, const StartPlan& offloaded) {
+    // How much faster the offload is to be priced (log): the price of one start against the
+    // other, of pairs served, was @@ERR@@ % too good for the offload at worst (DECISIONS 469).
+    constexpr double kOffloadPriceMargin = 0.2;
+    if (!whole.fits) { return offload_words(offloaded, "the whole model does not fit"); }
+    const auto alone = whole.seconds ? whole.seconds() : std::nullopt;
+    const auto other = alone && offloaded.seconds ? offloaded.seconds() : std::nullopt;
+    if (!other || std::log(*alone / *other) <= kOffloadPriceMargin) { return ""; }
+    char why[96];
+    std::snprintf(why, sizeof why,
+                  "the requests are priced faster so, %.2f s for the mix against %.2f", *other,
+                  *alone);
+    return offload_words(offloaded, why);
 }
 
 std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,

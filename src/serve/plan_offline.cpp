@@ -689,8 +689,8 @@ std::string context_cost_line(const AttachContexts& c) {
 
 // What the engine takes without --expert-offload (take_offload).
 struct OffloadWeighed {
-    std::string
-        why; // the experts go to system RAM (product::offload_reason); "": as the options say
+    std::string why; // the experts go to system RAM (product::offload_for_room, _for_price); "":
+                     // they do not
     // The configuration choice of the start taken, made on the way; not `made`: none was.
     std::optional<product::ServedChoice> served;
     bool made = false;
@@ -724,11 +724,10 @@ OffloadWeighed take_offload(ServeOptions& options, const product::PlanSourceFact
         // the rule asks for, and a start that stays whole need not make it.
         const auto there = product::start_plan(facts, other, product::plan_model(facts, other));
         if (there.pinned_expert_bytes == 0 || there.every_expert_held) { return out; }
-        if (const auto least = product::start_at_least_memory(facts, inputs, pins)) {
-            out.why = product::offload_reason(*least, there);
-        }
+        out.why =
+            product::offload_for_room(product::start_at_least_memory(facts, inputs, pins), there);
         if (out.why.empty()) {
-            out.why = product::offload_reason(
+            out.why = product::offload_for_price(
                 product::start_plan(facts, inputs,
                                     planned(inputs, product::plan_model(facts, inputs))),
                 there);

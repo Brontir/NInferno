@@ -330,7 +330,7 @@ and C streams, C for half of it (390), with every request held, each option at i
 DECISIONS 117, 334, #1412), where every option is priced at every load. Under `--expert-offload` each
 option's price has the misses of the expert cache a start with that drafter has (`product::offload_price`,
 DECISIONS 341). Without the flag both starts, the whole model on the card and the offload, are
-chosen and planned by themselves, and `product::offload_reason` takes one (DECISIONS 469). Where the worth decides the axis, it decides plain decode against
+planned, and `product::offload_for_room` and `offload_for_price` take one (DECISIONS 469). Where the worth decides the axis, it decides plain decode against
 drafting (its memory priced), and among the drafters that beat plain decode by worth the load price
 decides (`why_code` `lower_over_loads` for the others). None is served that is priced more than 1 %
 slower at the C streams asked for than another one or than plain decode, whatever it wins below them

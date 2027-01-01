@@ -40,7 +40,7 @@ struct OfflinePlan {
     // the same request would hold under --expert-offload auto. None where the host cannot pin
     // every expert.
     std::optional<OffloadedFit> offloaded;
-    std::string offload_why; // product::offload_reason's, of a start that takes it by itself
+    std::string offload_why; // serve::take_offload's, of a start that takes it by itself
 };
 
 // "--expert-offload auto holds 32,768 tokens x 4 contexts (...)", for a refusal and a plan.

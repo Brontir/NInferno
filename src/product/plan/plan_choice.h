@@ -79,10 +79,10 @@ prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFa
                                                   const DryRunInputs& inputs,
                                                   const PlannedSpeculation& planned);
 
-// What a start planned as `planned` holds, for the comparison of two (offload_reason).
+// What a start planned as `planned` holds, for the comparison of two (offload_for_room,
+// offload_for_price).
 struct StartPlan {
     bool fits = false;
-    bool at_least_memory = false; // start_at_least_memory's: what no choice of its axes exceeds
     runtime::PlanRung rung;
     std::uint32_t concurrency = 1;
     bool holds_requests       = false; // what they need (runtime::request_need)
@@ -96,19 +96,21 @@ struct StartPlan {
 [[nodiscard]] StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                                    PlannedSpeculation planned);
 // The start of `inputs` with every axis that `pins` leaves to the choice at its least memory: the
-// narrowest KV codec and state, plain decode. Where that holds too little, so does any choice, and
-// none need be made. nullopt: the model is not planned so.
-[[nodiscard]] std::optional<StartPlan> start_at_least_memory(const PlanSourceFacts& facts,
-                                                             const DryRunInputs& inputs,
-                                                             const ChoicePins& pins);
+// narrowest KV codec and state, plain decode. Where that holds too little, so does any choice.
+[[nodiscard]] StartPlan start_at_least_memory(const PlanSourceFacts& facts,
+                                              const DryRunInputs& inputs, const ChoicePins& pins);
 
-// Why a start without --expert-offload keeps the experts in system RAM by itself (DECISIONS 469),
-// of the plans of both starts; "" where the whole model stays on the card. It goes where the start
-// that holds the whole model does not fit, does not hold what the requests need and the other holds
-// more, or is priced slower for them by more than the price errs (kOffloadPriceMargin); and only
-// where the host can pin every expert
+// Why a start without --expert-offload keeps the experts in system RAM by itself (DECISIONS 469);
+// "" where the whole model stays on the card. Only where the host can pin every expert
 // (pinned_host_limit, which leaves the rest of the host its share).
-[[nodiscard]] std::string offload_reason(const StartPlan& whole, const StartPlan& offloaded);
+//
+// For room: the whole model at its least memory (`least`) does not fit, or does not hold what the
+// requests need and the offload holds more. A whole start that holds less than that by its own
+// choice has given the room to a drafter (the pool rule): no reason.
+[[nodiscard]] std::string offload_for_room(const StartPlan& least, const StartPlan& offloaded);
+// For price: the offload is priced faster for the requests than the whole model's own start, by
+// more than the two prices err against each other.
+[[nodiscard]] std::string offload_for_price(const StartPlan& whole, const StartPlan& offloaded);
 
 // The drafter axis: beside plain decode, one option per speculation
 // mode the subject's profile chose or measured and its Engine runs. A profile with measurements
@@ -243,7 +245,7 @@ struct StartAxes {
     // them.
     std::optional<PlainAxes> plain;
     // Why the start keeps the experts in system RAM by itself, as --expert-offload auto
-    // (offload_reason); "": as the options say.
+    // (offload_for_room, offload_for_price); "": as the options say.
     std::string offload_why;
 };
 [[nodiscard]] StartAxes start_axes(const ServedChoice& served, const ChoicePins& pins);
