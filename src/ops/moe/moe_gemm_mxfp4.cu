@@ -5,8 +5,10 @@ namespace ninferno::ops::detail::moe {
 
 void launch_gemm_mxfp4(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                     cudaStream_t stream) {
-    if (launch_step_tile<StepDecoder<generic::Mxfp4RmmaDecoder>, kStepGateUp | kStepUp | kStepDown>(
-            stage, schedule, args, grid, stream))
+    using Decoders            = StepDecoder<generic::Mxfp4RmmaDecoder>;
+    constexpr unsigned kStages = kStepGateUp | kStepUp | kStepDown;
+    if (launch_step_tile<Decoders, kStages>(stage, schedule, args, grid, stream) ||
+        launch_step_tile<Decoders, kStages, false, 2>(stage, schedule, args, grid, stream))
         return;
     launch_moe<generic::Mxfp4RmmaDecoder>(stage, schedule, args, grid, stream);
 }

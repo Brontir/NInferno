@@ -35,6 +35,7 @@
 #include <cstring>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -1850,10 +1851,13 @@ void check_router_input(const MoeWeights& w, const MoeConfig& c, const Geometry&
 // FUSION-SITE: moe_router_select_plan
 // FUSION-SITE: moe_combine_fused
 void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
-         Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const MoePlan& p,
+         Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const MoePlan& given,
          const Tensor* router_input = nullptr, const RoutedTokens* routed = nullptr,
          CombineConsumer* consumer = nullptr) {
     namespace generic = detail::generic;
+    MoePlan p = given;
+    static const bool lab16 = std::getenv("NINFERNO_LAB_J16") != nullptr;
+    if (lab16 && p.job_columns == 8 && p.gate_up_r8 < 0 && p.down_r8 < 0 && !p.w4a8()) { p.job_columns = 16; }
     const Geometry g = validate(w, c);
     for (const int s : {p.router_schedule, p.gate_up_schedule, p.down_schedule}) {
         if (s < 0 || s >= schedule_count()) { fail("unknown schedule in the plan"); }
