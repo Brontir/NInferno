@@ -30,14 +30,25 @@ struct ParameterReference;
 // A row is stored in one or more planes (a quantized table keeps its codes and its scales apart):
 // plane p holds row r's bytes at planes[p].offset + r * planes[p].row_bytes.
 struct TableRowsPlane {
-    std::uint64_t offset    = 0; // byte offset of row 0's bytes in the file
+    std::uint64_t offset    = 0; // byte offset of row 0's bytes in the file, or in `parts`
     std::uint32_t row_bytes = 0; // at most one page (4096)
 };
 
-struct TableRowsLayout {
+// A stretch of a table's bytes in one file.
+struct TableRowsPart {
     std::filesystem::path path;
+    std::uint64_t offset = 0; // of its first byte in the file
+    std::uint64_t bytes  = 0;
+};
+
+// An artifact is split at 32 GB (convert::kDefaultMaxFileBytes), wherever that falls in a table:
+// `parts` are then the table's bytes laid end to end, which the planes' offsets count in. Empty:
+// the table lies in `path`.
+struct TableRowsLayout {
+    std::filesystem::path path; // of its first byte
     std::uint64_t rows = 0;
     std::vector<TableRowsPlane> planes;
+    std::vector<TableRowsPart> parts;
 };
 
 struct TableRowsStats {
@@ -49,9 +60,9 @@ struct TableRowsStats {
 };
 
 // A file-resident table's rows as they lie in the artifact (Residency::File): one whole object of
-// [rows, columns], each of its planes (codes, then high bits and scales where the format has them;
-// core/weight_view.h's WeightGeometry) within one file of the artifact. Throws naming what does
-// not hold (a table split over two files is refused: read it from pinned memory instead).
+// [rows, columns], its planes (codes, then high bits and scales where the format has them;
+// core/weight_view.h's WeightGeometry) over the files the artifact is split into. Throws naming
+// what does not hold.
 [[nodiscard]] TableRowsLayout table_rows_layout(const Reader& reader,
                                                 const ParameterReference& reference);
 

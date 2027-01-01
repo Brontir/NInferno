@@ -190,6 +190,17 @@ std::set<std::string> artifact_components(const std::filesystem::path& artifact)
     return components;
 }
 
+// Those a start can draft with (GpuKey::block_drafters).
+std::set<std::string> startable_components(const std::filesystem::path& artifact,
+                                           const spec::GpuKey& gpu) {
+    std::set<std::string> components = artifact_components(artifact);
+    if (!gpu.block_drafters) {
+        components.erase("dflash");
+        components.erase("dflash2");
+    }
+    return components;
+}
+
 // No price for `resolved`'s table (`why`): this GPU class's measured table where it has one
 // (ResolvedSpeculation::class_load), else spec::set_unpriced_load; a note either way.
 // A measured "none" (class_load_measured, class_load empty) keeps the choices unbounded: before,
@@ -371,7 +382,7 @@ std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& ar
     auto resolved = spec::resolve_speculation(artifact, id, gpu, local_profile);
     spec::require_named_tune(resolved);
     if (!resolved.found()) {
-        default_for_builtin_drafter(artifact_components(artifact),
+        default_for_builtin_drafter(startable_components(artifact, gpu),
                                     proposal_head_drafters(artifact), resolved);
         // The built-in drafter's default serves: the missing manifest changes nothing to say.
         if (resolved.found() && !resolved.missing_manifest.empty()) {
@@ -379,6 +390,13 @@ std::optional<spec::ResolvedSpeculation> resolve(const std::filesystem::path& ar
         }
     }
     price_resolved_load(artifact, gpu, resolved);
+    if (const auto all = artifact_components(artifact);
+        !gpu.block_drafters && (all.contains("dflash") || all.contains("dflash2"))) {
+        resolved.notes.push_back(
+            "the model's host table is read from the disk (too little free RAM, "
+            "or --host-table disk), which its DFlash drafter cannot run with: "
+            "the drafter is left out");
+    }
     return resolved;
 }
 
@@ -653,7 +671,7 @@ SpeculationSubject speculation_subject(const std::filesystem::path& artifact,
     SpeculationSubject out;
     out.artifact      = artifact;
     out.resolved      = resolve(artifact, gpu, local_profile);
-    out.components    = artifact_components(artifact);
+    out.components        = startable_components(artifact, gpu);
     out.proposal_drafters = proposal_head_drafters(artifact);
     out.support       = engine_support(artifact);
     out.at_activations    = [artifact, gpu, local_profile](ActivationMode mode) {
@@ -708,12 +726,14 @@ std::optional<spec::OffloadPrice> offload_price(const SpeculationSubject& subjec
         return std::nullopt;
     }
     const spec::RoundFacts& facts = *read;
+    const spec::OffloadMisses misses = spec::offload_misses(start.model_type);
     // The cache's slots are split over the target's experts and those of the drafter it starts
-    // with, not over those of a drafter it does not load.
+    // with, not over those of a drafter it does not load or that keeps its own on the board.
     const auto held = [&](std::uint32_t cache_mib, const std::string& drafter) {
         const auto own      = facts.drafters.find(drafter);
-        const double routed = facts.target.expert_bytes +
-                              (own != facts.drafters.end() ? own->second.pass.expert_bytes : 0.0);
+        const bool cached   = own != facts.drafters.end() && misses.drafter > 0;
+        const double routed =
+            facts.target.expert_bytes + (cached ? own->second.pass.expert_bytes : 0.0);
         return std::min(1.0, double(std::uint64_t{cache_mib} << 20) / routed);
     };
     const SpeculativeOptions served = start.speculation(subject);
@@ -743,7 +763,7 @@ std::optional<spec::OffloadPrice> offload_price(const SpeculationSubject& subjec
         out.drafter_fraction[name] = held(own, name);
     }
     out.link_bytes_per_s = start.link_bytes_per_s;
-    out.misses           = spec::offload_misses(start.model_type);
+    out.misses           = misses;
     out.streams          = start.streams;
     return out;
 }

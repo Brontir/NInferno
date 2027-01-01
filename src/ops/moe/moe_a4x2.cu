@@ -41,14 +41,6 @@ constexpr int kScaleSteps = 2; // the K steps that 32 bytes of a slot's scales s
 
 // ---- the activation ----------------------------------------------------------------------------
 
-// E2M1 codes times two, by the code's low three bits.
-constexpr unsigned kDoubled0 = 0x03020100U, kDoubled1 = 0x0c080604U;
-
-__device__ __forceinline__ float e2m1_value(unsigned code) {
-    const float v = 0.5F * static_cast<float>(__byte_perm(kDoubled0, kDoubled1, code & 7U) & 0xffU);
-    return (code & 8U) != 0 ? -v : v;
-}
-
 // Sixteen values as codes and a scale, `part` of the largest; `values` keeps what they leave over.
 __device__ __forceinline__ Nvfp4QuantizedK16 take_term(float2 (&values)[8], float part) {
     float most = 0.0F;
@@ -67,8 +59,9 @@ __device__ __forceinline__ Nvfp4QuantizedK16 take_term(float2 (&values)[8], floa
 #    pragma unroll
     for (int p = 0; p < 8; ++p) {
         const unsigned codes = (p < 4 ? out.codes_lo : out.codes_hi) >> ((p & 3) * 8);
-        values[p].x          = fmaf(-e2m1_value(codes & 15U), scale, values[p].x);
-        values[p].y          = fmaf(-e2m1_value((codes >> 4) & 15U), scale, values[p].y);
+        const float2 pair    = decode_nvfp4_e2m1x2(static_cast<std::uint8_t>(codes));
+        values[p].x          = fmaf(-pair.x, scale, values[p].x);
+        values[p].y          = fmaf(-pair.y, scale, values[p].y);
     }
     return out;
 }
