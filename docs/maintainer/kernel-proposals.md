@@ -10095,3 +10095,22 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   comparisons, 85 reached 1.05× and 7 fell below parity, all at
   T33 or T64. Minimum 0.960×. Byte comparisons included all
   three state types. Times are for the scan alone.
+
+## Read four state entries per shared load in the token-ordered Mamba2 scan
+
+- **Regime.** Decision 443 leaves invariant prompts on the token-order
+  scan. N128, e.g. the 23 Mamba layers of Nemotron 3.5 Lightning 30B.
+  Include General after checking the partial tiles.
+- **Law.** In eight tokens each warp issues 256 shared B and C loads
+  for 384 FP32 arithmetic instructions. Lay out four successive
+  per-lane entries contiguously. This is a permutation of the 32
+  producer banks. Each consumer needs 64 vector loads. The FMA and
+  reduction order and shared allocation stay the same.
+- **Prediction.** 8–20 % faster at 256–4096 tokens if shared issue
+  limits the loop. Compare packed BF16, paired FP32 and two-wide
+  vectors. Require byte agreement and 5 % on two cards.
+- **Measured.** RTX 3090, RTX 4070 Ti, RTX 4080S, H64 G8 B1, 256 tokens or more,
+  geometric means of paired speedups 1.515× cold,
+  1.526× warm. Of 174 timed cases 0 fell below
+  parity. The minimum was 1.000×. These are isolated scan calls.
+  The default tensor-core prompt path keeps its existing code.
