@@ -108,6 +108,30 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
 - **A/B.** The review kit command is *bash run.sh 86 13 59473*. Real layer 23 weights, synthetic top-8 assignments and BF16 inputs, 13 alternating quartets per cell. The direct T1–64 holdout gave 1.079/1.078/1.071× on RTX 3070/3080/3090, 108/108 cells faster and 88 at least 1.05×. The model pattern gave 1.087/1.084/1.078×. Relative to the fastest per-cell experimental alternative, U gave 0.991/0.987/0.990×. The X control also changes scale arithmetic. The RTX 3070 T3 absolute timings drifted. Restricting the diagnostic to within-quartet pairs with ≤2% spread gives 1.07616× pooled, versus 1.07612× unfiltered. The RTX 3080 K4096 T4 synthetic control lost 13/13 quartets (0.98845×). Narrow the original eligibility to two or three full rounds. No model throughput estimate.
 - **Cost.** Two SM86 kernel bodies add 33,920 instruction bytes. All 82 previous bodies remained identical and SM89 added none. No new plan, weight layout, device fact, reduction order or route-table entry. A test extends the existing FP64 and relocated-byte fixtures to a third complete round.
 
+### Share the Q8 Down norms inside the output warp
+
+- **Regime.** Qwen4 HC Down on the serial tensor path, 1–8 columns, sixteen 512-value K slices,
+  a 32-row block. UD-IQ2_S has Q8 Down paired with Q6_K Up. Also used with Q8 Up. This is separate
+  from the two-output ticket at sixteen columns (363). The int8, wide and PDL paths do not change.
+- **Law.** The last CTA in each row group used a block-wide exchange of four inverse norms per
+  column before its loop over sixteen dots. One warp holds all four streams for up to eight
+  columns. Issue the sixteen reads before normalization. Let each active warp compute the norms,
+  broadcast them by column, and fold the same FP32 FMAs. Each CTA writes its dots to the scratch
+  buffer directly, saving one barrier and a shared round trip. Target three resident CTAs.
+- **Prediction and refutation.** The initial forecast was 6–14% if the ticket serialized the
+  loads. Require identical bytes and a geometric mean of at least 1.05× vs the shipping kernel.
+  The two-CTA attempt lost up to 7.1% on RTX 3060. The final confirmation requires 1.05× over
+  the faster of stock and register-only controls and a positive mean on each tested board.
+- **A/B.** New seed 82327, CUDA 12.8.93, thirteen shuffled forward/reverse pairs, 32 rotating
+  copies of Qwen4 35B-A3B UD-IQ2_S layer 20 with generated input. RTX 3060/3070/3080/3090,
+  4060 Ti/4070 Ti/4080 SUPER/4090. Down 1.09734× vs stock, 58/64 at least 1.05×, and
+  1.05518× vs the best of stock and two alternative register limits per turn. The same calls
+  including Q6_K Up from #2454 gave 1.06236× vs stock Down with that same Up. Repeated Down
+  gave 1.10598×. All output and intermediate buffer checks passed. No served claim.
+- **Cost.** Four additional kernels and the shuffle helper add 80,640 device text bytes per
+  SM86/89 build, unchanged workspace. All existing device text matched on SM75/86/89/120a.
+  [Source, raw timings and exclusions](https://github.com/Brontir/NInferno/tree/55fbda573f301ca1187e642969f738d861224e83/review/cuda-b50-hc-early-slices).
+
 ### Resolve wide INT8 QSA bitmaps without serial bit enumeration
 
 - **Regime.** A live Qwen3.8-Flash-Next Q2_0 graph at width one and batch

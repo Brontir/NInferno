@@ -722,9 +722,12 @@ constexpr int kMCluster = 16; // the slices of a row group at H 2048: one cluste
 // The down projection on tensor cores. A CTA: 32 rows x one 512-value K slice, 8 warps (warp w:
 // m tile w & 1, chunks 4 (w >> 1) .. + 3). Cluster: the row group's 16 slices reduce through
 // distributed shared memory (rank j sums rows 2j, 2j + 1); else the last-CTA ticket.
-template <Fmt F, int TB, bool kCluster, bool Paired = false>
-__global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
+template <Fmt F, int TB, bool kCluster, bool Ticket = false>
+__global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : (Ticket ? 3 : kDownMinBlocks))
     down_mma_kernel(DownParams p) {
+    constexpr bool Paired = Ticket && TB == 16;
+    constexpr bool Short  = Ticket && TB <= 8;
+    static_assert(!Short || (F == Fmt::Q8 && !kCluster && kMRows * TB <= kThreads));
     constexpr int NT = TB > 8 ? 2 : 1, NB = 8 * NT;
     __shared__ __align__(16) __nv_bfloat16 act[2][NB][kMPitch];
     __shared__ float asum[NB][kMChunks];
@@ -857,7 +860,12 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
         __syncthreads();
         for (int idx = tid; idx < kMRows * NB; idx += kThreads) {
             const int rr = idx / NB, t = idx % NB;
-            part_s[rr][t] = red[0][rr][t] + red[1][rr][t] + red[2][rr][t] + red[3][rr][t];
+            const float dot = red[0][rr][t] + red[1][rr][t] + red[2][rr][t] + red[3][rr][t];
+            if constexpr (Short) {
+                if (t < TB) p.part[((rg * splits + split) * kMRows + rr) * TB + t] = dot;
+            } else {
+                part_s[rr][t] = dot;
+            }
         }
     }
     const int per_stream = p.hidden / kMSlice;
@@ -898,7 +906,7 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
         cluster.sync();
 #endif
     } else {
-        if constexpr (!Paired) {
+        if constexpr (!Ticket) {
             __syncthreads();
             for (int idx = tid; idx < kMRows * TB; idx += kThreads) {
                 const int rr = idx / TB, t = idx % TB;
@@ -912,7 +920,45 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
         __syncthreads();
         if (!last) { return; }
         __threadfence();
-        if constexpr (Paired) {
+        if constexpr (Short) {
+            // Each warp writes whole rows. Four streams of at most eight
+            // inverse norms fit in its lanes. Read the dots in parallel
+            // with the squares and share the norms inside the warp.
+            static_assert(kMRows == 32 && S * TB <= 32);
+            if (tid < kMRows * TB) {
+                constexpr int per = kMCluster / S;
+                const int t = tid % TB, n = row0 + tid / TB;
+                float sums[kMCluster];
+#pragma unroll
+                for (int j = 0; j < kMCluster; ++j) {
+                    sums[j] = __ldcg(p.part + (rg * kMCluster + j) * kMRows * TB + tid);
+                }
+                const int stream_id = lane / TB;
+                float v             = 0.0F;
+                if (stream_id < S) {
+#pragma unroll
+                    for (int j = 0; j < per; ++j) {
+                        v += __ldcg(p.ss_part + (rg * kMCluster + stream_id * per + j) * TB + t);
+                    }
+                    v = rsqrtf(v / static_cast<float>(p.hidden) + p.eps);
+                    if (rg == 0 && warp == 0 && t < p.tokens) p.rstd[t * S + stream_id] = v;
+                }
+                float y = 0.0F;
+#pragma unroll
+                for (int h = 0; h < S; ++h) {
+                    const float rs = __shfl_sync(0xffffffffU, v, h * TB + t);
+#pragma unroll
+                    for (int j = 0; j < per; ++j) y = fmaf(rs, sums[h * per + j], y);
+                }
+                if (n < p.n && t < p.tokens) {
+                    y *= 1.0F / S;
+                    if (n < L)
+                        p.lo[t * L + n] = y * sigmoidf_(y);
+                    else
+                        p.inject[t * S + n - L] = y;
+                }
+            }
+        } else if constexpr (Paired) {
             // The same sixteen slices as a cluster. Issue both reads per thread for every
             // slice before computing the inverse norms. Consume them in the original order.
             constexpr int per = kMCluster / S;
@@ -2385,6 +2431,25 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
             const bool cl =
                 device_class().features.clusters && splits == kMCluster && clusters_fit(fn, mrgs);
             if (!cl) { fn = down_mma_for<false, Mma>(fd, tb); }
+            // The short Q8 ticket uses sixteen slices and three CTAs per SM.
+            if constexpr (NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 90) {
+                if (!cl && !pdl::supported() && fd == Fmt::Q8 && splits == kMCluster) {
+                    switch (tb) {
+                    case 1:
+                        fn = down_mma_kernel<Fmt::Q8, 1, false, Mma>;
+                        break;
+                    case 2:
+                        fn = down_mma_kernel<Fmt::Q8, 2, false, Mma>;
+                        break;
+                    case 4:
+                        fn = down_mma_kernel<Fmt::Q8, 4, false, Mma>;
+                        break;
+                    case 8:
+                        fn = down_mma_kernel<Fmt::Q8, 8, false, Mma>;
+                        break;
+                    }
+                }
+            }
             // On a serial ticket launch the full tile has exactly two outputs per thread.
             if (!cl && !pdl::supported() && tb == 16 && splits == kMCluster &&
                 reinterpret_cast<std::uintptr_t>(d.part) % alignof(float2) == 0) {
