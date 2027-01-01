@@ -214,21 +214,11 @@ __device__ __forceinline__ void e2m1x2_bf16(unsigned c, unsigned& lo, unsigned& 
     hi               = __byte_perm(l, h, 0x7362U) | ((c & 0x0800U) << 4) | ((c & 0x8000U) << 16);
 }
 
-// An E4M3 byte's binary32 value with selects, no branch: the library's conversion below sm_89
-// branches on subnormals and NaN, which put 16 never-taken arms a K step into the NVFP4 decode
-// (sm_86 w4x1: 1017 instructions in the loop, 624 executed an iteration, #1182) that the warp
-// still issues around (BSSY / BRA / BSYNC) and the kernel facts count. A normal code's exponent
-// is rebiased (7 -> 127), a subnormal is m x 2^-9 (exact), 0x7f / 0xff is NaN: every non-NaN
-// code's value equals the library's, and the two NaN codes give a NaN (other payload bits; the
-// 0.5 x scale and the bf16 rounding make it the canonical NaN either way).
+// An E4M3 byte -> its binary32 value, for boards without the conversion. Its exponent and mantissa
+// laid over binary32's are the value times 2^-120, a subnormal one too. 0x7f and 0xff, NaN, are
+// refused by every producer (convert/formats.cpp).
 __device__ __forceinline__ float e4m3_value(unsigned b) {
-    const unsigned sign = (b & 0x80U) << 24;
-    const unsigned e    = (b >> 3) & 0xfU;
-    const unsigned m    = b & 7U;
-    const float normal  = __uint_as_float(sign | ((e + 120U) << 23) | (m << 20));
-    const float sub     = __uint_as_float(sign | __float_as_uint(static_cast<float>(m) * 0x1p-9F));
-    const float v       = e != 0U ? normal : sub;
-    return (b & 0x7fU) == 0x7fU ? __uint_as_float(sign | 0x7fc00000U) : v;
+    return __uint_as_float(((b & 0x80U) << 24) | ((b & 0x7fU) << 20)) * 0x1p120F;
 }
 
 struct Nvfp4Decoder {
