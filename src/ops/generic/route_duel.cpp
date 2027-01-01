@@ -237,25 +237,6 @@ bool takes_duels(const Ask& ask) {
 
 bool followed(const std::optional<Route>& route) { return route && followed_by_companion(*route); }
 
-// Whether the ring tile's price, as a round runs the call, is near the cheapest other route's.
-bool tile_near(Route tile, const Problem& problem, std::int32_t tokens,
-               std::span<const RelativeCandidate> ranked) {
-    namespace ra    = route_analyzer;
-    const auto card = ra::card_of(device_class());
-    if (!card) return false;
-    const ra::Call call{problem.qtype, problem.epilogue, problem.n, problem.k, tokens};
-    const ra::Settings round{.launch = ra::LaunchMode::Graph, .queue_law = true};
-    const auto own = ra::price_ns(*card, call, route_name(tile), round);
-    if (!own) return false;
-    std::optional<double> least;
-    for (const auto& c : ranked) {
-        if (c.route.family == Family::RingMma) continue;
-        const auto ns = ra::price_ns(*card, call, route_name(c.route), round);
-        if (ns && (!least || *ns < *least)) least = ns;
-    }
-    return least && *own <= (1 + kTileNear) * *least;
-}
-
 } // namespace
 
 bool followed_by_companion(Route route) {
@@ -303,10 +284,7 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     // the register MMA, whose price is 28 % too low, and takes 19 % less on it (DECISIONS 484).
     if (ask.tokens <= kRingContestedTokens) {
         const auto tile = ring_of(problem, weight, ask.tokens);
-        if (tile && !followed(tile) && *tile != menu.routes[0]) {
-            add(*tile);
-            menu.tile = tile_near(*tile, problem, ask.tokens, ranked);
-        }
+        if (tile && !followed(tile)) add(*tile);
     }
     const auto& list = relative_candidates(ask, problem, weight).empty() ? kUnseen : kTrusted;
     ranked.resize(std::min(ranked.size(), list.routes));
@@ -314,8 +292,29 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     for (const auto& c : ranked) add(c.route);
     add(walk);
     std::erase_if(menu.routes, [&](Route r) { return round_keeps_matrix(ask, walk, r); });
-    if (menu.routes.size() < 2) menu.tile = false;
     return menu;
+}
+
+bool tile_near(const Ask& ask, const Problem& problem, const Weight& weight, const DuelMenu& menu) {
+    namespace ra    = route_analyzer;
+    const auto tile = [](Route r) { return r.family == Family::RingMma; };
+    if (ask.tokens > kRingContestedTokens || menu.routes.size() < 2 || tile(menu.routes[0]))
+        return false;
+    const auto timed = std::ranges::find_if(
+        menu.routes, [&](Route r) { return tile(r) && !followed_by_companion(r); });
+    const auto card = ra::card_of(device_class());
+    if (timed == menu.routes.end() || !card) return false;
+    const ra::Call call{problem.qtype, problem.epilogue, problem.n, problem.k, ask.tokens};
+    const ra::Settings round{.launch = ra::LaunchMode::Graph, .queue_law = true};
+    const auto own = ra::price_ns(*card, call, route_name(*timed), round);
+    if (!own) return false;
+    std::optional<double> least;
+    for (const auto& c : relative_shortlist(ask, problem, weight)) {
+        if (tile(c.route)) continue;
+        const auto ns = ra::price_ns(*card, call, route_name(c.route), round);
+        if (ns && (!least || *ns < *least)) least = ns;
+    }
+    return least && *own <= (1 + kTileNear) * *least;
 }
 
 std::optional<Route> rounds_tile(const Ask& ask, const Problem& problem, const Weight& weight) {

@@ -108,6 +108,9 @@ relative_candidates_query(const DeviceClass& device, const Problem& problem, int
 // The routes a duel of the described call would time (route_duel.h), whether or not one is on.
 [[nodiscard]] DuelMenu duel_menu_query(const DeviceClass& device, const Problem& problem,
                                        int tokens, int lanes, bool prefill, int parent_rows);
+// Whether the ring tile's price makes that duel worth its time (tile_near).
+[[nodiscard]] bool tile_near_query(const DeviceClass& device, const Problem& problem, int tokens,
+                                   int lanes);
 
 // The same physical checks with feature eligibility in place of scores, for offline training.
 [[nodiscard]] std::vector<Route>

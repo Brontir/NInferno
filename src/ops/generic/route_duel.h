@@ -48,16 +48,20 @@ inline constexpr std::string_view kOwnKernel = "own";
 // over its first; `lag`: that of `routes[0]` over it, where the walk's route serves. The winner has
 // to beat `routes[0]`, or the own kernel of the weight's shape where that one runs the call
 // (DuelCall::own). Without another kernel to beat it there is nothing to time. To eight tokens the
-// ring tile is one of them wherever it can run the call, however far back it scores. `tile`: its
-// price is near the cheapest, too (kTileNear).
+// ring tile is one of them wherever it can run the call, however far back it scores.
 struct DuelMenu {
     std::vector<Route> routes;
     float gap = 0;
     float lag = 0;
-    bool tile = false;
 };
 
 [[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight);
+
+// Whether `menu`, the call's, has the ring tile to beat its first route, and the tile's price, as a
+// round runs the call, is near the cheapest other route's (kTileNear). It prices every route: for
+// the start that weighs a duel, not for the dispatch, which asks for the menu at every launch.
+[[nodiscard]] bool tile_near(const Ask& ask, const Problem& problem, const Weight& weight,
+                             const DuelMenu& menu);
 
 // The identity of the kernels a duel of this build times: the relative fit's
 // (relative_kernel_digest) and the ring tile's, which that one leaves out, since no race of a fit
@@ -182,7 +186,7 @@ struct DuelBid {
     float gap        = 0;     // DuelMenu::gap
     float lag        = 0;     // DuelMenu::lag
     bool own           = false; // DuelCall::own: no score says where the call's own kernel lies
-    bool tile          = false; // DuelMenu::tile: nor do the scores say it of the ring tile
+    bool tile          = false; // tile_near: nor do the scores say it of the ring tile
 };
 
 // The calls worth a duel, in the order the budget is spent in: the most time expected back for a

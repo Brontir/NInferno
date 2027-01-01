@@ -515,24 +515,21 @@ void check_calls(const std::filesystem::path& directory) {
 void check_near() {
     if (NINFERNO_BUILD_ARCH != 86) return; // the tile has NVFP4's scales by their lines there alone
     const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
-    const auto menu = [](std::uint32_t pci, int sms, int n, int k, int tokens) {
+    const auto call = [](std::uint32_t pci, int sms, int n, int k, int tokens) {
         const Problem p{QType::NVFP4,
                         tokens == 1 ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8, n, k,
                         Epilogue::Store};
-        return duel_menu_query(
-            board_class({.pci_device_id = pci, .major = 8, .minor = 6, .sms = sms}), p, tokens, 1,
-            false, 0);
+        const auto board  = board_class({.pci_device_id = pci, .major = 8, .minor = 6, .sms = sms});
+        const auto routes = duel_menu_query(board, p, tokens, 1, false, 0).routes;
+        const auto tile   = [](Route r) { return r.family == Family::RingMma; };
+        check(!routes.empty() && !tile(routes.front()) && std::ranges::any_of(routes, tile),
+              "the ring tile stands in the duel, whatever it scores");
+        return tile_near_query(board, p, tokens, 1);
     };
-    const auto tiled = [](const DuelMenu& m) {
-        return std::ranges::any_of(m.routes, [](Route r) { return r.family == Family::RingMma; });
-    };
-    const auto near = menu(0x2504, 28, 8192, 3840, 8); // RTX 3060
-    check(near.tile && near.routes.front().family != Family::RingMma && tiled(near),
-          "a tile priced near the cheapest route is worth a duel, whatever its score");
-    const auto far = menu(0x2204, 82, 3840, 4096, 8); // RTX 3090
-    check(!far.tile && tiled(far), "one priced far from it is not, and stands in one that is held");
-    const auto drafter = menu(0x2504, 28, 1024, 8192, 1);
-    check(!drafter.tile && tiled(drafter), "nor does a list the ranking leaves it out of miss it");
+    check(call(0x2504, 28, 8192, 3840, 8), // RTX 3060
+          "a tile priced near the cheapest route is worth a duel of its own");
+    check(!call(0x2204, 82, 3840, 4096, 8), "one priced far from it is not"); // RTX 3090
+    check(!call(0x2504, 28, 1024, 8192, 1), "nor one whose rival's price is too low");
 }
 
 // The ring tile is one of the ranking's routes: a duel times it where the ranking puts it near its

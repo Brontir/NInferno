@@ -133,7 +133,8 @@ DuelBid bid_of(const Group& g, const DeviceClass& device) {
             .gap  = g.menu.gap,
             .lag  = g.menu.lag,
             .own  = g.own(),
-            .tile = g.menu.tile};
+            .tile = tile_near(resolve_ask(g.width, false), g.call->problem, g.call->weights.front(),
+                              g.menu)};
 }
 
 // The group's call as its duel times it.
