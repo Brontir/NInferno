@@ -10055,3 +10055,29 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+### Read short static Inkling 2 filters as a single group
+
+- **Regime and cost.** WFI03 left T1–7 on one iteration per token.
+  In-place stores separate the next token's reads from the preceding
+  loads. With one group of four or seven columns there are no such
+  intervening stores. At C=1024 for each of K and V or C=2304 for a
+  single filter, 128 threads expose 16 or 18 CTAs per sequence (8 or
+  9 before). No new reduction or alignment assumption.
+- **Prediction before timing.** Expect 5–20% over the paired and
+  residual paths at T3–4, 0–10% for T1. Require byte-exact results,
+  ≥1.05× on multiple boards and investigate repeated losses over 3%.
+- **Revision after screening.** Four-column read-ahead hurt dynamic
+  K/V, especially on Blackwell. One static group with no continuation
+  was faster at T5–7 than extending the normal eight-column loop.
+  A separate T1 body lost at B8 on a second 4080 S run. Keep dynamic,
+  T1 and T≥8 on their old launchers.
+- **Measured.** Production dispatch against 67c01e161, CUDA graph
+  ABBA/BAAB, nine paired samples per cell, FP32 filters from Inkling
+  2 Mini UD-IQ3_XXS blocks 12 and 17 and generated BF16 inputs.
+  Geometric means of cell medians for B=1,4,8 and five static calls.
+  On RTX 3090, 4060 Ti, 4080 S and 5080, T3–4 gained 26.6%, 16.3%,
+  19.0% and 26.7%. T2–7 ranged from 1.029× to above 1.4×, with
+  356/360 cells above 1.05×. Unchanged T1 averaged 0.998–1.001×,
+  minimum 0.956×. All final 996 byte checks passed, including complete
+  BF16 state and untouched regions. Isolated kernels only.
