@@ -583,10 +583,10 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
 #pragma unroll
             for (int n = 0; n < Eights; ++n) sum.at[f][n][0] = sum.at[f][n][1] = 0U;
 #pragma unroll
-        for (int i = 0; i < 2; ++i) {
-            sum.unit[f][i] = wide::unit_of<C>(now.head[f][i]);
-            scales[f][i]   = C::scales(c, now.head[f][i], wide::inverse_power(sum.unit[f][i]));
-        }
+            for (int i = 0; i < 2; ++i) {
+                sum.unit[f][i] = wide::unit_of<C>(now.head[f][i]);
+                scales[f][i]   = C::scales(c, now.head[f][i], wide::inverse_power(sum.unit[f][i]));
+            }
         }
 #pragma unroll
         for (int u = 0; u < 4; ++u) {
@@ -596,23 +596,25 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
                 for (int f = 0; f < kSixteens; ++f) {
                     unsigned words[4];
 #pragma unroll
-                for (int i = 0; i < 2; ++i) {
-                    unsigned two[2];
-                    C::weights(now.run[f][i][u], scales[f][i], u, step, two);
-                    words[i]     = two[0];
-                    words[i + 2] = two[1];
-                }
-#pragma unroll
-                for (int n = 0; n < Eights; ++n) {
-                    const uint4 v = x[2 * (u & 1) + (step >> 1)][n];
-                    wide::multiply(sum.at[f][n], words,
-                                   (step & 1) == 0 ? make_uint2(v.x, v.y) : make_uint2(v.z, v.w));
-                    // The pairs of the run after this one, one between two products.
-                    const int of = (step * kSixteens + f) * Eights + n - 4;
-                    if (of >= 0 && of < 2 * Eights) {
-                        ask_x(s + (u == 3 && !last ? 1 : 0), 2 * ((u + 1) & 3) + of % 2, of / 2);
+                    for (int i = 0; i < 2; ++i) {
+                        unsigned two[2];
+                        C::weights(now.run[f][i][u], scales[f][i], u, step, two);
+                        words[i]     = two[0];
+                        words[i + 2] = two[1];
                     }
-                }
+#pragma unroll
+                    for (int n = 0; n < Eights; ++n) {
+                        const uint4 v = x[2 * (u & 1) + (step >> 1)][n];
+                        wide::multiply(sum.at[f][n], words,
+                                       (step & 1) == 0 ? make_uint2(v.x, v.y)
+                                                       : make_uint2(v.z, v.w));
+                        // The pairs of the run after this one, one between two products.
+                        const int of = (step * kSixteens + f) * Eights + n - 4;
+                        if (of >= 0 && of < 2 * Eights) {
+                            ask_x(s + (u == 3 && !last ? 1 : 0), 2 * ((u + 1) & 3) + of % 2,
+                                  of / 2);
+                        }
+                    }
                 }
             }
         }
