@@ -145,8 +145,7 @@ __device__ __forceinline__ void write_weighed(int token, float probability, floa
                                               bool adjusts, float adjustment, std::int32_t* next,
                                               std::int32_t* tokens, float* probabilities) {
     const int lane    = threadIdx.x;
-    const float score =
-        lane < kBest ? logf(probability) + factor + adjustment : -CUDART_INF_F;
+    const float score = lane < kBest ? logf(probability) + factor + adjustment : -CUDART_INF_F;
     const float best  = warp_max<kBest>(score);
     const float share = lane < kBest ? expf(score - best) : 0.0F;
     float held        = warp_sum<kBest>(probability); // what the eight hold of the whole

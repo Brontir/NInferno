@@ -179,14 +179,12 @@ void weigh(Expected& expected, const std::vector<ops::SamplingConfig>& configs,
         std::vector<std::pair<double, std::int32_t>> weighed;
         double before = 0.0, after = 0.0, adjusted = 0.0;
         for (int r = 0; r < kBest; ++r) {
-            const double noise = config.temperature > 0.0F
-                                     ? noise_of(config.seed, place, tokens[r])
-                                     : 1.0;
+            const double noise =
+                config.temperature > 0.0F ? noise_of(config.seed, place, tokens[r]) : 1.0;
             const double factor =
                 adjusts ? std::exp(adjustment_of(config, values[r], tokens[r])) : 1.0;
-            weighed.emplace_back(p[r] * factor *
-                                     std::pow(noise, -double(kWeight) * config.temperature),
-                                 tokens[r]);
+            weighed.emplace_back(
+                p[r] * factor * std::pow(noise, -double(kWeight) * config.temperature), tokens[r]);
             before += p[r];
             adjusted += p[r] * factor;
             after += weighed.back().first;

@@ -60,9 +60,9 @@ struct DraftChoices {
  *
  * Where configs[r] has a penalty or a bias, at any temperature, w_r is p_r * e^(d_r) * E_r^(...)
  * with d_r what sample() would add to the logit of token v_r from the counts as they stand (the
- * row's committed tokens, none of its drafts), -80 at the least. The eight are still the best of the plain logits. The
- * w are then scaled to m / (1 - sum p + m), m the sum of the p_r * e^(d_r): the other tokens keep
- * their logits. A token mask is not read.
+ * row's committed tokens, none of its drafts), -80 at the least. The eight are still the best of
+ * the plain logits. The w are then scaled to m / (1 - sum p + m), m the sum of the p_r * e^(d_r):
+ * the other tokens keep their logits. A token mask is not read.
  *
  * logits is contiguous BF16 [R,B] with 8 <= rows <= R and rows <= 2^20, tokens past `rows` being
  * none a draft may have; id_map is null or a device I32 [rows] array; next is contiguous I32 [B],
