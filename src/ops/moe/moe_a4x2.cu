@@ -297,7 +297,9 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
             const std::uintptr_t word =
                 (mx_from & ~std::uintptr_t{3}) + static_cast<unsigned>(step * 4 + s_k * 4);
             cp_async_zfill<4>(&to.b_scale[s_k][s_row], reinterpret_cast<const std::uint8_t*>(word),
-                              s_from >= 0 && (s_k == 0 || (mx_from & 3) != 0) ? 4 : 0);
+                              s_from >= 0 && (mx_from & 3) + min(4, w.k / 32 - step * 4) > s_k * 4
+                                  ? 4
+                                  : 0);
         } else {
             cp_async_zfill<4>(
                 &to.b_scale[s_k][s_row],
@@ -376,7 +378,9 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
             }
         }
         } else if (busy) {
-            const auto quarter = [&]<int K32>() {
+            // Of a last step of 64 values the two exponents that are not the row's may be any.
+            const unsigned of_row = (step + 1) * kStepK <= w.k ? 0xffffffffU : 0xffffU;
+            const auto quarter    = [&]<int K32>() {
                 unsigned b[kMmaN][2], bs[kMmaN];
 #    pragma unroll
                 for (int n = 0; n < kMmaN; ++n) {
@@ -385,7 +389,8 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
                     ldmatrix_x1(packed, smem_addr(&tile.b[r + b_row][placed(r + b_row, K32)]));
                     generic::W4a8Mxfp4Mx::zip(packed, b[n][0], b[n][1]);
                     bs[n] = __funnelshift_rc(tile.b_scale[0][r + b_scale_row],
-                                             tile.b_scale[1][r + b_scale_row], mx_shift[n]);
+                                             tile.b_scale[1][r + b_scale_row], mx_shift[n]) &
+                            of_row;
                 }
 #    pragma unroll
                 for (int m = 0; m < kMmaM; ++m) {
