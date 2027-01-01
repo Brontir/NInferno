@@ -10285,7 +10285,9 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Idea.** Decision 421's activation of two NVFP4 rows on the dense W4A4 tile, at twice the tokens.
 - **Prediction.** From the W4A4 tile at double the width: 40 to 48 % less a call from 1,024 tokens on, and 15 %
   more tokens a second of a Glimmer prompt.
-- **Measured.** MEAS455 Decision 455.
+- **Measured.** 40 to 48 % at 1,024 and 4,096 tokens on an RTX 5070 Ti, +15 to +16 % of Glimmer's prompts
+  on an RTX 5090 at the same divergence. 256 rows are slower, so matrices below 1,024 keep the FP16 tile.
+  Decision 455.
 
 ## The stored INT8 values in the prompt attention's product
 
