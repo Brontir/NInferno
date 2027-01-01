@@ -332,6 +332,7 @@ inline constexpr unsigned kBlockStep = C::kShort ? 4U : 1U;
 
 template <class C, class Args>
 __device__ __forceinline__ unsigned row_blocks(const Args& a, const WideGrid& grid) {
+    if constexpr (C::kRowNumbers) return C::kNumbers;
     // A row's bytes may go on past its K (Q8 to whole 128 values): what its blocks say.
     return static_cast<unsigned>(C::kShort ? a.groups_per_row * 32 / kWideQuarterK
                                            : grid.superblocks);
@@ -349,6 +350,10 @@ __device__ __forceinline__ unsigned onward(const WideGrid& grid, int s) {
 // The lines of a weight row's superblock, by an instruction that waits for nothing.
 template <class C, class Args>
 __device__ __forceinline__ void prefetch_superblock(const Args& a, unsigned block) {
+    if constexpr (C::kRowNumbers) {
+        asm volatile("prefetch.global.L2 [%0];" : : "l"(C::codes_at(a, block)));
+        return;
+    }
     const auto lines = [&](const std::uint8_t* plane, unsigned bytes) {
 #pragma unroll
         for (unsigned at = 0; at < bytes; at += 128) {

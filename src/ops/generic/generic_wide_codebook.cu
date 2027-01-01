@@ -8,5 +8,11 @@ template void launch_wide_codec<WeightCodec::GgmlIq3Xxs>(Epilogue, const GemmArg
                                                          cudaStream_t);
 template void launch_wide_codec<WeightCodec::GgmlIq3S>(Epilogue, const GemmArgs&, WorkspaceArena*,
                                                        cudaStream_t);
+template void launch_wide_codec<WeightCodec::GgmlIq2S>(Epilogue, const GemmArgs&, WorkspaceArena*,
+                                                       cudaStream_t);
+template void launch_wide_codec<WeightCodec::GgmlIq2Xs>(Epilogue, const GemmArgs&, WorkspaceArena*,
+                                                        cudaStream_t);
+template void launch_wide_codec<WeightCodec::GgmlIq2Xxs>(Epilogue, const GemmArgs&, WorkspaceArena*,
+                                                         cudaStream_t);
 
 } // namespace ninferno::ops::detail::generic
