@@ -559,7 +559,7 @@ OutputConstraintStats RequestConstraint::stats() const {
     out.active    = true;
     out.violated  = violated_;
     out.violation = violation_;
-    out.too_slow  = too_slow_;
+    out.too_slow          = too_slow_;
     out.complete  = !violated_ && gate_.mode == ConstraintGate::Mode::Open && matcher_.completed();
     out.masked_positions  = masked_positions_;
     out.mask_host_seconds = static_cast<double>(mask_host_ns_) * 1.0e-9;

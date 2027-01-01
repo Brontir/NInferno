@@ -110,6 +110,7 @@ public:
     // The samplers' own wait for a silent host (ops::kTokenMaskReleaseWaitNs): a constraint this
     // slow answers at a word or two a second, and its first slow round is the last.
     static constexpr std::chrono::milliseconds kRoundMasksLimit{1500};
+
     // Another limit, for a test.
     void limit_round_masks(std::chrono::nanoseconds limit) noexcept { round_masks_limit_ = limit; }
 
@@ -183,7 +184,7 @@ private:
     // The grammar spells the answer header and the reasoning open marker (reads_answer_header).
     bool reads_header_ = false;
     bool violated_ = false;
-    bool too_slow_ = false;
+    bool too_slow_                              = false;
     std::chrono::nanoseconds round_masks_limit_ = kRoundMasksLimit;
     std::string violation_;
     std::uint64_t masked_positions_ = 0;

@@ -1002,7 +1002,8 @@ void mask_time_contract(const ConstraintCompiler& compiler) {
     request.limit_round_masks(std::chrono::nanoseconds(0));
     for (int round = 0; round < 2; ++round) {
         request.fill_round(drafts, rows.data(), request.mask_words());
-        check(request.violated() && request.stats().too_slow, "masks past the limit end the request");
+        check(request.violated() && request.stats().too_slow,
+              "masks past the limit end the request");
         for (TokenId token = 0; token < static_cast<TokenId>(kDomain); ++token) {
             check(allowed(rows.data(), token) == (token == kImEnd),
                   "a request past the limit admits only stop, token " + std::to_string(token));

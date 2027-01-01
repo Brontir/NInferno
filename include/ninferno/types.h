@@ -983,7 +983,7 @@ struct OutputConstraintStats {
     std::string violation;
     // Violated because its masks took too long: the constraint's own doing, so another try ends
     // the same way.
-    bool too_slow = false;
+    bool too_slow                  = false;
     std::uint64_t masked_positions = 0;
     double mask_host_seconds       = 0.0;
 };
