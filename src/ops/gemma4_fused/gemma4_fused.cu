@@ -984,10 +984,9 @@ bool rounded_operand(const Tensor& a, int d, int t = 1) {
 }
 
 template <int Block, int Passes, bool FourTerms, bool Whole = false>
-__device__ __forceinline__ void rounded_output(const __nv_bfloat162 (&values)[Passes],
-                                               const __nv_bfloat162 (&w)[Passes],
-                                               __nv_bfloat162* out, int d, float eps,
-                                               float* scratch) {
+__device__ __forceinline__ void
+rounded_output(const __nv_bfloat162 (&values)[Passes], const __nv_bfloat162 (&w)[Passes],
+               __nv_bfloat162* out, int d, float eps, float* scratch) {
     const auto base = std::int64_t(blockIdx.x) * (d / 2);
     const float inv = rounded_inverse<Block, Passes, FourTerms, Whole>(values, d, eps, scratch);
 #pragma unroll
