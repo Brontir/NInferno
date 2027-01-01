@@ -1,0 +1,96 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 615.71.09, P8, 225 MHz, 42, 330.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+512:512:0:0 layers=10 h=2 batch=1 mode=0 active=1 equal
+256:256:8:8 layers=16 h=4 batch=1 mode=0 active=1 equal
+256:128:2:16 layers=8 h=2 batch=1 mode=0 active=1 equal
+512:512:0:0 layers=10 h=2 batch=1 mode=2 active=0 equal
+256:256:8:8 layers=16 h=4 batch=1 mode=2 active=0 equal
+256:128:2:16 layers=8 h=2 batch=1 mode=2 active=0 equal
+512:512:0:0 layers=10 h=2 batch=2 mode=0 active=2 equal
+256:256:8:8 layers=16 h=4 batch=2 mode=0 active=2 equal
+256:128:2:16 layers=8 h=2 batch=2 mode=0 active=2 equal
+512:512:0:0 layers=10 h=2 batch=2 mode=1 active=1 equal
+256:256:8:8 layers=16 h=4 batch=2 mode=1 active=1 equal
+256:128:2:16 layers=8 h=2 batch=2 mode=1 active=1 equal
+512:512:0:0 layers=10 h=2 batch=2 mode=2 active=0 equal
+256:256:8:8 layers=16 h=4 batch=2 mode=2 active=0 equal
+256:128:2:16 layers=8 h=2 batch=2 mode=2 active=0 equal
+512:512:0:0 layers=10 h=2 batch=4 mode=0 active=4 equal
+256:256:8:8 layers=16 h=4 batch=4 mode=0 active=4 equal
+256:128:2:16 layers=8 h=2 batch=4 mode=0 active=4 equal
+512:512:0:0 layers=10 h=2 batch=4 mode=1 active=2 equal
+256:256:8:8 layers=16 h=4 batch=4 mode=1 active=2 equal
+256:128:2:16 layers=8 h=2 batch=4 mode=1 active=2 equal
+512:512:0:0 layers=10 h=2 batch=4 mode=2 active=0 equal
+256:256:8:8 layers=16 h=4 batch=4 mode=2 active=0 equal
+256:128:2:16 layers=8 h=2 batch=4 mode=2 active=0 equal
+512:512:0:0 layers=10 h=2 batch=8 mode=0 active=8 equal
+256:256:8:8 layers=16 h=4 batch=8 mode=0 active=8 equal
+256:128:2:16 layers=8 h=2 batch=8 mode=0 active=8 equal
+512:512:0:0 layers=10 h=2 batch=8 mode=1 active=3 equal
+256:256:8:8 layers=16 h=4 batch=8 mode=1 active=3 equal
+256:128:2:16 layers=8 h=2 batch=8 mode=1 active=3 equal
+512:512:0:0 layers=10 h=2 batch=8 mode=2 active=0 equal
+256:256:8:8 layers=16 h=4 batch=8 mode=2 active=0 equal
+256:128:2:16 layers=8 h=2 batch=8 mode=2 active=0 equal
+512:512:0:0 layers=10 h=2 batch=16 mode=0 active=16 equal
+256:256:8:8 layers=16 h=4 batch=16 mode=0 active=16 equal
+256:128:2:16 layers=8 h=2 batch=16 mode=0 active=16 equal
+512:512:0:0 layers=10 h=2 batch=16 mode=1 active=6 equal
+256:256:8:8 layers=16 h=4 batch=16 mode=1 active=6 equal
+256:128:2:16 layers=8 h=2 batch=16 mode=1 active=6 equal
+512:512:0:0 layers=10 h=2 batch=16 mode=2 active=0 equal
+256:256:8:8 layers=16 h=4 batch=16 mode=2 active=0 equal
+256:128:2:16 layers=8 h=2 batch=16 mode=2 active=0 equal
+256:256:0:0 layers=3 h=7 batch=3 mode=3 active=3 equal
+128:128:4:4 layers=3 h=5 batch=3 mode=3 active=3 equal
+256:256:2:2 layers=3 h=3 batch=3 mode=3 active=3 equal
+128:128:16:16 layers=3 h=17 batch=3 mode=3 active=3 equal
+512:512:0:0 layers=2 h=9 batch=3 mode=3 active=3 equal
+256:256:8:8 layers=1 h=11 batch=3 mode=3 active=3 equal
+256:128:2:16 layers=1 h=1 batch=3 mode=3 active=3 equal
+256:128:2:16 layers=2 h=5 batch=3 mode=1 active=1 equal
+256:256:0:0 layers=3 h=7 batch=17 mode=3 active=17 equal
+128:128:4:4 layers=3 h=5 batch=17 mode=3 active=17 equal
+256:256:2:2 layers=3 h=3 batch=17 mode=3 active=17 equal
+128:128:16:16 layers=3 h=17 batch=17 mode=3 active=17 equal
+512:512:0:0 layers=2 h=9 batch=17 mode=3 active=17 equal
+256:256:8:8 layers=1 h=11 batch=17 mode=3 active=17 equal
+256:128:2:16 layers=1 h=1 batch=17 mode=3 active=17 equal
+256:128:2:16 layers=2 h=5 batch=17 mode=1 active=6 equal
+256:256:0:0 layers=3 h=7 batch=33 mode=3 active=33 equal
+128:128:4:4 layers=3 h=5 batch=33 mode=3 active=33 equal
+256:256:2:2 layers=3 h=3 batch=33 mode=3 active=33 equal
+128:128:16:16 layers=3 h=17 batch=33 mode=3 active=33 equal
+512:512:0:0 layers=2 h=9 batch=33 mode=3 active=33 equal
+256:256:8:8 layers=1 h=11 batch=33 mode=3 active=33 equal
+256:128:2:16 layers=1 h=1 batch=33 mode=3 active=33 equal
+256:128:2:16 layers=2 h=5 batch=33 mode=1 active=11 equal
+256:256:0:0 layers=3 h=7 batch=64 mode=3 active=64 equal
+128:128:4:4 layers=3 h=5 batch=64 mode=3 active=64 equal
+256:256:2:2 layers=3 h=3 batch=64 mode=3 active=64 equal
+128:128:16:16 layers=3 h=17 batch=64 mode=3 active=64 equal
+512:512:0:0 layers=2 h=9 batch=64 mode=3 active=64 equal
+256:256:8:8 layers=1 h=11 batch=64 mode=3 active=64 equal
+256:128:2:16 layers=1 h=1 batch=64 mode=3 active=64 equal
+256:128:2:16 layers=2 h=5 batch=64 mode=1 active=22 equal
+256:256:0:0 layers=3 h=7 batch=65 mode=3 active=65 equal
+128:128:4:4 layers=3 h=5 batch=65 mode=3 active=65 equal
+256:256:2:2 layers=3 h=3 batch=65 mode=3 active=65 equal
+128:128:16:16 layers=3 h=17 batch=65 mode=3 active=65 equal
+512:512:0:0 layers=2 h=9 batch=65 mode=3 active=65 equal
+256:256:8:8 layers=1 h=11 batch=65 mode=3 active=65 equal
+256:128:2:16 layers=1 h=1 batch=65 mode=3 active=65 equal
+256:128:2:16 layers=2 h=5 batch=65 mode=1 active=22 equal
+all fields equal
