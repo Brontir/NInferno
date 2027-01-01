@@ -8173,3 +8173,30 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+## Bound the vector kernel's registers at three columns on Volta
+
+- **Regime.** `ggml_vec`, the runtime-K plain instance, three columns, sm_70. Qwen4 35B
+  UD-IQ3_XXS on a Quadro GV100: a plain step of three requests, a round of two drafts.
+- **Law.** In a trace of the served model the kernels of this family take 35.6 us at three columns
+  and 30.0 at four. nvcc 12.8 gives the Q5_K instance of three columns 96 registers, five CTAs an
+  SM, so its larger matrices fill the board twice. Four columns have a twin bounded to seven CTAs
+  at 72 registers and fill it once.
+- **Variant.** The same twin for three columns, on sm_70 only. It compiles to 66 to 72 registers in
+  every format, without a stack, and gives the plain instance's bytes.
+- **Prediction (from the trace, before the build).** About 30 us a kernel, 0.3 ms of a round of
+  three rows, 2 %.
+- **A/B.** Steady rounds of plain decode, two servers a side, master first and last, ms:
+
+| requests | master | with the twin | |
+| ---: | ---: | ---: | ---: |
+| 2 | 11.55, 11.54 | 11.53, 11.53 | -0.1 % |
+| 3 | 14.45, 14.49 | 14.37, 14.40 | -0.6 % |
+| 4 | 14.84, 14.88 | 15.08, 15.14 | +1.7 % |
+
+- **Where the prediction missed.** A second round of CTAs that is mostly empty costs less than its
+  count says, as the RTX 4090 had shown for the twin of four columns. The loss at four requests is
+  in both servers of the build, though the change leaves that launch as it was. It is not
+  explained; the order of the code in the binary is one candidate.
+- **Decision.** Refuted, no instance added. Its gain is under a third of the prediction, and it
+  would be one more instance a format.
