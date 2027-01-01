@@ -51,13 +51,26 @@ __device__ __forceinline__ void layer_norm_update(LayerNormMoments& moments, flo
 
 // H multiple of 128. The first merge joins lanes exactly 128
 // apart. All later pairs have equal counts, even at H=2688.
-template <int Block, bool Ragged>
+// The caller bounds d by Block * Values. Keep both input and gain
+// in BF16 until their uses. Issuing all loads first also separates
+// the serial Welford recurrence from the memory accesses.
+template <int Block, int Values>
 __global__ void layer_norm_unshifted_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
                                             __nv_bfloat16* out, int d, float eps) {
     const std::int64_t base = std::int64_t(blockIdx.x) * d;
     LayerNormMoments local{0.0F, 0.0F, 0};
-    for (int i = threadIdx.x; i < d; i += Block) {
-        layer_norm_update(local, __bfloat162float(x[base + i]));
+    __nv_bfloat16 inputs[Values], gains[Values];
+#pragma unroll
+    for (int j = 0; j < Values; ++j) {
+        const int i = j * Block + threadIdx.x;
+        if (i < d) {
+            inputs[j] = x[base + i];
+            gains[j]  = weight[i];
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < Values; ++j) {
+        if (j * Block + threadIdx.x < d) layer_norm_update(local, __bfloat162float(inputs[j]));
     }
     __shared__ float means[Block];
     __shared__ float sums[Block];
@@ -68,7 +81,7 @@ __global__ void layer_norm_unshifted_kernel(const __nv_bfloat16* x, const __nv_b
 #pragma unroll
     for (int offset = Block / 2; offset >= 32; offset >>= 1) {
         if (lane < offset) {
-            if (Ragged && offset == Block / 2) {
+            if (d % Block != 0 && offset == Block / 2) {
                 const LayerNormMoments other{means[lane + offset], sums[lane + offset], d / Block};
                 local = layer_norm_merge(local, other);
             } else {
@@ -97,10 +110,14 @@ __global__ void layer_norm_unshifted_kernel(const __nv_bfloat16* x, const __nv_b
     }
     __syncthreads();
     const float mean = means[0], inv = sums[0];
-    for (int i = lane; i < d; i += Block) {
-        const float value = (__bfloat162float(x[base + i]) - mean) * inv;
-        // The previous affine transform had an exact positive-zero bias.
-        out[base + i] = __float2bfloat16_rn(__fmaf_rn(value, __bfloat162float(weight[i]), 0.0F));
+#pragma unroll
+    for (int j = 0; j < Values; ++j) {
+        const int i = j * Block + threadIdx.x;
+        if (i < d) {
+            const float value = (__bfloat162float(inputs[j]) - mean) * inv;
+            // The previous affine transform had an exact positive-zero bias.
+            out[base + i] = __float2bfloat16_rn(__fmaf_rn(value, __bfloat162float(gains[j]), 0.0F));
+        }
     }
 }
 

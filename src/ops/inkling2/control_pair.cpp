@@ -190,4 +190,32 @@ bool try_inkling2_control_expand(Inkling2ControlExpansion (&calls)[3], DeviceAre
     for (const auto& plan : plans) record_pair(plan, stream);
     return true;
 }
+
+bool try_inkling2_control_update(const Tensor& x, const Weight& gain, const Weight& forget,
+                                 const Weight& packed, const Tensor& current, const Tensor& message,
+                                 Tensor& out, Tensor& scratch, DeviceArena& work,
+                                 cudaStream_t stream) {
+    const int tokens = x.ne[1], h = gain.n;
+    if (tokens < 1 || tokens > 8 || x.ne[0] != 64 || !device_class().features.mma_bf16_native)
+        return false;
+    const auto fits = [&](const Tensor& t) {
+        return t.dtype == DType::BF16 && t.data && t.ne[0] == h && t.ne[1] == tokens &&
+               t.ne[2] == 1 && t.ne[3] == 1 && t.is_contiguous() && aligned_to(t.data, 2) &&
+               !overlaps(t, out) && !overlaps(t, scratch);
+    };
+    if (!fits(current) || !fits(message)) return false;
+    PairPlan plan;
+    if (!plan_pair(x, gain, forget, packed, out, scratch, work, stream, plan)) return false;
+    const auto r = g::rmma_schedule_info(plan.first.executed.schedule);
+    if (r.cluster != 1 || r.m_tiles != 1 || r.n_tiles != 1 ||
+        (r.warps_k != 1 && r.warps_k != 2 && r.warps_k != 4))
+        return false;
+    const g::ControlUpdate p{x.data,       current.data,
+                             message.data, static_cast<const unsigned char*>(packed.qdata),
+                             out.data,     h,
+                             tokens};
+    g::launch_control_update(p, r.warps_k, stream);
+    record_pair(plan, stream);
+    return true;
+}
 } // namespace ninferno::ops
