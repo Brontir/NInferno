@@ -1160,7 +1160,7 @@ double wide_seconds(const LinearShape& l, const QuantOption& quant, const CardFa
                                        card.dram_bytes_per_s, card.clock_hz);
     // A pass at a time: each ends in a wave of its own.
     const auto pass = [&](int width) {
-        const int superblocks = std::max(static_cast<int>(l.k) / kWideStageK, 1);
+        const int superblocks = wide_superblocks(std::max(static_cast<int>(l.k), 1));
         return width > 0
                    ? wide_clocks(wide_grid(static_cast<int>(l.n), superblocks, width, board), board)
                    : 0;
