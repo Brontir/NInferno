@@ -58,6 +58,26 @@ __global__ void speculative_prepare_verify_positions_kernel(
     positions[off]   = base + min(j, max(0, extent));
 }
 
+// One block a row. Host tokens are read with cache-volatile loads: the host rewrites them between
+// calls.
+__global__ void
+speculative_take_dictated_drafts_kernel(std::int32_t* drafts, const std::int32_t* dictates,
+                                        const std::uint32_t* epoch, const std::int32_t* host_drafts,
+                                        const std::uint32_t* host_release,
+                                        const SamplingConfig* configs, std::int32_t k) {
+    const int row = static_cast<int>(blockIdx.x);
+    if (dictates[row] == 0) { return; }
+    SamplingConfig wait     = configs[row];
+    wait.token_mask_release = host_release;
+    wait.token_mask_epoch   = *epoch;
+    sampling_acquire_token_mask(wait);
+    const std::uint32_t released = sampling_load_acquire_system(host_release);
+    if (static_cast<std::int32_t>(released - wait.token_mask_epoch) < 0) { return; }
+    for (int j = static_cast<int>(threadIdx.x); j < k; j += static_cast<int>(blockDim.x)) {
+        drafts[row * k + j] = __ldcv(host_drafts + row * k + j);
+    }
+}
+
 template <typename T>
 __device__ inline T* speculative_workspace_offset(T* ptr, std::size_t byte_offset) {
     return ptr == nullptr

@@ -853,6 +853,8 @@ void ConstraintMatcher::fill_mask(std::uint32_t* words) {
     if ((domain & 31U) != 0U) { words[domain >> 5U] &= (1U << (domain & 31U)) - 1U; }
 }
 
+std::string ConstraintMatcher::forced_text() { return state_->matcher.FindJumpForwardString(); }
+
 bool ConstraintMatcher::terminated() const { return state_->matcher.IsTerminated(); }
 
 bool ConstraintMatcher::completed() const {

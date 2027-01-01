@@ -1501,6 +1501,10 @@ structured::GrammarVocabulary Frontend::grammar_vocabulary(std::uint32_t token_d
     vocabulary.reasoning_close = impl_->output->reasoning_close;
     vocabulary.reasoning_open  = impl_->output->reasoning_open;
     vocabulary.content_open    = impl_->output->content_open;
+    // A tool call's markup is the model's own tokens.
+    vocabulary.encode = [codec = impl_->tokenizer](std::string_view text) {
+        return codec->encode(text);
+    };
     return vocabulary;
 }
 
