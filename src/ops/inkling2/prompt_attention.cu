@@ -17,6 +17,7 @@
 #include "core/device_class.h"
 #include "core/per_device.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/common/arch_limits.h"
 #include "ops/common/math.cuh"
 #include "ops/common/memory.cuh"
 #include "ops/common/mma.cuh"
