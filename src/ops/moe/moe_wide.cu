@@ -318,10 +318,12 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     // half the time again on sm_86 (RTX 3090).
     const auto touch = [&]([[maybe_unused]] int f, [[maybe_unused]] int i) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 890
-        if constexpr (std::is_base_of_v<wide::Q45K<4>, C> && S != Stage::Down && Eights == 4) {
+        constexpr unsigned kCodes = C::kPlanes.codes;
+        if constexpr (S != Stage::Down && Eights == 4 && !C::kRowNumbers && !C::kShort &&
+                      !std::is_same_v<wide::Q45K<5>, C>) {
             (void)*reinterpret_cast<const volatile unsigned*>(
-                static_cast<const std::uint8_t*>(w.codes) + (block[f][i] + 1) * C::kBytes + 16 +
-                32 * c);
+                static_cast<const std::uint8_t*>(w.codes) + (block[f][i] + 1) * kCodes +
+                (std::is_base_of_v<wide::Q45K<4>, C> ? 16U + 32U * c : kCodes / 4U * c & ~3U));
         }
 #endif
     };
