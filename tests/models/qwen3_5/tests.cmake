@@ -162,6 +162,9 @@ set_tests_properties(
   ninferno_qwen3_5_engine_ahead_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+# This test and those of the tool output and of the conversations below run alone: a round of theirs
+# takes a millisecond, there are tens of thousands, and beside another process each waits for its time
+# slice. Side by side they took 151 seconds on an RTX 4070 Ti, one after another 89.
 # Requests dropped at any moment, right behind a capture above all, beside others that go on: who
 # holds which state, the answers, and what a prompt sent again finds. No artifact.
 ninferno_add_test(ninferno_qwen3_5_engine_drops_test LABELS gpu
@@ -170,7 +173,7 @@ ninferno_add_test(ninferno_qwen3_5_engine_drops_test LABELS gpu
 
 set_tests_properties(
   ninferno_qwen3_5_engine_drops_test
-  PROPERTIES SKIP_RETURN_CODE 77)
+  PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 
 # Random bytes through every tool-call syntax, and a decoder that throws on them: that request ends
 # with an error, those beside it do not notice. The same engine, no artifact.
@@ -180,7 +183,7 @@ ninferno_add_test(ninferno_qwen3_5_engine_tool_output_test LABELS gpu
 
 set_tests_properties(
   ninferno_qwen3_5_engine_tool_output_test
-  PROPERTIES SKIP_RETURN_CODE 77)
+  PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 
 ninferno_add_test(ninferno_qwen3_5_prefix_real_test LABELS real gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_prefix_real.cpp"
@@ -199,7 +202,7 @@ ninferno_add_test(ninferno_qwen3_5_engine_conversations_test LABELS gpu
 
 set_tests_properties(
   ninferno_qwen3_5_engine_conversations_test
-  PROPERTIES SKIP_RETURN_CODE 77)
+  PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 
 ninferno_add_test(ninferno_qwen3_5_score_real_test LABELS real gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_score_real.cpp"
