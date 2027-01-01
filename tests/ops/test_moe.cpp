@@ -4326,6 +4326,7 @@ int main(int argc, char** argv) {
                                           {QType::GGML_IQ3_XXS, 4096},
                                           {QType::GGML_IQ3_S, 2048},
                                           {QType::GGML_IQ3_S, 2816},
+                                          {QType::GGML_IQ3_S, 3072},
                                           {QType::GGML_IQ3_S, 4096},
                                           {QType::GGML_IQ2_S, 2048},
                                           {QType::GGML_IQ2_S, 2816},
@@ -4350,7 +4351,8 @@ int main(int argc, char** argv) {
                 c.frag_experts =
                     k <= 2304 && (gate == QType::GGML_IQ3_XXS || gate == QType::GGML_IQ2_S ||
                                   gate == QType::GGML_Q4_K);
-                c.expert_bias = k == 4096;
+                // Cover interleaved rows and bias inside the joined decoder's domain.
+                c.expert_bias = k == 4096 || (gate == QType::GGML_IQ3_S && k == 3072);
                 c.config.activation =
                     c.expert_bias ? ops::MoeActivation::GeGluTanh : ops::MoeActivation::SwiGlu;
                 if (k == 2304) {
