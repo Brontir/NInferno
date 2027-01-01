@@ -40,7 +40,7 @@ struct OfflinePlan {
     // the same request would hold under --expert-offload auto. None where the host cannot pin
     // every expert.
     std::optional<OffloadedFit> offloaded;
-    std::string offload_why; // offload_reason's, of a start that takes the offload by itself
+    std::string offload_why; // product::offload_reason's, of a start that takes it by itself
 };
 
 // "--expert-offload auto holds 32,768 tokens x 4 contexts (...)", for a refusal and a plan.
@@ -48,11 +48,6 @@ struct OfflinePlan {
 // The same for a start the card's memory refused, planned at the free memory now: "" where the
 // offload is not on offer, or the model or the card cannot be read.
 [[nodiscard]] std::string offload_advice(ServeOptions options);
-
-// Why a start with these options keeps the experts in system RAM by itself at the free memory now
-// (product::offload_reason, DECISIONS 457); "" where the whole model stays on the card, under a
-// given --expert-offload and for a model without experts to offload.
-[[nodiscard]] std::string offload_reason(const ServeOptions& options);
 
 // --plan --no-load. Throws std::runtime_error when the model cannot be read (no listing offline,
 // no header) or the device cannot be (no GPU and no --plan-device). `weight_bytes`: a safetensors
@@ -116,7 +111,8 @@ check_named_drafter_before_download(const ServeOptions& options,
 
 // The axes a start leaves to the engine (--kv-dtype auto, no --activations, no --state-dtype, no
 // --sliding-kv-dtype), chosen for the artifact at `options.artifact_path` on this GPU by the
-// configuration choice (product/plan/plan_choice.h). Its line goes to `log`. nullopt: every axis
+// configuration choice (product/plan/plan_choice.h), and whether it keeps the experts in system RAM
+// by itself (StartAxes::offload_why). Its lines go to `log`. nullopt: every axis
 // pinned, no GPU facts, the shape unknown, or nothing fits (the start then plans as before and
 // says why).
 [[nodiscard]] std::optional<product::StartAxes>

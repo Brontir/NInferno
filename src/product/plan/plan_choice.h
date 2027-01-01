@@ -82,7 +82,6 @@ prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFa
 // What the start of `inputs` holds, for the comparison of two (offload_reason): plan_model's plan.
 struct StartPlan {
     bool fits = false;
-    std::string reason; // why it does not
     runtime::PlanRung rung;
     std::uint32_t concurrency = 1;
     bool holds_requests       = false; // what they need (runtime::request_need)
@@ -234,6 +233,9 @@ struct StartAxes {
     // the start of --spec none, but for the activations, which stay: the weights may be loading for
     // them.
     std::optional<PlainAxes> plain;
+    // Why the start keeps the experts in system RAM by itself, as --expert-offload auto
+    // (offload_reason); "": as the options say.
+    std::string offload_why;
 };
 [[nodiscard]] StartAxes start_axes(const ServedChoice& served, const ChoicePins& pins);
 

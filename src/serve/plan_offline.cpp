@@ -1394,36 +1394,13 @@ bool hub_start_attaches_drafters(const ServeOptions& options,
     }
 }
 
-std::string offload_reason(const ServeOptions& options) {
-    if (options.expert_offload_given || options.expert_offload != ExpertOffload::Off) { return ""; }
-    const runtime::ScopedPlanWorkspaceMemo memo;
-    const artifact::ScopedDirectories directories;
-    try {
-        ServeOptions at_artifact = options;
-        at_artifact.model_source = options.artifact_path;
-        const ModelRead model    = read_model(at_artifact);
-        if (model.facts.model.routed_expert_bytes == 0) { return ""; }
-        const runtime::PlanDeviceFacts device = product::plan_device_of_cuda(
-            options.device, true, runtime::plan_automatic_fit(engine_options_of(options)));
-        spec::GpuKey gpu        = spec::gpu_identity(options.device).key;
-        gpu.streams             = options.max_concurrency;
-        gpu.activations         = options.activations;
-        gpu.stop_chains         = options.speculative.stop_chains;
-        gpu.thinks              = options.enable_thinking.value_or(true);
-        Planning planning       = planning_of(at_artifact, model, device, gpu);
-        planning.inputs.subject = planning.subject ? &*planning.subject : nullptr;
-        return take_offload(at_artifact, model.facts, planning.inputs);
-    } catch (const std::exception&) { return ""; } // the start says what it cannot read
-}
-
 std::optional<product::StartAxes>
 choose_served_axes(const ServeOptions& options, const std::function<void(const std::string&)>& log) {
     const product::ChoicePins pins = pins_of(options);
     // Every axis pinned and the drafter given (--spec): nothing left to choose.
-    if (pins.kv && pins.activations && pins.state && pins.ring && pins.chunk &&
-        !options.speculation_from_profile) {
-        return std::nullopt;
-    }
+    const bool pinned = pins.kv && pins.activations && pins.state && pins.ring && pins.chunk &&
+                        !options.speculation_from_profile;
+    if (pinned && options.expert_offload_given) { return std::nullopt; }
     runtime::PlanDeviceFacts device;
     spec::GpuKey gpu;
     try {
@@ -1443,19 +1420,28 @@ choose_served_axes(const ServeOptions& options, const std::function<void(const s
     ServeOptions at_artifact = options;
     at_artifact.model_source = options.artifact_path;
     std::optional<product::ServedChoice> served;
+    product::StartAxes axes;
     try {
         const ModelRead model   = read_model(at_artifact);
         Planning planning       = planning_of(at_artifact, model, device, gpu);
         planning.inputs.subject = planning.subject ? &*planning.subject : nullptr;
-        served                  = product::choose_at_weights(model.facts, planning.inputs, pins);
+        axes.offload_why        = take_offload(at_artifact, model.facts, planning.inputs);
+        if (log && !axes.offload_why.empty()) {
+            log(axes.offload_why + " (--expert-offload off keeps the whole model on the card)");
+        }
+        if (!pinned) { served = product::choose_at_weights(model.facts, planning.inputs, pins); }
     } catch (const std::exception& e) {
         if (log) { log(std::string("not planned: ") + e.what()); }
         return std::nullopt;
     }
-    if (!served) { return std::nullopt; }
-    if (log) { log(product::choice_line(*served).substr(9)); }
-    if (!served->choice.chosen) { return std::nullopt; }
-    return product::start_axes(*served, pins);
+    if (log && served) { log(product::choice_line(*served).substr(9)); }
+    if (!served || !served->choice.chosen) {
+        return axes.offload_why.empty() ? std::nullopt : std::optional(std::move(axes));
+    }
+    std::string why  = std::move(axes.offload_why);
+    axes             = product::start_axes(*served, pins);
+    axes.offload_why = std::move(why);
+    return axes;
 }
 
 } // namespace ninferno::serve

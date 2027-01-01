@@ -474,12 +474,6 @@ int run(int argc, char** argv) {
             ninferno::product::refuse_unrun_spec_at_start(options.artifact_path,
                                                           options.speculative);
         }
-        // Without --expert-offload: the experts in system RAM where that start is the better one.
-        if (const std::string why = ninferno::serve::offload_reason(options); !why.empty()) {
-            options.expert_offload = ninferno::ExpertOffload::Auto;
-            logger->info("choice | {} (--expert-offload off keeps the whole model on the card)",
-                         why);
-        }
         // What a refusal for the card's memory adds: the same request with the experts in system
         // RAM, its axes chosen for that.
         const auto offload_advice = [asked = options] {
@@ -497,6 +491,9 @@ int run(int argc, char** argv) {
         // (product/choice/choice.h through serve/plan_offline.h).
         if (const auto axes = ninferno::serve::choose_served_axes(
                 options, [&](const std::string& line) { logger->info("choice | {}", line); })) {
+            if (!axes->offload_why.empty()) {
+                options.expert_offload = ninferno::ExpertOffload::Auto;
+            }
             if (axes->kv) { options.kv_cache = axes->kv; }
             if (axes->activations) { options.activations = *axes->activations; }
             if (axes->state) { options.recurrent_state = axes->state; }

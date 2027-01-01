@@ -757,10 +757,10 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
 }
 
 StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
+    const runtime::ScopedPlanProbe probe; // its rung alone is read
     PlannedSpeculation planned      = plan_model(facts, inputs);
     const runtime::DryRunPlan& plan = planned.plan;
     StartPlan out;
-    out.reason      = plan.reason;
     out.concurrency = std::max<std::uint32_t>(inputs.options.max_concurrency, 1);
     if (const runtime::DryRunRung* const chosen = plan.chosen()) {
         out.fits           = true;
@@ -789,7 +789,7 @@ std::string offload_reason(const StartPlan& whole, const StartPlan& offloaded) {
     char text[96];
     std::string why;
     if (!whole.fits) {
-        why = "the whole model does not fit: " + whole.reason;
+        why = "the whole model does not fit";
     } else if (!whole.holds_requests &&
                (offloaded.holds_requests || offloaded.rung.kv_pages > whole.rung.kv_pages)) {
         why = "the whole model leaves the requests too little context, " + tell(whole) +
