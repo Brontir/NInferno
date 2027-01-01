@@ -28,7 +28,6 @@
 #include "ops/moe/moe_wide_formats.h"
 #include "ops/common/arch_limits.h"
 
-#include <cstdlib>
 #include <algorithm>
 #include <atomic>
 #include <array>
