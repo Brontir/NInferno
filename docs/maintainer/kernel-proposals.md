@@ -12106,3 +12106,18 @@ Predicted over 10% on three held-out public norm widths. Seven GPUs gave
 FinalCheck alone gave 1.037×. The full in-place sweep passed on all 254
 eligible widths. Keep longer grids on the original path, since the screen
 dipped to 0.992× there. The timings cover just the operation.
+
+### One warp for paired Inkling depth scores
+
+- **Count.** At most 16 live totals per CTA for the paired grid.
+  Replace 60 shared totals and two barriers with warp shuffles
+  and a single publication of the final weights. Preserve the
+  ordered chunk and state sums and the positive-zero term.
+- **Prediction.** Aim for 1.15× on the output and 1.05× including
+  its unchanged sum producer. Compare fixing nine chunks alone.
+- **Measured.** Five GPUs, five real Inkling 2 Mini residual and
+  message query banks, generated BF16 states and eight short widths.
+  Output 1.151×, minimum 1.077×, both stages 1.064×. Fixing nine
+  chunks alone reached 1.121×. The selected dynamic form also covers
+  one to eight chunks. Its worst synthetic full pair measured 0.990×.
+  CUDA 13.4.59 matched all 80 other entry points on three targets.

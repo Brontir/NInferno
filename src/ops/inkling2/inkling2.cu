@@ -341,15 +341,61 @@ __global__ void depth_pair_sums_kernel(const __grid_constant__ MixParams msg,
     }
 }
 
+// A paired grid has at most nine chunks. In the first warp each group
+// sums the same state across chunks. Group zero provides square sums
+// to the query groups. The other warps can fetch the inputs in parallel.
+template <int Live, int Q>
+__device__ __forceinline__ void pair_out(const MixParams& p, const float* part,
+                                         float (*weight)[Live]) {
+    static_assert((Q + 1) * Live <= 32 && (Live == 2 || Live == 4));
+    const int tid = threadIdx.x, chunks = gridDim.x, t = blockIdx.y;
+    const int h = t * p.hidden + blockIdx.x * kMixThreads + tid;
+    float x[Live];
+#pragma unroll
+    for (int s = 0; s < Live; ++s) x[s] = s < p.count ? bf(p.states[s], h) : 0.0F;
+    if (tid < 32) {
+        const int group = tid / Live, st = tid % Live;
+        const float* src = part + t * chunks * kMixSums;
+        float sum        = 0.0F;
+#pragma unroll
+        for (int c = 0; c < 9; ++c) {
+            if (c < chunks && group <= Q)
+                sum += src[c * kMixSums + group * kInkling2MaxMixStates + st];
+        }
+        const float sq    = __shfl_sync(0xffffffffU, sum, st);
+        const float scale = rsqrtf(float(p.hidden));
+        const float inv   = st < p.count ? rsqrtf(sq / p.hidden + 1e-6F) : 0.0F;
+        const float score = st < p.count ? sum * inv * scale : -INFINITY;
+        float m           = score;
+#pragma unroll
+        for (int d = Live / 2; d; d >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffU, m, d));
+        const float e = st < p.count ? expf(score - m) : 0.0F;
+        float z       = 0.0F;
+#pragma unroll
+        for (int s = 0; s < Live; ++s) z += __shfl_sync(0xffffffffU, e, s, Live);
+        if (group > 0 && group <= Q) weight[group - 1][st] = st < p.count ? e / z * inv : 0.0F;
+    }
+    __syncthreads();
+#pragma unroll
+    for (int q = 0; q < Q; ++q) {
+        if (q < p.queries) {
+            float v = 0.0F;
+#pragma unroll
+            for (int s = 0; s < Live; ++s) v += weight[q][s] * x[s];
+            p.out[q][h] = __float2bfloat16(__fadd_rn(v, 0.0F));
+        }
+    }
+}
+
 __global__ void depth_pair_out_kernel(const __grid_constant__ MixParams msg,
                                       const __grid_constant__ MixParams attn, const float* part,
                                       const float* other) {
     if (blockIdx.z) {
-        __shared__ float total[kMixSums], weight[kInkling2MaxMixQueries][4];
-        mix_out<4>(attn, other, total, weight);
+        __shared__ float weight[3][4];
+        pair_out<4, 3>(attn, other, weight);
     } else {
-        __shared__ float total[kMixSums], weight[kInkling2MaxMixQueries][2];
-        mix_out<2>(msg, part, total, weight);
+        __shared__ float weight[4][2];
+        pair_out<2, 4>(msg, part, weight);
     }
 }
 
