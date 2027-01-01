@@ -214,7 +214,7 @@ int main() {
     }
     {
         TableRowsLayout longer = cut[0];
-        longer.parts[1].bytes += 1;
+        longer.parts[1].bytes += 124; // the file ends 123 bytes after the table
         bool threw = false;
         try {
             TableRowReader reader(longer, 0, 1);
