@@ -1,0 +1,199 @@
+oracle rows=17408 K=5120 T=60 samples=90
+oracle rows=12288 K=4096 T=60 samples=90
+oracle rows=5120 K=17408 T=60 samples=90
+oracle rows=4096 K=12288 T=60 samples=90
+oracle rows=6144 K=5120 T=60 samples=90
+oracle rows=4096 K=4096 T=60 samples=90
+oracle rows=17408 K=5120 T=61 samples=93
+oracle rows=12288 K=4096 T=61 samples=93
+oracle rows=5120 K=17408 T=61 samples=93
+oracle rows=4096 K=12288 T=61 samples=93
+oracle rows=6144 K=5120 T=61 samples=93
+oracle rows=4096 K=4096 T=61 samples=93
+oracle rows=17408 K=5120 T=62 samples=96
+oracle rows=12288 K=4096 T=62 samples=96
+oracle rows=5120 K=17408 T=62 samples=96
+oracle rows=4096 K=12288 T=62 samples=96
+oracle rows=6144 K=5120 T=62 samples=96
+oracle rows=4096 K=4096 T=62 samples=96
+oracle rows=17408 K=5120 T=63 samples=99
+oracle rows=12288 K=4096 T=63 samples=99
+oracle rows=5120 K=17408 T=63 samples=99
+oracle rows=4096 K=12288 T=63 samples=99
+oracle rows=6144 K=5120 T=63 samples=99
+oracle rows=4096 K=4096 T=63 samples=99
+oracle rows=17408 K=5120 T=64 samples=12
+oracle rows=12288 K=4096 T=64 samples=12
+oracle rows=5120 K=17408 T=64 samples=12
+oracle rows=4096 K=12288 T=64 samples=12
+oracle rows=6144 K=5120 T=64 samples=12
+oracle rows=4096 K=4096 T=64 samples=12
+oracle rows=17408 K=5120 T=92 samples=96
+oracle rows=12288 K=4096 T=92 samples=96
+oracle rows=5120 K=17408 T=92 samples=96
+oracle rows=4096 K=12288 T=92 samples=96
+oracle rows=6144 K=5120 T=92 samples=96
+oracle rows=4096 K=4096 T=92 samples=96
+oracle rows=17408 K=5120 T=93 samples=99
+oracle rows=12288 K=4096 T=93 samples=99
+oracle rows=5120 K=17408 T=93 samples=99
+oracle rows=4096 K=12288 T=93 samples=99
+oracle rows=6144 K=5120 T=93 samples=99
+oracle rows=4096 K=4096 T=93 samples=99
+oracle rows=17408 K=5120 T=94 samples=102
+oracle rows=12288 K=4096 T=94 samples=102
+oracle rows=5120 K=17408 T=94 samples=102
+oracle rows=4096 K=12288 T=94 samples=102
+oracle rows=6144 K=5120 T=94 samples=102
+oracle rows=4096 K=4096 T=94 samples=102
+oracle rows=17408 K=5120 T=95 samples=105
+oracle rows=12288 K=4096 T=95 samples=105
+oracle rows=5120 K=17408 T=95 samples=105
+oracle rows=4096 K=12288 T=95 samples=105
+oracle rows=6144 K=5120 T=95 samples=105
+oracle rows=4096 K=4096 T=95 samples=105
+oracle rows=17408 K=5120 T=96 samples=18
+oracle rows=12288 K=4096 T=96 samples=18
+oracle rows=5120 K=17408 T=96 samples=18
+oracle rows=4096 K=12288 T=96 samples=18
+oracle rows=6144 K=5120 T=96 samples=18
+oracle rows=4096 K=4096 T=96 samples=18
+oracle rows=17408 K=5120 T=125 samples=105
+oracle rows=12288 K=4096 T=125 samples=105
+oracle rows=5120 K=17408 T=125 samples=105
+oracle rows=4096 K=12288 T=125 samples=105
+oracle rows=6144 K=5120 T=125 samples=105
+oracle rows=4096 K=4096 T=125 samples=105
+oracle rows=17408 K=5120 T=126 samples=108
+oracle rows=12288 K=4096 T=126 samples=108
+oracle rows=5120 K=17408 T=126 samples=108
+oracle rows=4096 K=12288 T=126 samples=108
+oracle rows=6144 K=5120 T=126 samples=108
+oracle rows=4096 K=4096 T=126 samples=108
+oracle rows=17408 K=5120 T=127 samples=111
+oracle rows=12288 K=4096 T=127 samples=111
+oracle rows=5120 K=17408 T=127 samples=111
+oracle rows=4096 K=12288 T=127 samples=111
+oracle rows=6144 K=5120 T=127 samples=111
+oracle rows=4096 K=4096 T=127 samples=111
+oracle rows=17408 K=5120 T=128 samples=24
+oracle rows=12288 K=4096 T=128 samples=24
+oracle rows=5120 K=17408 T=128 samples=24
+oracle rows=4096 K=12288 T=128 samples=24
+oracle rows=6144 K=5120 T=128 samples=24
+oracle rows=4096 K=4096 T=128 samples=24
+oracle rows=17408 K=5120 T=157 samples=111
+oracle rows=12288 K=4096 T=157 samples=111
+oracle rows=5120 K=17408 T=157 samples=111
+oracle rows=4096 K=12288 T=157 samples=111
+oracle rows=6144 K=5120 T=157 samples=111
+oracle rows=4096 K=4096 T=157 samples=111
+oracle rows=17408 K=5120 T=159 samples=117
+oracle rows=12288 K=4096 T=159 samples=117
+oracle rows=5120 K=17408 T=159 samples=117
+oracle rows=4096 K=12288 T=159 samples=117
+oracle rows=6144 K=5120 T=159 samples=117
+oracle rows=4096 K=4096 T=159 samples=117
+oracle rows=17408 K=5120 T=160 samples=30
+oracle rows=12288 K=4096 T=160 samples=30
+oracle rows=5120 K=17408 T=160 samples=30
+oracle rows=4096 K=12288 T=160 samples=30
+oracle rows=6144 K=5120 T=160 samples=30
+oracle rows=4096 K=4096 T=160 samples=30
+oracle rows=17408 K=5120 T=191 samples=123
+oracle rows=12288 K=4096 T=191 samples=123
+oracle rows=5120 K=17408 T=191 samples=123
+oracle rows=4096 K=12288 T=191 samples=123
+oracle rows=6144 K=5120 T=191 samples=123
+oracle rows=4096 K=4096 T=191 samples=123
+oracle rows=17408 K=5120 T=192 samples=36
+oracle rows=12288 K=4096 T=192 samples=36
+oracle rows=5120 K=17408 T=192 samples=36
+oracle rows=4096 K=12288 T=192 samples=36
+oracle rows=6144 K=5120 T=192 samples=36
+oracle rows=4096 K=4096 T=192 samples=36
+oracle rows=17408 K=5120 T=223 samples=129
+oracle rows=12288 K=4096 T=223 samples=129
+oracle rows=5120 K=17408 T=223 samples=129
+oracle rows=4096 K=12288 T=223 samples=129
+oracle rows=6144 K=5120 T=223 samples=129
+oracle rows=4096 K=4096 T=223 samples=129
+oracle rows=17408 K=5120 T=224 samples=42
+oracle rows=12288 K=4096 T=224 samples=42
+oracle rows=5120 K=17408 T=224 samples=42
+oracle rows=4096 K=12288 T=224 samples=42
+oracle rows=6144 K=5120 T=224 samples=42
+oracle rows=4096 K=4096 T=224 samples=42
+oracle rows=17408 K=5120 T=253 samples=129
+oracle rows=12288 K=4096 T=253 samples=129
+oracle rows=5120 K=17408 T=253 samples=129
+oracle rows=4096 K=12288 T=253 samples=129
+oracle rows=6144 K=5120 T=253 samples=129
+oracle rows=4096 K=4096 T=253 samples=129
+oracle rows=17408 K=5120 T=254 samples=132
+oracle rows=12288 K=4096 T=254 samples=132
+oracle rows=5120 K=17408 T=254 samples=132
+oracle rows=4096 K=12288 T=254 samples=132
+oracle rows=6144 K=5120 T=254 samples=132
+oracle rows=4096 K=4096 T=254 samples=132
+oracle rows=17408 K=5120 T=255 samples=135
+oracle rows=12288 K=4096 T=255 samples=135
+oracle rows=5120 K=17408 T=255 samples=135
+oracle rows=4096 K=12288 T=255 samples=135
+oracle rows=6144 K=5120 T=255 samples=135
+oracle rows=4096 K=4096 T=255 samples=135
+oracle rows=17408 K=5120 T=256 samples=48
+oracle rows=12288 K=4096 T=256 samples=48
+oracle rows=5120 K=17408 T=256 samples=48
+oracle rows=4096 K=12288 T=256 samples=48
+oracle rows=6144 K=5120 T=256 samples=48
+oracle rows=4096 K=4096 T=256 samples=48
+oracle rows=17408 K=5120 T=509 samples=177
+oracle rows=12288 K=4096 T=509 samples=177
+oracle rows=5120 K=17408 T=509 samples=177
+oracle rows=4096 K=12288 T=509 samples=177
+oracle rows=6144 K=5120 T=509 samples=177
+oracle rows=4096 K=4096 T=509 samples=177
+oracle rows=17408 K=5120 T=511 samples=183
+oracle rows=12288 K=4096 T=511 samples=183
+oracle rows=5120 K=17408 T=511 samples=183
+oracle rows=4096 K=12288 T=511 samples=183
+oracle rows=6144 K=5120 T=511 samples=183
+oracle rows=4096 K=4096 T=511 samples=183
+oracle rows=17408 K=5120 T=512 samples=96
+oracle rows=12288 K=4096 T=512 samples=96
+oracle rows=5120 K=17408 T=512 samples=96
+oracle rows=4096 K=12288 T=512 samples=96
+oracle rows=6144 K=5120 T=512 samples=96
+oracle rows=4096 K=4096 T=512 samples=96
+edge K5120 T61 matched signals restored
+edge K4096 T61 matched signals restored
+edge K17408 T61 matched signals restored
+edge K5120 T62 matched signals restored
+edge K4096 T62 matched signals restored
+edge K17408 T62 matched signals restored
+edge K5120 T63 matched signals restored
+edge K4096 T63 matched signals restored
+edge K17408 T63 matched signals restored
+edge K5120 T93 matched signals restored
+edge K4096 T93 matched signals restored
+edge K17408 T93 matched signals restored
+edge K5120 T95 matched signals restored
+edge K4096 T95 matched signals restored
+edge K17408 T95 matched signals restored
+edge K5120 T125 matched signals restored
+edge K4096 T125 matched signals restored
+edge K17408 T125 matched signals restored
+edge K5120 T127 matched signals restored
+edge K4096 T127 matched signals restored
+edge K17408 T127 matched signals restored
+edge K5120 T253 matched signals restored
+edge K4096 T253 matched signals restored
+edge K17408 T253 matched signals restored
+edge K5120 T255 matched signals restored
+edge K4096 T255 matched signals restored
+edge K17408 T255 matched signals restored
+edge K5120 T511 matched signals restored
+edge K4096 T511 matched signals restored
+edge K17408 T511 matched signals restored
+all stages restored signals, canaries intact and outputs identical
