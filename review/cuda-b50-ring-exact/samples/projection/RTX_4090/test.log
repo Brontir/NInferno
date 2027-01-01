@@ -1,0 +1,86 @@
+inc/ops/generic/generic_ring.cuh(702): warning #128-D: loop is not reachable
+          for (int i = 0; i < N; ++i) to[i].x = static_cast<unsigned>(value[i]);
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::generic::ring::SpareRegisters<N>::end(__nv_bool, uint4 *) const [with N=0]" at line 1129
+            instantiation of "void ninferno::ops::detail::generic::ring::ring_kernel<C,Columns,Rows,Superblocks,Planes,Direct,Args>(Args, ninferno::ops::detail::generic::ring::Activation, ninferno::ops::detail::generic::RingGrid) [with C=C, Columns=56, Rows=64, Superblocks=1, Planes=2, Direct=false, Args=ninferno::ops::detail::generic::ring::CallArgs<true>]" at line 83 of main.cu
+            instantiation of "void trial<Gated,K>(Ctx &, cudaDeviceProp, int, int, int, int, int, __nv_bool) [with Gated=true, K=5120]" at line 282 of main.cu
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+oracle rows=17408 K=5120 T=28 samples=84
+oracle rows=12288 K=4096 T=28 samples=84
+oracle rows=5120 K=17408 T=28 samples=84
+oracle rows=4096 K=12288 T=28 samples=84
+oracle rows=6144 K=5120 T=28 samples=84
+oracle rows=4096 K=4096 T=28 samples=84
+oracle rows=17408 K=5120 T=31 samples=93
+oracle rows=12288 K=4096 T=31 samples=93
+oracle rows=5120 K=17408 T=31 samples=93
+oracle rows=4096 K=12288 T=31 samples=93
+oracle rows=6144 K=5120 T=31 samples=93
+oracle rows=4096 K=4096 T=31 samples=93
+oracle rows=17408 K=5120 T=32 samples=6
+oracle rows=12288 K=4096 T=32 samples=6
+oracle rows=5120 K=17408 T=32 samples=6
+oracle rows=4096 K=12288 T=32 samples=6
+oracle rows=6144 K=5120 T=32 samples=6
+oracle rows=4096 K=4096 T=32 samples=6
+oracle rows=17408 K=5120 T=47 samples=51
+oracle rows=12288 K=4096 T=47 samples=51
+oracle rows=5120 K=17408 T=47 samples=51
+oracle rows=4096 K=12288 T=47 samples=51
+oracle rows=6144 K=5120 T=47 samples=51
+oracle rows=4096 K=4096 T=47 samples=51
+oracle rows=17408 K=5120 T=64 samples=12
+oracle rows=12288 K=4096 T=64 samples=12
+oracle rows=5120 K=17408 T=64 samples=12
+oracle rows=4096 K=12288 T=64 samples=12
+oracle rows=6144 K=5120 T=64 samples=12
+oracle rows=4096 K=4096 T=64 samples=12
+oracle rows=17408 K=5120 T=96 samples=18
+oracle rows=12288 K=4096 T=96 samples=18
+oracle rows=5120 K=17408 T=96 samples=18
+oracle rows=4096 K=12288 T=96 samples=18
+oracle rows=6144 K=5120 T=96 samples=18
+oracle rows=4096 K=4096 T=96 samples=18
+oracle rows=17408 K=5120 T=128 samples=24
+oracle rows=12288 K=4096 T=128 samples=24
+oracle rows=5120 K=17408 T=128 samples=24
+oracle rows=4096 K=12288 T=128 samples=24
+oracle rows=6144 K=5120 T=128 samples=24
+oracle rows=4096 K=4096 T=128 samples=24
+oracle rows=17408 K=5120 T=256 samples=48
+oracle rows=12288 K=4096 T=256 samples=48
+oracle rows=5120 K=17408 T=256 samples=48
+oracle rows=4096 K=12288 T=256 samples=48
+oracle rows=6144 K=5120 T=256 samples=48
+oracle rows=4096 K=4096 T=256 samples=48
+oracle rows=17408 K=5120 T=512 samples=96
+oracle rows=12288 K=4096 T=512 samples=96
+oracle rows=5120 K=17408 T=512 samples=96
+oracle rows=4096 K=12288 T=512 samples=96
+oracle rows=6144 K=5120 T=512 samples=96
+oracle rows=4096 K=4096 T=512 samples=96
+edge K5120 T29 matched storage checks
+edge K4096 T29 matched storage checks
+edge K17408 T29 matched storage checks
+edge K5120 T31 matched storage checks
+edge K4096 T31 matched storage checks
+edge K17408 T31 matched storage checks
+edge K5120 T32 matched storage checks
+edge K4096 T32 matched storage checks
+edge K17408 T32 matched storage checks
+edge K5120 T47 matched storage checks
+edge K4096 T47 matched storage checks
+edge K17408 T47 matched storage checks
+edge K5120 T64 matched storage checks
+edge K4096 T64 matched storage checks
+edge K17408 T64 matched storage checks
+edge K5120 T96 matched storage checks
+edge K4096 T96 matched storage checks
+edge K17408 T96 matched storage checks
+edge K5120 T256 matched storage checks
+edge K4096 T256 matched storage checks
+edge K17408 T256 matched storage checks
+all held signals restored, canaries intact and outputs identical
