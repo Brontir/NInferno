@@ -231,21 +231,6 @@ __device__ __forceinline__ float e4m3_value(unsigned b) {
     return (b & 0x7fU) == 0x7fU ? __uint_as_float(sign | 0x7fc00000U) : v;
 }
 
-// The same value for the tiles that decode NVFP4's scales themselves (ring, wide): one instruction
-// where the board converts E4M3, else the byte's exponent and mantissa laid over binary32's, which
-// is the value times 2^-120, a subnormal one too. A scale is nonnegative and finite: the converter
-// refuses any other. The register MMA keeps the form above, by whose instructions its kernels are
-// priced (kernel facts).
-__device__ __forceinline__ float e4m3_scale(unsigned b) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
-    __nv_fp8_e4m3 value;
-    value.__x = static_cast<__nv_fp8_storage_t>(b);
-    return static_cast<float>(value);
-#else
-    return __uint_as_float(b << 20) * 0x1p120F;
-#endif
-}
-
 struct Nvfp4Decoder {
     static constexpr int kRun        = 16; // one 16-value scale group: eight code bytes
     static constexpr bool kStepScale = false;

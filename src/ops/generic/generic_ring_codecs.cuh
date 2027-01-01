@@ -43,6 +43,7 @@
 // 6 % of the kernel's time at 8 tokens and up to 21 % at 32.
 
 #include "ops/generic/generic_gemm.cuh"
+#include "ops/generic/generic_ring_e4m3.cuh"
 #include "ops/generic/ggml_iq_tables.cuh"
 
 #include <cuda_bf16.h>
@@ -655,6 +656,16 @@ struct Nvfp4 {
                            __byte_perm(0xfdfeff00U, 0xf4f8fafcU, pick), half);
     }
 
+    __device__ __forceinline__ static float scale_value(unsigned byte) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+        __nv_fp8_e4m3 value;
+        value.__x = static_cast<__nv_fp8_storage_t>(byte);
+        return static_cast<float>(value);
+#else
+        return e4m3_scale(byte);
+#endif
+    }
+
     __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
                                                 St& x, unsigned (&codes)[2][4],
                                                 Scale (&scales)[2][2][2]) {
@@ -674,7 +685,7 @@ struct Nvfp4 {
                                      : (j == 2 ? x.scale[i].z : x.scale[i].w);
 #pragma unroll
             for (int n = 0; n < 4; ++n) {
-                scales[n >> 1][n & 1][i] = e4m3_scale(byte_of(s, n)) * x.unit[i];
+                scales[n >> 1][n & 1][i] = scale_value(byte_of(s, n)) * x.unit[i];
             }
         }
     }
