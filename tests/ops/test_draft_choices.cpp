@@ -298,8 +298,7 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
         failures += verify_exact((label + " next").c_str(), got_next, first);
         // The noise adds up to thirty to an FP32 exponent.
         for (std::size_t i = 0; i < p.size(); ++i) {
-            const double tolerance =
-                noised ? 3e-5 + want.cancelled[i / kBest] : 1e-5;
+            const double tolerance = noised ? 3e-5 + want.cancelled[i / kBest] : 1e-5;
             if (!(std::abs(p[i] - want.probabilities[i]) <=
                   tolerance * want.probabilities[i] + 1e-30)) {
                 std::cerr << label << ": probability " << i << " is " << p[i] << ", not "

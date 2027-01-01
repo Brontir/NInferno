@@ -349,9 +349,8 @@ WalkResult walk_oracle(const std::vector<std::int32_t>& candidate_ids,
             for (std::int32_t candidate = 0; candidate < kCandidates; ++candidate) {
                 edges[candidate] = lattice[edge_base + candidate];
                 if (g_penalties) {
-                    edges[candidate] =
-                        penalized(edges[candidate],
-                                  candidate_ids[candidate_offset(batch, step, candidate)]);
+                    edges[candidate] = penalized(
+                        edges[candidate], candidate_ids[candidate_offset(batch, step, candidate)]);
                 }
                 if (g_noise.has_value() && configs[batch].temperature > 0.0F) {
                     edges[candidate] -=
