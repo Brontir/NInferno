@@ -1,0 +1,102 @@
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers, 400 bytes cmem[0], 4 bytes cmem[2]
+ptxas info    : Compile time = 13.874 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb0ELb1ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb0ELb1ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers, 400 bytes cmem[0], 4 bytes cmem[2]
+ptxas info    : Compile time = 10.048 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi8ELb0ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi8ELb0ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 13.026 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi8ELb0ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi8ELb0ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 33 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 9.873 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb0ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb0ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 13.219 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb0ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb0ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 10.287 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi2ELb0ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi2ELb0ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 41 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 14.968 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi2ELb0ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi2ELb0ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 11.287 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb1ELb1ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb1ELb1ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 35 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 9.845 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb1ELb1ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb1ELb1ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 6.872 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi8ELb1ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi8ELb1ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 31 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 9.292 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi8ELb1ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi8ELb1ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 6.315 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb1ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb1ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 35 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 9.783 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb1ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi4ELb1ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 6.514 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi2ELb1ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi2ELb1ELb0ELb0EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 10.672 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi2ELb1ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56010group_packILi2ELb1ELb0ELb1EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 43 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 7.326 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56024moe_w4a8_quantize_kernelILb0EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56024moe_w4a8_quantize_kernelILb0EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 55 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 19.072 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56024moe_w4a8_quantize_kernelILb1EEEvPK13__nv_bfloat16iiiiPaPfS9_' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56024moe_w4a8_quantize_kernelILb1EEEvPK13__nv_bfloat16iiiiPaPfS9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 14.716 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56023moe_mx8_quantize_kernelILb0EEEvPK13__nv_bfloat16iiiiPaPf' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56023moe_mx8_quantize_kernelILb0EEEvPK13__nv_bfloat16iiiiPaPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 51 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 12.718 ms
+ptxas info    : Compiling entry function '__nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56023moe_mx8_quantize_kernelILb1EEEvPK13__nv_bfloat16iiiiPaPf' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__e9c17119_8_bench_cu_6ab52957_560__ZN8ninferno3ops6detail3moe44_GLOBAL__N__e9c17119_8_bench_cu_6ab52957_56023moe_mx8_quantize_kernelILb1EEEvPK13__nv_bfloat16iiiiPaPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 50 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 8.251 ms
+OK 792 byte comparisons including guards and exceptional blocks
