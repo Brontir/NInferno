@@ -363,8 +363,14 @@ std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
     const auto from    = ring_verify_min_tokens(device_class(), p.qtype);
     const bool rich    = ring_rich_boards(device_class().compute_capability());
     if (!from || tokens < *from || !ring_round_whole(schedule, tokens, rich)) return std::nullopt;
-    // No race holds NVFP4 past a pass.
-    if (p.qtype == QType::NVFP4 && tokens > ring_pass_tokens(schedule)) return std::nullopt;
+    // Past a pass no race holds NVFP4, and Q6_K's tile on Blackwell is busy with its values: 64
+    // tokens take the time of two calls of 32, and sharing the read brings nothing (RTX 5070 Ti,
+    // nine heads: +1 % in the mean and +8 % at 248320x5120; RTX 5090: -5 %).
+    if (tokens > ring_pass_tokens(schedule) &&
+        (p.qtype == QType::NVFP4 ||
+         (p.qtype == QType::GGML_Q6_K && device_class().compute_capability() >= 120))) {
+        return std::nullopt;
+    }
     // NVFP4 with 16-bit activations takes four products a block of 32 values, so the tile leads by
     // its reading alone: not on Ampere (RTX 3060: +9 to +48 % at 12 to 32 tokens), and not on a K
     // of an odd count of superblocks, the last of whose pairs is half empty (RTX 4090, 8192x2816:
