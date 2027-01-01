@@ -11,6 +11,7 @@
 #include "ops/inkling2/prompt_attention.h"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
+#include <cuda/std/bit>
 #include <cuda_bf16.h>
 
 #include <algorithm>
@@ -672,17 +673,56 @@ struct AttnParams {
 
 constexpr int kAttnPart = 2 + 128; // m, z, acc[128]
 
+__device__ __forceinline__ void unpack_attn4(uint2 w, float (&x)[4]) {
+    const __nv_bfloat162 a = cuda::std::bit_cast<__nv_bfloat162>(w.x);
+    const __nv_bfloat162 b = cuda::std::bit_cast<__nv_bfloat162>(w.y);
+    x[0] = __low2float(a), x[1] = __high2float(a), x[2] = __low2float(b), x[3] = __high2float(b);
+}
+
 __device__ __forceinline__ void load4(const __nv_bfloat16* row, int i, int d, float (&x)[4]) {
     if (i + 3 < d) {
-        const uint2 w          = *reinterpret_cast<const uint2*>(row + i);
-        const __nv_bfloat162 a = *reinterpret_cast<const __nv_bfloat162*>(&w.x);
-        const __nv_bfloat162 b = *reinterpret_cast<const __nv_bfloat162*>(&w.y);
-        x[0] = __low2float(a), x[1] = __high2float(a), x[2] = __low2float(b),
-        x[3] = __high2float(b);
+        const uint2 w = *reinterpret_cast<const uint2*>(row + i);
+        unpack_attn4(w, x);
     } else {
 #pragma unroll
         for (int j = 0; j < 4; ++j) { x[j] = i + j < d ? __bfloat162float(row[i + j]) : 0.0F; }
     }
+}
+
+// Stage a whole pair in its BF16 representation. Adjacent keys normally need one
+// table lookup or one remainder. A pair may straddle a page, a wrap or the last key.
+struct AttnPair {
+    uint2 k[2], v[2];
+    float bias[2];
+};
+
+__device__ __forceinline__ AttnPair fetch_attn_pair(const AttnParams& p, int binding,
+                                                    std::int64_t base, int key, int k1, int pos,
+                                                    int lane) {
+    AttnPair pair;
+    const bool two  = key + 1 < k1;
+    const int first = detail::gemma4_kv_slot(p.kv, binding, key);
+#pragma unroll
+    for (int u = 0; u < 2; ++u) {
+        const int kk = u == 0 || two ? key + u : key;
+        int slot     = first;
+        if (u && two) {
+            if (!p.kv.tables) {
+                slot = first + 1 == p.kv.capacity ? 0 : first + 1;
+            } else {
+                constexpr int mask = (1 << detail::kGemma4PageTokensLog2) - 1;
+                slot = (key & mask) == mask ? detail::gemma4_kv_slot(p.kv, binding, kk) : first + 1;
+            }
+        }
+        const std::int64_t row = base + static_cast<std::int64_t>(slot) * 128 + 4 * lane;
+        pair.k[u]              = *reinterpret_cast<const uint2*>(p.k + row);
+        pair.v[u]              = *reinterpret_cast<const uint2*>(p.v + row);
+        const int dist         = pos - kk;
+        pair.bias[u]           = dist < p.extent && lane < p.dr
+                                     ? p.bias[static_cast<std::int64_t>(dist) * p.dr + lane]
+                                     : 0.0F;
+    }
+    return pair;
 }
 
 // The batch row's keys through its binding (kv_address.h: a ring image or a page table row). Lane
@@ -715,20 +755,41 @@ __global__ void attention_kernel(AttnParams p) {
         rv[hh] = lane < p.dr ? __bfloat162float(p.r[qh * p.dr + lane]) : 0.0F;
         m[hh] = -INFINITY, z[hh] = 0.0F;
     }
-    for (int key = k0 + 2 * warp; key < k1; key += 2 * kAttnWarps) {
+    // Three 128-channel query heads share each KV row in Inkling 2 Mini. Stage the next
+    // pair while reducing this one. An odd tail loads its last valid row twice, as before.
+    constexpr bool pipeline = Wide && G == 3;
+    int key                 = k0 + 2 * warp;
+    AttnPair lead;
+    if constexpr (pipeline) {
+        if (key < k1) { lead = fetch_attn_pair(p, binding, base, key, k1, pos, lane); }
+    }
+    for (; key < k1; key += 2 * kAttnWarps) {
         const bool two = key + 1 < k1;
         float kx[2][4], vx[2][4], s[2][G];
+        AttnPair active;
+        if constexpr (pipeline) {
+            active         = lead;
+            const int next = key + 2 * kAttnWarps;
+            if (next < k1) { lead = fetch_attn_pair(p, binding, base, next, k1, pos, lane); }
+        }
 #pragma unroll
         for (int u = 0; u < 2; ++u) {
-            const int kk = u == 0 || two ? key + u : key;
-            const std::int64_t row =
-                base + static_cast<std::int64_t>(detail::gemma4_kv_slot(p.kv, binding, kk)) * D;
-            load4(p.k + row, i, D, kx[u]);
-            load4(p.v + row, i, D, vx[u]);
-            const int dist   = pos - kk;
-            const float bias = dist < p.extent && lane < p.dr
-                                   ? p.bias[static_cast<std::int64_t>(dist) * p.dr + lane]
-                                   : 0.0F;
+            float bias;
+            if constexpr (pipeline) {
+                unpack_attn4(active.k[u], kx[u]);
+                unpack_attn4(active.v[u], vx[u]);
+                bias = active.bias[u];
+            } else {
+                const int kk = u == 0 || two ? key + u : key;
+                const std::int64_t row =
+                    base + static_cast<std::int64_t>(detail::gemma4_kv_slot(p.kv, binding, kk)) * D;
+                load4(p.k + row, i, D, kx[u]);
+                load4(p.v + row, i, D, vx[u]);
+                const int dist = pos - kk;
+                bias           = dist < p.extent && lane < p.dr
+                                     ? p.bias[static_cast<std::int64_t>(dist) * p.dr + lane]
+                                     : 0.0F;
+            }
 #pragma unroll
             for (int hh = 0; hh < G; ++hh) {
                 float t = rv[hh] * bias;
