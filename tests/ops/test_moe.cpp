@@ -503,8 +503,8 @@ struct A8Stages {
 // the narrowest tile, which stay on int8.
 bool fp4_banks(const Case& c, int columns = ops::detail::moe::kJobColumns) {
     return columns != 16 && ops::detail::kNativeNvfp4 && c.gate_up == QType::NVFP4 &&
-           c.down == QType::NVFP4 && !c.up && c.input_pad == 0 && c.hidden % 128 == 0 &&
-           c.inter % 128 == 0;
+           c.down == QType::NVFP4 && !c.up && c.input_pad == 0 && c.hidden % 64 == 0 &&
+           c.inter % 64 == 0;
 }
 
 // Whether the grouped W4A8 of MXFP4 banks quantizes MXFP8 (the block-scaled MMA): by default on
@@ -3895,6 +3895,12 @@ int check_fp4() {
         hard.label = c.label + " biased, a divisor per matrix";
         failures += check_w4a8(hard, seed++, {17, 96});
         failures += check_relocation(hard, seed++, {1, 2, 5, 8, 24, 40});
+        Case half   = c; // both banks end in half a K step, experts begin inside 128 rows
+        half.hidden = 704;
+        half.inter  = 448;
+        half.label  = c.label + " half a step";
+        failures += check_w4a8(half, seed++, {17, 130});
+        failures += check_relocation(half, seed++, {1, 2, 5, 8, 24, 40});
     }
     return failures;
 }

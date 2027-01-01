@@ -9,6 +9,7 @@
 //     their products. The weights of a K step of 128 are staged once and multiplied with both rows
 //     of the activation. Of a gated expert the 256 rows are 128 gate and 128 up rows, and a warp
 //     has both of its output rows.
+//   * A K of an odd number of 64s ends in half a step: its other half is zeros.
 //   * Every sum runs over K in one order, first row before second, whatever the job.
 #include "core/device.h"
 #include "ops/common/memory.cuh"
@@ -70,7 +71,8 @@ __device__ __forceinline__ Nvfp4QuantizedK16 take_term(float2 (&values)[8]) {
     return out;
 }
 
-// A CTA a row: its largest value first, then a thread a group of sixteen.
+// A CTA a row: its largest value first, then a thread a group of sixteen. Past K the plane holds
+// zeros up to `ld`.
 __global__ __launch_bounds__(256) void moe_a4x2_quantize_kernel(const __nv_bfloat16* __restrict__ x,
                                                                 int ldx, int k, int ld,
                                                                 std::uint8_t* __restrict__ codes,
@@ -107,10 +109,13 @@ __global__ __launch_bounds__(256) void moe_a4x2_quantize_kernel(const __nv_bfloa
     const float inverse = __uint_as_float(static_cast<unsigned>(254 - up) << 23);
     const int stride    = ld / 32;
 #    pragma unroll 1
-    for (int g = tid; g < groups; g += 256) {
-        load(g, v);
+    for (int g = tid; g < ld / 16; g += 256) {
+        const bool live = g < groups;
+        if (live) { load(g, v); }
 #    pragma unroll
-        for (int p = 0; p < 8; ++p) { v[p] = {v[p].x * factor, v[p].y * factor}; }
+        for (int p = 0; p < 8; ++p) {
+            v[p] = {live ? v[p].x * factor : 0.0F, live ? v[p].y * factor : 0.0F};
+        }
 #    pragma unroll
         for (int term = 0; term < kTerms; ++term) {
             const Nvfp4QuantizedK16 q = take_term(v);
@@ -188,7 +193,7 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
     const std::int64_t src = max(source_of(slot), std::int64_t{0});
     const auto* x_scale    = reinterpret_cast<const std::uint8_t*>(act.scales) + src * (act.ld / 8);
     const auto weight_of   = [&](int r) { return local(r) < a.rows ? weight_row(r) : -1; };
-    const int steps        = w.k / kStepK;
+    const int steps        = (w.k + kStepK - 1) / kStepK;
 
     struct Piece {
         int row, piece;
@@ -224,20 +229,20 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
                 &to.a[u.row % kTerms][u.row / kTerms][placed(u.row / kTerms, u.piece)],
                 (u.from != nullptr ? u.from : w.codes) + step * kCodeBytes,
                 u.from != nullptr ? 16 : 0);
+            const bool live = v.from != nullptr && step * kStepK + v.piece * 32 < w.k;
             cp_async_zfill<16>(&to.b[v.row][placed(v.row, v.piece)],
-                               (v.from != nullptr ? v.from : w.codes) + step * kCodeBytes,
-                               v.from != nullptr ? 16 : 0);
+                               live ? v.from + step * kCodeBytes : w.codes, live ? 16 : 0);
         }
         cp_async_zfill<4>(&to.b_scale[s_k][s_row],
                           w.scales +
                               generic::nvfp4_scale_offset(w, max(s_from, 0), step * 8 + s_k * 4),
-                          s_from >= 0 ? 4 : 0);
+                          s_from >= 0 && step * kStepK + s_k * 64 < w.k ? 4 : 0);
     };
     const auto stage_scales = [&](int part) {
         const int from = part * 4 + (tid & 1) * 2; // in steps of 64
         if ((tid & 3) < 2) {
             cp_async_zfill<16>(&shared.a_scale[part & 1][slot][(tid & 1) * 2][0],
-                               x_scale + from * 8, slot_ok && from < w.k / 64 ? 16 : 0);
+                               x_scale + from * 8, slot_ok && from < act.ld / 64 ? 16 : 0);
         }
     };
 
