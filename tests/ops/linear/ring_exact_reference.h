@@ -17,10 +17,12 @@
 //
 // NaNs are the values of a token with an |x| of kValueLimit or more, an infinity or a NaN, a value
 // with a |c| of 2^31 and one whose parts rint(c) * S have 2^62 or more between them, their signs
-// aside. No order of additions is in it: the sums are of integers. A call may give a NaN too
-// (`loose`): where the parts have 2^51 or more between them, by its cut; and in any row of a token
-// that has a |c| of 2^31 in one, or in one a largest |c| that times the largest S is past 2^62 for
-// all the superblocks. A CTA goes by these, for two rows at once.
+// aside. No order of additions is in it: the sums are of integers. A call may give a NaN too:
+//   `loose`    where the parts have 2^51 or more between them and more than one CTA adds them up;
+//   `bounded`  whatever the CTAs, in any row of a token that has a |c| of 2^31 in one, or in one a
+//              largest |c| that times the largest S is past 2^62 for all the superblocks. A CTA
+//              goes by these, for two rows at once, and knows no more: parts that cancel, or of
+//              which one is large, may have less than 2^62 between them.
 
 #include "ops/quantized_weight.h"
 
@@ -229,10 +231,10 @@ inline Activation quantize(const std::vector<std::uint16_t>& x, std::int32_t k,
     return a;
 }
 
-// The values [tokens, rows] before the epilogue, and which of them are loose.
+// The values [tokens, rows] before the epilogue, and which of them are loose and bounded.
 struct Values {
     std::vector<float> at;
-    std::vector<bool> loose;
+    std::vector<bool> loose, bounded;
 };
 
 inline Values values(const qw::PackedWeight& w, const Activation& x) {
@@ -241,6 +243,7 @@ inline Values values(const qw::PackedWeight& w, const Activation& x) {
     Values out;
     out.at.resize(tokens * rows);
     out.loose.resize(out.at.size());
+    out.bounded.resize(out.at.size());
     std::vector<std::uint64_t> sums(tokens); // modulo 2^64: the sums where `sizes` are below 2^62
     std::vector<double> sizes(tokens);
     std::vector<float> most_dot(tokens), most_scale(tokens);
@@ -315,9 +318,7 @@ inline Values values(const qw::PackedWeight& w, const Activation& x) {
                       static_cast<double>(most_dot[t]) * most_scale[t] * stages >= 0x1p61;
         }
     }
-    for (std::size_t i = 0; i < out.loose.size(); ++i) {
-        if (past[i / rows]) out.loose[i] = true;
-    }
+    for (std::size_t i = 0; i < out.bounded.size(); ++i) out.bounded[i] = past[i / rows];
     return out;
 }
 

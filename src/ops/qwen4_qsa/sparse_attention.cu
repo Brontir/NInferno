@@ -306,7 +306,8 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
         const int stage = (tile - range.begin) % kStages;
         if constexpr (Codec::kRaw)
             codec.issue_raw(*reinterpret_cast<typename Codec::Raw*>(raw_base + stage * kRawBytes),
-                            block_m + meta_at(tile), page_m + meta_at(tile), kvh, tid, Threads);
+                            block_m + meta_at(tile), page_m + meta_at(tile), kvh, tid, Threads,
+                            first + live - 1);
         else
             codec.issue(codec_s[stage], k_at(stage), v_at(stage), block_m + meta_at(tile),
                         page_m + meta_at(tile), kvh, tid, Threads, first + live - 1);

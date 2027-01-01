@@ -1336,6 +1336,7 @@ void exam_mix() {
         double squares = 0, sum = 0, worst = 0;
         int cells = 0;
     } own, linear;
+
     for (const auto& pair : bench.at("pairs")) {
         for (std::size_t i = 0; i < bench.at("columns").size(); ++i) {
             const int columns = bench.at("columns")[i].get<int>();

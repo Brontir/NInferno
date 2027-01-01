@@ -895,6 +895,12 @@ const std::vector<NotRule>& not_rules() {
          "memory it may take)"},
         {"generic_volta_gemv.cu", "kBlockBytes", 1, "a codec's block size (a layout fact)"},
         {"generic_volta_hmma.cuh", "kBlockBytes", 1, "a codec's block size (a layout fact)"},
+        {"route_analyzer.cpp", "kFusedColumns", 1,
+         "the columns a round's mix keeps its own kernels to on Volta (qwen4_hc.cu qwen4_hc_form), "
+         "past which its price is linear()'s"},
+        {"route_analyzer.cpp", "kDownRows", 1, "qwen4_hc.cu kDownRows, the rows of a CTA"},
+        {"route_analyzer.cpp", "kUpRows", 1,
+         "qwen4_hc.cu kUpChannels x the four streams, the rows of a CTA"},
         {"route_analyzer.cpp", "kVoltaCtaRows", 1,
          "the Volta HMMA kernel's rows per CTA (generic_volta_hmma.cuh kCtaRows, a tile shape)"},
         {"route_analyzer.cpp", "kRowPageBytes", 1,
