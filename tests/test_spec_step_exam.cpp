@@ -98,7 +98,7 @@ constexpr Allowed kAllowed[] = {
     {"tune", 2.4, 4.8, 16.0, 0.3, 3.3},
     {"registry", 2.7, 5.0, 16.0, 0.4, 3.3},
     {"steady exact", 3.2, 4.3, 18.0, 0.6, 4.6},
-    {"steady", 2.6, 5.0, 21.0, 0.3, 3.3},
+    {"steady", 2.8, 5.0, 21.0, 0.3, 3.5},
 };
 constexpr double kUntimed = 20; // of a source's choices, those that ran nowhere there
 // Of the choices where a depth's tokens are derived. Three of the five are Qwen3.5-9B's on an RTX
