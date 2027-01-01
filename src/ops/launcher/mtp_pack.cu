@@ -4,11 +4,41 @@
 #include "ops/common/token_slices.h"
 #include "ops/kernel/mtp_pack.cuh"
 #include "core/device.h"
+#include "core/device_class.h"
 
 #include <algorithm>
 #include <cstdint>
 
 namespace ninferno::ops::detail {
+
+bool mtp_residual_norm_launch(Tensor& x, const Tensor& branch, const Tensor& weight, float eps,
+                              Tensor& out, cudaStream_t stream) {
+    // Limit the fused grid to one CTA per SM. Longer cold calls can lose
+    // to the streaming residual add followed by a separate norm.
+    if (x.ne[1] > device_class().wave()) return false;
+    const auto run = [&]<int D>() {
+        mtp_residual_norm_kernel<D><<<x.ne[1], D == 4096 ? 512 : 256, 0, stream>>>(
+            static_cast<__nv_bfloat162*>(x.data), static_cast<const __nv_bfloat162*>(branch.data),
+            static_cast<const __nv_bfloat162*>(weight.data), static_cast<__nv_bfloat162*>(out.data),
+            eps);
+        CUDA_CHECK(cudaGetLastError());
+        return true;
+    };
+    switch (x.ne[0]) {
+    case 2048:
+        return run.template operator()<2048>();
+    case 2560:
+        return run.template operator()<2560>();
+    case 3072:
+        return run.template operator()<3072>();
+    case 4096:
+        return run.template operator()<4096>();
+    case 5120:
+        return run.template operator()<5120>();
+    default:
+        return false;
+    }
+}
 
 void mtp_norm_pack_launch(const Tensor& embedding, const Tensor& hidden, const Tensor& e_gain,
                           const Tensor& h_gain, float eps, Tensor& out, cudaStream_t stream) {
