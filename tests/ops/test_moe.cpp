@@ -4018,6 +4018,34 @@ int check_fp16() {
     run(shaped(Q::GGML_Q3_K, Q::GGML_Q2_K, 768, 512, Act::SwiGlu), "q3k, q2k");
     run(shaped(Q::GGML_Q2_K, Q::GGML_IQ3_S, 512, 256, Act::Relu2), "q2k relu2, iq3s");
     run(shaped(Q::GGML_IQ3_S, Q::GGML_IQ2_XXS, 512, 512, Act::SwiGlu), "iq3s, iq2xxs");
+    // IQ3_S gate/up stays on grouped int8 on SM12 even after the FP16 split.
+    // Four of twelve experts cross the list cuts just after 36 and 96 tokens.
+    if (d.major == 12 && !filtered_out("iq3s narrow lists")) {
+        namespace moe = ops::detail::moe;
+        const ops::ScopedPrefillRoutes profile(true);
+        const Case q  = shaped(Q::GGML_IQ3_S, Q::GGML_IQ4_XS, 512, 256, Act::SwiGlu);
+        const Layer l = make_layer(q, seed);
+        const auto x  = random_bf16(97 * q.hidden, seed + 1, -1.0, 1.0);
+        for (const int t : {17, 36, 37, 96, 97}) {
+            const auto plan = moe::select_plan(l.weights, q.config, t, true);
+            if (!plan.w4a8_gate_up || plan.fp16_gate_up ||
+                plan.job_columns != (t <= 36   ? 16
+                                     : t <= 96 ? 32
+                                               : 64)) {
+                std::cerr << "iq3s narrow lists T=" << t << ": " << moe::plan_name(plan) << '\n';
+                ++failures;
+                continue;
+            }
+            const auto actual = run_op(q, l, x, 0, t, {});
+            moe::set_w4a8_ctas(0); // Keep the generic 16/32 kernels.
+            const auto plain = run_op(q, l, x, 0, t, {});
+            moe::set_w4a8_ctas(-1);
+            if (actual.out != plain.out) {
+                std::cerr << "iq3s narrow lists T=" << t << ": output bytes differ\n";
+                ++failures;
+            }
+        }
+    }
     c                       = shaped(Q::GGML_IQ2_XS, Q::GGML_IQ2_XS, 512, 256, Act::SwiGlu);
     c.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
     run(c, "iq2xs interleaved");

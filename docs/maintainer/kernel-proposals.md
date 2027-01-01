@@ -3071,6 +3071,21 @@ width. Minimum 1.0515x vs the selected width.
 All 1128 full-output comparisons matched. Generated inputs and
 job assignments. Isolated kernel times only.
 
+## Cache the IQ3_S dictionary for short grouped INT8 GateUp jobs
+
+- **Regime.** Decision 470 keeps resident IQ3_S GateUp on grouped INT8 on SM12.
+  For 16- and 32-slot job lists the generic body looks up eight codewords per 32 weights.
+  The adaptive tile for 64-slot lists already stages that dictionary.
+- **Idea.** Pack the two scale planes together and spend 2 KiB on one grid per CTA.
+  Use the existing sign decoder after the last group of integer products.
+  Keep the assignment order, 64-slot layout, grouped dot products and activation intact.
+- **Prediction.** 3–10% for 16 slots and 6–15% for 32, requiring at least 5% over the
+  strongest control on several GPUs and identical output bytes.
+- **Measured.** The Qwen4 35B-A3B UD-IQ3_XXS block 8 replay on 4 SM120 boards
+  gave 1.174x and 1.076x respectively, with 171 of 180 cells at least 1.05x
+  and a minimum of 1.026x. The separate activation exchange lost 4.6% in the screen.
+  Kernel only, with generated activations and expert choices.
+
 ## Store both rows of an aligned W4A8 Down lane together
 
 The first IQ4_NL permutation screen gained 2.8% on a 5080,
