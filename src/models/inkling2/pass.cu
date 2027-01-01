@@ -272,8 +272,14 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         see("node_65", sink);
         Tensor q3(q.data, DType::BF16, {D, Hq, n}), k3(k.data, DType::BF16, {D, Hkv, n});
         Tensor v3(vv.data, DType::BF16, {D, Hkv, n}), r3(r.data, DType::BF16, {Dr, Hq, n});
+        const ops::Gemma4KvLayer& kv = bound.kv[static_cast<std::size_t>(v.slot)];
+        // Fold the short BF16 column append into the warp that prepared the row.
+        // Preserve the observer boundary before a separate append.
+        const bool append = !observe && D == 128 && Dr == 16 && Hkv >= 2 && Hkv <= 16 && n <= 128 &&
+                            kv.k.dtype == DType::BF16;
         const ops::Inkling2PrepareParams prep{
-            c_.qk_clip, c_.rel_clip, c_.rms_norm_eps, c_.log_scale_alpha, c_.log_scale_floor, full};
+            c_.qk_clip,         c_.rel_clip, c_.rms_norm_eps,        c_.log_scale_alpha,
+            c_.log_scale_floor, full,        append ? &kv : nullptr, T};
         const auto ks = conv_at(v.slot, 0), vs = conv_at(v.slot, KV);
         if (!ops::try_inkling2_conv_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
                                             positions, prep, T, L.key_conv, L.value_conv, ks, vs,
@@ -298,9 +304,9 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         see("Kcur-0", k);
         see("Vcur-0", vv);
         see("Rcur-0", r);
-        const ops::Gemma4KvLayer& kv = bound.kv[static_cast<std::size_t>(v.slot)];
-        const Tensor rows_pos        = positions.view({T, B});
-        ops::gemma4_kv_append(k.view({D, Hkv, T, B}), vv.view({D, Hkv, T, B}), rows_pos, kv, s);
+        const Tensor rows_pos = positions.view({T, B});
+        if (!append)
+            ops::gemma4_kv_append(k.view({D, Hkv, T, B}), vv.view({D, Hkv, T, B}), rows_pos, kv, s);
         Tensor context = tmp(Hq * D);
         Tensor c4      = context.view({D, Hq, T, B});
         {

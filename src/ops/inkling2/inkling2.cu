@@ -582,6 +582,12 @@ __global__ void norm_pair_kernel(const __nv_bfloat16* a, const __nv_bfloat16* b,
 // ---------------------------------------------------------------------------------------------
 // attention prepare: one warp a head row
 
+struct PrepareCache {
+    __nv_bfloat16 *key, *value;
+    detail::Gemma4KvAddress kv;
+    int tokens;
+};
+
 struct PrepareParams {
     __nv_bfloat16 *q, *k, *v, *r;
     const float *q_clip, *rel_clip;
@@ -591,15 +597,23 @@ struct PrepareParams {
     bool full;
 };
 
+// Keep the narrow prepare kernel's original argument and generated code.
+struct StripeParams : PrepareParams {
+    PrepareCache cache;
+};
+
 // Four full warp stripes in each Q, K and V row. R uses the same
 // 32-lane reduction tree with zeroes in the high half.
-__device__ __forceinline__ void prepare_stripe(PrepareParams p, int row, int t,
-                                               const float* filtered = nullptr) {
+// Keep the full-layer scale a compile-time no-op in the static filter.
+// Mutating a larger argument in the block made a per-thread copy on SM120.
+template <bool Sliding = false>
+__device__ __forceinline__ void prepare_stripe(const StripeParams& p, int row, int t,
+                                               const float* filtered = nullptr, int owner = -1) {
     const int lane = threadIdx.x & 31;
     const int hq = p.q_heads, hkv = p.kv_heads;
     if (row >= 2 * hq + 2 * hkv) { return; }
     const auto tau = [&] {
-        if (!p.full) { return 1.0F; }
+        if (Sliding || !p.full) { return 1.0F; }
         const float pos = static_cast<float>(p.positions[t]) + 1.0F;
         return 1.0F + p.alpha * logf(fmaxf(1.0F, pos / p.floor));
     };
@@ -619,6 +633,20 @@ __device__ __forceinline__ void prepare_stripe(PrepareParams p, int row, int t,
     const int head = q ? row : row - hq - (v ? hkv : 0);
     const auto at  = static_cast<std::int64_t>(t) * (q ? hq : hkv) + head;
     auto* x        = (q ? p.q : v ? p.v : p.k) + at * 128;
+    __nv_bfloat16* dst = nullptr;
+    if (!q && p.cache.key) {
+        const auto& a = p.cache.kv;
+        // The filter CTA already owns one sequence. The separate preparation
+        // grid numbers its columns across all sequences.
+        const int s   = Sliding ? owner : t / p.cache.tokens;
+        const int off = t - s * p.cache.tokens;
+        if (detail::gemma4_kv_stores(a, s, off)) {
+            const int binding = detail::gemma4_kv_binding(a, s);
+            const int slot    = detail::gemma4_kv_slot(a, binding, p.positions[t]);
+            dst = (v ? p.cache.value : p.cache.key) + detail::gemma4_kv_plane_offset(a, binding) +
+                  (static_cast<std::int64_t>(head) * a.capacity + slot) * 128;
+        }
+    }
     float values[4], sq = 0;
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
@@ -632,19 +660,28 @@ __device__ __forceinline__ void prepare_stripe(PrepareParams p, int row, int t,
     const float f =
         v ? rsqrtf(sq / 128 + p.eps) : p.qk_clip / fmaxf(sqrtf(sq), p.qk_clip) * (q ? tau() : 1.0F);
 #pragma unroll
-    for (int j = 0; j < 4; ++j) { x[lane + 32 * j] = __float2bfloat16(values[j] * f); }
+    for (int j = 0; j < 4; ++j) {
+        const auto z     = __float2bfloat16(values[j] * f);
+        x[lane + 32 * j] = z;
+        if (dst) dst[lane + 32 * j] = z;
+    }
 }
 
+// Keep the original argument list for wider grids and the observer path.
+// The empty destination compiles away all cache address work.
 __global__ void prepare_stripes_kernel(PrepareParams p) {
+    prepare_stripe(StripeParams{p, {}}, blockIdx.x * 4 + (threadIdx.x >> 5), blockIdx.y);
+}
+
+__global__ void prepare_append_kernel(const __grid_constant__ StripeParams p) {
     prepare_stripe(p, blockIdx.x * 4 + (threadIdx.x >> 5), blockIdx.y);
 }
 
 // One block owns the consecutive inputs of one K or V head. Q and relative
 // stripes have no dependency on that state and run alongside the filters.
 template <int Step>
-__global__ void conv_prepare_kernel(PrepareParams p, ConvPlane key, ConvPlane value, int tokens,
-                                    float scale) {
-    p.full = false;
+__global__ void conv_prepare_kernel(const __grid_constant__ StripeParams p, ConvPlane key,
+                                    ConvPlane value, int tokens, float scale) {
     // Issue the longer K/V work for every sequence before the short stripes.
     const int block = int(blockIdx.y * gridDim.x + blockIdx.x);
     const int other = block - 2 * p.kv_heads * int(gridDim.y);
@@ -653,7 +690,7 @@ __global__ void conv_prepare_kernel(PrepareParams p, ConvPlane key, ConvPlane va
         const int t       = other / stripes;
         const int i       = (other % stripes) * 4 + (threadIdx.x >> 5);
         const int row     = i < p.q_heads ? i : i + 2 * p.kv_heads;
-        prepare_stripe(p, row, t);
+        prepare_stripe<true>(p, row, t);
         return;
     }
     const int sequence = block / (2 * p.kv_heads);
@@ -669,7 +706,9 @@ __global__ void conv_prepare_kernel(PrepareParams p, ConvPlane key, ConvPlane va
 #pragma unroll
     for (int j = 0; j < Step; j += 4) {
         const int t = j + (threadIdx.x >> 5);
-        if (t < tokens) prepare_stripe(p, p.q_heads + row, sequence * tokens + t, part + t * 128);
+        if (t < tokens)
+            prepare_stripe<true>(p, p.q_heads + row, sequence * tokens + t, part + t * 128,
+                                 sequence);
     }
 }
 
@@ -1418,9 +1457,9 @@ void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tens
 }
 
 namespace {
-PrepareParams prepare_args(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
-                           const Tensor& rel_clip, const Tensor& positions,
-                           const Inkling2PrepareParams& params) {
+StripeParams prepare_args(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
+                          const Tensor& rel_clip, const Tensor& positions,
+                          const Inkling2PrepareParams& params) {
     const char* op = "inkling2_attention_prepare";
     need_bf16(q, op, "q");
     need_bf16(k, op, "k");
@@ -1434,7 +1473,7 @@ PrepareParams prepare_args(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Ten
              q_clip.ne[1] == hq && rel_clip.ne[0] == dr && rel_clip.ne[1] == hq &&
              positions.ne[0] == tokens,
          op, "shapes q [D, Hq, T], k/v [D, Hkv, T], r [Dr, Hq, T], clips [Hq, D] / [Hq, Dr]");
-    PrepareParams p{};
+    StripeParams p{};
     p.q = static_cast<__nv_bfloat16*>(q.data), p.k = static_cast<__nv_bfloat16*>(k.data);
     p.v = static_cast<__nv_bfloat16*>(v.data), p.r = static_cast<__nv_bfloat16*>(r.data);
     p.q_clip    = static_cast<const float*>(q_clip.data),
@@ -1443,6 +1482,18 @@ PrepareParams prepare_args(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Ten
     p.q_heads = hq, p.kv_heads = hkv, p.d = d, p.dr = dr;
     p.qk_clip = params.qk_clip, p.rel_clip_value = params.rel_clip, p.eps = params.eps;
     p.alpha = params.alpha, p.floor = params.floor, p.full = params.full;
+    if (params.append) {
+        const auto& cache  = *params.append;
+        const auto binding = detail::gemma4_kv_binding(cache, d, hkv, op);
+        const int t        = params.row_tokens;
+        need(d == 128 && dr == 16 && !binding.fp8 && cache.window >= 0 && t >= 1 &&
+                 t <= binding.address.capacity && std::int64_t(t) * binding.batch == tokens &&
+                 positions.data && positions.dtype == DType::I32 && positions.is_contiguous() &&
+                 positions.ne[1] == 1 && positions.ne[2] == 1 && positions.ne[3] == 1,
+             op, "BF16 append needs D128/Dr16, one cache binding per sequence and I32 positions");
+        p.cache = {static_cast<__nv_bfloat16*>(cache.k.data),
+                   static_cast<__nv_bfloat16*>(cache.v.data), binding.address, t};
+    }
     return p;
 }
 } // namespace
@@ -1453,7 +1504,8 @@ bool try_inkling2_conv_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const
                                const Tensor& key_weight, const Tensor& value_weight,
                                const Inkling2ConvState& key_state,
                                const Inkling2ConvState& value_state, cudaStream_t stream) {
-    if (params.full || tokens < 1 || tokens >= 8 || q.ne[0] != 128 || r.ne[0] != 16 ||
+    if (params.full || tokens < 1 || tokens >= 8 ||
+        (params.append && params.row_tokens != tokens) || q.ne[0] != 128 || r.ne[0] != 16 ||
         q.ne[2] % tokens || q.ne[2] / tokens > 65535 || k.ne[1] > INT32_MAX / 128 ||
         q.ne[1] > INT32_MAX / 128)
         return false;
@@ -1485,7 +1537,12 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
     const auto p = prepare_args(q, k, v, r, q_clip, rel_clip, positions, params);
     const int d = p.d, dr = p.dr, hq = p.q_heads, hkv = p.kv_heads, tokens = q.ne[2];
     if (d == 128 && dr == 16) {
-        prepare_stripes_kernel<<<dim3((2 * (hq + hkv) + 3) / 4, tokens), 128, 0, stream>>>(p);
+        const dim3 grid((2 * (hq + hkv) + 3) / 4, tokens);
+        if (p.cache.key) {
+            prepare_append_kernel<<<grid, 128, 0, stream>>>(p);
+        } else {
+            prepare_stripes_kernel<<<grid, 128, 0, stream>>>(p);
+        }
     } else {
         prepare_kernel<<<dim3(2 * hq + 2 * hkv, tokens), 32, 0, stream>>>(p);
     }

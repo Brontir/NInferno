@@ -178,6 +178,11 @@ void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tens
 struct Inkling2PrepareParams {
     float qk_clip = 0, rel_clip = 0, eps = 0, alpha = 0, floor = 1;
     bool full = false;
+    // At D128/Dr16, also append the prepared K/V columns to disjoint BF16
+    // planes. The positions and columns are flattened from [row_tokens, B].
+    // Same slots, binding, stored counts and caller obligations as gemma4_kv_append.
+    const Gemma4KvLayer* append = nullptr;
+    std::int32_t row_tokens     = 0;
 };
 
 void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
