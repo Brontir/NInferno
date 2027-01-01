@@ -1,0 +1,11 @@
+# Grouped full-vocabulary producer, H5120
+
+Run python -B verify.py > regenerated.csv here and compare with cells.csv. Unpack a kits archive to its own directory, run bash run.sh ARCH REPETITIONS SEED > run.csv. CUDA 12.8 at sm_86 and sm_89, CUDA 13.4 at sm_120a. All comparisons use relocatable device code. The scripts compare a complete streamed projection and selection on generated data with the product dimensions, 248320 by 5120, 248077 live rows. Inputs and weight codes are deterministic functions of the seed. No checkpoint is included or required.
+
+- increment, 7 74441, compares stock (0), half-warp selection retaining lists in shared memory (1) and registers (2).
+- pipes, 7 74487, compares stock (0), register selection only (1), double-buffered weight reads only (2), and the combined experiment (3).
+- grouped, 11 74512, includes those four arms plus the guarded implementation extracted from the PR (4). The other prototype arms always use their experimental mapping even below the threshold. Compare arm 4 to 0 at columns 17–24 for the proposed change, 8 and 16 for bypass controls. The stock and earlier arms have the same baseline helpers. The new running list is only used by arm 4. The extra statistic strongest_single_ratio takes the faster of original and two single changes for each trial, then compares it to the indicated arm. Interpret that column for the final arm of the last series.
+
+Each trial uses a shuffled order followed by the reverse order, one launch per event pair with freshly generated device-resident weights prepared outside timing. The 1.27 GB code plane alone is larger than cache. Each arm's two event times are averaged before computing the paired ratio. Report medians over trials. MAD uses the per-trial ratios. Per-cell timing medians can give slightly different quotients.
+
+Four validity cuts in the final series check every 64-bit key and both guards, sorted order, live row range and zero padding, for both formats. The linked operator test checks final vocabulary order, workspace guards, CUDA graph replay and zero ties at the bucket boundaries. The experimental arms preserve the split tree. A wider producer with different arithmetic would change the oracle. The projected BF16 producer, Q4 subset head and downstream merge are separate paths.
