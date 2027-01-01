@@ -67,6 +67,10 @@ struct GpuKey; // spec/profile.h
 // (LinearGroup::expert).
 enum class MoePart { None, Router, Shared };
 
+// The two matrices of a hyper-connection mix (Qwen4), which the engine multiplies in kernels of the
+// mix (ops/qwen4_hc) and not as calls of their own.
+enum class MixPart { None, Down, Up };
+
 // Linears a pass computes alike: `count` matrices of n output rows over k input columns in one
 // published format (tools/spec/round_facts.py: "gguf:Q4_K", "bf16", "nvfp4", "mxfp4", "fp8",
 // "u4_g32_zp_fp16", a four-bit integer weight as the converter keeps it, "conv:q8" or "conv:q4_g64"
@@ -83,6 +87,7 @@ struct LinearGroup {
     // hold it of the output head alone, whose logits the converter keeps so (keep_published).
     bool a16 = false;
     MoePart moe = MoePart::None;
+    MixPart mix = MixPart::None;
 
     friend bool operator==(const LinearGroup&, const LinearGroup&) = default;
 };

@@ -500,6 +500,15 @@ class OutdatedRecords(unittest.TestCase):
 class RoundFactsTest(unittest.TestCase):
     """tools/spec/round_facts.py: what each pass of a round reads, from a tensor table."""
 
+    def test_the_sides_of_a_hyper_connection_mix(self):
+        sides = {"blk.0.hc_attn_down_inject.weight": "down", "blk.3.hc_ffn_up.weight": "up",
+                 "output_hc_down.weight": "down", "blk.41.nextn.hc_head_up.weight": "up",
+                 "model.layers.0.mlp_hyper_connection.input_mix_weight_down.weight": "down",
+                 "model.hyper_connection_mixer.input_mix_weight_up.weight": "up",
+                 "blk.0.hc_attn_norm.weight": "", "blk.0.ffn_down.weight": "",
+                 "model.layers.0.mlp.up_proj.weight": ""}
+        self.assertEqual({name: round_facts.mix_part(name) for name in sides}, sides)
+
     @staticmethod
     def table(names: dict, meta: dict | None = None) -> dict:
         return {"meta": meta or {}, "tensors": {n: b for n, (b, e) in names.items()},

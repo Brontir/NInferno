@@ -41,6 +41,9 @@ Json pass_json(const PassFacts& p) {
             if (g.moe != MoePart::None) {
                 groups.back()["moe"] = g.moe == MoePart::Router ? "router" : "shared";
             }
+            if (g.mix != MixPart::None) {
+                groups.back()["mix"] = g.mix == MixPart::Down ? "down" : "up";
+            }
         }
         out["linears"] = std::move(groups);
     }
@@ -75,6 +78,8 @@ PassFacts parse_pass(const Json& doc) {
             l.moe           = part == "router"   ? MoePart::Router
                               : part == "shared" ? MoePart::Shared
                                                  : MoePart::None;
+            const auto mix  = g.value("mix", std::string());
+            l.mix = mix == "down" ? MixPart::Down : mix == "up" ? MixPart::Up : MixPart::None;
             if (l.format.empty() || l.n < 1 || l.k < 1 || l.count < 1) {
                 throw std::runtime_error("round facts: a linear's format, rows, columns or count are malformed");
             }
@@ -292,7 +297,10 @@ std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const Car
                       ":" + std::to_string(int(card.activations)) + ":" + std::to_string(recurrent);
     for (const LinearGroup& g : groups) {
         key += "|" + g.format + ":" + std::to_string(g.n) + ":" + std::to_string(g.k) + ":" +
-               std::to_string(g.count) + (g.a16 ? ":a16" : "") + (g.expert ? ":expert" : "");
+               std::to_string(g.count) + (g.a16 ? ":a16" : "") + (g.expert ? ":expert" : "") +
+               (g.mix == MixPart::None   ? ""
+                : g.mix == MixPart::Down ? ":down"
+                                         : ":up");
     }
     const std::lock_guard<std::mutex> lock(asked().mutex);
     auto& at = asked().by_key[key];
