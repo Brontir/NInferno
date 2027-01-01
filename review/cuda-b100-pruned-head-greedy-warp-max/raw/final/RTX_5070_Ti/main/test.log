@@ -1,0 +1,40 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5070 Ti, 620.73.04, P1, 2895 MHz, 29.85, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 33833 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__a78c23b2_8_bench_cu_options8onecheck15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__a78c23b2_8_bench_cu_options8onecheck15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1316 bytes smem
+ptxas info    : Compile time = 954.612 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__a78c23b2_8_bench_cu_options10stockcheck15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__a78c23b2_8_bench_cu_options10stockcheck15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1316 bytes smem
+ptxas info    : Compile time = 933.797 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__a78c23b2_8_bench_cu_options3one15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__a78c23b2_8_bench_cu_options3one15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1316 bytes smem
+ptxas info    : Compile time = 913.837 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__a78c23b2_8_bench_cu_options5stock15head_bar_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__a78c23b2_8_bench_cu_options5stock15head_bar_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1316 bytes smem
+ptxas info    : Compile time = 939.849 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 23.238 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 0 barriers
+ptxas info    : Compile time = 15.553 ms
+OK 765 bar and norm comparisons x 2 arms
