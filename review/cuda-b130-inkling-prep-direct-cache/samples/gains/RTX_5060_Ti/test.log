@@ -1,0 +1,73 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5060 Ti, 595.91.07, P1, 2385 MHz, 49, 180.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+n=78 b=2 h=7 g=3 full=0 paged=0 bytes equal
+n=130 b=2 h=15 g=5 full=0 paged=0 bytes equal
+n=144 b=2 h=32 g=16 full=0 paged=0 bytes equal
+n=243 b=3 h=6 g=2 full=0 paged=0 bytes equal
+n=99 b=3 h=24 g=8 full=0 paged=0 bytes equal
+n=128 b=1 h=24 g=8 full=0 paged=0 bytes equal
+n=129 b=1 h=24 g=8 full=0 paged=0 bytes equal
+n=145 b=1 h=24 g=8 full=0 paged=0 bytes equal
+n=256 b=1 h=24 g=8 full=0 paged=0 bytes equal
+n=512 b=1 h=24 g=8 full=0 paged=0 bytes equal
+n=1024 b=1 h=24 g=8 full=0 paged=0 bytes equal
+n=2048 b=1 h=24 g=8 full=0 paged=0 bytes equal
+n=4096 b=1 h=24 g=8 full=0 paged=0 bytes equal
+n=132 b=4 h=24 g=8 full=0 paged=0 bytes equal
+n=516 b=4 h=24 g=8 full=0 paged=0 bytes equal
+n=2048 b=4 h=24 g=8 full=0 paged=0 bytes equal
+n=78 b=2 h=7 g=3 full=0 paged=1 bytes equal
+n=130 b=2 h=15 g=5 full=0 paged=1 bytes equal
+n=144 b=2 h=32 g=16 full=0 paged=1 bytes equal
+n=243 b=3 h=6 g=2 full=0 paged=1 bytes equal
+n=99 b=3 h=24 g=8 full=0 paged=1 bytes equal
+n=128 b=1 h=24 g=8 full=0 paged=1 bytes equal
+n=129 b=1 h=24 g=8 full=0 paged=1 bytes equal
+n=145 b=1 h=24 g=8 full=0 paged=1 bytes equal
+n=256 b=1 h=24 g=8 full=0 paged=1 bytes equal
+n=512 b=1 h=24 g=8 full=0 paged=1 bytes equal
+n=1024 b=1 h=24 g=8 full=0 paged=1 bytes equal
+n=2048 b=1 h=24 g=8 full=0 paged=1 bytes equal
+n=4096 b=1 h=24 g=8 full=0 paged=1 bytes equal
+n=132 b=4 h=24 g=8 full=0 paged=1 bytes equal
+n=516 b=4 h=24 g=8 full=0 paged=1 bytes equal
+n=2048 b=4 h=24 g=8 full=0 paged=1 bytes equal
+n=78 b=2 h=7 g=3 full=1 paged=0 bytes equal
+n=130 b=2 h=15 g=5 full=1 paged=0 bytes equal
+n=144 b=2 h=32 g=16 full=1 paged=0 bytes equal
+n=243 b=3 h=6 g=2 full=1 paged=0 bytes equal
+n=99 b=3 h=24 g=8 full=1 paged=0 bytes equal
+n=128 b=1 h=24 g=8 full=1 paged=0 bytes equal
+n=129 b=1 h=24 g=8 full=1 paged=0 bytes equal
+n=145 b=1 h=24 g=8 full=1 paged=0 bytes equal
+n=256 b=1 h=24 g=8 full=1 paged=0 bytes equal
+n=512 b=1 h=24 g=8 full=1 paged=0 bytes equal
+n=1024 b=1 h=24 g=8 full=1 paged=0 bytes equal
+n=2048 b=1 h=24 g=8 full=1 paged=0 bytes equal
+n=4096 b=1 h=24 g=8 full=1 paged=0 bytes equal
+n=132 b=4 h=24 g=8 full=1 paged=0 bytes equal
+n=516 b=4 h=24 g=8 full=1 paged=0 bytes equal
+n=2048 b=4 h=24 g=8 full=1 paged=0 bytes equal
+n=78 b=2 h=7 g=3 full=1 paged=1 bytes equal
+n=130 b=2 h=15 g=5 full=1 paged=1 bytes equal
+n=144 b=2 h=32 g=16 full=1 paged=1 bytes equal
+n=243 b=3 h=6 g=2 full=1 paged=1 bytes equal
+n=99 b=3 h=24 g=8 full=1 paged=1 bytes equal
+n=128 b=1 h=24 g=8 full=1 paged=1 bytes equal
+n=129 b=1 h=24 g=8 full=1 paged=1 bytes equal
+n=145 b=1 h=24 g=8 full=1 paged=1 bytes equal
+n=256 b=1 h=24 g=8 full=1 paged=1 bytes equal
+n=512 b=1 h=24 g=8 full=1 paged=1 bytes equal
+n=1024 b=1 h=24 g=8 full=1 paged=1 bytes equal
+n=2048 b=1 h=24 g=8 full=1 paged=1 bytes equal
+n=4096 b=1 h=24 g=8 full=1 paged=1 bytes equal
+n=132 b=4 h=24 g=8 full=1 paged=1 bytes equal
+n=516 b=4 h=24 g=8 full=1 paged=1 bytes equal
+n=2048 b=4 h=24 g=8 full=1 paged=1 bytes equal
+all fields equal
