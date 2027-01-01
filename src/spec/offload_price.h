@@ -81,10 +81,11 @@ struct OffloadPrice {
 // its misses (0 for no offload): the target's verify of 1 + `drafted` rows (config.k where
 // negative: the rows a round drafts on average, which an adaptive drafter keeps under k) and each
 // drafter pass, each call reading moe_call_spread of its experts and missing
-// offload_miss_share of them. Plain decode's is config {} (one row, no drafter).
+// offload_miss_share of them; `sides` side drafts beside the verify's rows add experts of their own
+// (moe_chain_rows), which miss kOffloadMissSide times the first row's share. Plain decode's is config {} (one row, no drafter).
 [[nodiscard]] double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
                                            const OffloadPrice& price, std::int32_t streams = 1,
-                                           double drafted = -1);
+                                           double drafted = -1, std::int32_t sides = 0);
 // The seconds the copy round of the same requests spends on it beyond that: kCopyRoundDrafts copied
 // tokens a row in place of its `drafted` ones.
 [[nodiscard]] double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,

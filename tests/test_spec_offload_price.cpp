@@ -228,7 +228,7 @@ int main() {
             const std::int32_t free = priced_side_drafts(sides, d1, 2);
             (void)price_expert_offload(sides, facts, card, price);
             const auto missed = [&](std::int32_t m) {
-                return offload_round_seconds(facts, d1, price, 2, moe_chain_rows(1.0 + m, m));
+                return offload_round_seconds(facts, d1, price, 2, 1.0, m);
             };
             bool priced = free > 0 && priced_side_drafts(sides, d1, 2) < free;
             for (std::int32_t m = 1; m <= 3; ++m) {

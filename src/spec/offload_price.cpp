@@ -49,16 +49,22 @@ namespace {
 // The bytes one call of `pass` reads over PCIe: its distinct experts (moe_call_spread) times
 // the share the cache misses of them, at the pass's bytes an expert. The cache holds the same share
 // of a drafter's experts as of the target's, for each layer has its part of the slots; `misses`
-// says how much more often they are missed (OffloadMisses::drafter; 1: the target's).
+// says how much more often they are missed (OffloadMisses::drafter; 1: the target's). `sides` side
+// drafts beside those rows add experts (moe_chain_rows) that miss at a rate of their own.
 double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t streams,
-                          const OffloadPrice& price, double misses = 1) {
+                          const OffloadPrice& price, double misses = 1, std::int32_t sides = 0) {
     // A dense pass (Gemma 4's assistant drafter) reads no routed experts: nothing to miss.
     if (pass.experts <= 0 || pass.experts_used <= 0 || pass.expert_bytes <= 0) { return 0; }
     const double routed = double(pass.experts_used) / double(pass.experts);
     const double read   = moe_call_spread(routed, rows, streams);
     const double added  = 1 - moe_call_spread(routed, 1, streams) / read;
-    return pass.expert_bytes * routed * read *
-           offload_miss_share(price.cache_fraction, price.misses, streams, added, misses);
+    const double beside =
+        sides > 0 ? moe_call_spread(routed, moe_chain_rows(rows + sides, sides), streams) - read
+                  : 0;
+    return pass.expert_bytes * routed *
+           (read * offload_miss_share(price.cache_fraction, price.misses, streams, added, misses) +
+            beside * offload_miss_share(price.cache_fraction, price.misses, streams, 0,
+                                        kOffloadMissSide));
 }
 
 // The cache's share for a round of `config`.
@@ -69,14 +75,16 @@ double cache_fraction_of(const OffloadPrice& price, const SpecConfig& config) {
 }
 
 // The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:
-// config {}): the verify's 1 + `drafted` rows, each drafter pass its own rows.
+// config {}): the verify's 1 + `drafted` rows with `sides` side drafts beside them, each drafter pass
+// its own rows.
 double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config, OffloadPrice price,
-                            std::int32_t streams, double drafted) {
+                            std::int32_t streams, double drafted, std::int32_t sides = 0) {
     price.cache_fraction = cache_fraction_of(price, config);
     const auto d =
         config.enabled() ? facts.drafters.find(mode_name(config.mode)) : facts.drafters.end();
     double missed =
-        offload_call_bytes(facts.target, config.enabled() ? 1 + drafted : 1, streams, price);
+        offload_call_bytes(facts.target, config.enabled() ? 1 + drafted : 1, streams, price, 1,
+                           config.enabled() ? sides : 0);
     if (d != facts.drafters.end()) {
         const int passes = d->second.per_draft ? config.k : 1;
         missed += passes * offload_call_bytes(d->second.pass, d->second.rows, streams, price,
@@ -217,9 +225,11 @@ DepthFactors depth_factors(const Profile& p, const OffloadPrice& price, bool thi
 } // namespace
 
 double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
-                             const OffloadPrice& price, std::int32_t streams, double drafted) {
+                             const OffloadPrice& price, std::int32_t streams, double drafted,
+                             std::int32_t sides) {
     if (!offload_priced(facts, price)) { return 0; }
-    return offload_miss_seconds(facts, config, price, streams, drafted < 0 ? config.k : drafted);
+    return offload_miss_seconds(facts, config, price, streams, drafted < 0 ? config.k : drafted,
+                                sides);
 }
 
 double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
@@ -262,8 +272,7 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     // `sides` side drafts beside them.
     const auto missed = [&](const SpecConfig& config, std::int32_t streams, double drafted,
                             std::int32_t sides = 0) {
-        return units * offload_round_seconds(facts, config, price, streams,
-                                             moe_chain_rows(drafted + sides, sides));
+        return units * offload_round_seconds(facts, config, price, streams, drafted, sides);
     };
     // Each configuration's drafted rows a round as the profile measured them (pooled over its
     // sections); its depth where it measured none.
