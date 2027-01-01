@@ -2909,6 +2909,16 @@ int run_nvfp4_slab_cases(DeviceExecutionView execution) {
 
 int run_k8v4_cases(DeviceExecutionView execution) {
     int failures = 0;
+    // The grouped append writes the same rotated rows as standalone append.
+    // Exercise one and two score tiles, a split page and an inactive lane.
+    failures += run_a1_case(execution, kGeometries[1], KvCacheStorage::Fp8KeyNvfp4Value,
+                            {2, 63, 193, 857u}, MappingPattern::Fragmented);
+    failures += run_batch_case(
+        execution, kGeometries[1], KvCacheStorage::Fp8KeyNvfp4Value,
+        {4, {62, 127, 0, 2047}, {4, 3, 0, 4}, {2, 0, 3, 1}, MappingPattern::Fragmented, 858u});
+    // Four warp pairs serve eight tokens in two turns.
+    failures += run_a1_case(execution, kGeometries[3], KvCacheStorage::Fp8KeyNvfp4Value,
+                            {8, 61, 129, 859u}, MappingPattern::Fragmented);
     // The first tiled width and the last compact grid plus one token.
     for (const Geometry& g : kGeometries) {
         for (int width : {81, 4096 / g.q_heads, 4096 / g.q_heads + 1}) {
@@ -3665,6 +3675,47 @@ int run_prompt_schedule_cases(KvCacheStorage storage) {
             ShapedCaches caches(geometry, storage, context);
             const auto wide = shaped_request_output(geometry, storage, context,
                                                     {.width = 1024, .valid = 1024}, caches);
+            // The paired prompt path needs one SM per 32-row CTA. Cross
+            // that boundary without changing the query or the key cuts.
+            if (context == 2900 &&
+                (storage == KvCacheStorage::BFloat16 || storage == KvCacheStorage::Fp8E4M3Row256)) {
+                for (int width : {17, 64}) {
+                    const int rows = geometry.q_heads / geometry.kv_heads * width;
+                    const int wave = (rows + 31) / 32 * geometry.kv_heads * blocks;
+                    for (int sms : {wave - 1, wave}) {
+                        failures += verify_shape_prefix(
+                            name + "paired W=" + std::to_string(width) +
+                                " SM=" + std::to_string(sms),
+                            shaped_request_output(geometry, storage, context,
+                                                  {.width   = width,
+                                                   .valid   = width,
+                                                   .scratch = ops::causal_prompt_partial_bytes(
+                                                       geometry.q_heads, width, blocks),
+                                                   .multiprocessors = sms},
+                                                  caches),
+                            wide);
+                    }
+                }
+            }
+            if (storage == KvCacheStorage::Fp8KeyNvfp4Value && context == 2900) {
+                // A short continued turn on either side of one CTA per SM.
+                // Keep the key cuts and workspace fixed.
+                constexpr int width = 17;
+                const int groups    = geometry.q_heads / geometry.kv_heads;
+                const int wave      = ((groups * width + 31) / 32) * geometry.kv_heads * blocks;
+                for (int sms : {wave - 1, wave}) {
+                    failures += verify_shape_prefix(
+                        name + "short turn on " + std::to_string(sms) + " SMs",
+                        shaped_request_output(geometry, storage, context,
+                                              {.width   = width,
+                                               .valid   = width,
+                                               .scratch = ops::causal_prompt_partial_bytes(
+                                                   geometry.q_heads, width, blocks),
+                                               .multiprocessors = sms},
+                                              caches),
+                        wide);
+                }
+            }
             if (blocks >= 16) {
                 const int limit = 256 / geometry.q_heads;
                 for (int width : {limit, limit + 1}) {
