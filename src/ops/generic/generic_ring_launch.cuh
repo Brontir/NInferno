@@ -32,14 +32,15 @@ template <WeightCodec>
 struct CodecOf;
 #define NINFERNO_RING_CODEC_OF(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES, GROUP, DECODE)           \
     template <>                                                                                    \
-    struct CodecOf<WeightCodec::CODEC> {                                                           \
-        using type = TYPE;                                                                         \
-        static_assert(shared_of<type>() == RingCodec{ROW_BYTES, MINS, TABLE_BYTES} &&              \
-                      type::kGroup == GROUP);                                                      \
-    };                                                                                             \
-    template <>                                                                                    \
     struct WorkOf<TYPE> {                                                                          \
         static constexpr RingWork value{GROUP, DECODE};                                            \
+    };                                                                                             \
+    template <>                                                                                    \
+    struct CodecOf<WeightCodec::CODEC> {                                                           \
+        using type = TYPE;                                                                         \
+        static_assert(shared_of<type>() ==                                                         \
+                          RingCodec{ROW_BYTES, MINS, TABLE_BYTES, {GROUP, DECODE}} &&              \
+                      type::kGroup == GROUP);                                                      \
     };
 NINFERNO_RING_CODECS(NINFERNO_RING_CODEC_OF)
 #undef NINFERNO_RING_CODEC_OF
@@ -300,14 +301,14 @@ void launch_width(const Args& a, const ring::Activation& x, const RingLaunch& l,
     static_assert(ring_shared_bytes(codec, tile) <= kRingBlockBytes,
                   "the tile's two stages do not fit a block");
     if (!(l.tile == tile)) return;
-    if constexpr (ring_direct(tile)) {
+    if constexpr (ring_direct(codec, tile)) {
         if (l.direct) {
             launch_tile<C, Columns, tile.rows, tile.superblocks, tile.planes, true>(a, x, l,
                                                                                     stream);
             return;
         }
     }
-    if constexpr (tile.planes == 1 || !ring_direct(tile)) {
+    if constexpr (tile.planes == 1 || !ring_direct(codec, tile)) {
         launch_tile<C, Columns, tile.rows, tile.superblocks, tile.planes, false>(a, x, l, stream);
     }
 }
