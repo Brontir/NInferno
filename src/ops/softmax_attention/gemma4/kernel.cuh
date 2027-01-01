@@ -556,7 +556,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             const int last_tiles = div_up(gemma4_call_end(row_.positions, tokens), Bc);
             const int per_span   = args.chain_blocks * args.kv_heads;
             chain_tiles          = max(Sum16 ? kGemma4TallChainMinTiles : kGemma4ChainMinTiles,
-                                       div_up(last_tiles, args.chain_spans));
+                              div_up(last_tiles, args.chain_spans));
             span                 = unit / per_span;
             if (span >= div_up(last_tiles, chain_tiles)) { break; }
             chain_block = unit - span * per_span;
