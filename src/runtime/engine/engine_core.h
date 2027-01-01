@@ -3028,8 +3028,8 @@ private:
     const std::uint32_t answer_share_;  // percent of the GPU beside a prompt (EngineOptions)
     std::uint64_t prompt_token_ns_ = 0; // of the last wide prefill unit, as timed
     std::uint64_t answers_owed_ns_ = 0; // decode owed before the prompt's next chunk
-    // The last prefill unit as timed, tails aside (no tokens: it read an image), and the time of all
-    // since the last round.
+    // The last prefill unit as timed, tails aside (no tokens: it read an image), and the time of
+    // all since the last round.
     std::uint64_t last_unit_tokens_       = 0;
     std::uint64_t last_unit_ns_           = 0;
     std::uint64_t prompts_since_round_ns_ = 0;
