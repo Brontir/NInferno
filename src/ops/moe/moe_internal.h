@@ -209,6 +209,7 @@ struct GemmArgs {
     // memory has for an SM (moe_w4a8_ctas): the clocks in which its share brings a weight of the
     // bank, for every sum a block closes, and the DRAM's banks; and the CTAs an SM is to hold where
     // a sweep asks for them (set_w4a8_ctas).
+    // Also the job width passed to FP16 Down on a mixed layer.
     int w4a8_columns      = kJobColumns;
     float w4a8_sum_clocks = 0.0F;
     float w4a8_banks      = 0.0F;

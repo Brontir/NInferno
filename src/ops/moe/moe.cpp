@@ -2235,6 +2235,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                             mq.view(), grid, stream);
             }
         } else if (p.fp16_down) {
+            // The first bank can set the width of these jobs.
+            args.w4a8_columns = p.job_columns;
             launch_moe_wide(generic::codec_of(w.down), is_frag(w.down), Stage::Down, args, a, jobs,
                             ws.mid.data, static_cast<float*>(ws.mid_fp16_scales.data), stream);
         } else if (p.down_r8 >= 0) {

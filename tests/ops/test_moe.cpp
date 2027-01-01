@@ -4004,6 +4004,37 @@ int check_fp16() {
     c.frag_experts = true;
     run(c, "q4k in fragment order");
     run(shaped(Q::GGML_Q4_K, Q::GGML_Q6_K, 512, 256, Act::SwiGlu), "q4k beside q6k on int8", false);
+    // Two FP16 banks always ask for 64 slots. With a mixed bank, verify
+    // both the actual 16-slot choice and the previous 32-slot result.
+    if (takes && !filtered_out("FP16 experts narrow NVFP4 Down")) {
+        const ops::ScopedPrefillRoutes profile(true);
+        Case mixed         = shaped(Q::GGML_IQ3_XXS, Q::NVFP4, 512, 1152, Act::SwiGlu);
+        mixed.label        = "FP16 experts narrow NVFP4 Down";
+        mixed.frag_experts = true;
+        Layer l            = make_layer(mixed, seed);
+        split_divisors(l.down, mixed.hidden, seed + 13);
+        l.weights.down = l.down.weight;
+        const auto x   = random_bf16(37U * mixed.hidden, seed + 21, -1.0, 1.0);
+        const std::vector<std::uint16_t> residual(x.size());
+        for (const int t : {17, 25, 36, 37}) {
+            const auto plan = ops::detail::moe::select_plan(l.weights, mixed.config, t, true);
+            if (!plan.fp16_down || plan.fp16_gate_up || plan.job_columns != (t <= 36 ? 16 : 32)) {
+                std::cerr << mixed.label << ": took " << ops::detail::moe::plan_name(plan) << '\n';
+                ++failures;
+                continue;
+            }
+            if (t <= 36) {
+                auto control        = plan;
+                control.job_columns = 32;
+                const auto actual   = run_op(mixed, l, x, 0, t, residual);
+                const auto ref      = run_op(mixed, l, x, 0, t, residual, &control);
+                if (actual.out != ref.out) {
+                    std::cerr << mixed.label << ": differs from the wider jobs at " << t << '\n';
+                    ++failures;
+                }
+            }
+        }
+    }
     return failures;
 }
 

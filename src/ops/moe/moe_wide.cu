@@ -156,18 +156,25 @@ __device__ __forceinline__ int copy_of(const GemmArgs& a, int slot) {
     return a.packed_token != nullptr ? a.packed_token[slot] : slot;
 }
 
-// A job's tokens (at most 8 * Eights) by 256 rows of the grid: of GateUp eight of the gate, then
-// the same eight of the up.
+// Half the warps for a Down job of at most 16 slots. These warps have only
+// one or two groups of eight to keep and no cross-warp communication.
+inline constexpr int kNarrowWarps = generic::kWideWarps / 2;
+inline constexpr int kNarrowRows  = generic::kWideWarpRows * kNarrowWarps;
+
+// A job's tokens (at most 8 * Eights) by up to 256 rows of the grid: of GateUp eight of the gate,
+// then the same eight of the up.
 template <class C, Stage S, int Eights>
 __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::GemmArgs& w,
                                           int first_row, const std::uint8_t* values,
                                           const float* token_scales, int col0, int count) {
+    constexpr bool narrow = Eights <= 2;
+    static_assert(!narrow || S == Stage::Down);
+    constexpr int kRows      = narrow ? kNarrowRows : generic::kWideRows;
     constexpr int kSixteens  = wide::kSixteens;
     constexpr unsigned kStep = C::kShort ? 4U : 1U;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, q = lane >> 2, c = lane & 3;
     const int superblocks = generic::wide_superblocks(w.k);
-    const int local0 =
-        static_cast<int>(blockIdx.x) * generic::kWideRows + warp * generic::kWideWarpRows;
+    const int local0      = static_cast<int>(blockIdx.x) * kRows + warp * generic::kWideWarpRows;
     constexpr bool kGated = S == Stage::GateUp;
     // The output row of the lane's rows f, i.
     const auto output_row = [&](int f, int i) {
@@ -233,7 +240,8 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
         for (int n = 0; n < Eights; ++n) ask(pair, n, 0);
     }
     wide::Sums<Eights> sum = {};
-    auto* const kept       = reinterpret_cast<uint4*>(wide::wide_smem) + threadIdx.x;
+    wide::Sums<Eights> reg{};
+    auto* const kept = narrow ? nullptr : reinterpret_cast<uint4*>(wide::wide_smem) + threadIdx.x;
 #pragma unroll
     for (int f = 0; f < kSixteens; ++f) {
 #pragma unroll
@@ -250,7 +258,7 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
             if (s + 2 == superblocks) ahead += C::kTail;
         }
         const int onward = last ? 0 : kPairs * kPairBytes;
-        __syncwarp();
+        if constexpr (!narrow) __syncwarp();
 #pragma unroll
         for (int u = 0; u < 4; ++u) {
             const int r          = u & 1;
@@ -270,8 +278,9 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
                         words[i]     = two[0];
                         words[i + 2] = two[1];
                     }
-                    // The compiler takes no load across it.
-                    __syncwarp();
+                    // A long run needs the load spacing. A narrow warp can
+                    // let its private loads move across consecutive MMAs.
+                    if constexpr (!narrow) __syncwarp();
 #pragma unroll
                     for (int n = 0; n < Eights; ++n) {
                         const uint4 v = x[(2 * r + (step >> 1)) & 3][n];
@@ -307,12 +316,19 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
         }
         from += kPairs * kPairBytes;
         if (s > 0) {
-            wide::Sums<Eights> before;
-            wide::load_part(before, kept);
-            wide::add_part(sum, before);
+            if constexpr (narrow) {
+                wide::add_part(sum, reg);
+            } else {
+                wide::Sums<Eights> before;
+                wide::load_part(before, kept);
+                wide::add_part(sum, before);
+            }
         }
         if (last) break;
-        wide::store_part(sum, kept);
+        if constexpr (narrow)
+            reg = sum;
+        else
+            wide::store_part(sum, kept);
 #pragma unroll
         for (int f = 0; f < kSixteens; ++f) {
 #pragma unroll
@@ -410,6 +426,22 @@ __global__ void __launch_bounds__(generic::kWideThreads, 1)
     }
 }
 
+// A mixed-format layer can give FP16 Down the 16-slot jobs of its
+// first stage. Choose the number of eights from the actual job.
+template <class C>
+__global__ void __launch_bounds__(32 * kNarrowWarps, 3)
+    narrow_down_kernel(GemmArgs a, const std::uint8_t* values, const float* scales) {
+    const int job = blockIdx.y;
+    if (job >= *a.job_total) return;
+    const int count = a.job_count[job], col0 = a.job_begin[job];
+    const int row0 = a.job_expert[job] * a.expert_rows;
+    if (count <= 8) {
+        wide_tile<C, Stage::Down, 1>(a, a.w, row0, values, scales, col0, count);
+    } else {
+        wide_tile<C, Stage::Down, 2>(a, a.w, row0, values, scales, col0, count);
+    }
+}
+
 template <class C, bool kRelocated>
 auto kernel_of(Stage stage) {
     return stage == Stage::GateUp ? moe_wide_kernel<C, Stage::GateUp, kRelocated>
@@ -427,6 +459,15 @@ void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* 
                      stream},
                     false, false, moe_wide_prepare<C>, static_cast<const __nv_bfloat16*>(a.x),
                     a.ldx, a.w.k, tokens, values, scales));
+    if constexpr (std::is_same_v<C, wide::Nvfp4<true>>) {
+        if (stage == Stage::Down && a.w4a8_columns == 16 && !a.expert_codes) {
+            const dim3 grid((a.rows + kNarrowRows - 1) / kNarrowRows, jobs);
+            CUDA_CHECK(pdl::launch(
+                {grid, dim3(32 * kNarrowWarps), 0, stream}, false, false, narrow_down_kernel<C>, a,
+                static_cast<const std::uint8_t*>(values), static_cast<const float*>(scales)));
+            return;
+        }
+    }
     const int rows = stage == Stage::GateUp ? 2 * a.rows : a.rows;
     const dim3 grid((rows + generic::kWideRows - 1) / generic::kWideRows, jobs);
     CUDA_CHECK(pdl::launch(

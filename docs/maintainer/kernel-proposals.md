@@ -11517,3 +11517,16 @@ increase the spills.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+## Mixed-bank FP16 Down under a 16-slot plan
+
+- **Seen.** The 16-slot prompt plan still gives NVFP4 Down 32 columns of accumulators
+  and a shared reserve for 64. With K=1152 that costs 640 FP16 MMA instructions per warp.
+- **Prediction.** One or two groups of eight need 160 or 320 MMAs. Keep the cross-block
+  sums in registers and use 128 rows per CTA. Predict at least 5% faster preparation
+  plus Down on router placements despite unchanged weight traffic.
+- **Measured.** Inkling-2-Mini UD-IQ3_XXS block 16 on 17 to 192 tokens with synthetic
+  activations and the real router. The geometric mean was 1.421x on an RTX 3060,
+  1.260x on an RTX 3080, 1.360x on an RTX 3090, 1.055x on an RTX 4070 Ti and
+  1.058x on an RTX 4090, byte identical. Other stages,
+  offload and wider plans keep the old projection.
