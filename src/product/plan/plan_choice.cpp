@@ -840,8 +840,8 @@ std::string offload_for_room(const StartPlan& least, const StartPlan& offloaded)
 }
 
 std::string offload_for_price(const StartPlan& whole, const StartPlan& offloaded) {
-    // How much faster the offload is to be priced (log): the price of one start against the
-    // other, of pairs served, was @@ERR@@ % too good for the offload at worst (DECISIONS 469).
+    // How much faster the offload is to be priced (log): of starts served both ways, the price of
+    // one against the other was up to 16 % too good for the offload (DECISIONS 469, #2599).
     constexpr double kOffloadPriceMargin = 0.2;
     if (!whole.fits) { return offload_words(offloaded, "the whole model does not fit"); }
     const auto alone = whole.seconds ? whole.seconds() : std::nullopt;
