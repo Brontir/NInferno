@@ -46,8 +46,9 @@ inline bool launch_iq2s_frag_short(Stage stage, int schedule, const GemmArgs& a,
 
 void launch_gemm_ggml_iq2s_frag(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                                 cudaStream_t stream) {
-    if (launch_iq_prompt_up<Iq2Signs<generic::GgmlIq2SFragDecoder, 128>>(stage, schedule, args,
-                                                                         grid, stream))
+    using Base = generic::GgmlIq2SFragDecoder;
+    if (launch_iq_prompt_up<Iq2Signs<Base, 128>, Iq2Steps<Base>::At<128>>(stage, schedule, args,
+                                                                          grid, stream))
         return;
 #if NINFERNO_BUILD_ARCH >= 80
     if (launch_iq2s_frag_short(stage, schedule, args, grid, stream)) return;

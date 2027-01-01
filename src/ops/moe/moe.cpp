@@ -2005,7 +2005,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // router and the shared expert's branch stream waited behind them (RTX 5090, Qwen3.6-35B C=4
     // -6.1 %); triggering at exit it is +1.1 % (#617 K). Its CTAs leave the logits for the one that
     // routes on the ticket page, and in the call's workspace, cleared first, where there is none.
-    // Scores that come ready (router_input_logits) are only widened: no router to route in.
+    // With projected BF16 logits the short planner can instead read the scores itself.
     const bool route_in_router =
         router_simt && !c.router_input_logits && short_route(g.experts, c.top_k);
     float* const logits        = route_in_router && page != nullptr
@@ -2035,6 +2035,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // before its first load; a copy or a quantizer between two stages keeps the plain launch.
     const bool pdl = device_class().features.pdl && c.pdl;
     // 1. Router logits.
+    bool planned = false;
     if (routed == nullptr) {
         GemmArgs args = router_args(w, g, router_input != nullptr ? router_input->data : x.data, t,
                                     logits, pdl);
@@ -2050,7 +2051,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.xq_group  = r8_x_group(w.gate_up);
         }
         if (c.router_input_logits) {
-            launch_projected_router(args, stream);
+            // R8 needs the projected router's separate activation packing.
+            planned = args.xq == nullptr && try_projected_plan(select, plan, args.x, stream, pdl);
+            if (!planned) { launch_projected_router(args, stream); }
         } else if (router_simt) {
             if (route_in_router && page == nullptr) {
                 CUDA_CHECK(cudaMemsetAsync(
@@ -2064,8 +2067,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // 3. Plan (with 2. selection in the same launch when it is short enough).
     if (routed != nullptr) {
         launch_plan(plan, stream);
-    } else if (route_in_router) {
-        // Done by a CTA of the router's.
+    } else if (route_in_router || planned) {
+        // The router or its fused consumer has published the plan.
     } else if (t <= kPlanWarps) {
         launch_select_plan(select, plan, stream, pdl && (router_simt || c.router_input_logits));
     } else {

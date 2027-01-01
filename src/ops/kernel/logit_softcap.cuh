@@ -25,6 +25,23 @@ static __global__ void logit_softcap_kernel(__nv_bfloat16* logits, std::int64_t 
     }
 }
 
+// Whole groups need neither the 64-bit stride nor a scalar tail. Four
+// independent inputs hide part of the transcendental dependency chain.
+struct alignas(8) SoftcapGroup {
+    __nv_bfloat16 value[4];
+};
+
+static __global__ void logit_softcap_group_kernel(SoftcapGroup* logits, int groups, float cap,
+                                                  float inverse_cap) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= groups) return;
+    auto x = logits[index];
+#pragma unroll
+    for (auto& v : x.value)
+        v = __float2bfloat16_rn(softcap_value(__bfloat162float(v), cap, inverse_cap));
+    logits[index] = x;
+}
+
 static __global__ void logit_softcap_bf16x2_kernel(__nv_bfloat162* logits, std::int64_t pairs,
                                                    __nv_bfloat16* tail, bool has_tail, float cap,
                                                    float inverse_cap) {
