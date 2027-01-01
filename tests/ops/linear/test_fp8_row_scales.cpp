@@ -303,8 +303,8 @@ int check_reach() {
     // The bound an upload finds is the one the matrix's operand carries.
     for (const QType qtype : {kBf16Scales, kF32Scales}) {
         const std::uint64_t shape[] = {64, 256};
-        const auto parent           = described_weight_parent(
-            weight_geometry(qtype, default_weight_layout(qtype), shape));
+        const auto parent =
+            described_weight_parent(weight_geometry(qtype, default_weight_layout(qtype), shape));
         const WeightView view{{64, 256}, {WeightRegion{&parent, 0, 64 * 256}}};
         if (weight_has_peak(parent.geometry) != (native_weight(view).peak != nullptr)) {
             std::cerr << "a row-scaled FP8 matrix's operand loses its bound\n";
