@@ -211,7 +211,7 @@ void launch_fp8_a8_tma_mma(const Fp8A8Call& call, Output output, Epilogue epilog
         }
     }
     using Base = typename Schedule::Base;
-    if constexpr (Base::kBlockTokens == 128 && Base::kBlockK == 128 &&
+    if constexpr (kFp8HalfSteps > 0 && Base::kBlockTokens == 128 && Base::kBlockK == 128 &&
                   (Base::kBlockRows == 128 || Base::kBlockRows == 256)) {
         const auto launch = [&]<int Rows>() {
             using Tile =
