@@ -894,9 +894,11 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
             }
         }
         // The depth at the count before (at two streams the choices' own) stays where the best
-        // leads it by no more than the price can tell (kDepthTie).
+        // leads it by no more than the price can tell (kDepthTie). Not at the load asked for: that
+        // one has its own best depth, not a lighter load's (Gemma 4 for four requests, RTX 4090:
+        // two drafts stayed from two requests and serve 3.5 % slower than four, DECISIONS 355).
         const std::int32_t before = depths.empty() ? deepest : depths.back();
-        if (depth != 0 && before != depth && before <= cap) {
+        if (depth != 0 && before != depth && before <= cap && streams != asked) {
             const std::vector<double> kept = gains_under(before, streams);
             if (!kept.empty() && (kept.front() > 1 || served.front() <= 1) &&
                 served.front() <= kept.front() * kDepthTie &&

@@ -339,6 +339,11 @@ int main() {
             expect(level == 3, "of depths level over the loads the one ahead at the requests asked "
                                "for is taken; got " +
                                    std::to_string(level));
+            // Three lead by 0.8 % at four and lose at two: the asked load does not keep two's
+            // depth.
+            const int own = depth(4, 0.35, 1.0, 0.3);
+            expect(own == 3,
+                   "the load asked for has its own best depth; got " + std::to_string(own));
             // A depth under the floor of one section stays where another depth of its drafter
             // holds it: Gemma 4's prose with a fifth of its experts held turned a start for four
             // plain.
