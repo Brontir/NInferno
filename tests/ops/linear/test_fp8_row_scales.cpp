@@ -6,7 +6,8 @@
 //     than the error of rounding it to BF16, so here every token has one nonzero value: its output
 //     is one product, which has to be the BF16 value nearest to the exact one. A prompt's tile of
 //     FP16 products (generic_wide.h) may be off by that format's roundings besides, which are
-//     finer than a BF16 multiplier's.
+//     finer than a BF16 multiplier's;
+//   - the largest sums the codes can make come out exact.
 #include "core/weight.h"
 #include "ninferno/ops/attn_input_proj.h"
 #include "ninferno/ops/gdn_input_proj.h"
@@ -294,6 +295,32 @@ int check(const Case& c) {
     return failures;
 }
 
+// The largest sums there are: every code 448 and every activation its token's largest. A tile that
+// adds in FP16 on the way (kFp8HalfSteps) is at the edge of that format here, and the output is
+// exact: K x 448 x 2^-9 x 1.
+int check_largest_sums(const Case& c) {
+    if (c.op == Op::SwiGlu) return 0; // the same tile; its output is a product of two sums
+    Stored full = store(c, kF32Scales, std::vector<float>(static_cast<std::size_t>(c.n), 0x1p-9F));
+    std::memset(full.host.payload.data(), 0x7e, static_cast<std::size_t>(c.n) * c.k);
+    full.payload.copy_from_host(full.host.payload.data(), full.host.payload.size());
+    const DeviceBuffer ones = to_device(std::vector<std::uint16_t>(
+        static_cast<std::size_t>(c.k) * kWidest, f32_to_bf16(1.0F)));
+    const std::uint16_t want = f32_to_bf16(static_cast<float>(c.k) * 0.875F);
+    int failures             = 0;
+    for (const std::int32_t tokens : {17, 64, 128, 192, 256, 512, 1024, 1025}) {
+        const auto got = run(c, full.weight, ones, tokens, ops::LinearPolicy::AllowA8);
+        const auto off = std::count_if(got.begin(), got.end(), [&](auto v) { return v != want; });
+        if (off == 0) continue;
+        std::cerr << c.name << " [" << c.n << "," << c.k << "] T=" << tokens << ": " << off
+                  << " of the largest sums are not exact, the first "
+                  << bf16_to_f32(*std::find_if(got.begin(), got.end(),
+                                               [&](auto v) { return v != want; }))
+                  << " for " << bf16_to_f32(want) << '\n';
+        ++failures;
+    }
+    return failures;
+}
+
 } // namespace
 
 int main() {
@@ -303,7 +330,7 @@ int main() {
     }
     try {
         int failures = 0;
-        for (const Case& c : kCases) failures += check(c);
+        for (const Case& c : kCases) failures += check(c) + check_largest_sums(c);
         std::cout << (failures == 0 ? "OK" : "FAIL") << " FP8 row multipliers\n";
         return failures == 0 ? 0 : 1;
     } catch (const std::exception& error) {
