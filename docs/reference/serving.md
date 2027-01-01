@@ -587,7 +587,11 @@ Notes:
 
 A constrained request (a JSON Schema or `json_object` response, a forced or strict tool call, a
 choice, a regex, a structural tag) speculates like any other: the server computes its token masks
-while the round runs, and a DFlash row's masks follow its drafts. A client's EBNF grammar
+while the round runs, and a DFlash row's masks follow its drafts. Where the grammar leaves no choice,
+as in the names a schema gives its properties, the drafts are the grammar's own text, and where it
+would take any whitespace they repeat what the answer wrote there before; the drafter's drafts go on
+around them. The model draws every token all the same, so the answer is the one it gives without
+them. A client's EBNF grammar
 (`grammar`, `guided_grammar`, `structured_outputs.grammar`, or a `{"type": "grammar"}` format
 anywhere in `structured_outputs.structural_tag`) may be nested and ambiguous without bound, so its
 mask time is declared at the samplers' whole wait bound: a decode step that holds one computes its
