@@ -3,6 +3,7 @@
 
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/linear_q8_short.h"
 #include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/residual_add.h"
@@ -28,6 +29,9 @@ void check(cudaError_t status, const char* what) {
 
 void project(const Tensor& x, const Projection& p, Tensor& out, DeviceArena& work, cudaStream_t s) {
     auto scope = work.scope();
+    if (p.weight.qtype == QType::Q8_G32_FP16 &&
+        ops::try_linear_q8_short(x, p.weight, out, p.policy, work, s))
+        return;
     ops::linear(x, p.weight, out, p.policy, work, s);
 }
 
@@ -297,7 +301,9 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         project(hk, L.key, k, work, s);
         project(hv, L.value, vv, work, s);
         project(hq, L.relative, r, work, s);
-        project(hq, L.sink, sink, work, s);
+        if (L.sink.policy != ops::LinearPolicy::A16Only ||
+            !ops::try_inkling2_sink(hq, L.sink.weight, sink, work, s))
+            project(hq, L.sink, sink, work, s);
         project(hq, L.gate, gate, work, s);
         see("node_14", hq);
         see("node_15", k);
@@ -306,10 +312,10 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         Tensor q3(q.data, DType::BF16, {D, Hq, n}), k3(k.data, DType::BF16, {D, Hkv, n});
         Tensor v3(vv.data, DType::BF16, {D, Hkv, n}), r3(r.data, DType::BF16, {Dr, Hq, n});
         const ops::Gemma4KvLayer& kv = bound.kv[static_cast<std::size_t>(v.slot)];
-        // Fold the short BF16 column append into the warp that prepared the row.
-        // Preserve the observer boundary before a separate append.
-        const bool append = !observe && D == 128 && Dr == 16 && Hkv >= 2 && Hkv <= 16 && n <= 128 &&
-                            kv.k.dtype == DType::BF16;
+        // Only the observer sees the prepared K/V columns in the frame.
+        // Keep the short call's in-place prepare and the filter fusion.
+        const bool append =
+            !observe && D == 128 && Dr == 16 && Hkv >= 2 && Hkv <= 16 && kv.k.dtype == DType::BF16;
         const ops::Inkling2PrepareParams prep{
             c_.qk_clip,         c_.rel_clip, c_.rms_norm_eps,        c_.log_scale_alpha,
             c_.log_scale_floor, full,        append ? &kv : nullptr, T};
@@ -330,8 +336,13 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                 ops::inkling2_conv_pair(k_rows, L.key_conv, kt, ks, v_rows, L.value_conv, vt, vs,
                                         Hkv, s);
             }
-            ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
-                                            positions, prep, s);
+            if (append && n > 128) {
+                ops::inkling2_prepare_to_cache(q3, k3, v3, r3, L.query_clip, L.relative_clip,
+                                               positions, prep, s);
+            } else {
+                ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
+                                                positions, prep, s);
+            }
         }
         see("Qcur-0", q);
         see("Kcur-0", k);
@@ -389,31 +400,43 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         if (messages) {
             Tensor pair = tmp(2 * H);
             ops::inkling2_norm_pair(f, msg[3], pair, s);
-            const auto c = control(f, msg[3], L.control[3], pair, L.ffn_norm);
-            fn           = tmp(H);
-            if (!ops::try_inkling2_control_norm({&c, 1}, {&fn, 1}, c_.rms_norm_eps, s)) {
-                f = rounded(c);
-                ops::rmsnorm(f, L.ffn_norm, c_.rms_norm_eps, false, fn, s);
+            const auto& ctrl = L.control[3];
+            Tensor z = tmp(c_.gate_rank), gain = tmp(H), forget = tmp(H);
+            project(pair, ctrl.down, z, work, s);
+            if (ctrl.packed && ops::try_inkling2_control_update(
+                                   z, ctrl.gain.weight, ctrl.forget.weight, ctrl.packed->weight, f,
+                                   msg[3], gain, forget, work, s)) {
+                fn = rms(gain, L.ffn_norm);
+            } else {
+                const auto c = control(f, msg[3], ctrl, pair, L.ffn_norm, z, true, gain, forget);
+                fn           = tmp(H);
+                if (!ops::try_inkling2_control_norm({&c, 1}, {&fn, 1}, c_.rms_norm_eps, s)) {
+                    f = rounded(c);
+                    ops::rmsnorm(f, L.ffn_norm, c_.rms_norm_eps, false, fn, s);
+                }
             }
         } else
             fn = rms(f, L.ffn_norm);
         see("node_108", fn);
         Tensor y = tmp(H);
-        {
-            auto moe_scope = work.scope();
-            WorkspaceArena scratch(work.alloc_bytes(
-                std::max<std::size_t>(ops::moe_workspace_bytes(L.moe, L.moe_config, n, n), 256)));
-            ops::moe(fn, L.moe, L.moe_config, ops::MoeEpilogue::Store, y, scratch, s);
-        }
-        see("ffn_moe_out-0", y);
         // The next plane never aliases the current residual.
         stream     = cur.data == P(kCur0).data ? kCur1 : kCur0;
         Tensor out = P(stream);
         {
-            Tensor y_rows = y.view({H, T, B}), residual = x.view({H, T, B}),
-                   to = out.view({H, T, B});
-            ops::inkling2_conv(y_rows, L.ffn_conv, Tensor(), 1, conv_at(v.slot, 2 * KV + H), to, s,
-                               &residual);
+            auto moe_scope = work.scope();
+            WorkspaceArena scratch(work.alloc_bytes(
+                std::max<std::size_t>(ops::moe_workspace_bytes(L.moe, L.moe_config, n, n), 256)));
+            Tensor residual = x.view({H, T, B}), to = out.view({H, T, B});
+            const auto state = conv_at(v.slot, 2 * KV + H);
+            if (observe) {
+                ops::moe(fn, L.moe, L.moe_config, ops::MoeEpilogue::Store, y, scratch, s);
+                see("ffn_moe_out-0", y);
+                Tensor y_rows = y.view({H, T, B});
+                ops::inkling2_conv(y_rows, L.ffn_conv, Tensor(), 1, state, to, s, &residual);
+            } else {
+                ops::inkling2_moe_conv(fn, L.moe, L.moe_config, y, scratch, L.ffn_conv, state,
+                                       residual, to, s);
+            }
         }
         cur = out;
         if (observe) {

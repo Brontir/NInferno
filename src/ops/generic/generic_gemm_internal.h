@@ -271,6 +271,18 @@ struct VoltaHmmaForm {
 
 [[nodiscard]] VoltaHmmaForm volta_hmma_form(WeightCodec codec, Epilogue epilogue, int rows, int k,
                                             int tokens, int sms, bool room = true);
+
+// The steps of a launch of up to kVoltaHmmaColumns columns in one form (past eight columns there is
+// one, VoltaHmmaForm{}): the clocks of a sub-core that issues an instruction each, the launch that
+// converts the activation with them.
+//
+// chain: a warp by itself takes no less than its own instructions and stalls. That is so at 32
+// columns, where they pass the 1,300 steps; the choice of a form leaves it out, for up to eight it
+// picks a little worse with it (1.6 % slower than the best form for 1.4). nullopt: the kernel's
+// facts have no such tile.
+[[nodiscard]] std::optional<double> volta_hmma_steps(WeightCodec codec, Epilogue epilogue, int rows,
+                                                     int k, int tokens, int sms, VoltaHmmaForm form,
+                                                     bool chain);
 // The format's name in the kernel's rows of facts (compiled_codecs.h).
 [[nodiscard]] std::string_view volta_hmma_format(WeightCodec codec);
 

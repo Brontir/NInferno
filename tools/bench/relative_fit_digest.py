@@ -1,8 +1,11 @@
 """Compute the kernel and feature identity embedded in a relative-selector fit."""
 
+import gzip
 import hashlib
+import json
 from pathlib import Path
 import re
+import struct
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,6 +68,48 @@ def ring_digest(root=ROOT):
     ring = root / RING
     return source_digest(root, sorted(path.relative_to(root).as_posix()
                                       for path in ring.parent.glob(f"{ring.name}*")))
+
+
+def input_sample(archives):
+    """{architecture: [(query, routes)]}: one race of every format, policy, width and kernel family
+    the archives hold, the first by its text. What input_requests asks of them is the inputs the
+    fit reads, seen a kernel family at a time.
+    """
+    first = {}
+    for path in archives:
+        with gzip.open(path, "rt", encoding="utf-8") as file:
+            for line in file:
+                row = json.loads(line)
+                query = json.dumps(row["query"], sort_keys=True)
+                for route in row["times_us"]:
+                    key = (row["arch"], row["query"]["format"], row["query"]["policy"],
+                           row["query"]["tokens"], route.split(".")[0])
+                    if key not in first or (query, route) < first[key]:
+                        first[key] = (query, route)
+    calls = {}
+    for (arch, *_), (query, route) in first.items():
+        calls.setdefault(arch, {}).setdefault(query, set()).add(route)
+    return {arch: [(json.loads(query), sorted(routes)) for query, routes in sorted(held.items())]
+            for arch, held in calls.items()}
+
+
+def input_requests(sample):
+    """The host tool's questions for the inputs of an architecture's sample."""
+    return [dict(query, relative=True, features_for=routes) for query, routes in sample]
+
+
+def input_digest(sample, answers):
+    """The identity of the inputs a host gives the sample: what the trees of a fit were grown on.
+
+    The stale probe of a start (relative_probe_digest) asks eight calls. This one is for the host
+    test, which says when the stored fit is not the one the documented command writes.
+    """
+    lines = []
+    for (query, routes), answer in zip(sample, answers, strict=True):
+        for route, inputs in zip(routes, answer["relative_inputs"], strict=True):
+            bits = "none" if inputs is None else struct.pack(f"<{len(inputs)}f", *inputs).hex()
+            lines.append(f"{json.dumps(query, sort_keys=True)} {route} {bits}\n")
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
 
 
 def duel_inputs(root=ROOT):

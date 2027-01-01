@@ -2,6 +2,7 @@
 
 #include "core/tensor.h"
 #include "core/weight.h"
+#include "core/weight_peak.h"
 #include "ops/linear/fp8/fp8_a8_plan.h"
 #include <cuda_bf16.h>
 #include <stdexcept>
@@ -16,6 +17,27 @@ struct Fp8A16Operands {
     const Scale* scales;
     int rows, k, tokens;
 };
+
+// How many products of 32 values an E4M3 tile sums in FP16 before it adds them in FP32: on an RTX
+// 40 a product that adds to FP32 runs at half the rate. None where it does not (RTX 50's
+// block-scaled form) or where there is no such product (before sm_89). One number for every tile,
+// so a token's bytes do not depend on the call's width.
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 89
+inline constexpr int kFp8HalfSteps = 4;
+#else
+inline constexpr int kFp8HalfSteps = 0;
+#endif
+
+// The code of a token's largest activation. Where the tiles sum in FP16 no sum may pass that
+// format's 65,504: `reach` is the largest sum of 128 of the matrix's codes (Weight::peak), and null
+// stands for the largest there can be. Down to a code E4M3 has, so no activation rounds up past it.
+__device__ __forceinline__ float fp8_largest_code(const float* reach) {
+    if constexpr (kFp8HalfSteps == 0) return 448.0F;
+    constexpr int kValues = 32 * kFp8HalfSteps;
+    static_assert(kFp8HalfSteps == 0 || kValues == kWeightReachValues);
+    const float code = fminf(448.0F, 65504.0F / fmaxf(reach ? *reach : 448.0F * kValues, 1.0F));
+    return __uint_as_float(__float_as_uint(code) & 0xfff00000U);
+}
 
 // A row's multiplier as FP32, exact from either word.
 __device__ __forceinline__ float fp8_row_scale(__nv_bfloat16 scale) {

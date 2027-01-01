@@ -345,17 +345,18 @@ int check_w4a8(const Case& c, std::uint32_t seed) {
             std::cerr << c.label << ": the fragment-order i-quant bank took the grouped W4A8\n";
             return 1;
         }
-        // The other bank's stage takes the tier where it admits it (#311): the prefill plan of the
-        // fragment-order layer puts that stage alone on it, and gives the published layer's bytes
-        // under the same plan.
+        // The other bank's stage takes the tier where it admits it (#311) and has no FP16 tile: the
+        // prefill plan of the fragment-order layer puts that stage alone on it, and gives the
+        // published layer's bytes under the same plan, the FP16 tile's stages too.
         const auto admitted = [&](const Weight& bank) {
             return dmoe::w4a8_bank_refusal(l.frag, bank) == dmoe::BankRefusal::None;
         };
         int failures = 0;
         for (const std::int32_t t : {17, 130}) {
             const auto s = dmoe::select_plan(l.frag, l.config, t, true);
-            if (s.w4a8_gate_up != admitted(l.frag.gate_up) || s.w4a8_down != admitted(l.frag.down) ||
-                iquant(c.gate_up) == s.w4a8_gate_up || iquant(c.down) == s.w4a8_down) {
+            if (s.w4a8_gate_up != (admitted(l.frag.gate_up) && !s.fp16_gate_up) ||
+                s.w4a8_down != (admitted(l.frag.down) && !s.fp16_down) ||
+                (iquant(c.gate_up) && s.w4a8_gate_up) || (iquant(c.down) && s.w4a8_down)) {
                 std::cerr << c.label << ": T=" << t << " plan " << dmoe::plan_name(s)
                           << " does not put exactly the admitted banks' stages on the tier\n";
                 ++failures;
@@ -514,7 +515,9 @@ int check_down_pairs(const Case& c, std::uint32_t seed) {
     l.published.expert_policy = l.frag.expert_policy = ops::LinearPolicy::AllowA8;
     const auto x = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 9);
     int failures = 0;
-    for (const int t : {31, 32, 33, 63, 64, 65, 129}) {
+    // Q4_K can skip a 16-slot band in either warp. Cross both boundaries.
+    for (const int t : {15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 129}) {
+        if (c.down != QType::GGML_Q4_K && (t <= 17 || (t >= 47 && t <= 49))) continue;
         auto p         = dmoe::select_plan(l.published, l.config, t, true);
         p.w4a8_gate_up = p.w4a8_down = true;
         p.volta_hmma                 = false;
@@ -642,6 +645,9 @@ int main() {
                                           QType::GGML_Q4_0, q, 4, 4, 512, k, A::SwiGlu},
                                          seed += 100);
         }
+        failures += check_down_pairs({"Q4_K fragment Down K=768", QType::GGML_Q4_0,
+                                      QType::GGML_Q4_K, 4, 4, 512, 768, A::SwiGlu},
+                                     seed + 2);
         failures += check_linear_refuses(seed + 1);
     } catch (const std::exception& e) {
         std::cerr << "moe frag test: unexpected exception: " << e.what() << '\n';

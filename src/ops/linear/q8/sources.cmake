@@ -1,4 +1,5 @@
 ninferno_target_sources(ninferno_ops PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/q8_short.cu"
   "${CMAKE_CURRENT_LIST_DIR}/q8_sliced_k_mma.cu"
   "${CMAKE_CURRENT_LIST_DIR}/q8_mma.cu"
   "${CMAKE_CURRENT_LIST_DIR}/q8_simt.cu"

@@ -43,8 +43,9 @@ void layer_norm_launch(const Tensor& x, const Tensor& weight, const Tensor& bias
 void layer_norm_unshifted_launch(const Tensor& x, const Tensor& weight, float eps, Tensor& out,
                                  cudaStream_t stream) {
     constexpr int block = 256;
-    auto kernel         = x.ne[0] % block == 0 ? layer_norm_unshifted_kernel<block, false>
-                                               : layer_norm_unshifted_kernel<block, true>;
+    // try_layer_norm_unshifted admits at most 8,192 values per row.
+    auto kernel = x.ne[0] <= block * 16 ? layer_norm_unshifted_kernel<block, 16>
+                                        : layer_norm_unshifted_kernel<block, 32>;
     kernel<<<x.ne[1], block, 0, stream>>>(static_cast<const __nv_bfloat16*>(x.data),
                                           static_cast<const __nv_bfloat16*>(weight.data),
                                           static_cast<__nv_bfloat16*>(out.data), x.ne[0], eps);

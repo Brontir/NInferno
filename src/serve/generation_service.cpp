@@ -775,8 +775,9 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         options.expert_file_layers = product::plan_expert_file_layers(options);
         if (options.expert_file_layers != 0) {
             std::fprintf(stderr,
-                         "expert cache | %u routed layers' banks stay in the file (the host "
-                         "cannot pin them)\n",
+                         "expert cache | %u routed layers' banks stay in the file: the host "
+                         "cannot pin them now, and their misses are read from it, which is slower "
+                         "(--expert-offload off keeps the experts on the GPU, where they fit)\n",
                          options.expert_file_layers);
         }
     };

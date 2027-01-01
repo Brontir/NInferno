@@ -4,6 +4,7 @@
 
 #include "convert/ggml_quants.h"
 #include "convert_native/gguf_writer.h"
+#include "product/plan/plan_choice.h"
 #include "serve/plan_offline.h"
 #include "serve/serve_options.h"
 
@@ -17,6 +18,7 @@
 namespace {
 
 namespace fs = std::filesystem;
+namespace pr = ninferno::product;
 namespace sv = ninferno::serve;
 
 int failures = 0;
@@ -91,6 +93,7 @@ sv::ServeOptions asked(const fs::path& model, const std::string& board) {
     o.plan_device     = board;
     o.max_concurrency = 4;
     o.max_context     = 32768;
+    o.expert_offload_given = true; // --expert-offload off
     return o;
 }
 
@@ -134,6 +137,63 @@ int main() {
     check(!whole.fits && !whole.offloaded &&
               sv::offload_advice(asked(dense, "RTX 4060 Ti 16GB")).empty(),
           "a dense model has no experts to keep in system RAM");
+
+    // Without the flag: the offload where the whole model does not fit, the whole model where the
+    // card has room or there are no experts.
+    const auto by_itself = [&](const fs::path& model, const std::string& board) {
+        sv::ServeOptions o     = asked(model, board);
+        o.expert_offload_given = false;
+        return sv::plan_without_load(o);
+    };
+    const auto taken = by_itself(moe, "RTX 4060 Ti 16GB");
+    check(taken.fits && taken.json.value("expert_offload_why", "") == taken.offload_why &&
+              taken.offload_why.find("GiB of experts in pinned system RAM") != std::string::npos &&
+              taken.offload_why.find("the whole model does not fit") != std::string::npos,
+          "a start that does not fit takes the offload by itself: " + taken.offload_why);
+    check(by_itself(moe, "RTX 5090").offload_why.empty() &&
+              by_itself(dense, "RTX 4060 Ti 16GB").offload_why.empty(),
+          "a model that fits with room, and a dense one, stay as they are");
+
+    // A context that neither holds: the refusal is the whole model's, with its numbers, and names
+    // no offload.
+    sv::ServeOptions beyond     = asked(moe, "RTX 3050 6GB");
+    beyond.expert_offload_given = false;
+    beyond.max_context          = 262144;
+    beyond.kv_cache             = ninferno::KvCacheStorage::BFloat16;
+    const auto past             = sv::plan_without_load(beyond);
+    check(!past.fits && past.offload_why.empty() && !past.offloaded &&
+              !past.json.contains("expert_offload_why") && !past.json.contains("fits_offloaded") &&
+              past.text.find("does not fit: ") != std::string::npos,
+          "a context beyond both starts is refused as the whole model's: " + past.text);
+
+    // The rule, of two plans that fit.
+    pr::StartPlan whole_plan, other;
+    whole_plan.fits = other.fits = true;
+    whole_plan.rung = other.rung = ninferno::runtime::PlanRung{
+        .max_context = 32768, .kv_pages = 4 * 512, .prefill_chunk = 1024};
+    whole_plan.holds_requests = other.holds_requests = true;
+    other.pinned_expert_bytes                        = std::uint64_t{18} << 30;
+    whole_plan.seconds                               = [] { return 3.0; };
+    other.seconds                                    = [] { return 2.4; };
+    check(!pr::offload_for_price(whole_plan, other).empty(), "the one priced much faster");
+    other.seconds = [] { return 2.5; };
+    check(pr::offload_for_price(whole_plan, other).empty(),
+          "a gain within the price's error moves nothing");
+    check(pr::offload_for_room(whole_plan, other).empty(), "a model with room for its requests");
+    whole_plan.holds_requests = false;
+    check(!pr::offload_for_room(whole_plan, other).empty(), "one without that room");
+    other.holds_requests = false;
+    check(pr::offload_for_room(whole_plan, other).empty(), "where the offload has no more either");
+    other.holds_requests = true;
+    whole_plan.fits      = false;
+    check(!pr::offload_for_room(whole_plan, other).empty() &&
+              !pr::offload_for_price(whole_plan, other).empty(),
+          "a model that does not fit");
+    other.every_expert_held = true;
+    check(pr::offload_for_room(whole_plan, other).empty(), "a cache of every expert is no offload");
+    other.every_expert_held   = false;
+    other.pinned_expert_bytes = 0;
+    check(pr::offload_for_room(whole_plan, other).empty(), "a host that cannot pin the experts");
 
     fs::remove_all(dir);
     if (failures == 0) { std::cout << "offload advice OK\n"; }

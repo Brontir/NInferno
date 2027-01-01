@@ -122,6 +122,18 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
                    const Inkling2ConvState& state, Tensor& out, cudaStream_t stream,
                    const Tensor* residual = nullptr);
 
+struct MoeWeights;
+struct MoeConfig;
+
+/// Store an MoE result and apply a static four-tap convolution plus the residual.
+/// x and temporary are [H,T*B]. The output and residual are disjoint [H,T,B] planes.
+/// A separate combine can keep the intermediate BF16 rows inside its block, so
+/// temporary is only scratch and must not be observed.
+void inkling2_moe_conv(const Tensor& x, const MoeWeights& weights, const MoeConfig& config,
+                       Tensor& temporary, WorkspaceArena& workspace, const Tensor& weight,
+                       const Inkling2ConvState& state, const Tensor& residual, Tensor& out,
+                       cudaStream_t stream);
+
 // Two in-place convolutions with the same shape and tap mode. The K and V
 // planes, including their histories, must be disjoint.
 void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key_taps,
@@ -172,6 +184,16 @@ struct Inkling2ControlExpansion {
 [[nodiscard]] bool try_inkling2_control_expand(Inkling2ControlExpansion (&calls)[3],
                                                DeviceArena& work, cudaStream_t stream);
 
+/// A short FFN controller expansion immediately consumed by its state update.
+/// The two rounded coefficients stay local. The output is the rounded BF16 state.
+/// Use the ordinary pair's two distinct destination buffers as out and scratch
+/// to ask the same two projection plans. The scratch contents are unspecified.
+[[nodiscard]] bool try_inkling2_control_update(const Tensor& x, const Weight& gain,
+                                               const Weight& forget, const Weight& packed,
+                                               const Tensor& current, const Tensor& message,
+                                               Tensor& out, Tensor& scratch, DeviceArena& work,
+                                               cudaStream_t stream);
+
 // A rounded controller update followed by an ordinary weighted RMSNorm.
 // Each output must be fresh. Returns false without launching if the geometry,
 // alignment or disjointness of one FFN or three attention planes does not fit.
@@ -188,6 +210,11 @@ struct Inkling2ControlInput {
 // plane disjoint from all inputs. The fourth message is reserved for the FFN.
 void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tensor (&out)[3],
                             cudaStream_t stream);
+
+// A16 sink projections with few query heads. Return false to keep the
+// selected linear path when its K reduction or the layout does not fit.
+[[nodiscard]] bool try_inkling2_sink(const Tensor& x, const Weight& w, Tensor& out,
+                                     DeviceArena& work, cudaStream_t stream);
 
 /**
  * Op: the attention inputs of one layer visit (the clips, the value norm, the log scaling).
@@ -215,6 +242,14 @@ struct Inkling2PrepareParams {
 void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
                                 const Tensor& rel_clip, const Tensor& positions,
                                 const Inkling2PrepareParams& params, cudaStream_t stream);
+
+// Prepare D128 Q and Dr16 relative rows in place and append prepared K and V
+// directly to params.append (required BF16 planes). K and V stay unchanged.
+// Same flattened positions, row_tokens and disjointness as above.
+void inkling2_prepare_to_cache(Tensor& q, const Tensor& k, const Tensor& v, Tensor& r,
+                               const Tensor& q_clip, const Tensor& rel_clip,
+                               const Tensor& positions, const Inkling2PrepareParams& params,
+                               cudaStream_t stream);
 
 // Static pair followed by attention preparation. Q/K/V/R have the shapes
 // above with T*B columns each and distinct storage. The weights and states

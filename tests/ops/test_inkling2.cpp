@@ -4,9 +4,12 @@
 #include "core/device_class.h"
 #include "ninferno/ops/inkling2.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/linear_q8_short.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/sigmoid_mul.h"
+#include "ops/generic/route_authorities.h"
+#include "ops/linear/linear_registry.h"
 #include "ops/op_tester.h"
 
 #include <algorithm>
@@ -112,6 +115,24 @@ int depth_mix_case(int hidden, int tokens, int count, int queries, std::uint32_t
     ops::inkling2_depth_mix(in, q, hidden, tokens, out, scratch_t, nullptr);
     cuda_synchronize();
     int failures = 0;
+    // A second query forces the ordinary pitch and the original output kernel.
+    // The first query must retain every BF16 bit, including its rounding points.
+    if (queries == 1 && tokens <= 17) {
+        const auto n = static_cast<std::size_t>(hidden) * tokens;
+        auto pair    = query;
+        pair.insert(pair.end(), query.begin(), query.end());
+        auto dq = to_device_f32(pair);
+        DeviceBuffer ref(2 * n), other(2 * n);
+        ops::Inkling2MixOutputs both;
+        both.count   = 2;
+        both.data[0] = ref.p;
+        both.data[1] = other.p;
+        ops::inkling2_depth_mix(in, Tensor(dq.p, DType::FP32, {hidden, 2}), hidden, tokens, both,
+                                scratch_t, nullptr);
+        cuda_synchronize();
+        failures += verify_exact("inkling2_depth_short", from_device<std::uint16_t>(ref.p, n),
+                                 from_device<std::uint16_t>(out.data[0], n));
+    }
     for (int r = 0; r < queries; ++r) {
         std::vector<double> expected(std::size_t(hidden) * tokens);
         for (int t = 0; t < tokens; ++t) {
@@ -357,11 +378,12 @@ int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
 
 // Compare the combined visit with the two operators checked separately
 // against the FP64 references. Include inactive rows and partial history.
-int prepare_append_case(int tokens, bool paged) {
+int prepare_append_case(int tokens, bool paged, bool direct = false) {
     constexpr int d = 128, dr = 16, hq = 12, hkv = 4, c = d * hkv, batch = 3;
     const int n = tokens * batch, size = n * (2 * c + (d + dr) * hq), plane = 128 * c * batch;
     const auto host = bf16_values(size, 753u, -2, 2);
     auto a = to_device_bf16(host), b = to_device_bf16(host);
+    const auto input = from_device<std::uint16_t>(b, size);
     std::vector<float> gains(8 * c + (d + dr) * hq);
     fill_uniform(gains, 754u, -.6f, .6f);
     auto weights = to_device_f32(gains);
@@ -393,7 +415,9 @@ int prepare_append_case(int tokens, bool paged) {
         if (paged) layer.block_tables = Tensor(tables.p, DType::I32, {2, batch});
         ops::Inkling2PrepareParams p{
             22.627417f, 8.f, 1.e-6f, .1f, 8192.f, paged, together ? &layer : nullptr, tokens};
-        if (!paged && tokens < 8) {
+        if (direct && together) {
+            ops::inkling2_prepare_to_cache(q, k, v, r, qc, rc, positions, p, nullptr);
+        } else if (!paged && tokens < 8) {
             ConvRings state(2 * c, 16, batch, 755u);
             const auto ks = state.state(indices, &slots, &counts);
             if (!ops::try_inkling2_conv_prepare(q, k, v, r, qc, rc, positions, p, tokens, kw, vw,
@@ -408,7 +432,9 @@ int prepare_append_case(int tokens, bool paged) {
     };
     if (!run(a, left, false) || !run(b, right, true)) return 1;
     cuda_synchronize();
-    return from_device<std::uint16_t>(a, size) != from_device<std::uint16_t>(b, size) ||
+    auto expected = from_device<std::uint16_t>(a, size);
+    if (direct) std::copy_n(input.begin(), 2 * c * n, expected.begin());
+    return expected != from_device<std::uint16_t>(b, size) ||
            from_device<std::uint16_t>(left, 2 * plane) !=
                from_device<std::uint16_t>(right, 2 * plane);
 }
@@ -569,7 +595,13 @@ int control_expand_case(int n, int t) {
                     plane(result.p, 2 * j, n), plane(result.p, 2 * j + 1, n)};
     }
     const auto run = [&] { return ops::try_inkling2_control_expand(group, work, device.stream); };
-    if (!device_class().features.mma_bf16_native || t > 8) return run() ? 1 : 0;
+    auto cur = plane(ref.p, 2, n), msg = plane(ref.p, 3, n);
+    const auto update = [&] {
+        auto& c = group[0];
+        return ops::try_inkling2_control_update(c.x, *c.gain, *c.forget, *c.packed, cur, msg,
+                                                c.gain_out, c.forget_out, work, device.stream);
+    };
+    if (!device_class().features.mma_bf16_native || t > 8) return run() || update() ? 1 : 0;
     for (int j = 0; j < 3; ++j) {
         auto g = plane(ref.p, 2 * j, n), f = plane(ref.p, 2 * j + 1, n);
         if (!ops::try_inkling2_control_pair(group[j].x, planes[2 * j], planes[2 * j + 1], pairs[j],
@@ -581,6 +613,20 @@ int control_expand_case(int n, int t) {
     const int failures =
         verify_exact("inkling2_control_expand", from_device<std::uint16_t>(ref, 6 * n * t),
                      from_device<std::uint16_t>(result, 6 * n * t));
+    auto a = plane(ref.p, 0, n), b = plane(ref.p, 1, n), expected = plane(ref.p, 4, n);
+    ops::inkling2_control(cur, msg, a, b, expected, device.stream);
+    if (!update()) return 1;
+    cuda_synchronize(device.stream);
+    if (verify_exact("inkling2_control_update", from_device<std::uint16_t>(expected.data, n * t),
+                     from_device<std::uint16_t>(group[0].gain_out.data, n * t)))
+        return 1;
+    const auto keep = cur;
+    cur             = group[0].gain_out;
+    if (update()) return 1;
+    cur = keep;
+    --pairs[0].payload_bytes;
+    if (update()) return 1;
+    ++pairs[0].payload_bytes;
     const auto saved  = group[2];
     group[2].gain_out = group[1].forget_out;
     if (run()) return 1;
@@ -593,6 +639,70 @@ int control_expand_case(int n, int t) {
     --pairs[1].payload_bytes;
     if (run()) return 1;
     return failures;
+}
+
+int q8_short_case(int n, int t) {
+    namespace g           = ops::detail::generic;
+    constexpr int k       = 2304;
+    constexpr auto policy = ops::LinearPolicy::AllowA8;
+    const int codes       = n * k;
+    auto values           = to_device_bf16(bf16_values(k * t, 316u, -2, 2));
+    std::vector<std::uint8_t> words(codes + codes / 16);
+    for (int i = 0; i < codes; ++i) words[i] = static_cast<std::uint8_t>(i + i / k);
+    for (int i = codes; i < static_cast<int>(words.size()); i += 2)
+        words[i + 1] = 0x20; // binary16 1/128
+    auto matrix = to_device(words);
+    Weight w{};
+    w.qtype  = QType::Q8_G32_FP16;
+    w.layout = QuantLayout::RowSplit;
+    w.qdata = w.payload = matrix.p;
+    w.scales            = static_cast<std::uint8_t*>(matrix.p) + codes;
+    w.payload_bytes     = words.size();
+    w.n = w.shape[0] = w.padded_shape[0] = n;
+    w.k = w.shape[1] = w.padded_shape[1] = k;
+    w.ndim                               = 2;
+    w.group = w.group_size = 32;
+    w.scale_dtype          = DType::FP16;
+    w.scale_ne[0]          = k / 32;
+    w.scale_ne[1]          = n;
+    w.scale_nb[0]          = 2;
+    w.scale_nb[1]          = k / 16;
+    w.scale_nb[2] = w.scale_nb[3] = n * k / 16;
+    DeviceBuffer result(2 * n * t), ref(2 * n * t);
+    Tensor x(values.p, DType::BF16, {k, t}), y(result.p, DType::BF16, {n, t}),
+        expected(ref.p, DType::BF16, {n, t});
+    DeviceArena work(4U << 20);
+    DeviceContext device;
+    const auto run = [&](Tensor& output) {
+        return ops::try_linear_q8_short(x, w, output, policy, work, device.stream);
+    };
+    if (t > 8 || !device_class().features.mma_bf16_native) return run(y) ? 1 : 0;
+    Tensor alias(x.data, DType::BF16, {n, t});
+    if (run(alias)) return 1;
+    --w.payload_bytes;
+    if (run(y)) return 1;
+    ++w.payload_bytes;
+    w.padded_shape[1] += 32;
+    if (run(y)) return 1;
+    w.padded_shape[1] -= 32;
+    {
+        const ops::ScopedInvariantRoutes invariant;
+        if (run(y)) return 1; // WK8 or a different family
+    }
+    const auto choice = ops::detail::linear_decision(w, policy, t);
+    const auto plan =
+        g::launch_answer({w.qtype, choice.policy, n, k, g::Epilogue::Store}, w, false,
+                         {.ldx = k, .tokens = t, .rows = n, .workspace_free = work.capacity()});
+    const bool eligible = n / 16 <= device_class().sms &&
+                          plan.executed.family == g::Family::RegisterMma &&
+                          g::rmma_schedule_info(plan.executed.schedule).warps_k == 16;
+    ops::linear(x, w, expected, policy, work, device.stream);
+    const bool ran = run(y);
+    cuda_synchronize(device.stream);
+    if (ran != eligible) return 1;
+    if (!ran) return 0;
+    return verify_exact("q8_short", from_device<std::uint16_t>(ref, n * t),
+                        from_device<std::uint16_t>(result, n * t));
 }
 
 int projection_pair_case(int t) {
@@ -828,6 +938,39 @@ int append_columns_case(int tokens) {
     return 0;
 }
 
+int sink_case(int n, int k, int t) {
+    const ops::ScopedInvariantRoutes invariant;
+    auto values = to_device_bf16(bf16_values(k * t, 370u, -2, 2));
+    auto matrix = to_device_bf16(bf16_values(n * k, 371u, -1, 1));
+    Weight w{};
+    w.qtype  = QType::BF16;
+    w.layout = QuantLayout::Contiguous;
+    w.qdata = w.payload = matrix.p;
+    w.payload_bytes     = std::size_t(n) * k * 2;
+    w.n = w.shape[0] = w.padded_shape[0] = n;
+    w.k = w.shape[1] = w.padded_shape[1] = k;
+    w.ndim                               = 2;
+    DeviceBuffer result(2 * n * t), ref(2 * n * t);
+    Tensor x(values.p, DType::BF16, {k, t}), y(result.p, DType::BF16, {n, t}),
+        expected(ref.p, DType::BF16, {n, t});
+    DeviceArena work(4U << 20);
+    DeviceContext device;
+    const auto run = [&](Tensor& output) {
+        return ops::try_inkling2_sink(x, w, output, work, device.stream);
+    };
+    if (t > 8 || n % 8 || k % 32 || !device_class().features.mma_bf16_native) return run(y) ? 1 : 0;
+    Tensor alias(x.data, DType::BF16, {n, t});
+    if (run(alias)) return 1;
+    --w.payload_bytes;
+    if (run(y)) return 1;
+    ++w.payload_bytes;
+    ops::linear(x, w, expected, ops::LinearPolicy::A16Only, work, device.stream);
+    if (!run(y)) return 1;
+    cuda_synchronize(device.stream);
+    return verify_exact("inkling2_sink", from_device<std::uint16_t>(ref, n * t),
+                        from_device<std::uint16_t>(result, n * t));
+}
+
 enum class KvLayout { Ring, Images, Paged };
 
 // Per batch row b: keys 0..last_b appended in calls of `chunk` (gemma4_kv_append through the row's
@@ -988,6 +1131,14 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
     Tensor raw(draw.p, DType::BF16, {d, hq, tokens, batch});
     ops::inkling2_attention(tq, tr, ts, tb, cache, tp, extent, part, raw, nullptr);
     check_gate(part, raw);
+    if (scratch_bytes && d == 128 && hq == 24 && tokens == 3 && !window) {
+        // A valid FP32 view with no float2 alignment takes the scalar join.
+        DeviceBuffer buffer(scratch_bytes + sizeof(float));
+        Tensor shifted(static_cast<float*>(buffer.p) + 1, DType::FP32,
+                       {static_cast<std::int32_t>(scratch_bytes / sizeof(float))});
+        ops::inkling2_attention(tq, tr, ts, tb, cache, tp, extent, shifted, raw, nullptr);
+        check_gate(shifted, raw);
+    }
     // The invariant profile gives a token the same bytes in the whole call and in one of its own.
     const ops::ScopedInvariantRoutes routes;
     const std::size_t most = ops::inkling2_attention_scratch_bytes(hq, hkv, tokens * batch);
@@ -1086,6 +1237,8 @@ int main() {
     failures += controller_down_case(2080, 48, 5);
     for (int t : {1, 3, 16, 64}) failures += projection_pair_case(t);
     for (int t : {1, 3, 4, 8, 9}) failures += control_expand_case(2304, t);
+    for (int t : {1, 3, 4, 8, 9})
+        for (int n : {384, 1024}) failures += q8_short_case(n, t);
     failures += control_norm_case(2304, 7, 3);
     failures += control_norm_case(2048, 5, 3);
     failures += control_norm_case(4096, 2, 3);
@@ -1093,6 +1246,10 @@ int main() {
     for (int states : {2, 3, 4}) {
         failures += depth_pair_case(2304, 1, states, 1, true);
         failures += depth_pair_case(2304, 4, states, 3, true);
+    }
+    for (int h = 256; h <= 2304; h += 256) {
+        failures += depth_pair_case(h, 3, 3, 1, true);
+        failures += depth_pair_case(h, 16, 4, 3, true);
     }
     failures += depth_pair_case(256, 16, 3, 3, true);
     failures += depth_pair_case(2304, 17, 3, 3, false);
@@ -1103,6 +1260,12 @@ int main() {
     failures += depth_mix_case(2312, 4, 6, 1, 12u);
     failures += depth_mix_case(2304, 6, 7, 1, 13u);
     failures += depth_mix_case(2304, 3, 5, 3, 21u);
+    failures += depth_mix_case(2304, 3, 2, 1, 101u);
+    failures += depth_mix_case(2304, 4, 3, 1, 102u);
+    failures += depth_mix_case(2304, 8, 4, 1, 103u);
+    failures += depth_mix_case(2304, 13, 5, 1, 104u);
+    failures += depth_mix_case(2304, 16, 6, 1, 105u);
+    failures += depth_mix_case(2304, 17, 4, 1, 106u);
     failures += depth_mix_case(2304, 2, 12, 4, 31u);
     failures += depth_mix_case(1032, 9, 2, 2, 32u);
     failures += depth_mix_case(2304, 8, 3, 4, 33u);
@@ -1139,16 +1302,24 @@ int main() {
     }
     failures += conv_pair_case(33, true, 520);
     for (bool common : {false, true}) {
-        failures += message_pairs_case(2304, 7, common);
+        for (const int t : {1, 4, 7, 8, 9}) failures += message_pairs_case(2304, t, common);
+        failures += message_pairs_case(2302, 4, common);
+        failures += message_pairs_case(2306, 4, common);
         failures += message_pairs_case(1536, 13, common);
         failures += message_pairs_case(512, 1, common);
     }
     failures += control_case(2304, 3, 71u);
+    failures += control_case(2304, 8, 195u);
+    failures += control_case(2304, 9, 196u);
     for (int t = 1; t <= 8; ++t) {
         failures += conv_prepare_case(t, 24, 8, 16);
         failures += prepare_append_case(t, false);
         failures += prepare_append_case(t, true);
         failures += conv_prepare_case(t, 15, 5, 4);
+    }
+    for (int t : {42, 43, 64}) {
+        failures += prepare_append_case(t, false, true);
+        failures += prepare_append_case(t, true, true);
     }
     failures += prepare_case(true, 81u);
     failures += prepare_case(true, 83u, 15, 6);      // two unused warps in the final CTA
@@ -1156,6 +1327,11 @@ int main() {
     failures += prepare_case(false, 91u);
     failures += append_columns_case(64);
     failures += append_columns_case(65);
+    for (int t : {1, 3, 4, 8, 9}) failures += sink_case(24, 2304, t);
+    failures += sink_case(8, 1024, 4);
+    failures += sink_case(64, 4096, 3);
+    failures += sink_case(17, 2304, 4);
+    failures += sink_case(24, 2248, 4);
     failures += attention_case(0, 16, 101u, KvLayout::Ring);  // the bias ends below the context
     failures += attention_case(8, 8, 111u, KvLayout::Ring);   // a ring of window + chunk - 1 slots
     failures += attention_case(0, 128, 121u, KvLayout::Ring); // every distance biased
@@ -1181,6 +1357,9 @@ int main() {
     // A full layer with 22 columns per request covers repeated pairs per warp
     // and odd tails while staying below the prompt path.
     failures += attention_case(0, 83, 165u, KvLayout::Paged, 22);
+    // A one-key tail and a full group mixing a second key with zero positional bias.
+    failures += attention_case(1, 1, 171u, KvLayout::Ring, 1);
+    failures += attention_case(0, 1, 172u, KvLayout::Paged, 4);
     // A prompt's tiles: the window's edge and the bias's inside one, page pools, fewer rows than a
     // tile's, one to four query heads a key head.
     failures += attention_wide();

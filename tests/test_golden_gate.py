@@ -253,6 +253,9 @@ NOT_DECIDING = {
     "src/ops/generic/generic_wide_nvfp4.cu", "src/ops/generic/generic_wide_u4.cu",
     "src/ops/generic/generic_wide_launch.cuh",
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
+    # Short Q8 emits a selected sixteen-warp Store. Its occupancy check only
+    # declines that emission and never changes the generic launch_answer.
+    "src/ops/linear/q8/q8_short.cu",
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
     # consumers of a route or a board fact (found by the reverse check): they ask the selector,
     # route_pins or machine_facts and act on the answer; the golden is made in the listed files
@@ -278,6 +281,9 @@ NOT_DECIDING = {
     "src/ops/inkling2/control_pair.cpp",
     # The GDN emitter also consumes both selected Store routes. No selector calls it.
     "src/ops/gdn_gating_proj/gdn_control_pair.cu",
+    # The Inkling sink emits the BF16 Store schedule that launch_answer returned.
+    # It consumes the selected geometry. No selector calls this emitter.
+    "src/ops/inkling2/sink.cu",
     # Gemma 4 PLE only consumes the gate projection's existing launch_answer. It fuses the
     # epilogue for the returned RegisterMma schedule and cannot change the selector's answer.
     # Gemma 4 emits a prepared q8_1 only for a GGML Vec answer. The ordinary GeGLU run
