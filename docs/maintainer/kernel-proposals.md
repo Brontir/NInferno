@@ -10055,3 +10055,15 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## Pair adjacent BF16 groups in DFlash mask packing
+
+- **Use.** Normalize and pack the mask rows of a 2,048-wide DFlash draft.
+- **Prediction.** Preserve the 512-way arithmetic with two pairs per lane,
+  halve the block and duplicate the last partial reduction to save a CTA
+  barrier. Expect 5 to 15 % on short masks. Watch register pressure at 5,120.
+- **Measured.** The 256-thread version with a folded final reduction reached
+  5 % most often at 2,048 in the pilot. At 5,120 it lost 6.3 %, so keep the
+  existing code there. Confirmation over all 120 legal shapes on six boards
+  gave a median 8.42 % in repeated graphs, four slight losses, and parity
+  at the median after a cache scrub. Wider loads did not help.
