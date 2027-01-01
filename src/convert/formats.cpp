@@ -680,8 +680,9 @@ private:
                           static_cast<double>(smallest));
             not_kept_ = text;
             if (inexact && inexact == tiny && !zeros) {
-                not_kept_ += "; they carry a share of the matrix, and --round-tiny-scales keeps it with "
-                             "them rounded";
+                not_kept_ +=
+                    "; they carry a share of the matrix, and --round-tiny-scales keeps it with "
+                    "them rounded";
             }
             return;
         }
