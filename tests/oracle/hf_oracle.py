@@ -480,8 +480,9 @@ def cases(archs: dict[str, Arch]) -> list[Case]:
              options={"activations": "exact"}),
         Case("qwen-dense-nvfp4", qd, "qwen3_6_27b_nvfp4", "base", {"quantized": "nvfp4"},
              strict_sabotage=False),
+        # An RTX 50 reads these matrices' activations as two FP4 rows (decision 455).
         Case("qwen-dense-nvfp4-a16", qd, "qwen3_6_27b_nvfp4", "base", {"quantized": "nvfp4"},
-             profile="a16"),
+             profile="a16", limits=(3.2e-2, 8.5e-3)),
         Case("gemma-dense-q8", gd, "gemma4_31b_nvfp4", "base", layers=True, drafter=True),
         Case("gemma-dense-q8-decode", gd, "gemma4_31b_nvfp4", "base", options={"mode": "decode"}),
         Case("gemma-dense-q8-chunk48", gd, "gemma4_31b_nvfp4", "base", options={"chunk": 48}),
