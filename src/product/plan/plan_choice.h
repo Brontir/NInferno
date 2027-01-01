@@ -95,7 +95,7 @@ struct StartPlan {
 [[nodiscard]] StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                                    PlannedSpeculation planned);
 
-// Why a start without --expert-offload keeps the experts in system RAM by itself (DECISIONS 457),
+// Why a start without --expert-offload keeps the experts in system RAM by itself (DECISIONS 469),
 // of the plans of both starts; "" where the whole model stays on the card. It goes where the start
 // that holds the whole model does not fit, does not hold what the requests need and the other holds
 // more, or is priced slower for them; and only where the host can pin every expert
