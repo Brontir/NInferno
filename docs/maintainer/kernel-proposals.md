@@ -10383,3 +10383,17 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+## Keep the MTP residual through the offset norm
+
+- **Use.** The Qwen MTP post-attention residual and unit-offset norm
+  must return two distinct BF16 matrices. One block per row keeps the
+  rounded sum, the existing reduction tree and the gain order.
+- **Prediction.** Save one launch and the read of the rounded matrix.
+  Expect 18 to 45 % on short rows. Register pressure can reverse it
+  at 5,120. Separate operations may win when the grid spans many waves.
+- **Measurements.** The first immediate-store version lost at 5,120.
+  Deferring both writes until after the reduction turned it around.
+  With up to one block per SM the seven-board rerun gave a median
+  +58.6 % warm and +25 % cold, including a cold -6.9 % at T1, D5120.
+  Keep the original launches above this limit. No change to Qwen4 HC.

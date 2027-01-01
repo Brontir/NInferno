@@ -488,10 +488,11 @@ void TextContext::mtp_forward_tail(Tensor& x, const Tensor& ah, const Tensor& po
     const auto post = workspace::mtp_post_attention(work_, config_, T);
     Tensor o        = post.output;
     project(a.view({dimension(config_.attention->query_width()), T}), mtp_->output, o, work_, s);
-    ops::residual_add(o, x, s);
-
     Tensor mh = post.post_mixer_hidden;
-    ops::rmsnorm(x, mtp_->post_attention_norm, config_.rms_norm_eps, true, mh, s);
+    if (!ops::try_mtp_residual_norm(x, o, mtp_->post_attention_norm, config_.rms_norm_eps, mh, s)) {
+        ops::residual_add(o, x, s);
+        ops::rmsnorm(x, mtp_->post_attention_norm, config_.rms_norm_eps, true, mh, s);
+    }
 
     {
         auto post_mixer_scope = work_.scope();
@@ -689,10 +690,12 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
         Tensor o = work_.alloc(DType::BF16, {dimension(config_.hidden_size), 1});
         project(a.view({dimension(config_.attention->query_width()), 1}), mtp_->output, o, work_,
                 s);
-        ops::residual_add(o, x_last, s);
-
         Tensor mh = work_.alloc(DType::BF16, {dimension(config_.hidden_size), 1});
-        ops::rmsnorm(x_last, mtp_->post_attention_norm, config_.rms_norm_eps, true, mh, s);
+        if (!ops::try_mtp_residual_norm(x_last, o, mtp_->post_attention_norm, config_.rms_norm_eps,
+                                        mh, s)) {
+            ops::residual_add(o, x_last, s);
+            ops::rmsnorm(x_last, mtp_->post_attention_norm, config_.rms_norm_eps, true, mh, s);
+        }
         {
             auto post_mixer_scope = work_.scope();
             ffn(mh, mtp_->ffn, x_last, {}, work_, ctx_.execution_view(), true);

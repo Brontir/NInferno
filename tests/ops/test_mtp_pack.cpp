@@ -1,5 +1,7 @@
 #include "ninferno/ops/mtp_pack.h"
+#include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rmsnorm.h"
+#include "core/device_class.h"
 #include "ops/op_tester.h"
 
 #include <cstddef>
@@ -21,6 +23,47 @@ std::vector<std::uint16_t> bit_pattern(std::size_t count, std::uint32_t seed) {
         values[i] = static_cast<std::uint16_t>((state >> 16) ^ static_cast<std::uint32_t>(i));
     }
     return values;
+}
+
+int residual_norm_case(int d, int t) {
+    constexpr float eps = 1.e-6F;
+    const auto n        = std::size_t(d) * t;
+    std::vector<float> x(n), y(n), w(d);
+    fill_uniform(x, 87, -1.f, 1.f);
+    fill_uniform(y, 89, -1.f, 1.f);
+    fill_uniform(w, 91, -1.f, 1.f);
+    // Exact cancellation in a row and a sum that rounds before the norm.
+    for (int i = 0; i < d; ++i) {
+        if (t > 1) y[i] = -x[i];
+    }
+    x[n - 1] = 1.F;
+    y[n - 1] = 1.F / 256;
+    auto dx = to_device_bf16(x), dy = to_device_bf16(y), dw = to_device_bf16(w);
+    GuardedDeviceBuffer residual(2 * n), output(2 * n), reference(2 * n);
+    if (cudaMemcpy(residual.data(), dx.p, 2 * n, cudaMemcpyDeviceToDevice) != cudaSuccess) return 1;
+    Tensor a(dx.p, DType::BF16, {d, t}), branch(dy.p, DType::BF16, {d, t});
+    Tensor gain(dw.p, DType::BF16, {d}), live(residual.data(), DType::BF16, {d, t});
+    Tensor out(output.data(), DType::BF16, {d, t}), ref(reference.data(), DType::BF16, {d, t});
+    if (ops::try_mtp_residual_norm(live, branch, gain, 0.f, out, nullptr) ||
+        ops::try_mtp_residual_norm(live, branch, gain, eps, live, nullptr) ||
+        ops::try_mtp_residual_norm(live, live, gain, eps, out, nullptr))
+        return 1;
+    if (d == 2304 || t > device_class().wave()) {
+        if (ops::try_mtp_residual_norm(live, branch, gain, eps, out, nullptr)) return 1;
+        return verify_exact("unchanged", from_device<std::uint16_t>(live.data, n),
+                            from_device<std::uint16_t>(a.data, n));
+    }
+    ops::residual_add(branch, a, nullptr);
+    ops::rmsnorm(a, gain, eps, true, ref, nullptr);
+    if (!ops::try_mtp_residual_norm(live, branch, gain, eps, out, nullptr)) return 1;
+    cuda_synchronize();
+    const auto label = "mtp residual D=" + std::to_string(d) + " T=" + std::to_string(t);
+    const auto r     = from_device<std::uint16_t>(live.data, n);
+    return (r.back() != 0x3f80) +
+           verify_exact(label.c_str(), r, from_device<std::uint16_t>(a.data, n)) +
+           verify_exact(label.c_str(), from_device<std::uint16_t>(out.data, n),
+                        from_device<std::uint16_t>(ref.data, n)) +
+           output.verify_guards(label.c_str()) + residual.verify_guards(label.c_str());
 }
 
 int norm_pack_case(int d, int t) {
@@ -184,6 +227,10 @@ int main() {
         failures += norm_pack_case(d, 1);
         failures += norm_pack_case(d, 17);
     }
+    for (int d : {2048, 2304, 2560, 3072, 4096, 5120})
+        for (int t : {1, 3, 17, static_cast<int>(device_class().wave()),
+                      static_cast<int>(device_class().wave()) + 1})
+            failures += residual_norm_case(d, t);
     failures += pack_case(5120, 1);
     failures += pack_case(5120, 6);
     failures += pack_case(5120, 48);
