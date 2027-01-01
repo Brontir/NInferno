@@ -83,6 +83,15 @@ relocated in 260 T1–64 cases on 3070/3090/4090/5080. Wider T stress the same s
 Pairing the two Up loads helped the RTX 5080 and lost on the RTX 3090. A separate
 single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispatch.
 
+### IQ2_S paired index bytes for exact expert steps
+
+- **Regime.** The BF16 step tile from decision 377, IQ2_S in either layout. One GateUp warp at a 128-value step decodes four runs of eight IQ2_S groups. Up and Down decode two. A pair of successive groups shares a byte of high index bits.
+- **Count.** Pair groups j and j+2 with one fixed byte permute, interleaving their two low bytes and their corresponding high bytes. A GateUp warp trades 32 per-group index joins for 16 permutes and masks. Shift each four-group sign word once, fold the final five-bit shift into the multiplier. Scales, MMA, K order and the plan stay fixed. A local sm_89 GateUp pilot counted 1240 → 1088 static instructions, 304 → 227 LOP3 and 74 → 90 PRMT, with zero spill stores.
+- **Forecast.** The pre-run kit forecast for the combined arm was 1.05–1.11× if address arithmetic dominated, parity if bandwidth dominated. The separate confirmation expected 1.04–1.11× on Qwen4, widest on Ampere. Require identical bytes, a paired geomean ≥1.05× on multiple boards and no repeatable regression in an admitted regime.
+- **A/B.** Thirteen alternating ABBA/BAAB quartets per cell against abe9a94c9. Public tensors from Qwen4 35B-A3B UD-IQ2_XS, Qwen3.6 35B-A3B MTP UD-IQ3_XXS and Gemma 4 26B-A4B-it UD-IQ3_XXS, generated BF16 inputs and top-8 assignments. Up uses gate rows as a stand-in. All 810 cells gave 1.06688× pooled, 802 faster and 522 ≥1.05×. The sign-only and index-only controls came close. Against the fastest per-cell experimental control the Qwen4 pilot gave 1.005/0.992/1.006× on RTX 3090/4090/5080.
+- **Decision.** Leave incomplete eight-warp GateUp rounds on their previous decoder. In the K2816 repeat case at T8–64, H lost all quartets on RTX 5080. Fresh 5080/5090 runs gave 0.987/0.990×. For the 610 remaining cells, 609 improved, 387 reached 1.05×, and geomeans were 1.096/1.085/1.056/1.045/1.051× on RTX 3070/3090/4070 Ti/4090/5080. One published MTP T1 lost 0.53% on the 4090. These are isolated projection timings. No end-to-end gain or measured traffic weights are inferred. There is no new price table or tuned schedule.
+- **Recheck.** On CUDA 13.4.59 with fresh routes, eight of ten losses came from forcing the eight-warp Down at K512 on Ada. Keep that schedule on its old decoder. There is no new tile. With Down limited to four warps and GateUp limited as above, CUDA 12.8.93 gives 1.06914× over 540 cases (539 faster, 362 at least 1.05×). CUDA 13.4.59 gives 1.06424× (538 faster, 352 at least 1.05×). Its two losses are 0.22 and 0.44 percent at T3 in the plain layout on RTX 4090.
+
 ### Resolve wide INT8 QSA bitmaps without serial bit enumeration
 
 - **Regime.** A live Qwen3.8-Flash-Next Q2_0 graph at width one and batch

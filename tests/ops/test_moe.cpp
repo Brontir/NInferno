@@ -4371,6 +4371,30 @@ int main(int argc, char** argv) {
                 failures +=
                     check_relocation(c, 761U, {1, 8, 17}, "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
             }
+            // Exercise every column of the IQ2_S tile and both halves of each 256-value block.
+            // Six K steps leave the last two warps idle. Compare the whole block against the
+            // two-subtile decoder at the same K order and the FP64 reference.
+            for (const bool fragment : {false, true}) {
+                Case c{};
+                c.label   = fragment ? "IQ2_S paired bytes frag" : "IQ2_S paired bytes plain";
+                c.hidden  = 768;
+                c.inter   = 512;
+                c.experts = 2;
+                c.top_k = c.config.top_k = 2;
+                c.gate_up = c.down = QType::GGML_IQ2_S;
+                c.frag_experts     = fragment;
+                c.expert_bias      = true;
+                c.epilogue         = ops::MoeEpilogue::Store;
+                const ops::ScopedInvariantRoutes invariant(true);
+                failures += check_iq3_block(c, 5731U, "rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16");
+                c.hidden = 1024;
+                c.label += " full";
+                failures += check_iq3_block(c, 5735U, "rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16");
+                c.config.activation = ops::MoeActivation::Relu2;
+                c.label += " up";
+                failures += check_iq3_block(c, 5737U, "rmma.m1.n1.w1x8|rmma.m1.n1.w1x8|a16");
+            }
+
             // The same kernel as a non-gated expert's Up: compare with the generic two-subtile path
             // and the FP64 oracle. The padded input (Nemotron's 2688 + 128) has a partial
             // eight-warp iteration. Only the activation's 128 added columns are zero.
