@@ -46,6 +46,17 @@ void launch_replay_fold(const GdnReplayRecords& records, LinearAttentionStateAll
                         const GdnReplayFoldKernelRows& rows, std::int32_t active_rows,
                         cudaStream_t stream);
 
+// The slot's state folded from what it owes: `columns` transitions kept at `place`.
+void launch_owed_fold(const GdnReplayRecords& owed, LinearAttentionStateAllLayersView states,
+                      std::int32_t slot, std::int32_t place, std::int32_t columns,
+                      cudaStream_t stream);
+
+// GdnOwedFolds::owe. `owed` has the places' planes (and no convolution rows), `words` the slots'.
+void launch_owe(const GdnReplayRecords& records, LinearAttentionStateAllLayersView states,
+                const GdnReplayFoldKernelRows& rows, const std::int32_t (&places)[8],
+                std::int32_t active_rows, const GdnReplayRecords& owed, const Tensor& words,
+                cudaStream_t stream);
+
 void launch_gdp_decode(const GdpPlanes& in, Tensor& states, const Tensor& slots, Tensor& out,
                        cudaStream_t stream);
 

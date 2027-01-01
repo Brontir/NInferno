@@ -7,6 +7,7 @@
 #include "core/paged_kv_cache.h"
 #include "core/tensor.h"
 #include "core/transfer_work.h"
+#include "ninferno/ops/gdn_replay.h"
 
 #include <cuda_runtime_api.h>
 
@@ -231,6 +232,20 @@ public:
     [[nodiscard]] LinearAttentionStatePool& linear();
     [[nodiscard]] const LinearAttentionStatePool& linear() const;
 
+    // The folds that speculative rounds leave to the next round's calls. Between two rounds of a
+    // sequence its slot may hold the linear state of before the last one: who reads it settles it
+    // (settle_folds, on the stream of the rounds) first. A checkpoint never owes: freezing such a
+    // state throws, and so do copy_slot and copy_to_host, which may run on another stream.
+    void leave_folds(DeviceSpan backing, const GdnOwedRecordLayout& layout, cudaStream_t stream);
+
+    [[nodiscard]] ops::GdnOwedFolds* owed_folds() noexcept { return folds_ ? &*folds_ : nullptr; }
+
+    [[nodiscard]] bool owes_fold(std::int32_t slot) const { return folds_ && folds_->owes(slot); }
+
+    void settle_folds(std::int32_t slot, cudaStream_t stream);
+    // What the slot held is nobody's any more.
+    void forget_folds(std::int32_t slot) noexcept;
+
     // Ring group `group`, layer `layer`: its K and V planes [head_dim, capacity, kv_heads, slots]
     // (BF16, or E4M3 codes), and for FP8 rings its FP32 scale planes [1, capacity, kv_heads,
     // slots] (empty for BF16 rings). Paged rings: KvRingDeviceLayout's shapes.
@@ -320,6 +335,7 @@ public:
                         cudaStream_t stream, std::optional<std::uint64_t> frontier = std::nullopt);
 
 private:
+    void require_settled(std::int32_t slot) const;
     void validate_host_layout(const StateImageHostLayout* layout, const std::byte* data) const;
 
     struct RingGroup {
@@ -362,6 +378,7 @@ private:
     void write_table(std::int32_t slot) const;
 
     std::optional<LinearAttentionStatePool> linear_;
+    std::optional<ops::GdnOwedFolds> folds_;
     std::int32_t slot_count_ = 0;
     Tensor continuation_hidden_;
     std::optional<CyclicKVCache> dflash_local_;

@@ -1566,7 +1566,15 @@ private:
     [[nodiscard]] bool clear_lane_strict(SequenceState& sequence, RequestControl& request) noexcept;
     void clear_lane_best_effort(SequenceState& sequence, RequestControl& request) noexcept;
     void ordered_reset(SequenceState& sequence);
-    [[nodiscard]] StateImageSelectors state_selectors(const SequenceState& sequence) const;
+    // The slots of the sequence's state, the linear part maybe before its last round's fold.
+    [[nodiscard]] StateImageSelectors state_slots(const SequenceState& sequence) const;
+    // Those a call reads the state from and writes it to: the source is whole, what the last round
+    // left of its fold is launched first.
+    [[nodiscard]] StateImageSelectors state_selectors(const SequenceState& sequence);
+    // For a speculative round, whose calls fold that themselves (folds_launched).
+    [[nodiscard]] StateImageSelectors round_state_selectors(const SequenceState& sequence);
+    // The state becomes an image that is read only and copied on other streams.
+    void freeze_state(StateImageHandle state, std::uint32_t frontier);
     [[nodiscard]] detail::PhysicalResources
     sequence_exclusive_state_resources(const SequenceState& sequence) const;
     [[nodiscard]] std::uint32_t owned_checkpoint_references(const SequenceState& sequence,
@@ -1675,6 +1683,8 @@ private:
                                                 std::uint32_t steps);
     // `bound`: the step's load bound on a row's drafts (SpeculativeOptions::load).
     // `masks_first`: the rows' masks are filled and released before the round is submitted.
+    // The rows' calls are launched, with the folds their states owed.
+    void folds_launched(const LaunchRows& part);
     void launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks, std::uint32_t bound,
                     bool masks_first);
     void launch_dflash(const LaunchRows& part, runtime::MaskedUnit& masks, std::uint32_t bound);

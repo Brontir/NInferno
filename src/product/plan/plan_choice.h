@@ -74,10 +74,12 @@ prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFa
 // asked for at once: the prompts at the chunk of its rung, the answers at its drafter's rate there
 // (spec::start_rate) and, under the expert offload, the copies of the experts its cache lacks.
 // Estimates on this board: two starts of one model on it compare by them. nullopt where it does not
-// fit, or no price holds its speculation or its prompts.
+// fit, or no price holds its speculation or its prompts. `label`: the quantization's, as
+// choose_at_weights takes it: the prompts' kernels are priced by it where the facts name no format.
 [[nodiscard]] std::optional<double> start_seconds(const PlanSourceFacts& facts,
                                                   const DryRunInputs& inputs,
-                                                  const PlannedSpeculation& planned);
+                                                  const PlannedSpeculation& planned,
+                                                  const std::string& label);
 
 // What a start planned as `planned` holds, for the comparison of two (offload_for_room,
 // offload_for_price).
@@ -94,7 +96,7 @@ struct StartPlan {
 };
 
 [[nodiscard]] StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
-                                   PlannedSpeculation planned);
+                                   PlannedSpeculation planned, const std::string& label);
 // The start of `inputs` with every axis that `pins` leaves to the choice at its least memory: the
 // narrowest KV codec and state, plain decode. Where that holds too little, so does any choice.
 [[nodiscard]] StartPlan start_at_least_memory(const PlanSourceFacts& facts,

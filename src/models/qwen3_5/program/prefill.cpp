@@ -869,7 +869,9 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
     }
     const LaunchWindow& window = launch_windows[launch_window];
 
-    std::array<ops::GdnReplayFoldRow, kMaximumConcurrency> fold_rows{};
+    // The rows folded now and those whose next round does it: a row has its columns in one of them.
+    std::array<ops::GdnReplayFoldRow, kMaximumConcurrency> fold_rows{}, left_rows{};
+    std::array<std::int32_t, kMaximumConcurrency> places{};
     std::array<std::int32_t, kMaximumConcurrency> hidden_selectors{};
     bool needs_hidden_correction = false;
     // A batch whose rows all continue decoding commits every licensed token: its tail is the
@@ -904,15 +906,23 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
                                  (!terminal[row] && committed != pending.produced)))) {
             throw std::logic_error("speculative pending row has an invalid committed prefix");
         }
-        const StateImageSelectors selectors = state_selectors(sequence);
+        const StateImageSelectors selectors = state_slots(sequence);
         // An accepted side draft's transition was recorded in its own column, past the chain.
         const bool from_side =
             committed == pending.produced && pending.last_column + 1U != pending.produced;
+        const ops::GdnOwedFolds* folds = state_images->owed_folds();
+        const bool leave               = folds != nullptr && !cancelled[row] && !terminal[row] &&
+                           selectors.source == selectors.destination &&
+                           static_cast<std::int32_t>(committed) <= folds->most_columns();
+        places[row]    = static_cast<std::int32_t>(lanes[row]);
         fold_rows[row] = ops::GdnReplayFoldRow{
             .source_state_slot      = selectors.source,
             .destination_state_slot = selectors.destination,
             .commit_columns         = static_cast<std::int32_t>(committed),
             .last_column = from_side ? static_cast<std::int32_t>(pending.last_column) : 0};
+        left_rows[row]            = fold_rows[row];
+        ops::GdnReplayFoldRow& no = (leave ? fold_rows : left_rows)[row];
+        no.commit_columns = no.last_column = 0;
         host_waits_for_tail = host_waits_for_tail || cancelled[row] != 0 || terminal[row] != 0;
         const bool partial_terminal =
             !cancelled[row] && terminal[row] && committed < pending.produced;
@@ -929,9 +939,19 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
                 std::span<const ops::GdnReplayFoldRow>(fold_rows.data(), lanes.size()),
                 device.stream);
         } else if (window.fold) {
-            window.fold->execute(
-                std::span<const ops::GdnReplayFoldRow>(fold_rows.data(), lanes.size()),
-                device.stream);
+            const auto launch = [&](const auto& rows, const auto& fold) {
+                const std::span<const ops::GdnReplayFoldRow> all(rows.data(), lanes.size());
+                if (std::ranges::any_of(all,
+                                        [](const auto& row) { return row.commit_columns != 0; })) {
+                    fold(all);
+                }
+            };
+            launch(fold_rows, [&](auto rows) { window.fold->execute(rows, device.stream); });
+            launch(left_rows, [&](auto rows) {
+                state_images->owed_folds()->owe(
+                    *window.records, rows,
+                    std::span<const std::int32_t>(places.data(), lanes.size()), device.stream);
+            });
         }
         // Submit the fold now (WDDM batches submissions) so it runs while the host prepares the
         // commit below.
