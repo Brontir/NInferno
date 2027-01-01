@@ -1,1118 +1,1119 @@
 {
- "about": "Prompt tokens a second of one request (the whole request, max_tokens 1) under --activations exact --spec none --no-prefix-reuse, the 16-bit ring of decision 399, 2026-12-31 and 2027-01-01.",
- "cards": {
-  "RTX 4070 Ti": {
-   "generation": "ada",
-   "sms": 60,
-   "boost_mhz": 2610,
-   "bf16": 512,
-   "s8": 2048,
-   "dram_gbs": 504
-  },
-  "RTX 4070 Ti SUPER": {
-   "generation": "ada",
-   "sms": 66,
-   "boost_mhz": 2610,
-   "bf16": 512,
-   "s8": 2048,
-   "dram_gbs": 672
-  },
-  "RTX 4090": {
-   "generation": "ada",
-   "sms": 128,
-   "boost_mhz": 2520,
-   "bf16": 512,
-   "s8": 2048,
-   "dram_gbs": 1008
-  },
-  "RTX 4060 Ti": {
-   "generation": "ada",
-   "sms": 34,
-   "boost_mhz": 2535,
-   "bf16": 512,
-   "s8": 2048,
-   "dram_gbs": 288
-  },
-  "RTX 3090": {
-   "generation": "ga10x",
-   "sms": 82,
-   "boost_mhz": 1695,
-   "bf16": 512,
-   "s8": 2048,
-   "dram_gbs": 936
-  },
-  "RTX 3060": {
-   "generation": "ga10x",
-   "sms": 28,
-   "boost_mhz": 1777,
-   "bf16": 512,
-   "s8": 2048,
-   "dram_gbs": 360
-  },
-  "RTX 5070 Ti": {
-   "generation": "gb20x",
-   "sms": 70,
-   "boost_mhz": 2452,
-   "bf16": 512,
-   "s8": 2048,
-   "dram_gbs": 896
-  },
-  "RTX 5090": {
-   "generation": "gb20x",
-   "sms": 170,
-   "boost_mhz": 2407,
-   "bf16": 512,
-   "s8": 2048,
-   "dram_gbs": 1792
-  }
- },
- "models": {
-  "AxionML/Qwen3.5-9B-NVFP4": {
-   "active_params": 7798259712.0,
-   "full_width": 65536.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": false,
-   "experts_per_token": 0,
-   "experts": 0,
-   "weight_bytes": 5680522464,
-   "params": 7798259712.0,
-   "tail_calls": 2,
-   "kind": "nvfp4"
-  },
-  "Qwen3.5-4B-Q4_K_M": {
-   "active_params": 4119000000.0,
-   "full_width": 65536.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": false,
-   "experts_per_token": 0,
-   "experts": 0,
-   "weight_bytes": 3365441536,
-   "params": 4119000000.0,
-   "tail_calls": 2,
-   "kind": "dense"
-  },
-  "Qwen3.5-9B-Q4_K_M": {
-   "active_params": 7798259712.0,
-   "full_width": 65536.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": false,
-   "experts_per_token": 0,
-   "experts": 0,
-   "weight_bytes": 6881859584,
-   "params": 7798259712.0,
-   "tail_calls": 2,
-   "kind": "dense"
-  },
-  "Qwen3.6-35B-A3B-UD-IQ1_M": {
-   "active_params": 2838364160.0,
-   "full_width": 81920.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": true,
-   "experts_per_token": 8,
-   "experts": 256,
-   "weight_bytes": 10389456128,
-   "params": 35000000000.0,
-   "tail_calls": 2,
-   "kind": "moe"
-  },
-  "Qwen3.6-35B-A3B-UD-IQ2_XXS": {
-   "active_params": 2838364160.0,
-   "full_width": 81920.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": true,
-   "experts_per_token": 8,
-   "experts": 256,
-   "weight_bytes": 11098293504,
-   "params": 35000000000.0,
-   "tail_calls": 2,
-   "kind": "moe"
-  },
-  "Qwen3.6-35B-A3B-UD-IQ3_XXS": {
-   "active_params": 2838364160.0,
-   "full_width": 81920.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": true,
-   "experts_per_token": 8,
-   "experts": 256,
-   "weight_bytes": 14410111232,
-   "params": 35000000000.0,
-   "tail_calls": 2,
-   "kind": "moe"
-  },
-  "Qwen3.6-35B-A3B-UD-Q3_K_S": {
-   "active_params": 2838364160.0,
-   "full_width": 81920.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": true,
-   "experts_per_token": 8,
-   "experts": 256,
-   "weight_bytes": 15699887360,
-   "params": 35000000000.0,
-   "tail_calls": 2,
-   "kind": "moe"
-  },
-  "Qwen3.6-35B-A3B-UD-Q4_K_M": {
-   "active_params": 2838364160.0,
-   "full_width": 81920.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": true,
-   "experts_per_token": 8,
-   "experts": 256,
-   "weight_bytes": 22484165888,
-   "params": 35000000000.0,
-   "tail_calls": 2,
-   "kind": "moe"
-  },
-  "Qwen3.8-27B-UD-IQ2_XXS": {
-   "active_params": 25106841600.0,
-   "full_width": 196608.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": false,
-   "experts_per_token": 0,
-   "experts": 0,
-   "weight_bytes": 9099514112,
-   "params": 25106841600.0,
-   "tail_calls": 2,
-   "kind": "dense"
-  },
-  "Qwen3.8-27B-UD-IQ3_XXS": {
-   "active_params": 25106841600.0,
-   "full_width": 196608.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": false,
-   "experts_per_token": 0,
-   "experts": 0,
-   "weight_bytes": 12637327616,
-   "params": 25106841600.0,
-   "tail_calls": 2,
-   "kind": "dense"
-  },
-  "Qwen3.8-27B-UD-Q4_K_S": {
-   "active_params": 25106841600.0,
-   "full_width": 196608.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": false,
-   "experts_per_token": 0,
-   "experts": 0,
-   "weight_bytes": 17055465728,
-   "params": 25106841600.0,
-   "tail_calls": 2,
-   "kind": "dense"
-  },
-  "Qwen3.8-27B-UD-Q4_K_XL": {
-   "active_params": 25106841600.0,
-   "full_width": 196608.0,
-   "sliding_width": 0.0,
-   "window": 0,
-   "moe": false,
-   "experts_per_token": 0,
-   "experts": 0,
-   "weight_bytes": 19356659968,
-   "params": 25106841600.0,
-   "tail_calls": 2,
-   "kind": "dense"
-  },
-  "RedHatAI/gemma-4-12B-it-NVFP4": {
-   "active_params": 11922309120.0,
-   "full_width": 131072.0,
-   "sliding_width": 327680.0,
-   "window": 1024,
-   "moe": false,
-   "experts_per_token": 0,
-   "experts": 0,
-   "weight_bytes": 7121861440,
-   "params": 11922309120.0,
-   "tail_calls": 3,
-   "kind": "nvfp4"
-  },
-  "gemma-4-12b-it-IQ4_XS": {
-   "active_params": 11922309120.0,
-   "full_width": 131072.0,
-   "sliding_width": 327680.0,
-   "window": 1024,
-   "moe": false,
-   "experts_per_token": 0,
-   "experts": 0,
-   "weight_bytes": 6390764036,
-   "params": 11922309120.0,
-   "tail_calls": 3,
-   "kind": "dense"
-  },
-  "gemma-4-12b-it-Q4_K_M": {
-   "active_params": 11922309120.0,
-   "full_width": 131072.0,
-   "sliding_width": 327680.0,
-   "window": 1024,
-   "moe": false,
-   "experts_per_token": 0,
-   "experts": 0,
-   "weight_bytes": 7136895492,
-   "params": 11922309120.0,
-   "tail_calls": 3,
-   "kind": "dense"
-  },
-  "gemma-4-26B-A4B-it-UD-IQ2_M": {
-   "active_params": 3825434624.0,
-   "full_width": 81920.0,
-   "sliding_width": 204800.0,
-   "window": 1024,
-   "moe": true,
-   "experts_per_token": 8,
-   "experts": 128,
-   "weight_bytes": 10016012292,
-   "params": 25200000000.0,
-   "tail_calls": 3,
-   "kind": "moe"
-  },
-  "gemma-4-26B-A4B-it-UD-IQ2_XXS": {
-   "active_params": 3825434624.0,
-   "full_width": 81920.0,
-   "sliding_width": 204800.0,
-   "window": 1024,
-   "moe": true,
-   "experts_per_token": 8,
-   "experts": 128,
-   "weight_bytes": 9923737604,
-   "params": 25200000000.0,
-   "tail_calls": 3,
-   "kind": "moe"
-  },
-  "gemma-4-26B-A4B-it-UD-IQ3_XXS": {
-   "active_params": 3825434624.0,
-   "full_width": 81920.0,
-   "sliding_width": 204800.0,
-   "window": 1024,
-   "moe": true,
-   "experts_per_token": 8,
-   "experts": 128,
-   "weight_bytes": 11442316292,
-   "params": 25200000000.0,
-   "tail_calls": 3,
-   "kind": "moe"
-  },
-  "gemma-4-26B-A4B-it-UD-Q4_K_XL": {
-   "active_params": 3825434624.0,
-   "full_width": 81920.0,
-   "sliding_width": 204800.0,
-   "window": 1024,
-   "moe": true,
-   "experts_per_token": 8,
-   "experts": 128,
-   "weight_bytes": 17036748036,
-   "params": 25200000000.0,
-   "tail_calls": 3,
-   "kind": "moe"
-  }
- },
- "rows": [
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.5-4B-Q4_K_M",
-   "n": 2042,
-   "prefill": 6433,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.5-4B-Q4_K_M",
-   "n": 8992,
-   "prefill": 6018,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.5-4B-Q4_K_M",
-   "n": 24412,
-   "prefill": 5107,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.5-9B-Q4_K_M",
-   "n": 2042,
-   "prefill": 3635,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.5-9B-Q4_K_M",
-   "n": 8992,
-   "prefill": 3511,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.5-9B-Q4_K_M",
-   "n": 24412,
-   "prefill": 3188,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 2040,
-   "prefill": 5333,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 8990,
-   "prefill": 5099,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 24410,
-   "prefill": 4373,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 2082,
-   "prefill": 1225,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 9032,
-   "prefill": 1177,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 24452,
-   "prefill": 1065,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 2082,
-   "prefill": 1210,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 9032,
-   "prefill": 1164,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 24452,
-   "prefill": 1053,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "gemma-4-12b-it-IQ4_XS",
-   "n": 2043,
-   "prefill": 2485,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "gemma-4-12b-it-IQ4_XS",
-   "n": 8993,
-   "prefill": 2359,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "gemma-4-12b-it-IQ4_XS",
-   "n": 24413,
-   "prefill": 2129,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 2043,
-   "prefill": 2422,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 8993,
-   "prefill": 2305,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 24413,
-   "prefill": 2087,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "gemma-4-26B-A4B-it-UD-IQ2_XXS",
-   "n": 2043,
-   "prefill": 5621,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "gemma-4-26B-A4B-it-UD-IQ2_XXS",
-   "n": 8993,
-   "prefill": 5298,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 4070 Ti",
-   "model": "gemma-4-26B-A4B-it-UD-IQ2_XXS",
-   "n": 24413,
-   "prefill": 4721,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "RedHatAI/gemma-4-12B-it-NVFP4",
-   "n": 2043,
-   "prefill": 1717,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "RedHatAI/gemma-4-12B-it-NVFP4",
-   "n": 8993,
-   "prefill": 1661,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "RedHatAI/gemma-4-12B-it-NVFP4",
-   "n": 24413,
-   "prefill": 1565,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 2040,
-   "prefill": 5769,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 8990,
-   "prefill": 5527,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 24410,
-   "prefill": 4710,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
-   "n": 2040,
-   "prefill": 5860,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
-   "n": 8990,
-   "prefill": 5599,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
-   "n": 24410,
-   "prefill": 4763,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 2082,
-   "prefill": 1180,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 9032,
-   "prefill": 1136,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 24452,
-   "prefill": 1032,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 2043,
-   "prefill": 2581,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 8993,
-   "prefill": 2468,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 24413,
-   "prefill": 2252,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
-   "n": 2043,
-   "prefill": 5935,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
-   "n": 8993,
-   "prefill": 5591,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 4070 Ti SUPER",
-   "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
-   "n": 24413,
-   "prefill": 5003,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 2040,
-   "prefill": 10053,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 8990,
-   "prefill": 9575,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 24410,
-   "prefill": 8242,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 2082,
-   "prefill": 2340,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 9032,
-   "prefill": 2253,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 24452,
-   "prefill": 2033,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.8-27B-UD-Q4_K_S",
-   "n": 2082,
-   "prefill": 2087,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.8-27B-UD-Q4_K_S",
-   "n": 9032,
-   "prefill": 2027,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.8-27B-UD-Q4_K_S",
-   "n": 24452,
-   "prefill": 1845,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.8-27B-UD-Q4_K_XL",
-   "n": 2082,
-   "prefill": 2020,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.8-27B-UD-Q4_K_XL",
-   "n": 9032,
-   "prefill": 1966,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "Qwen3.8-27B-UD-Q4_K_XL",
-   "n": 24452,
-   "prefill": 1796,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 2043,
-   "prefill": 4846,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 8993,
-   "prefill": 4573,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 24413,
-   "prefill": 4214,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4090",
-   "model": "gemma-4-26B-A4B-it-UD-Q4_K_XL",
-   "n": 2043,
-   "prefill": 9923,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 4090",
-   "model": "gemma-4-26B-A4B-it-UD-Q4_K_XL",
-   "n": 8993,
-   "prefill": 9386,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 4090",
-   "model": "gemma-4-26B-A4B-it-UD-Q4_K_XL",
-   "n": 24413,
-   "prefill": 8580,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 2040,
-   "prefill": 3066,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 8990,
-   "prefill": 2919,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 24410,
-   "prefill": 2451,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
-   "n": 2040,
-   "prefill": 3137,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
-   "n": 8990,
-   "prefill": 2983,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
-   "n": 24410,
-   "prefill": 2495,
-   "chunk": 4096
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 2082,
-   "prefill": 670,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 9032,
-   "prefill": 639,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 24452,
-   "prefill": 574,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 2082,
-   "prefill": 600,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 9032,
-   "prefill": 575,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 24452,
-   "prefill": 524,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
-   "n": 2043,
-   "prefill": 3103,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
-   "n": 8993,
-   "prefill": 2927,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 4060 Ti",
-   "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
-   "n": 24413,
-   "prefill": 2600,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 3090",
-   "model": "Qwen3.6-35B-A3B-UD-Q4_K_M",
-   "n": 2040,
-   "prefill": 4800,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3090",
-   "model": "Qwen3.6-35B-A3B-UD-Q4_K_M",
-   "n": 8990,
-   "prefill": 4503,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3090",
-   "model": "Qwen3.6-35B-A3B-UD-Q4_K_M",
-   "n": 24410,
-   "prefill": 3860,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3090",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 2082,
-   "prefill": 1025,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3090",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 9032,
-   "prefill": 987,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3090",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 24452,
-   "prefill": 905,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3090",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 2043,
-   "prefill": 2361,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3090",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 8993,
-   "prefill": 2225,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3090",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 24413,
-   "prefill": 1974,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "AxionML/Qwen3.5-9B-NVFP4",
-   "n": 2040,
-   "prefill": 830,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "AxionML/Qwen3.5-9B-NVFP4",
-   "n": 8990,
-   "prefill": 804,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "AxionML/Qwen3.5-9B-NVFP4",
-   "n": 24410,
-   "prefill": 746,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "Qwen3.5-9B-Q4_K_M",
-   "n": 2042,
-   "prefill": 1402,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "Qwen3.5-9B-Q4_K_M",
-   "n": 8992,
-   "prefill": 1326,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "Qwen3.5-9B-Q4_K_M",
-   "n": 24412,
-   "prefill": 1176,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "Qwen3.6-35B-A3B-UD-IQ1_M",
-   "n": 2040,
-   "prefill": 1930,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "Qwen3.6-35B-A3B-UD-IQ1_M",
-   "n": 8990,
-   "prefill": 1787,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "Qwen3.6-35B-A3B-UD-IQ1_M",
-   "n": 24410,
-   "prefill": 1501,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 2040,
-   "prefill": 1886,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 8990,
-   "prefill": 1760,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
-   "n": 24410,
-   "prefill": 1481,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "gemma-4-26B-A4B-it-UD-IQ2_M",
-   "n": 2043,
-   "prefill": 1929,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "gemma-4-26B-A4B-it-UD-IQ2_M",
-   "n": 8993,
-   "prefill": 1807,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 3060",
-   "model": "gemma-4-26B-A4B-it-UD-IQ2_M",
-   "n": 24413,
-   "prefill": 1563,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-Q3_K_S",
-   "n": 2040,
-   "prefill": 6814,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-Q3_K_S",
-   "n": 8990,
-   "prefill": 6356,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "Qwen3.6-35B-A3B-UD-Q3_K_S",
-   "n": 24410,
-   "prefill": 5399,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 2082,
-   "prefill": 1288,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 9032,
-   "prefill": 1236,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "Qwen3.8-27B-UD-IQ3_XXS",
-   "n": 24452,
-   "prefill": 1130,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 2043,
-   "prefill": 3020,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 8993,
-   "prefill": 2876,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "gemma-4-12b-it-Q4_K_M",
-   "n": 24413,
-   "prefill": 2619,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
-   "n": 2043,
-   "prefill": 6377,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
-   "n": 8993,
-   "prefill": 6035,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 5070 Ti",
-   "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
-   "n": 24413,
-   "prefill": 5383,
-   "chunk": 2048
-  },
-  {
-   "card": "RTX 5090",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 2082,
-   "prefill": 2826,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 5090",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 9032,
-   "prefill": 2691,
-   "chunk": 1024
-  },
-  {
-   "card": "RTX 5090",
-   "model": "Qwen3.8-27B-UD-IQ2_XXS",
-   "n": 24452,
-   "prefill": 2428,
-   "chunk": 1024
-  }
- ]
+    "about":
+        "Prompt tokens a second of one request (the whole request, max_tokens 1) under --activations exact --spec none --no-prefix-reuse, the 16-bit ring of decision 399, 2026-12-31 and 2027-01-01.",
+    "cards": {
+        "RTX 4070 Ti": {
+            "generation": "ada",
+            "sms": 60,
+            "boost_mhz": 2610,
+            "bf16": 512,
+            "s8": 2048,
+            "dram_gbs": 504
+        },
+        "RTX 4070 Ti SUPER": {
+            "generation": "ada",
+            "sms": 66,
+            "boost_mhz": 2610,
+            "bf16": 512,
+            "s8": 2048,
+            "dram_gbs": 672
+        },
+        "RTX 4090": {
+            "generation": "ada",
+            "sms": 128,
+            "boost_mhz": 2520,
+            "bf16": 512,
+            "s8": 2048,
+            "dram_gbs": 1008
+        },
+        "RTX 4060 Ti": {
+            "generation": "ada",
+            "sms": 34,
+            "boost_mhz": 2535,
+            "bf16": 512,
+            "s8": 2048,
+            "dram_gbs": 288
+        },
+        "RTX 3090": {
+            "generation": "ga10x",
+            "sms": 82,
+            "boost_mhz": 1695,
+            "bf16": 512,
+            "s8": 2048,
+            "dram_gbs": 936
+        },
+        "RTX 3060": {
+            "generation": "ga10x",
+            "sms": 28,
+            "boost_mhz": 1777,
+            "bf16": 512,
+            "s8": 2048,
+            "dram_gbs": 360
+        },
+        "RTX 5070 Ti": {
+            "generation": "gb20x",
+            "sms": 70,
+            "boost_mhz": 2452,
+            "bf16": 512,
+            "s8": 2048,
+            "dram_gbs": 896
+        },
+        "RTX 5090": {
+            "generation": "gb20x",
+            "sms": 170,
+            "boost_mhz": 2407,
+            "bf16": 512,
+            "s8": 2048,
+            "dram_gbs": 1792
+        }
+    },
+    "models": {
+        "AxionML/Qwen3.5-9B-NVFP4": {
+            "active_params": 7798259712.0,
+            "full_width": 65536.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": false,
+            "experts_per_token": 0,
+            "experts": 0,
+            "weight_bytes": 5680522464,
+            "params": 7798259712.0,
+            "tail_calls": 2,
+            "kind": "nvfp4"
+        },
+        "Qwen3.5-4B-Q4_K_M": {
+            "active_params": 4119000000.0,
+            "full_width": 65536.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": false,
+            "experts_per_token": 0,
+            "experts": 0,
+            "weight_bytes": 3365441536,
+            "params": 4119000000.0,
+            "tail_calls": 2,
+            "kind": "dense"
+        },
+        "Qwen3.5-9B-Q4_K_M": {
+            "active_params": 7798259712.0,
+            "full_width": 65536.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": false,
+            "experts_per_token": 0,
+            "experts": 0,
+            "weight_bytes": 6881859584,
+            "params": 7798259712.0,
+            "tail_calls": 2,
+            "kind": "dense"
+        },
+        "Qwen3.6-35B-A3B-UD-IQ1_M": {
+            "active_params": 2838364160.0,
+            "full_width": 81920.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": true,
+            "experts_per_token": 8,
+            "experts": 256,
+            "weight_bytes": 10389456128,
+            "params": 35000000000.0,
+            "tail_calls": 2,
+            "kind": "moe"
+        },
+        "Qwen3.6-35B-A3B-UD-IQ2_XXS": {
+            "active_params": 2838364160.0,
+            "full_width": 81920.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": true,
+            "experts_per_token": 8,
+            "experts": 256,
+            "weight_bytes": 11098293504,
+            "params": 35000000000.0,
+            "tail_calls": 2,
+            "kind": "moe"
+        },
+        "Qwen3.6-35B-A3B-UD-IQ3_XXS": {
+            "active_params": 2838364160.0,
+            "full_width": 81920.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": true,
+            "experts_per_token": 8,
+            "experts": 256,
+            "weight_bytes": 14410111232,
+            "params": 35000000000.0,
+            "tail_calls": 2,
+            "kind": "moe"
+        },
+        "Qwen3.6-35B-A3B-UD-Q3_K_S": {
+            "active_params": 2838364160.0,
+            "full_width": 81920.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": true,
+            "experts_per_token": 8,
+            "experts": 256,
+            "weight_bytes": 15699887360,
+            "params": 35000000000.0,
+            "tail_calls": 2,
+            "kind": "moe"
+        },
+        "Qwen3.6-35B-A3B-UD-Q4_K_M": {
+            "active_params": 2838364160.0,
+            "full_width": 81920.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": true,
+            "experts_per_token": 8,
+            "experts": 256,
+            "weight_bytes": 22484165888,
+            "params": 35000000000.0,
+            "tail_calls": 2,
+            "kind": "moe"
+        },
+        "Qwen3.8-27B-UD-IQ2_XXS": {
+            "active_params": 25106841600.0,
+            "full_width": 196608.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": false,
+            "experts_per_token": 0,
+            "experts": 0,
+            "weight_bytes": 9099514112,
+            "params": 25106841600.0,
+            "tail_calls": 2,
+            "kind": "dense"
+        },
+        "Qwen3.8-27B-UD-IQ3_XXS": {
+            "active_params": 25106841600.0,
+            "full_width": 196608.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": false,
+            "experts_per_token": 0,
+            "experts": 0,
+            "weight_bytes": 12637327616,
+            "params": 25106841600.0,
+            "tail_calls": 2,
+            "kind": "dense"
+        },
+        "Qwen3.8-27B-UD-Q4_K_S": {
+            "active_params": 25106841600.0,
+            "full_width": 196608.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": false,
+            "experts_per_token": 0,
+            "experts": 0,
+            "weight_bytes": 17055465728,
+            "params": 25106841600.0,
+            "tail_calls": 2,
+            "kind": "dense"
+        },
+        "Qwen3.8-27B-UD-Q4_K_XL": {
+            "active_params": 25106841600.0,
+            "full_width": 196608.0,
+            "sliding_width": 0.0,
+            "window": 0,
+            "moe": false,
+            "experts_per_token": 0,
+            "experts": 0,
+            "weight_bytes": 19356659968,
+            "params": 25106841600.0,
+            "tail_calls": 2,
+            "kind": "dense"
+        },
+        "RedHatAI/gemma-4-12B-it-NVFP4": {
+            "active_params": 11922309120.0,
+            "full_width": 131072.0,
+            "sliding_width": 327680.0,
+            "window": 1024,
+            "moe": false,
+            "experts_per_token": 0,
+            "experts": 0,
+            "weight_bytes": 7121861440,
+            "params": 11922309120.0,
+            "tail_calls": 3,
+            "kind": "nvfp4"
+        },
+        "gemma-4-12b-it-IQ4_XS": {
+            "active_params": 11922309120.0,
+            "full_width": 131072.0,
+            "sliding_width": 327680.0,
+            "window": 1024,
+            "moe": false,
+            "experts_per_token": 0,
+            "experts": 0,
+            "weight_bytes": 6390764036,
+            "params": 11922309120.0,
+            "tail_calls": 3,
+            "kind": "dense"
+        },
+        "gemma-4-12b-it-Q4_K_M": {
+            "active_params": 11922309120.0,
+            "full_width": 131072.0,
+            "sliding_width": 327680.0,
+            "window": 1024,
+            "moe": false,
+            "experts_per_token": 0,
+            "experts": 0,
+            "weight_bytes": 7136895492,
+            "params": 11922309120.0,
+            "tail_calls": 3,
+            "kind": "dense"
+        },
+        "gemma-4-26B-A4B-it-UD-IQ2_M": {
+            "active_params": 3825434624.0,
+            "full_width": 81920.0,
+            "sliding_width": 204800.0,
+            "window": 1024,
+            "moe": true,
+            "experts_per_token": 8,
+            "experts": 128,
+            "weight_bytes": 10016012292,
+            "params": 25200000000.0,
+            "tail_calls": 3,
+            "kind": "moe"
+        },
+        "gemma-4-26B-A4B-it-UD-IQ2_XXS": {
+            "active_params": 3825434624.0,
+            "full_width": 81920.0,
+            "sliding_width": 204800.0,
+            "window": 1024,
+            "moe": true,
+            "experts_per_token": 8,
+            "experts": 128,
+            "weight_bytes": 9923737604,
+            "params": 25200000000.0,
+            "tail_calls": 3,
+            "kind": "moe"
+        },
+        "gemma-4-26B-A4B-it-UD-IQ3_XXS": {
+            "active_params": 3825434624.0,
+            "full_width": 81920.0,
+            "sliding_width": 204800.0,
+            "window": 1024,
+            "moe": true,
+            "experts_per_token": 8,
+            "experts": 128,
+            "weight_bytes": 11442316292,
+            "params": 25200000000.0,
+            "tail_calls": 3,
+            "kind": "moe"
+        },
+        "gemma-4-26B-A4B-it-UD-Q4_K_XL": {
+            "active_params": 3825434624.0,
+            "full_width": 81920.0,
+            "sliding_width": 204800.0,
+            "window": 1024,
+            "moe": true,
+            "experts_per_token": 8,
+            "experts": 128,
+            "weight_bytes": 17036748036,
+            "params": 25200000000.0,
+            "tail_calls": 3,
+            "kind": "moe"
+        }
+    },
+    "rows": [
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.5-4B-Q4_K_M",
+            "n": 2042,
+            "prefill": 6433,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.5-4B-Q4_K_M",
+            "n": 8992,
+            "prefill": 6018,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.5-4B-Q4_K_M",
+            "n": 24412,
+            "prefill": 5107,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.5-9B-Q4_K_M",
+            "n": 2042,
+            "prefill": 3635,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.5-9B-Q4_K_M",
+            "n": 8992,
+            "prefill": 3511,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.5-9B-Q4_K_M",
+            "n": 24412,
+            "prefill": 3188,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 2040,
+            "prefill": 5333,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 8990,
+            "prefill": 5099,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 24410,
+            "prefill": 4373,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 2082,
+            "prefill": 1225,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 9032,
+            "prefill": 1177,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 24452,
+            "prefill": 1065,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 2082,
+            "prefill": 1210,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 9032,
+            "prefill": 1164,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 24452,
+            "prefill": 1053,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "gemma-4-12b-it-IQ4_XS",
+            "n": 2043,
+            "prefill": 2485,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "gemma-4-12b-it-IQ4_XS",
+            "n": 8993,
+            "prefill": 2359,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "gemma-4-12b-it-IQ4_XS",
+            "n": 24413,
+            "prefill": 2129,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 2043,
+            "prefill": 2422,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 8993,
+            "prefill": 2305,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 24413,
+            "prefill": 2087,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "gemma-4-26B-A4B-it-UD-IQ2_XXS",
+            "n": 2043,
+            "prefill": 5621,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "gemma-4-26B-A4B-it-UD-IQ2_XXS",
+            "n": 8993,
+            "prefill": 5298,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 4070 Ti",
+            "model": "gemma-4-26B-A4B-it-UD-IQ2_XXS",
+            "n": 24413,
+            "prefill": 4721,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "RedHatAI/gemma-4-12B-it-NVFP4",
+            "n": 2043,
+            "prefill": 1717,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "RedHatAI/gemma-4-12B-it-NVFP4",
+            "n": 8993,
+            "prefill": 1661,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "RedHatAI/gemma-4-12B-it-NVFP4",
+            "n": 24413,
+            "prefill": 1565,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 2040,
+            "prefill": 5769,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 8990,
+            "prefill": 5527,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 24410,
+            "prefill": 4710,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
+            "n": 2040,
+            "prefill": 5860,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
+            "n": 8990,
+            "prefill": 5599,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
+            "n": 24410,
+            "prefill": 4763,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 2082,
+            "prefill": 1180,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 9032,
+            "prefill": 1136,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 24452,
+            "prefill": 1032,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 2043,
+            "prefill": 2581,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 8993,
+            "prefill": 2468,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 24413,
+            "prefill": 2252,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
+            "n": 2043,
+            "prefill": 5935,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
+            "n": 8993,
+            "prefill": 5591,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 4070 Ti SUPER",
+            "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
+            "n": 24413,
+            "prefill": 5003,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 2040,
+            "prefill": 10053,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 8990,
+            "prefill": 9575,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 24410,
+            "prefill": 8242,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 2082,
+            "prefill": 2340,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 9032,
+            "prefill": 2253,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 24452,
+            "prefill": 2033,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.8-27B-UD-Q4_K_S",
+            "n": 2082,
+            "prefill": 2087,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.8-27B-UD-Q4_K_S",
+            "n": 9032,
+            "prefill": 2027,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.8-27B-UD-Q4_K_S",
+            "n": 24452,
+            "prefill": 1845,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.8-27B-UD-Q4_K_XL",
+            "n": 2082,
+            "prefill": 2020,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.8-27B-UD-Q4_K_XL",
+            "n": 9032,
+            "prefill": 1966,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "Qwen3.8-27B-UD-Q4_K_XL",
+            "n": 24452,
+            "prefill": 1796,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 2043,
+            "prefill": 4846,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 8993,
+            "prefill": 4573,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 24413,
+            "prefill": 4214,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4090",
+            "model": "gemma-4-26B-A4B-it-UD-Q4_K_XL",
+            "n": 2043,
+            "prefill": 9923,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 4090",
+            "model": "gemma-4-26B-A4B-it-UD-Q4_K_XL",
+            "n": 8993,
+            "prefill": 9386,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 4090",
+            "model": "gemma-4-26B-A4B-it-UD-Q4_K_XL",
+            "n": 24413,
+            "prefill": 8580,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 2040,
+            "prefill": 3066,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 8990,
+            "prefill": 2919,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 24410,
+            "prefill": 2451,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
+            "n": 2040,
+            "prefill": 3137,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
+            "n": 8990,
+            "prefill": 2983,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-IQ3_XXS",
+            "n": 24410,
+            "prefill": 2495,
+            "chunk": 4096
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 2082,
+            "prefill": 670,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 9032,
+            "prefill": 639,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 24452,
+            "prefill": 574,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 2082,
+            "prefill": 600,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 9032,
+            "prefill": 575,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 24452,
+            "prefill": 524,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
+            "n": 2043,
+            "prefill": 3103,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
+            "n": 8993,
+            "prefill": 2927,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 4060 Ti",
+            "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
+            "n": 24413,
+            "prefill": 2600,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 3090",
+            "model": "Qwen3.6-35B-A3B-UD-Q4_K_M",
+            "n": 2040,
+            "prefill": 4800,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3090",
+            "model": "Qwen3.6-35B-A3B-UD-Q4_K_M",
+            "n": 8990,
+            "prefill": 4503,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3090",
+            "model": "Qwen3.6-35B-A3B-UD-Q4_K_M",
+            "n": 24410,
+            "prefill": 3860,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3090",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 2082,
+            "prefill": 1025,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3090",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 9032,
+            "prefill": 987,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3090",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 24452,
+            "prefill": 905,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3090",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 2043,
+            "prefill": 2361,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3090",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 8993,
+            "prefill": 2225,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3090",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 24413,
+            "prefill": 1974,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "AxionML/Qwen3.5-9B-NVFP4",
+            "n": 2040,
+            "prefill": 830,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "AxionML/Qwen3.5-9B-NVFP4",
+            "n": 8990,
+            "prefill": 804,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "AxionML/Qwen3.5-9B-NVFP4",
+            "n": 24410,
+            "prefill": 746,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "Qwen3.5-9B-Q4_K_M",
+            "n": 2042,
+            "prefill": 1402,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "Qwen3.5-9B-Q4_K_M",
+            "n": 8992,
+            "prefill": 1326,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "Qwen3.5-9B-Q4_K_M",
+            "n": 24412,
+            "prefill": 1176,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "Qwen3.6-35B-A3B-UD-IQ1_M",
+            "n": 2040,
+            "prefill": 1930,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "Qwen3.6-35B-A3B-UD-IQ1_M",
+            "n": 8990,
+            "prefill": 1787,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "Qwen3.6-35B-A3B-UD-IQ1_M",
+            "n": 24410,
+            "prefill": 1501,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 2040,
+            "prefill": 1886,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 8990,
+            "prefill": 1760,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "Qwen3.6-35B-A3B-UD-IQ2_XXS",
+            "n": 24410,
+            "prefill": 1481,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "gemma-4-26B-A4B-it-UD-IQ2_M",
+            "n": 2043,
+            "prefill": 1929,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "gemma-4-26B-A4B-it-UD-IQ2_M",
+            "n": 8993,
+            "prefill": 1807,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 3060",
+            "model": "gemma-4-26B-A4B-it-UD-IQ2_M",
+            "n": 24413,
+            "prefill": 1563,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-Q3_K_S",
+            "n": 2040,
+            "prefill": 6814,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-Q3_K_S",
+            "n": 8990,
+            "prefill": 6356,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "Qwen3.6-35B-A3B-UD-Q3_K_S",
+            "n": 24410,
+            "prefill": 5399,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 2082,
+            "prefill": 1288,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 9032,
+            "prefill": 1236,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "Qwen3.8-27B-UD-IQ3_XXS",
+            "n": 24452,
+            "prefill": 1130,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 2043,
+            "prefill": 3020,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 8993,
+            "prefill": 2876,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "gemma-4-12b-it-Q4_K_M",
+            "n": 24413,
+            "prefill": 2619,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
+            "n": 2043,
+            "prefill": 6377,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
+            "n": 8993,
+            "prefill": 6035,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 5070 Ti",
+            "model": "gemma-4-26B-A4B-it-UD-IQ3_XXS",
+            "n": 24413,
+            "prefill": 5383,
+            "chunk": 2048
+        },
+        {
+            "card": "RTX 5090",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 2082,
+            "prefill": 2826,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 5090",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 9032,
+            "prefill": 2691,
+            "chunk": 1024
+        },
+        {
+            "card": "RTX 5090",
+            "model": "Qwen3.8-27B-UD-IQ2_XXS",
+            "n": 24452,
+            "prefill": 2428,
+            "chunk": 1024
+        }
+    ]
 }

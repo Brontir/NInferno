@@ -300,15 +300,16 @@ void reproduces_the_measurements(const json& fixture) {
     check(prefill_rms < 0.10 && prefill_worst < 0.17, "prefill within the fit's error");
 }
 
-// A prompt's rate under exact activations on the 16-bit ring (kPrefillExactEta): the points its rates were
-// fitted on whose file and card speed_measured.json has the facts of. At 2K tokens the request's fixed
-// time, which the model leaves out, is a part of it.
+// A prompt's rate under exact activations on the 16-bit ring (kPrefillExactEta): the points its
+// rates were fitted on whose file and card speed_measured.json has the facts of. At 2K tokens the
+// request's fixed time, which the model leaves out, is a part of it.
 void exact_prefills(const json& fixture, const json& measured) {
     double sq = 0, worst = 0;
     int points = 0;
     for (const json& row : measured.at("rows")) {
-        const std::string card = row.at("card").get<std::string>(), file = row.at("model").get<std::string>();
-        const auto prompt = row.at("n").get<std::uint32_t>();
+        const std::string card = row.at("card").get<std::string>(),
+                          file = row.at("model").get<std::string>();
+        const auto prompt      = row.at("n").get<std::uint32_t>();
         if (prompt < 8000 || !fixture.at("cards").contains(card)) { continue; }
         for (const auto& [name, m] : fixture.at("models").items()) {
             if (!file.starts_with(name + "-")) { continue; }
@@ -319,17 +320,21 @@ void exact_prefills(const json& fixture, const json& measured) {
             c.state       = RecurrentStateStorage::FP32;
             c.activations = ActivationMode::Exact;
             c.chunk       = row.at("chunk").get<std::uint32_t>();
-            const double rate = ch::speed_of(model_at(m, quant), card_of(fixture.at("cards").at(card)),
-                                             quant_of(quant, m.at("quants").at(quant)), c, 1, prompt, prompt)
-                                    .prefill;
+            const double rate =
+                ch::speed_of(model_at(m, quant), card_of(fixture.at("cards").at(card)),
+                             quant_of(quant, m.at("quants").at(quant)), c, 1, prompt, prompt)
+                    .prefill;
             const double d = rate / row.at("prefill").get<double>() - 1;
-            std::cout << "  exact prompt " << card << ' ' << file << ' ' << prompt << ": " << std::lround(d * 100) << " %\n";
+            std::cout << "  exact prompt " << card << ' ' << file << ' ' << prompt << ": "
+                      << std::lround(d * 100) << " %\n";
             sq += d * d, worst = std::max(worst, std::abs(d)), ++points;
         }
     }
     const double rms = std::sqrt(sq / std::max(points, 1));
-    std::cout << "exact prompts " << points << " points: rms " << rms * 100 << " %, worst " << worst * 100 << " %\n";
-    check(points == 14 && rms < 0.13 && worst < 0.22, "an exact prompt's rate within its fit's error");
+    std::cout << "exact prompts " << points << " points: rms " << rms * 100 << " %, worst "
+              << worst * 100 << " %\n";
+    check(points == 14 && rms < 0.13 && worst < 0.22,
+          "an exact prompt's rate within its fit's error");
 }
 
 // Plain decode from facts (choice_constants.h): every point of the 2026-10-28 campaign
@@ -5917,7 +5922,8 @@ int main() {
     const json fixture = json::parse(in);
     reproduces_the_measurements(fixture);
     {
-        std::ifstream exact(std::string(NINFERNO_SOURCE_DIR) + "/tools/fits/data/prefill/rows_exact.json");
+        std::ifstream exact(std::string(NINFERNO_SOURCE_DIR) +
+                            "/tools/fits/data/prefill/rows_exact.json");
         exact_prefills(fixture, json::parse(exact));
         std::ifstream campaign(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/choice/decode_measured.json");
         const json decode_rows = json::parse(campaign);
