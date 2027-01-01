@@ -39,8 +39,11 @@ constexpr int kBoundThreads = 256; // eight rows, a warp each
 constexpr int kGroup        = 64;  // values a scale
 constexpr int kBarThreads   = 256;
 constexpr int kBarWarps     = kBarThreads / 32;
-constexpr int kMarkThreads  = 256;
-constexpr int kVector       = 8; // BF16 values a 16-byte load
+// Smaller CTAs keep more of the vocabulary in flight. One float4 of errors
+// and one uint2 of logits cover four BF16 rows, including the last turn.
+constexpr int kMarkThreads = 128;
+constexpr int kMarkRows    = 4;
+constexpr int kVector      = 8; // BF16 values a 16-byte load
 
 __device__ __forceinline__ float bf16_low(unsigned pair) { return __uint_as_float(pair << 16); }
 
@@ -297,43 +300,38 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
 
 // ---- the rows that reach a bar ----------------------------------------------------------------
 
-// Eight rows a thread, in every column. Lists the rows that reach a bar, whose logits
+// Four rows a thread, in every column. Lists the rows that reach a bar, whose logits
 // head_rows_kernel computes, and writes the lowest finite value over all.
 __global__ __launch_bounds__(kMarkThreads) void head_mark_kernel(PrunedHeadCall a) {
     __shared__ int before[kMarkThreads / 32 + 1];
     if (*a.count < 0) return;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
-    const int first = (static_cast<int>(blockIdx.x) * kMarkThreads + tid) * kVector;
+    const int first = (static_cast<int>(blockIdx.x) * kMarkThreads + tid) * kMarkRows;
     unsigned mask   = 0;
     if (first < a.rows) {
         auto* logits  = static_cast<__nv_bfloat16*>(a.logits) + first;
         const auto at = [&](int column) {
-            return reinterpret_cast<uint4*>(logits + static_cast<std::int64_t>(column) * a.rows);
+            return reinterpret_cast<uint2*>(logits + static_cast<std::int64_t>(column) * a.rows);
         };
-        float error[kVector];
-#pragma unroll
-        for (int i = 0; i < kVector; i += 4) {
-            const float4 e = *reinterpret_cast<const float4*>(a.errors + first + i);
-            error[i]       = e.x;
-            error[i + 1]   = e.y;
-            error[i + 2]   = e.z;
-            error[i + 3]   = e.w;
-        }
+        const float4 e               = *reinterpret_cast<const float4*>(a.errors + first);
+        const float error[kMarkRows] = {e.x, e.y, e.z, e.w};
+#pragma unroll 4
         for (int t = 0; t < a.columns; ++t) {
-            const uint4 v    = *at(t);
+            const uint2 v    = *at(t);
             const float norm = a.norms[t], bar = a.bars[t];
 #pragma unroll
-            for (int i = 0; i < kVector; ++i) {
-                const unsigned pair = word_of(v, i / 2);
+            for (int i = 0; i < kMarkRows; ++i) {
+                const unsigned pair = i < 2 ? v.x : v.y;
                 const float value   = (i & 1) == 0 ? bf16_low(pair) : bf16_high(pair);
                 const float top     = value + fabsf(value) * kCopyRoundoff + error[i] * norm;
                 if (!(top < bar)) mask |= 1U << i;
             }
         }
         // Not in the loop above: a load there would wait for the store before it.
-        for (int t = 0; t < a.columns; ++t) *at(t) = make_uint4(kLowest, kLowest, kLowest, kLowest);
+#pragma unroll 4
+        for (int t = 0; t < a.columns; ++t) *at(t) = make_uint2(kLowest, kLowest);
         const int inside = a.reading.token_domain - first;
-        if (inside < kVector) mask &= inside > 0 ? (1U << inside) - 1U : 0U;
+        if (inside < kMarkRows) mask &= inside > 0 ? (1U << inside) - 1U : 0U;
     }
     int own = __popc(mask), upto = own;
 #pragma unroll
@@ -543,7 +541,7 @@ void pruned_head_launch(const PrunedHeadCall& call, SumOrder order, int sm_count
     }
     head_bar_kernel<<<static_cast<unsigned>(call.columns), kBarThreads, 0, stream>>>(call);
     CUDA_CHECK(cudaGetLastError());
-    head_mark_kernel<<<static_cast<unsigned>(div_up(call.rows, kMarkThreads * kVector)),
+    head_mark_kernel<<<static_cast<unsigned>(div_up(call.rows, kMarkThreads * kMarkRows)),
                        kMarkThreads, 0, stream>>>(call);
     CUDA_CHECK(cudaGetLastError());
     using Head = generic::Bf16Decoder;

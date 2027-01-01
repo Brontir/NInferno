@@ -246,7 +246,7 @@ int orders(const Head& head) {
 int widths(const Head& head) {
     constexpr int kFew = kRows / 8 * 3; // past them all rows are computed
     int failures       = 0;
-    for (const int columns : {1, 2, 4, 5, 8, 9, 16, 17, 24, 32}) {
+    for (const int columns : {1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 24, 31, 32}) {
         for (const bool alike : {false, true}) {
             const Bits hidden = near_rows(head, columns, columns, alike);
             const Bits full   = full_logits(head, hidden);

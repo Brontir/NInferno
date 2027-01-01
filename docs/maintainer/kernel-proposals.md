@@ -9016,6 +9016,24 @@ restriction follows those misses and is separate from the frozen threshold.
   the fastest existing control with gains in the mix across boards.
   Report adverse widths and any unsupported paths.
 
+### Reserve the bounded head's row list in smaller blocks
+
+- **Regime.** The BF16 head marks a row when at least one upper
+  bound reaches a column's threshold. A block covered 2,048 rows
+  before its prefix scan. A short vocabulary has few such blocks.
+- **Prediction.** One float4 of errors, a uint2 of logits and
+  four warps cover 512 rows. Unroll the two column walks by four.
+  Expect 5–15% at the mark kernel and little change to the full head.
+  A warp reservation saved a barrier but needed more atomic operations.
+- **Check.** Generated scores, masks and domain tails. The retained set
+  and every overwritten logit agree. A separate four-kernel graph
+  compared complete final logits on fresh bounds. The reservation
+  order of blocks is unspecified and may change.
+- **Result.** Across 1,024 large cases on RTX 3090, 4080S, 5070 Ti
+  and 5080 the kernel gains 10.15% by geometric mean. 615 reached
+  5%, 62 lost time, minimum 0.921×. The complete head was within
+  noise, 1.00051× across 480 cases. No served improvement claimed.
+
 ### One warp prepares one complete activation slice for Q8 HC Down
 
 - **Regime.** The same fast short-call Combine with one 512-channel
