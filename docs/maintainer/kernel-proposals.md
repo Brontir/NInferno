@@ -256,6 +256,33 @@ length, so the sliding gain alone would overstate the benefit.
   and a prefilled cache. This excludes the cache writer and every
   projection. Widths through 256 require the prefill route.
 
+### Stream the separate GeGLU on thin BF16 planes
+
+- **Regime.** Gemma 4 PLE rejects the short fused gate above 64 tokens.
+  Width 256 with a 35- or 42-layer multiplier then uses a separate
+  activation. Its flattened pair stream divides by the width per lane.
+- **Prediction.** Four values per thread, dense gate and output indexing
+  and a shift for the multiplier should save 5-30% against dispatch while
+  data are reused. Expect little margin when limited by external bandwidth.
+  Require the same output bytes as the pair stream.
+- **Scope.** Separate aligned width 64, 128 or 256 above 64 tokens.
+  The wide early return still precedes this test. No new temporary,
+  reduction or launch. One additional entry costs 2,560 bytes of device
+  text on SM86 and SM89 and 2,816 on SM120a in the pre-link build.
+- **Result.** With eight rotating addresses, 255 cases on RTX 3080,
+  4080S, 5060 Ti, 5070 Ti and 5080 gave +21.40% vs dispatch and +9.04% vs
+  the fastest existing grid. At width 256 with the two model strides,
+  1.914 to 1.552 us (+22.28% and +8.45%). Cycling all multiplier
+  slices and reusing gate and output, 96 cases gave +20.30% and +6.45%.
+  The additional 48 cases alone gave +19.72% and +4.62%.
+  Ordinary prompts retain only requested columns after the final KV
+  owner. Testing the 14/35 and 23/42 full-width prefixes in layer order
+  gave +24.97% and +9.13% across 48 cases.
+  Full rotation of all three buffers gave +4.22% and +0.50% in the
+  first group and +5.90% and +0.45% in a second group. Worst full-rotation
+  change -1.05% vs dispatch and -3.18% vs forced. Generated inputs,
+  isolated activation, no inference timing.
+
 ### Ordered PLE gate bounds on short calls
 
 - **Regime.** Qwen4 and Flash-Next use eight or ten 256-channel chunks per stream.
