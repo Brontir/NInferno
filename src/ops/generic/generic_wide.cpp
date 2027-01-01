@@ -6,9 +6,11 @@
 #include "core/device_class.h"
 #include "core/format_facts.h"
 #include "core/layout.h"
+#include "ops/common/native_nvfp4.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_select_internal.h"
+#include "ops/linear/nvfp4/nvfp4_a4_plan.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -109,6 +111,19 @@ WideGrid wide_launch_grid(std::int32_t k, std::int32_t rows, Epilogue epilogue,
                                 d.facts.dram_bytes_per_s(), d.facts.reference_clock_hz()));
 }
 
+bool fp4_pairs_take(WeightCodec codec, Epilogue epilogue, std::int32_t rows) {
+    return codec == WeightCodec::Nvfp4 && kNativeNvfp4 && current_features().mma_mxf4nvf4 &&
+           (epilogue == Epilogue::SwiGlu ? 2 : 1) * rows >= kFp4PairRows;
+}
+
+std::size_t fp4_pair_workspace_bytes(std::int32_t k, std::int32_t tokens) {
+    const std::int32_t pass = std::min(tokens, kWidePassTokens);
+    WorkspaceLayoutBuilder layout;
+    (void)allocate_nvfp4_a4_workspace(layout, fp4_pair_rows(pass), k);
+    (void)layout.alloc_bytes(static_cast<std::size_t>(pass) * sizeof(float), 256);
+    return layout.peak_bytes(1);
+}
+
 std::size_t wide_workspace_bytes(std::int32_t k, std::int32_t rows, Epilogue epilogue,
                                  std::int32_t tokens) {
     const std::int32_t rest = tokens % kWidePassTokens;
@@ -124,6 +139,9 @@ std::size_t wide_capacity_bytes(const Problem& p, const Weight* weight, std::int
                                          : wide_supports(p.qtype) &&
                                                wide_extent(p.qtype, p.n, p.k) && wide_on_device();
     if (!takes) return 0;
+    if (fp4_pairs_take(*format_facts(p.qtype).codec, p.epilogue, p.n)) {
+        return fp4_pair_workspace_bytes(p.k, max_tokens);
+    }
     if (min_tokens == max_tokens) { return wide_workspace_bytes(p.k, p.n, p.epilogue, max_tokens); }
     // By steps of the units' columns: what the CTAs leave one another need not grow with the call.
     // What a call of more than a pass leaves for its last one can be of any width.

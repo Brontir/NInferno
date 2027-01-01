@@ -101,7 +101,9 @@ std::size_t executed_workspace_bytes(Route route, bool r8_prequantized, QType qt
         return ring_workspace_bytes(route.schedule, *format_facts(qtype).codec, k, rows, epilogue,
                                     tokens);
     case Family::WideMma:
-        return wide_workspace_bytes(k, rows, epilogue, tokens);
+        return fp4_pairs_take(*format_facts(qtype).codec, epilogue, rows)
+                   ? fp4_pair_workspace_bytes(k, tokens)
+                   : wide_workspace_bytes(k, rows, epilogue, tokens);
     case Family::R8Mma:
         return r8_prequantized ? route_workspace_bytes(route, k, tokens) : 0;
     default:

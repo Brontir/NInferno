@@ -29,14 +29,10 @@ namespace ninferno::ops::detail::generic {
 namespace {
 
 constexpr int kThreads  = 256; // of the quantizer's CTA, one a token
-constexpr int kTogether = 8;   // tokens whose first rows lie together, before their second ones
+constexpr int kTogether = kFp4PairGroup;
 
 __host__ __device__ constexpr int first_row(int token) {
     return token / kTogether * (2 * kTogether) + token % kTogether;
-}
-
-__host__ __device__ constexpr int pair_rows(int tokens) {
-    return div_up(tokens, kTogether) * (2 * kTogether);
 }
 
 struct Planes {
@@ -147,7 +143,7 @@ void launch_tile(const GemmArgs& a, WorkspaceArena* workspace, cudaStream_t stre
     using Rows =
         std::conditional_t<E == Epilogue::SwiGlu, SwiGluTokenMajorMmaRows<S>, Nvfp4IdentityRows>;
     using Tile     = Nvfp4A4TmaTile<S, TileFinishOutput, PairFinish<E>, Rows>;
-    const int rows = pair_rows(a.tokens);
+    const int rows = fp4_pair_rows(a.tokens);
     // A described launch (route_resources) names the matrix kernel, not the quantizer.
     if (KernelResources* described = kernel_describe_target()) {
         cudaFuncAttributes attributes{};
@@ -197,7 +193,7 @@ void launch_fp4_pairs(Epilogue epilogue, const GemmArgs& a, WorkspaceArena* work
         throw std::invalid_argument("FP4 tile of two rows: unknown epilogue");
     };
     const Problem p{QType::NVFP4, LinearPolicy::AllowA4, a.rows, a.k, epilogue};
-    if (heuristic_w4a4(p, pair_rows(a.tokens)) == 0)
+    if (heuristic_w4a4(p, fp4_pair_rows(a.tokens)) == 0)
         return launch.template operator()<Nvfp4A4TmaMmaSchedule<128, 4, 1>>();
     launch.template operator()<Nvfp4A4TmaMmaSchedule<256, 3, 1>>();
 }

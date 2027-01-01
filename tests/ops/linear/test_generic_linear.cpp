@@ -485,7 +485,7 @@ bool sums_in_fp16(generic::Route route) { return route.family == generic::Family
 // (ops/fp4_pairs): about what int8 keeps of it.
 bool as_fp4_pairs(generic::Route route, QType qtype, std::int32_t rows) {
     return route.family == generic::Family::WideMma && qtype == QType::NVFP4 &&
-           generic::w4a4_schedule_count() > 0 && rows >= generic::kFp4PairRows;
+           generic::fp4_pairs_take(generic::WeightCodec::Nvfp4, generic::Epilogue::Store, rows);
 }
 
 // Runs one call (public entry point, or an explicit route when `route` is set) and compares the
@@ -1758,7 +1758,11 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
             begin += segments[s];
         }
         // The workspace full of a NaN that no activation holds, and 256 bytes more of it behind.
-        const std::size_t room = generic::wide_workspace_bytes(k, out_rows, epilogue, count);
+        const bool pairs =
+            generic::fp4_pairs_take(generic::codec_of(weight), epilogue, out_rows);
+        const std::size_t room =
+            pairs ? generic::fp4_pair_workspace_bytes(k, count)
+                  : generic::wide_workspace_bytes(k, out_rows, epilogue, count);
         DeviceBuffer memory(room + 256);
         cuda_check(cudaMemset(memory.p, 0xff, memory.bytes), "mark");
         DeviceArena workspace(DeviceSpan{memory.p, room});
@@ -1774,8 +1778,6 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
         if (generic::route_demotion_count() != demotions) throw std::runtime_error("wide demoted");
         std::vector<std::uint16_t> rows;
         if (!ended) return rows;
-        const bool pairs = as_fp4_pairs({generic::Family::WideMma, 0}, f.qtype,
-                                        gated(op) ? 2 * out_rows : out_rows);
         // The units' activation is prepared whole, the tokens past the call's last one too: the
         // tile asks for all of it, and what nobody wrote it would wait for the DRAM for.
         const generic::WideGrid grid = generic::wide_launch_grid(k, out_rows, epilogue, count);
