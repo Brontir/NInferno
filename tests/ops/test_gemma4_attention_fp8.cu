@@ -24,6 +24,7 @@
 #include "ops/op_tester.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/softmax_attention/gemma4/fp16_prompt.h"
+#include "ops/softmax_attention/gemma4/kernel.cuh"
 #include "ops/softmax_attention/gemma4/launch.h"
 #include "ops/softmax_attention/gemma4/prompt.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
@@ -47,6 +48,37 @@ using namespace ninferno;
 using namespace ninferno::test;
 
 namespace {
+
+// Every BF16 bit pattern in both halves, including infinities and neighboring finite
+// values. Compare the packed row conversion to the old scalar saturation. Also take
+// the small-scale branch on every code and straddle its boundary within each warp.
+__global__ void check_prompt_halves(int* errors) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned w = i | (((i * 49581u + 1157u) & 0xffffu) << 16);
+    const auto check = [&](uint2 x, float scale) {
+        uint2 a = x, b = make_uint2(x.y, x.x), c = x, e = b;
+        ops::gemma4_prompt_halves(a, b, c, e, scale);
+        const unsigned u = ops::bf16x2_to_f16x2(x.x);
+        const unsigned v = ops::bf16x2_to_f16x2(x.y);
+        if (a.x != u || a.y != v || b.x != v || b.y != u || c.x != u || c.y != v || e.x != v ||
+            e.y != u) {
+            atomicAdd(errors, 1);
+        }
+    };
+    check(make_uint2(w, ~w), 512.f);
+    const float scales[] = {0.f,
+                            -0.f,
+                            0x1p-22f,
+                            1.f,
+                            -128.f,
+                            128.f,
+                            128.01f,
+                            512.f,
+                            CUDART_INF_F,
+                            CUDART_NAN_F,
+                            (i & 1u) ? 128.f : 129.f};
+    for (float scale : scales) { check(ops::detail::gemma4_fp8x4_to_bf16(w, scale), scale); }
+}
 
 constexpr double kUnit     = 1.0 / 256.0;
 constexpr double kSlack    = 17.0 / 16.0;
@@ -570,6 +602,14 @@ int main() {
     }
     int failures = 0;
     try {
+        if constexpr (ops::kGemma4BuildArch >= 80) {
+            DeviceBuffer errors = to_device(std::vector<int>{0});
+            check_prompt_halves<<<256, 256>>>(static_cast<int*>(errors.p));
+            CUDA_CHECK(cudaGetLastError());
+            const int different = from_device<int>(errors, 1)[0];
+            std::printf("  FP16 prompt cache conversion: %d mismatches\n", different);
+            failures += different != 0;
+        }
         for (const Geometry& g : kGeometries) {
             for (const Call& c : kCalls) {
                 if (c.block && (g.head_dim != 256 || g.window == 0)) { continue; }
