@@ -29,7 +29,7 @@ constexpr bool gemma4_fp16_sums(int arch, int head_dim, bool tall) {
 }
 
 // Builds with the tile of 256 rows (DECISIONS 434).
-constexpr bool gemma4_taller_tile(int arch) { return arch >= 89; }
+constexpr bool gemma4_taller_tile(int arch) { return arch >= 75; }
 
 // From how many tokens a call takes it.
 inline constexpr int kGemma4TallerTokens = 512;
