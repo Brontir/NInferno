@@ -4,11 +4,13 @@
 //   * A CTA has 64 rows of one key head: the (token, query head) pairs in order, the heads of a
 //     token side by side, 16 rows a warp. It walks the keys its rows see in tiles of 64, each
 //     loaded once for all of them. The queries stay in registers.
-//   * q . k in BF16 with FP32 sums, both operands as they are; the scale after.
+//   * q . k and the values' MMA in FP16, which the tensor cores sum at twice the rate of FP32: the
+//     rows of the cache turn from BF16 to FP16 where they land (exact from 2^-14 to FP16's
+//     largest), a sum runs over half a head or one tile of keys, and FP32 adds those up.
 //   * r . B by distance: a row's distances to 32 keys are neighbours, so a warp multiplies its rows
 //     by a strip of B and each score takes its own from the strip. B goes in two BF16 halves.
 //   * The softmax runs along: the sink is the state it starts from, a value of zero at the sink's
-//     logit. The probabilities are rounded to BF16 for the values' MMA.
+//     logit. The probabilities are rounded to FP16 for the values' MMA.
 #include "ops/inkling2/prompt_attention.h"
 
 #include "core/device.h"
@@ -18,6 +20,8 @@
 #include "ops/common/math.cuh"
 #include "ops/common/memory.cuh"
 #include "ops/common/mma.cuh"
+
+#include <cuda_fp16.h>
 
 #include <cmath>
 
@@ -54,6 +58,27 @@ __device__ __forceinline__ void load_rows(__nv_bfloat16 (&to)[kKeys][kDim],
     }
 }
 
+// A pair of BF16 values as FP16.
+__device__ __forceinline__ unsigned as_f16(unsigned v) {
+    const __half2 h = __floats2half2_rn(__uint_as_float(v << 16), __uint_as_float(v & 0xffff0000U));
+    return *reinterpret_cast<const unsigned*>(&h);
+}
+
+// The pieces this thread loaded (load_rows), as FP16 where they stand.
+__device__ __forceinline__ void to_f16(__nv_bfloat16 (&tile)[kKeys][kDim]) {
+    const int j = threadIdx.x >> 1, half = threadIdx.x & 1;
+#pragma unroll
+    for (int i = half * 8; i < kDim; i += 16) {
+        auto* const at = reinterpret_cast<uint4*>(&tile[j][swizzle_128(j, i)]);
+        const uint4 v  = *at;
+        *at            = make_uint4(as_f16(v.x), as_f16(v.y), as_f16(v.z), as_f16(v.w));
+    }
+}
+
+__device__ __forceinline__ float2 halves(unsigned v) {
+    return __half22float2(*reinterpret_cast<const __half2*>(&v));
+}
+
 // The address an ldmatrix lane names: `row`'s eight values from `column`.
 __device__ __forceinline__ unsigned fragment(const __nv_bfloat16 (&tile)[kKeys][kDim], int row,
                                              int column) {
@@ -77,6 +102,7 @@ __global__ void inkling2_prompt_kernel(Inkling2PromptArgs p) {
     load_rows(tile.k, p.q, [&](int j) { return j < rows ? p.q + head_row(j) * kDim : nullptr; });
     cp_commit();
     cp_wait<0>();
+    to_f16(tile.k);
     __syncthreads();
     unsigned q[kDim / 16][4];
 #pragma unroll
@@ -135,22 +161,27 @@ __global__ void inkling2_prompt_kernel(Inkling2PromptArgs p) {
     for (; key0 < end; key0 += kKeys) {
         const bool more = key0 + kKeys < end;
         cp_wait<1>();
+        to_f16(tile.k);
         __syncthreads();
         float s[kKeys / 8][4];
 #pragma unroll
         for (int j = 0; j < kKeys / 8; j += 2) {
-#pragma unroll
-            for (int i = 0; i < 4; ++i) { s[j][i] = 0.0F, s[j + 1][i] = 0.0F; }
+            unsigned sum[2][2][2] = {}; // [half of the head][tile of keys][row]
 #pragma unroll
             for (int d = 0; d < kDim / 16; ++d) {
+                unsigned (&c)[2][2] = sum[d / (kDim / 32)];
                 unsigned k0, k1, k2, k3;
                 ldmatrix_x4(k0, k1, k2, k3,
                             fragment(tile.k, j * 8 + (lane & 7) + (lane >> 4) * 8,
                                      d * 16 + ((lane >> 3) & 1) * 8));
-                mma_bf16(s[j][0], s[j][1], s[j][2], s[j][3], q[d][0], q[d][1], q[d][2], q[d][3], k0,
-                         k1);
-                mma_bf16(s[j + 1][0], s[j + 1][1], s[j + 1][2], s[j + 1][3], q[d][0], q[d][1],
-                         q[d][2], q[d][3], k2, k3);
+                mma_f16_acc16(c[0][0], c[0][1], q[d][0], q[d][1], q[d][2], q[d][3], k0, k1);
+                mma_f16_acc16(c[1][0], c[1][1], q[d][0], q[d][1], q[d][2], q[d][3], k2, k3);
+            }
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { // tile j + i / 2, row i % 2
+                const float2 low = halves(sum[0][i >> 1][i & 1]), high = halves(sum[1][i >> 1][i & 1]);
+                s[j + (i >> 1)][2 * (i & 1)]     = low.x + high.x;
+                s[j + (i >> 1)][2 * (i & 1) + 1] = low.y + high.y;
             }
         }
         __syncthreads();
@@ -220,9 +251,11 @@ __global__ void inkling2_prompt_kernel(Inkling2PromptArgs p) {
             float sum        = 0.0F;
 #pragma unroll
             for (int j = 0; j < kKeys / 8; ++j) {
-                share[j][e] = pack_bf16x2(expf(s[j][2 * e] - most), expf(s[j][2 * e + 1] - most));
+                const __half2 pair =
+                    __floats2half2_rn(expf(s[j][2 * e] - most), expf(s[j][2 * e + 1] - most));
+                share[j][e] = *reinterpret_cast<const unsigned*>(&pair);
                 // The sum of what multiplies the values, so that a lone key's share stays one.
-                const float2 rounded = bf16x2_bits_to_float2(share[j][e]);
+                const float2 rounded = halves(share[j][e]);
                 sum += rounded.x + rounded.y;
             }
             sum += __shfl_xor_sync(0xffffffffU, sum, 1);
@@ -233,18 +266,26 @@ __global__ void inkling2_prompt_kernel(Inkling2PromptArgs p) {
             for (int n = 0; n < kDim / 8; ++n) { o[n][2 * e] *= fade, o[n][2 * e + 1] *= fade; }
         }
         cp_wait<1>();
+        to_f16(tile.v);
         __syncthreads();
 #pragma unroll
-        for (int d = 0; d < kKeys / 16; ++d) {
+        for (int n = 0; n < kDim / 8; n += 2) {
+            unsigned sum[2][2] = {};
 #pragma unroll
-            for (int n = 0; n < kDim / 8; n += 2) {
+            for (int d = 0; d < kKeys / 16; ++d) {
                 unsigned v0, v1, v2, v3;
                 ldmatrix_x4_t(v0, v1, v2, v3,
                               fragment(tile.v, d * 16 + (lane & 15), n * 8 + (lane >> 4) * 8));
-                mma_bf16(o[n][0], o[n][1], o[n][2], o[n][3], share[2 * d][0], share[2 * d][1],
-                         share[2 * d + 1][0], share[2 * d + 1][1], v0, v1);
-                mma_bf16(o[n + 1][0], o[n + 1][1], o[n + 1][2], o[n + 1][3], share[2 * d][0],
-                         share[2 * d][1], share[2 * d + 1][0], share[2 * d + 1][1], v2, v3);
+                mma_f16_acc16(sum[0][0], sum[0][1], share[2 * d][0], share[2 * d][1],
+                              share[2 * d + 1][0], share[2 * d + 1][1], v0, v1);
+                mma_f16_acc16(sum[1][0], sum[1][1], share[2 * d][0], share[2 * d][1],
+                              share[2 * d + 1][0], share[2 * d + 1][1], v2, v3);
+            }
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { // tile n + i / 2, row i % 2
+                const float2 part = halves(sum[i >> 1][i & 1]);
+                o[n + (i >> 1)][2 * (i & 1)] += part.x;
+                o[n + (i >> 1)][2 * (i & 1) + 1] += part.y;
             }
         }
         __syncthreads();
