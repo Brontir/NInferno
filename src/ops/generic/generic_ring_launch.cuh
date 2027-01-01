@@ -20,7 +20,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
@@ -304,11 +303,12 @@ bool tables_aligned(Kernel kernel) {
     return true;
 }
 
-// Whether a call's tiles take their rows by the lines of its scales (ring::LineArgs).
-inline bool ring_takes_lines(const GemmArgs& a, const RingLaunch& l) {
-    static const int lab =
-        std::getenv("LAB_LINES") != nullptr ? std::atoi(std::getenv("LAB_LINES")) : 0;
-    return a.row_begin % 128 == 0 && a.up_offset % 128 == 0 && l.passes == 1 && lab != 0;
+// Whether a call's tiles take their rows by the lines of its scales (ring::LineArgs): where its
+// matrices begin with a group of 128 rows, whatever their size. Calls of 1 to 8 tokens against rows
+// in their order, seven matrices of 4 to 89 M values: RTX 3060 2 to 22 % shorter, RTX 3090 0 to 22
+// (DECISIONS 472).
+inline bool ring_takes_lines(const GemmArgs& a) {
+    return a.row_begin % 128 == 0 && a.up_offset % 128 == 0;
 }
 
 template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, class Args>
@@ -410,7 +410,7 @@ void launch_passes(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena*
         if (l.passes == 1) {
             constexpr std::make_integer_sequence<int, kRingMaxExactColumns / 8> kEights;
             if constexpr (ring::kTakesLines<C>) {
-                launch_kernel<C>(ring::LineArgs<Gated>{a, ring_takes_lines(a, l) ? 1 : 0}, x, l,
+                launch_kernel<C>(ring::LineArgs<Gated>{a, ring_takes_lines(a) ? 1 : 0}, x, l,
                                  stream, kEights);
             } else {
                 launch_kernel<C>(a, x, l, stream, kEights);
