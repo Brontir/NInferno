@@ -9059,3 +9059,28 @@ untouched. Decision 388 has the served results.
   factor of two and a half. On a full chunk it loses, since a narrower tile reads every weight more
   often. Kept while the grid is one wave of the board's SMs (8 columns) or two (16 columns), which
   holds for both shapes on three boards (decision 411).
+
+### Stage two activations for a paired IQ2_S fragment gate
+
+- **Regime.** Fast R8 GateUp on SM120, direct complete row tiles, three
+  to eight planned slots, K and activation leading dimension 2048. Keep
+  the two four-slot folds. Issue two complete K rounds in order, one
+  32-value packet per lane per round. Two rows of 64 packets need a
+  single wave of 128 copies. They use 8704 shared bytes with the grid
+  instead of 13312 on the paired eight-slot entry. At 54 registers per
+  thread nine CTAs fit per SM instead of seven.
+- **Before timing.** The forecast in the replay for the fixed-width
+  candidate was 1.07–1.19× at three and four tokens and 1.04–1.12× at
+  five through eighty, against the faster of ordinary and paired.
+  At two tokens the earlier pilot missed. Keep the prior entry there.
+- **Measured.** Whole-program CUDA 13.4.59, generated top-eight assignments,
+  Qwen4 35B UD-IQ2_XS layer 24 and Qwen3.6 35B MTP UD-IQ3_XXS layer 16.
+  Geometric means for uniform picks across 256 experts, T3–4 / T5–80,
+  are 5070 Ti 1.204× / 1.125×, 5080 1.087× / 1.036×, 5090 1.084× / 1.074×.
+  With pools of 256, 48 and 8, 195/234 reached 1.05× against the faster of ordinary and
+  paired. No aggregate loss. Minimum 1.011×. All 6,162 full-output device comparisons
+  matched.
+  A register limit alone gained just 2.3–2.6% on uniform IQ2_S jobs.
+  The earlier RDC gains did not carry over. The IQ3_XXS pilot had
+  small losses, so it stays on its current kernel. These data cover
+  GateUp alone with generated inputs.
