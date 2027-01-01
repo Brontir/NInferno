@@ -10055,3 +10055,18 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## A single winner for a greedy bounded head
+
+- **Use.** The Q6-bounded BF16 head needs just one seed per greedy column.
+  Each of 256 threads used to count all the thread winners above it.
+- **Prediction.** Reduce eight warp maxima with the existing signed order.
+  Publish them at the barrier for the norm. Expect 6 to 18 % for a single
+  seed, near parity for multiple seeds. A second pilot reduces groups of four
+  during the initial scan, independently of the seed count.
+- **Measured.** Five BF16 boards, 450 of 450 warm single-seed cells over 5 %.
+  Median 25.43 % plain, 14.17 % with suppression and a softcap. After a cache
+  scrub, 15 % and 8.82 %. Multiple seeds stayed at parity in the median.
+  Reordering the initial scan lost on Blackwell. Keep the existing scan.
+  On the complete four-kernel graph the greedy median changed by only 0.12 %.
+  Comparing the bars, norms, seed ids and final logits found no changed bits.
