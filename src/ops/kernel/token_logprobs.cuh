@@ -2,10 +2,10 @@
 
 // Implements: ops::token_logprobs (include/ninferno/ops/sampling.h)
 // Match: contiguous BF16 logits [physical_rows,B], token domain <= 2^20.
-// Algorithm assumptions: one block per row. Pass 1 takes the log-sum-exp online and the histogram
-// of the top key digit; two more passes narrow the digit histogram under the chosen prefix; the
-// key (ordered BF16 bits, inverted id) is unique, so the threshold key leaves exactly `top` keys at
-// or above it, collected in a last pass and sorted by one thread.
+// One block per row. The online log-sum-exp also counts the first radix
+// digit. If the buckets covering top fit, rank just those keys directly.
+// Otherwise narrow the threshold by two more digits and gather the top.
+// The ordered BF16 bits and inverted id together give each key a unique rank.
 
 #include "ninferno/ops/sampling.h"
 
@@ -21,6 +21,9 @@ inline constexpr int kLogprobBlock   = 1024;
 inline constexpr int kLogprobIdBits  = 20;
 inline constexpr int kLogprobBins    = 4096; // the widest digit, 12 bits
 inline constexpr int kLogprobDigits  = 3;
+inline constexpr int kLogprobShortlist = 128;
+static_assert(2 * kLogprobShortlist <= kLogprobBins);
+static_assert(kLogprobShortlist <= kLogprobBlock);
 // Digits of the 36-bit key, most significant first: bits [24,36), [12,24), [0,12).
 __host__ __device__ constexpr int logprob_shift(int digit) { return (2 - digit) * 12; }
 __host__ __device__ constexpr int logprob_width(int /*digit*/) { return 12; }
@@ -109,6 +112,7 @@ __launch_bounds__(kLogprobBlock) __global__
     __shared__ float warp_s[kLogprobBlock / 32];
     __shared__ unsigned long long prefix;
     __shared__ int remaining;
+    __shared__ int coarse_count;
     __shared__ int picked_count;
     __shared__ unsigned long long picked[kMaximumTopLogprobs];
 
@@ -189,6 +193,37 @@ __launch_bounds__(kLogprobBlock) __global__
     for (int digit = 0; digit < kLogprobDigits; ++digit) {
         const int shift = logprob_shift(digit);
         const int bins  = 1 << logprob_width(digit);
+        if (digit == 1 && coarse_count <= kLogprobShortlist) {
+            // coarse_count includes the threshold bucket and every higher
+            // bucket. The histogram is dead. Store the low and high halves
+            // separately so adjacent readers stay in adjacent banks.
+            logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
+                if (live) {
+                    const auto key = logprob_key(raw, v);
+                    if (key >= prefix) {
+                        const int pos                 = atomicAdd(&picked_count, 1);
+                        hist[pos]                     = static_cast<int>(key);
+                        hist[pos + kLogprobShortlist] = static_cast<int>(key >> 32);
+                    }
+                }
+            });
+            __syncthreads();
+            if (threadIdx.x == 0) out[row].count = top;
+            if (threadIdx.x >= coarse_count) return;
+            const auto read_key = [&](int i) {
+                return (static_cast<unsigned long long>(hist[i + kLogprobShortlist]) << 32) |
+                       static_cast<unsigned>(hist[i]);
+            };
+            const auto key = read_key(threadIdx.x);
+            const int id   = logprob_key_id(key);
+            int rank       = 0;
+            for (int i = 0; i < coarse_count; ++i) { rank += read_key(i) > key; }
+            if (rank < top) {
+                out[row].ids[rank]    = id;
+                out[row].values[rank] = logprob_value(x[id]) - lse;
+            }
+            return;
+        }
         if (digit > 0) {
             __syncthreads();
             for (int i = static_cast<int>(threadIdx.x); i < kLogprobBins; i += kLogprobBlock) {
@@ -231,6 +266,7 @@ __launch_bounds__(kLogprobBlock) __global__
                 if (above < need && above + counts[j] >= need) {
                     const int bin = bins - 1 - (static_cast<int>(threadIdx.x) * kBinsPerThread + j);
                     prefix |= static_cast<unsigned long long>(bin) << shift;
+                    if (digit == 0) coarse_count = above + counts[j];
                     remaining = need - above;
                 }
                 above += counts[j];

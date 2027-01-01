@@ -857,7 +857,8 @@ int increment_counts_contract() {
 // token_logprobs: an FP64 log_softmax over the BF16 logits and the top list by (logit descending,
 // id ascending), NaN as -inf. Row 1 asks for nothing and must stay untouched; row 2 has many
 // equal logits, so the id order decides the list. Row 3 requests only the sampled token.
-int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_winners = false) {
+int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_winners = false,
+                            int leaders = 0) {
     constexpr int batch = 4;
     const std::vector<int> wanted{5, -1, ops::kMaximumTopLogprobs, 0};
     std::vector<float> logits(static_cast<std::size_t>(physical_rows) * batch, 0.0f);
@@ -873,6 +874,9 @@ int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_w
                                         : static_cast<float>(next() * 16.0 - 8.0);
         }
     }
+    // A flat winning bucket exercises both sides of the short-list limit.
+    // The true top contains just the lowest ids, regardless of gather order.
+    for (int i = 0; i < leaders; ++i) { logits[i] = 16.0f; }
     if (boundary_winners) {
         // Equal winners straddle 4096-id boundaries. The fifth rank must include the last
         // valid id, even if it is the only token in the final interval.
@@ -1473,6 +1477,9 @@ int main() {
     failures += token_logprobs_contract(248320, 248077);
     failures += token_logprobs_contract(262144, 262144);
     failures += token_logprobs_contract(8195, 8193, true);
+    for (int leaders : {127, 128, 129}) {
+        failures += token_logprobs_contract(8216, 8213, false, leaders);
+    }
     failures += token_logprobs_contract(260, 200);
     failures += token_logprobs_contract(8, 3); // fewer tokens than asked
     failures += masked_greedy_contract(248320, 248077);
