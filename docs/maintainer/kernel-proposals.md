@@ -10247,6 +10247,20 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** At 1,024 tokens 26 to 43 % less for IQ2_S and IQ2_XS and 14 to 25 % for IQ2_XXS on RTX
   4060 Ti, 4070 Ti SUPER and 5070 Ti. Decision 445.
 
+## Adjacent NVFP4 runs on the 32- and 64-column prompt tile
+
+- **Seen.** Each lane reads two adjacent eight-byte code runs separately. The shared projections of
+  Nemotron 3.5 Lightning 30B NVFP4 both end on a half superblock.
+- **Idea.** Issue an aligned 16-byte load per pair. Widen scales in pairs, decode E2M1 bytes with
+  the native conversion where available and a 1 KiB table otherwise. Preserve the FP16 products.
+  The extra live codes did not pay at 96 columns.
+- **Prediction.** 1.05–1.10x on many 32- or 64-column shared Up and Down projections against the
+  selected schedule. Other stock widths may still win.
+- **Measured.** Isolated Nemotron 3.5 Lightning 30B real shared projections on 6 GPU types with
+  pinned weights and generated activations. 1.081x geometric mean against the selected width (0/110
+  slower). 56/110 cleared 1.05x against all three stock widths and the stock repeat on 6 boards. The
+  strict comparison lost 15/110. Byte checks passed.
+
 ## NVFP4 on the wide prompt tile (446)
 
 - **Seen.** Where W4A4 does not run, a prompt's dense NVFP4 matrices took the int8 tile of 64 by 64 or
