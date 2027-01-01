@@ -1986,7 +1986,11 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     } else {
         kv_factor = kv_read_factor(gen, candidate.kv, transferred);
     }
-    const double row_bytes = context * kv * kv_factor + 2 * state + window_rows * ring;
+    // Past the keys a sparse attention selects, a row reads those alone, and the index whole.
+    const bool selects     = model.selected_keys > 0 && context > model.selected_keys;
+    const double keys      = selects ? model.selected_keys : context;
+    const double index     = selects ? context * model.index_bytes_per_token : 0;
+    const double row_bytes = keys * kv * kv_factor + index + 2 * state + window_rows * ring;
     // The exact route's compute beyond the fast route's (choice_constants.h kExactComputeEta).
     const double exact = route == Route::Bf16 ? rows * 2 * params /
                                                     (exact_eta(gen, transferred) * peak(card, Route::Int8))
