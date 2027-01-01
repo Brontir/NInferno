@@ -9906,3 +9906,13 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
   GateUp alone with generated inputs.
 - On our boards (decision 418): kept on RTX 50. Served with decision 414: +1.4 % with one chat and
   +1.2 % with two, `fast`, Qwen4 35B UD-IQ2_XXS on an RTX 5070 Ti.
+
+## The Mamba2 scan by chunks on the tensor cores (443)
+
+- **Seen.** The scan walks a prompt token by token in FP32: 10 to 11 % of a prompt of Nemotron 3.5 30B
+  on an RTX 5090. By count 4,096 tokens are 80 us of products and 660 us of shared-memory reads.
+- **Idea.** Unrolled over 32 tokens the recurrence is four matrix products of BF16 operands; the state
+  and the factors that decays scale enter as two BF16 terms each.
+- **Prediction.** 1,058 us to 250 or 300 for 4,096 tokens on the RTX 5090.
+- **Measured.** 1,032 to 333 us there, and a quarter of the time on RTX 3090, 4060 Ti, 4070 Ti SUPER and
+  5070 Ti. Decision 443.
