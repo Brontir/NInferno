@@ -249,7 +249,7 @@ void alone(const Subject& subject, std::uint32_t sides, const std::vector<Refere
     for (std::size_t i = 0; i < references.size(); ++i) {
         const Reference& reference = references[i];
         const std::string label    = name + ", prompt " + std::to_string(i);
-        ninferno::RequestOptions request  = greedy(kOutputs);
+        ninferno::RequestOptions request    = greedy(kOutputs);
         request.execution.sampling.logprobs = 1;
         const ninferno::GenerationResult result =
             engine.generate(engine.prepare_tokens(reference.prompt), std::move(request));
