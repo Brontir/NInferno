@@ -272,8 +272,13 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
     const int s_warp = warp & 7, s_k = warp >> 3;
     const int s_row  = (s_warp >> 2) * 128 + (s_warp & 3) * 8 + (lane & 7) + (lane >> 3) * 32;
     const int s_from = weight_of(s_row);
-    // MXFP4: the exponents of a row's four blocks, two words, for they begin at any second byte.
-    const std::int64_t mx_at = static_cast<std::int64_t>(max(s_from, 0)) * (w.k / 32);
+    // MXFP4: the exponents of a row's four blocks begin at any byte (a relocated expert's plane
+    // does too), so they come as the two words they lie in, mx_shift bits apart.
+    const auto mx_scales = [&](int row) {
+        return reinterpret_cast<std::uintptr_t>(w.scales) +
+               static_cast<std::uintptr_t>(row) * static_cast<unsigned>(w.k / 32);
+    };
+    const std::uintptr_t mx_from = mx_scales(max(s_from, 0));
     const auto stage = [&](int step) {
         Step& to = shared.step[step % kStages];
 #    pragma unroll
@@ -289,9 +294,10 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
                                live ? v.from + step * kCodeBytes : w.codes, live ? 16 : 0);
         }
         if constexpr (kMx) {
-            const std::int64_t at = mx_at + step * 4, word = (at & ~std::int64_t{3}) + s_k * 4;
-            cp_async_zfill<4>(&to.b_scale[s_k][s_row], w.scales + word,
-                              s_from >= 0 && (s_k == 0 || (at & 3) != 0) ? 4 : 0);
+            const std::uintptr_t word =
+                (mx_from & ~std::uintptr_t{3}) + static_cast<unsigned>(step * 4 + s_k * 4);
+            cp_async_zfill<4>(&to.b_scale[s_k][s_row], reinterpret_cast<const std::uint8_t*>(word),
+                              s_from >= 0 && (s_k == 0 || (mx_from & 3) != 0) ? 4 : 0);
         } else {
             cp_async_zfill<4>(
                 &to.b_scale[s_k][s_row],
@@ -330,7 +336,7 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a, MoeW4
 #    pragma unroll
         for (int n = 0; n < kMmaN; ++n) {
             const int row = max(weight_of(tile_row(n) + b_scale_row), 0);
-            mx_shift[n]   = static_cast<int>((static_cast<std::int64_t>(row) * (w.k / 32)) & 3) * 8;
+            mx_shift[n]   = static_cast<int>(mx_scales(row) & 3) * 8;
         }
     }
 #    pragma unroll 1
