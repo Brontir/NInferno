@@ -111,7 +111,7 @@ void ring_ctas_leave_the_companion_room() {
         ++boards[card->cc][rich];
         capped += rich && !gen::ring_rich_boards(card->cc);
         for (const gen::RingCompiledCodec& c : gen::kCompiledRingCodecs) {
-            const gen::RingCodec codec{c.row_bytes, c.mins, c.table_bytes};
+            const gen::RingCodec codec{c.row_bytes, c.mins, c.table_bytes, {c.group, c.decode}};
             const gen::RingWork work{c.group, c.decode};
             for (const int schedule : {gen::kRingA8, gen::kRingSplit, gen::kRingExact}) {
                 for (int columns = 8; columns <= gen::ring_max_columns(schedule); columns += 8) {
