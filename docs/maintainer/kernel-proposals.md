@@ -10022,5 +10022,5 @@ Change: the tile of 384 is a template over the decoder and the number of banks (
 
 Bytes: every sum adds the same products in the same order; `test_moe_frag` compares them at both edges of a half job and of a whole one.
 
-On our boards (decision 444): kept. Prompts of Inkling 2 Mini UD-IQ3_XXS gain 6 to 8 % on an RTX 5070 Ti
-and an RTX 4070 Ti SUPER.
+On our boards (decision 444): kept. Prompts of Inkling 2 Mini UD-IQ3_XXS gain 6 to 8 % on an RTX 3090,
+an RTX 4070 Ti SUPER and an RTX 5070 Ti.
