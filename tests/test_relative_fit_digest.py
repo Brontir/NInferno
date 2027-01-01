@@ -21,11 +21,13 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
 from relative_fit_digest import (OWN, RULES, board_lines, duel_digest, duel_inputs, fit_menu,
-                                 fit_scope, kernel_digest, limit_lines, measurement_identity,
-                                 race_limits, ring_digest, scope_lines, selected_inputs, within)
+                                 fit_scope, input_digest, input_requests, input_sample,
+                                 kernel_digest, limit_lines, measurement_identity, race_limits,
+                                 ring_digest, scope_lines, selected_inputs, within)
 
 import relative_board
 import relative_census
+import relative_replay
 from relative_fit_folds import (SHAPE_FOLDS, as_in_a_round, band, carried_bands, carry_votes,
                                 fold_of, margin_lead, margin_pair, model_fold, race_weight,
                                 regret_table, served_pick, time_weight)
@@ -732,6 +734,52 @@ class RelativeFitDigestTest(unittest.TestCase):
         for bad in (["0"], ["nvfp4="], ["nvfp4=x"], ["16", "32"], ["nvfp4=16", "nvfp4=17"]):
             with self.subTest(arguments=bad), self.assertRaisesRegex(ValueError, "--max-tokens"):
                 race_limits(bad)
+
+    def test_the_inputs_of_a_fit_are_seen_a_family_at_a_time(self):
+        def race(tokens, k, *routes, arch=86):
+            return dict(arch=arch, query=dict(format="q4k", policy="a8", tokens=tokens, k=k),
+                        times_us=dict.fromkeys(routes, 1.0))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "races.gz"
+            with gzip.open(path, "wt", encoding="utf-8") as file:
+                file.writelines(json.dumps(row) + "\n" for row in (
+                    race(4, 512, "rmma.b", "rmma.a", "r8.a"), race(4, 256, "rmma.c"),
+                    race(8, 512, "rmma.a"), race(4, 512, "rmma.a", arch=89)))
+            sample = input_sample([path])
+        # One route of a family at a width, of the first query by its text.
+        self.assertEqual([(q["tokens"], q["k"], routes) for q, routes in sample[86]],
+                         [(4, 256, ["rmma.c"]), (4, 512, ["r8.a"]), (8, 512, ["rmma.a"])])
+        self.assertEqual(len(sample[89]), 1)
+        self.assertEqual(input_requests(sample[89])[0]["features_for"], ["rmma.a"])
+        answers = [dict(relative_inputs=[[1.0, 2.0]]), dict(relative_inputs=[None]),
+                   dict(relative_inputs=[[0.5]])]
+        identity = input_digest(sample[86], answers)
+        self.assertEqual(input_digest(sample[86], json.loads(json.dumps(answers))), identity)
+        for changed in ([1.0, 2.5], None):
+            self.assertNotEqual(
+                input_digest(sample[86], [dict(relative_inputs=[changed]), *answers[1:]]), identity)
+
+    def test_the_replay_says_whether_moved_inputs_are_listed_or_fitted(self):
+        def call(tokens, **times):
+            return dict(query=dict(pci_id=0x2204, format="q4k", policy="a8", tokens=tokens),
+                        times_us=times)
+        rows = [call(4, a=100.0, b=100.9), call(8, a=100.0, b=101.0), call(12, a=10.0, b=12.0),
+                call(12, a=10.0, b=10.0)]
+        # Within the gate as a group, and a route the stored race lacks moves a call alone.
+        before = ["a", "a", "a", "a"]
+        self.assertEqual(relative_replay.compare(rows, before, ["b", "b", "a", "c"]), (3, []))
+        self.assertIn("list the new digest", relative_replay.verdict(rows, before, before))
+        moved, worse = relative_replay.compare(rows, before, ["a", "a", "b", "b"])
+        self.assertEqual((moved, [(key, round(ratio, 2)) for key, ratio in worse]),
+                         (2, [((0x2204, "to 16", "q4k", "a8"), 1.1)]))
+        said = relative_replay.verdict(rows, before, ["a", "a", "b", "b"])
+        self.assertIn("2 of 4 first candidates", said)
+        self.assertIn("fit again", said)
+
+    def test_the_first_candidates_of_the_fit_are_those_of_its_races(self):
+        for arch in (75, 86, 89, 120):
+            self.assertEqual(len(relative_replay.stored(arch)),
+                             sum(1 for _ in relative_replay.races(arch)))
 
     def test_checked_in_fit_carries_the_scope_of_its_archive(self):
         # The table is derived, never typed: the fit in the tree states the scope of the
