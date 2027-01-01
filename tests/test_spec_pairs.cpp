@@ -964,10 +964,10 @@ int main() {
             const auto left =
                 sp::resolve_planned_speculation(std::nullopt, entry, {"mtp", "dflash"}, disk,
                                                 "planned", ada_q4.target, "Q4_K_M", "qwen3_5");
-            expect(resolved.profile.overall.config.mode == sp::Mode::DFlash &&
-                       left.profile.overall.config.mode != sp::Mode::DFlash &&
-                       !left.drafters.contains("dflash"),
-                   "a start without block drafters does not choose one: " +
+            expect(left.found() && !left.drafters.contains("dflash") &&
+                       left.drafters.contains("mtp") &&
+                       !sp::drafting_modes(left.profile).contains(sp::Mode::DFlash),
+                   "a start without block drafters is offered one: " +
                        left.profile.overall.config.label());
             // A target no pair measured (other weights, another bit class: no sibling): the plan's
             // load facts are this model's own pair's (its repo in any case, any commit), never
