@@ -224,7 +224,13 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
             }
         }
     } else {
+        // With relocatable device code the shorter scan and unrolled
+        // dot loop leave more work in flight together.
+#if defined(__CUDACC_RDC__)
+        constexpr int kAhead = 4;
+#else
         constexpr int kAhead = 8;
+#endif
         for (int first = 4 * tid; first < a.turns; first += kAhead * 4 * kBarThreads) {
             int4 v[kAhead];
 #pragma unroll
@@ -289,6 +295,9 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
         }
         const __nv_bfloat16* w = head + static_cast<std::int64_t>(seed) * a.k;
         float dot = 0.0F, own = 0.0F;
+#if defined(__CUDACC_RDC__)
+#    pragma unroll 4
+#endif
         for (int i = lane * kVector; i < a.k; i += 32 * kVector) {
             const uint4 p = *reinterpret_cast<const uint4*>(w + i);
             const uint4 q = *reinterpret_cast<const uint4*>(h + i);

@@ -8734,10 +8734,18 @@ untouched. Decision 388 has the served results.
   scanning and deeper reads independently. Test equal logits and
   absent rows, softcaps, penalties, domain tails and suppression.
   Sixteen ahead hurt, and the dot-loop unroll lost to the simpler
-  version in the second screen. Retain the original product loop.
+  version in the second screen without device linking.
 - **Confirmation.** A fresh seed, 13 paired trials and five boards.
-  2233 of 2250 median ratios reached 1.05x, none below 1.00x.
+  Without RDC, 2233 of 2250 median ratios reached 1.05x, none below 1.00x.
   Across 300 four-kernel graph cases with generated weights, all
   logits and bars agreed. Two on RTX 3070 lost time (worst 0.987x).
   The geometry and sampling options change the absolute saving.
   Measure the service separately, especially for greedy calls.
+- **Device linking.** With RDC, reading eight ahead and retaining
+  the product loop gave back some of the gain. Compare against
+  four ahead with four-way dot unrolling on a fresh seed. This
+  preserved the reduction order of the dot product.
+  On RTX 3090 and 4080 Super 898 of 900 cells reached 1.05x
+  with no losses. The full graph improved by 0.71 and 0.44%.
+  On a third GPU, a 4060 Ti, 48 of 225 cold cases lost time,
+  worst 0.940x. Its whole graph gained 0.07%, within noise.
