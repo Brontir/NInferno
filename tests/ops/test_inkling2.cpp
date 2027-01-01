@@ -312,6 +312,62 @@ int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
 
 // Compare the combined visit with the two operators checked separately
 // against the FP64 references. Include inactive rows and partial history.
+int prepare_append_case(int tokens, bool paged) {
+    constexpr int d = 128, dr = 16, hq = 12, hkv = 4, c = d * hkv, batch = 3;
+    const int n = tokens * batch, size = n * (2 * c + (d + dr) * hq), plane = 128 * c * batch;
+    const auto host = bf16_values(size, 753u, -2, 2);
+    auto a = to_device_bf16(host), b = to_device_bf16(host);
+    std::vector<float> gains(8 * c + (d + dr) * hq);
+    fill_uniform(gains, 754u, -.6f, .6f);
+    auto weights = to_device_f32(gains);
+    auto* w      = static_cast<float*>(weights.p);
+    Tensor kw(w, DType::FP32, {4, c}), vw(w + 4 * c, DType::FP32, {4, c});
+    Tensor qc(w + 8 * c, DType::FP32, {d, hq}), rc(w + 8 * c + d * hq, DType::FP32, {dr, hq});
+    auto indices = conv_positions(
+        paged ? std::vector<int>{63, 61, 62} : std::vector<int>{127, 125, 126}, tokens);
+    auto slots = to_device_i32({2, 0, 1}), counts = to_device_i32({tokens, 0, tokens / 2});
+    auto tables = to_device_i32({4, 1, 2, 5, 0, 3});
+    const Tensor positions(indices.p, DType::I32, {n});
+    const auto empty = std::vector<float>(2 * plane, -7.f);
+    auto left = to_device_bf16(empty), right = to_device_bf16(empty);
+    const auto run = [&](DeviceBuffer& mem, DeviceBuffer& cache, bool together) {
+        auto* x = static_cast<std::uint16_t*>(mem.p);
+        Tensor k(x, DType::BF16, {d, hkv, n}), v(x + c * n, DType::BF16, {d, hkv, n});
+        Tensor q(x + 2 * c * n, DType::BF16, {d, hq, n}),
+            r(x + (2 * c + d * hq) * n, DType::BF16, {dr, hq, n});
+        ops::Gemma4KvLayer layer{};
+        const auto image = [&](int off) {
+            auto* p = static_cast<std::uint16_t*>(cache.p) + off;
+            return paged ? Tensor(p, DType::BF16, {d, 64, 2 * batch, hkv})
+                         : Tensor(p, DType::BF16, {d, 128, hkv, batch});
+        };
+        layer.k      = image(0);
+        layer.v      = image(plane);
+        layer.rows   = Tensor(slots.p, DType::I32, {batch});
+        layer.stored = Tensor(counts.p, DType::I32, {batch});
+        if (paged) layer.block_tables = Tensor(tables.p, DType::I32, {2, batch});
+        ops::Inkling2PrepareParams p{
+            22.627417f, 8.f, 1.e-6f, .1f, 8192.f, paged, together ? &layer : nullptr, tokens};
+        if (!paged && tokens < 8) {
+            ConvRings state(2 * c, 16, batch, 755u);
+            const auto ks = state.state(indices, &slots, &counts);
+            if (!ops::try_inkling2_conv_prepare(q, k, v, r, qc, rc, positions, p, tokens, kw, vw,
+                                                ks, ks.from(c), nullptr))
+                return false;
+        } else
+            ops::inkling2_attention_prepare(q, k, v, r, qc, rc, positions, p, nullptr);
+        if (!together)
+            ops::gemma4_kv_append(k.view({d, hkv, tokens, batch}), v.view({d, hkv, tokens, batch}),
+                                  positions.view({tokens, batch}), layer, nullptr);
+        return true;
+    };
+    if (!run(a, left, false) || !run(b, right, true)) return 1;
+    cuda_synchronize();
+    return from_device<std::uint16_t>(a, size) != from_device<std::uint16_t>(b, size) ||
+           from_device<std::uint16_t>(left, 2 * plane) !=
+               from_device<std::uint16_t>(right, 2 * plane);
+}
+
 int conv_prepare_case(int tokens, int hq, int hkv, int rows) {
     constexpr int d = 128, dr = 16, batch = 3;
     const int c = d * hkv, n = tokens * batch;
@@ -855,6 +911,8 @@ int main() {
     failures += control_case(2304, 3, 71u);
     for (int t = 1; t <= 8; ++t) {
         failures += conv_prepare_case(t, 24, 8, 16);
+        failures += prepare_append_case(t, false);
+        failures += prepare_append_case(t, true);
         failures += conv_prepare_case(t, 15, 5, 4);
     }
     failures += prepare_case(true, 81u);

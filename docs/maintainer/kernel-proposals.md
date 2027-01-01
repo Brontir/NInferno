@@ -10103,3 +10103,27 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   4060 Ti, 4080 S, 5070 Ti and 5080 are 1.309×, 1.308×, 1.321×,
   1.386× and 1.383×. T3–4 reaches 1.352–1.402×. All 560 cells
   clear 1.05× and 740 full comparisons pass. Isolated operations.
+
+### Commit short Inkling 2 BF16 cache rows during preparation
+
+- **Count.** Each K/V stripe already holds four BF16 values per lane.
+  At D128 and eight K/V heads the separate column grid reads 4096
+  bytes per column to store them again. Passing the cache binding
+  removes that read and one dispatch on each of 48 unobserved visits.
+  Keep both intermediate planes and the observer boundary.
+- **Prediction.** More than 1.15× at T1–4, diminishing at wider grids.
+  Guard at the end of the existing short BF16 column regime. Require
+  exact Q/R, history, K/V, complete cache and CPU destination checks.
+- **Revision.** Avoid a stack copy in the sliding filter by keeping
+  its arguments grid-constant. Preserve the original argument list for
+  ordinary striped preparation when the destination is absent. A null
+  destination in the wider entry cost up to 7.7% of the speed at T129–2048.
+- **Measured.** Compare against 13a59c9ce with nine paired rounds and
+  public Inkling 2 Mini UD-IQ3_XXS clip and filter weights from blocks
+  16 and 17, generated BF16 activations and B1/2/4/8. Short active
+  kernels reach 1.373× across 420 cells on 3090, 4070 Ti, 4080 S, 5060 Ti
+  and 5080. Their object hashes match the final active kernels on
+  SM86/89/120a. An independent seed on 216 cells reaches 1.384×,
+  1.484× at T3–4 B1. The split path at T129–2048 reaches 0.999×.
+  Isolated preparation and cache write, including the sliding short
+  filter where the parent already combines it.
