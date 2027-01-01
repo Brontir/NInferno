@@ -279,11 +279,13 @@ struct ConvRing {
 };
 
 template <int kStep, bool Dynamic, bool Add = false, bool Tile = false>
-__device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* w,
-                                           const __nv_bfloat16* taps, int heads,
-                                           Inkling2ConvState st, __nv_bfloat16* out, int channels,
-                                           int tokens, float scale, const __nv_bfloat16* residual) {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x, b = blockIdx.y;
+__device__ __forceinline__ void
+apply_conv(const __nv_bfloat16* x, const float* w, const __nv_bfloat16* taps, int heads,
+           Inkling2ConvState st, __nv_bfloat16* out, int channels, int tokens, float scale,
+           const __nv_bfloat16* residual, float* filtered = nullptr, int kv_head = 0,
+           int sequence = 0) {
+    const int block = filtered ? kv_head : int(blockIdx.x);
+    const int c = block * blockDim.x + threadIdx.x, b = filtered ? sequence : int(blockIdx.y);
     if (c >= channels) { return; }
     const int head = Dynamic ? c / (channels / heads) : 0;
     const ConvRing ring(st, b, tokens);
@@ -334,6 +336,9 @@ __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* 
             const auto v = __float2bfloat16(y * scale);
             if constexpr (Add) {
                 out[i] = __float2bfloat16(skip[j] + __bfloat162float(v));
+            } else if (filtered) {
+                // A short K/V head is consumed by this block after the BF16 boundary.
+                filtered[t * 128 + threadIdx.x] = __bfloat162float(v);
             } else {
                 out[i] = v;
             }
@@ -344,7 +349,7 @@ __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* 
         }
         // launch_static_conv covers the entire short sequence. Dynamic taps
         // still advance one step at a time, and long calls use steps of eight.
-        if (Tile || kStep == 4 || kStep == 7 || tokens - start <= kStep) { break; }
+        if (Tile || filtered || kStep == 4 || kStep == 7 || tokens - start <= kStep) { break; }
         start += kStep;
     }
     if (ring.whole) { return; }
@@ -585,9 +590,9 @@ struct PrepareParams {
 
 // Four full warp stripes in each Q, K and V row. R uses the same
 // 32-lane reduction tree with zeroes in the high half.
-__global__ void prepare_stripes_kernel(PrepareParams p) {
-    const int row = blockIdx.x * 4 + (threadIdx.x >> 5);
-    const int t = blockIdx.y, lane = threadIdx.x & 31;
+__device__ __forceinline__ void prepare_stripe(PrepareParams p, int row, int t,
+                                               const float* filtered = nullptr) {
+    const int lane = threadIdx.x & 31;
     const int hq = p.q_heads, hkv = p.kv_heads;
     if (row >= 2 * hq + 2 * hkv) { return; }
     const auto tau = [&] {
@@ -615,7 +620,7 @@ __global__ void prepare_stripes_kernel(PrepareParams p) {
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
         const int i       = lane + 32 * j;
-        const float value = __bfloat162float(x[i]) *
+        const float value = (filtered ? filtered[i] : __bfloat162float(x[i])) *
                             (q ? p.q_clip[static_cast<std::int64_t>(head) * 128 + i] : 1.0F);
         values[j] = value;
         sq += value * value;
@@ -625,6 +630,44 @@ __global__ void prepare_stripes_kernel(PrepareParams p) {
         v ? rsqrtf(sq / 128 + p.eps) : p.qk_clip / fmaxf(sqrtf(sq), p.qk_clip) * (q ? tau() : 1.0F);
 #pragma unroll
     for (int j = 0; j < 4; ++j) { x[lane + 32 * j] = __float2bfloat16(values[j] * f); }
+}
+
+__global__ void prepare_stripes_kernel(PrepareParams p) {
+    prepare_stripe(p, blockIdx.x * 4 + (threadIdx.x >> 5), blockIdx.y);
+}
+
+// One block owns the consecutive inputs of one K or V head. Q and relative
+// stripes have no dependency on that state and run alongside the filters.
+template <int Step>
+__global__ void conv_prepare_kernel(PrepareParams p, ConvPlane key, ConvPlane value, int tokens,
+                                    float scale) {
+    p.full = false;
+    // Issue the longer K/V work for every sequence before the short stripes.
+    const int block = int(blockIdx.y * gridDim.x + blockIdx.x);
+    const int other = block - 2 * p.kv_heads * int(gridDim.y);
+    if (other >= 0) {
+        const int stripes = (2 * p.q_heads + 3) / 4;
+        const int t       = other / stripes;
+        const int i       = (other % stripes) * 4 + (threadIdx.x >> 5);
+        const int row     = i < p.q_heads ? i : i + 2 * p.kv_heads;
+        prepare_stripe(p, row, t);
+        return;
+    }
+    const int sequence = block / (2 * p.kv_heads);
+    const int row      = block % (2 * p.kv_heads);
+    const bool v       = row >= p.kv_heads;
+    const int head     = row - (v ? p.kv_heads : 0);
+    const auto plane   = v ? value : key;
+    __shared__ float part[Step * 128];
+    apply_conv<Step, false>(plane.data, plane.weight, nullptr, 1, plane.state, plane.data,
+                            p.kv_heads * 128, tokens, scale, nullptr, part, head, sequence);
+    __syncthreads();
+    // Recreate the 4 x 32 per-lane sum and XOR tree of prepare_stripes_kernel.
+#pragma unroll
+    for (int j = 0; j < Step; j += 4) {
+        const int t = j + (threadIdx.x >> 5);
+        if (t < tokens) prepare_stripe(p, p.q_heads + row, sequence * tokens + t, part + t * 128);
+    }
 }
 
 __global__ void prepare_kernel(PrepareParams p) {
@@ -1361,9 +1404,10 @@ void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tens
     CUDA_CHECK(cudaGetLastError());
 }
 
-void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
-                                const Tensor& rel_clip, const Tensor& positions,
-                                const Inkling2PrepareParams& params, cudaStream_t stream) {
+namespace {
+PrepareParams prepare_args(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
+                           const Tensor& rel_clip, const Tensor& positions,
+                           const Inkling2PrepareParams& params) {
     const char* op = "inkling2_attention_prepare";
     need_bf16(q, op, "q");
     need_bf16(k, op, "k");
@@ -1386,6 +1430,47 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
     p.q_heads = hq, p.kv_heads = hkv, p.d = d, p.dr = dr;
     p.qk_clip = params.qk_clip, p.rel_clip_value = params.rel_clip, p.eps = params.eps;
     p.alpha = params.alpha, p.floor = params.floor, p.full = params.full;
+    return p;
+}
+} // namespace
+
+bool try_inkling2_conv_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
+                               const Tensor& rel_clip, const Tensor& positions,
+                               const Inkling2PrepareParams& params, std::int32_t tokens,
+                               const Tensor& key_weight, const Tensor& value_weight,
+                               const Inkling2ConvState& key_state,
+                               const Inkling2ConvState& value_state, cudaStream_t stream) {
+    if (params.full || tokens < 1 || tokens >= 8 || q.ne[0] != 128 || r.ne[0] != 16 ||
+        q.ne[2] % tokens || q.ne[2] / tokens > 65535 || k.ne[1] > INT32_MAX / 128 ||
+        q.ne[1] > INT32_MAX / 128)
+        return false;
+    const auto p    = prepare_args(q, k, v, r, q_clip, rel_clip, positions, params);
+    const int batch = q.ne[2] / tokens, channels = p.kv_heads * 128;
+    const auto kr = k.view({channels, tokens, batch}), vr = v.view({channels, tokens, batch});
+    check_conv(kr, key_weight, {}, 1, key_state, kr, nullptr);
+    check_conv(vr, value_weight, {}, 1, value_state, vr, nullptr);
+    if (key_state.data == value_state.data || key_state.rows != value_state.rows ||
+        overlaps(k, v) || overlaps(q, k) || overlaps(q, v) || overlaps(q, r) || overlaps(r, k) ||
+        overlaps(r, v))
+        return false;
+    const ConvPlane key{p.k, static_cast<const float*>(key_weight.data), nullptr, key_state};
+    const ConvPlane value{p.v, static_cast<const float*>(value_weight.data), nullptr, value_state};
+    const int stripes = (2 * p.q_heads + 3) / 4;
+    if (std::int64_t(2 * p.kv_heads + tokens * stripes) * batch > INT32_MAX) return false;
+    const dim3 grid(2 * p.kv_heads + tokens * stripes, batch);
+    const auto kernel = tokens == 1   ? conv_prepare_kernel<1>
+                        : tokens <= 4 ? conv_prepare_kernel<4>
+                                      : conv_prepare_kernel<7>;
+    kernel<<<grid, 128, 0, stream>>>(p, key, value, tokens, 1.f / std::sqrt(5.f));
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
+void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
+                                const Tensor& rel_clip, const Tensor& positions,
+                                const Inkling2PrepareParams& params, cudaStream_t stream) {
+    const auto p = prepare_args(q, k, v, r, q_clip, rel_clip, positions, params);
+    const int d = p.d, dr = p.dr, hq = p.q_heads, hkv = p.kv_heads, tokens = q.ne[2];
     if (d == 128 && dr == 16) {
         prepare_stripes_kernel<<<dim3((2 * (hq + hkv) + 3) / 4, tokens), 128, 0, stream>>>(p);
     } else {

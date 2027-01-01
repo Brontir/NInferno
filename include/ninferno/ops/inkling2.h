@@ -177,6 +177,15 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
                                 const Tensor& rel_clip, const Tensor& positions,
                                 const Inkling2PrepareParams& params, cudaStream_t stream);
 
+// Static pair followed by attention preparation. Q/K/V/R have the shapes
+// above with T*B columns each and distinct storage. The weights and states
+// follow inkling2_conv_pair. A false result leaves all planes untouched.
+[[nodiscard]] bool try_inkling2_conv_prepare(
+    Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip, const Tensor& rel_clip,
+    const Tensor& positions, const Inkling2PrepareParams& params, std::int32_t tokens,
+    const Tensor& key_weight, const Tensor& value_weight, const Inkling2ConvState& key_state,
+    const Inkling2ConvState& value_state, cudaStream_t stream);
+
 /**
  * Op: causal attention with a learned relative-position bias and a per-query sink.
  *
