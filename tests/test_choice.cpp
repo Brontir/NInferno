@@ -3213,6 +3213,19 @@ void a_drafters_context_has_a_price(const json& fixture) {
         last = drafts;
     }
     check(turns == 1 && last, "one turn from 8K to 40K: " + std::to_string(turns));
+    // Faster at the streams asked for too, it is never out as slower there, whatever its context
+    // costs (DECISIONS 390); slower there, it is out at every context.
+    for (std::uint32_t each = 8192; each <= 40960; each += 1024) {
+        const auto takes = [&](std::vector<double> asked) {
+            b.model.drafter_asked_price = std::move(asked);
+            const ch::Choice c          = beside(four, each);
+            return c.chosen ? chosen(c).candidate.drafter : 0;
+        };
+        const auto before = takes({}), faster = takes({1.8, 1.85}), slower = takes({1.8, 1.7});
+        check(faster == before && slower == 1,
+              "DFlash2 with " + std::to_string(each) + " tokens, by its speed as asked");
+    }
+    b.model.drafter_asked_price.clear();
     // An asked context is held, whatever a drafter gains without it.
     ch::Task asked             = four;
     asked.contexts             = {32768};
