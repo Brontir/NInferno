@@ -1452,7 +1452,7 @@ int test_written_object() {
         const auto string = [&] {
             const std::vector<std::string>& pieces = gemma ? gemma_pieces : json_pieces;
             std::string text                       = gemma ? "<|\"|>" : "\"";
-            for (std::size_t n = below(depth == 0 ? 90 : 12); n > 0; --n) {
+            for (std::size_t n = below(depth == 0 ? 400 : 12); n > 0; --n) {
                 text += pieces[below(pieces.size())];
             }
             return text + (gemma ? "<|\"|>" : "\"");
