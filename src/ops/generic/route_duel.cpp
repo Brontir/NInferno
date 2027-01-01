@@ -100,7 +100,8 @@ constexpr double kOwnGain = 0.05;
 // The ring tile's likewise, to eight tokens, where its price lies within this of the cheapest other
 // route's. The scores are those of the races a fit was grown on, and the tile has changed since on
 // some boards and formats: RTX 3060, Gemma 4 12B NVFP4 at one request, three matrices of 8 tokens
-// whose tile scored last were 5 to 13 % shorter on it and had no duel (DECISIONS 484).
+// whose tile scored last were 5 to 13 % shorter on it and had no duel (DECISIONS 484). In a duel
+// that is held the tile always stands: a route more takes a start one or two milliseconds.
 constexpr double kTileNear = 0.10;
 // Calls of one width whose duels would save less than this share of its rounds together keep their
 // routes. A share of the rounds of all widths fell on few of them: where three and four sequences
@@ -300,9 +301,10 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
         menu.lag = taken->score - first;
     if (ask.tokens <= kRingContestedTokens) {
         const auto tile = ring_of(problem, weight, ask.tokens);
-        menu.tile       = tile && !followed(tile) && *tile != menu.routes[0] &&
-                    tile_near(*tile, problem, ask.tokens, ranked);
-        if (menu.tile) add(*tile);
+        if (tile && !followed(tile) && *tile != menu.routes[0]) {
+            add(*tile);
+            menu.tile = tile_near(*tile, problem, ask.tokens, ranked);
+        }
     }
     const auto& list = relative_candidates(ask, problem, weight).empty() ? kUnseen : kTrusted;
     ranked.resize(std::min(ranked.size(), list.routes));

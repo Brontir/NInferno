@@ -508,24 +508,31 @@ void check_calls(const std::filesystem::path& directory) {
           "a board the fit is not carried to duels the walk's route against the ranking's first");
 }
 
-// A tile the ranking scores last has its duel all the same where its price is near the cheapest
-// route's. Both matrices are Gemma 4 12B NVFP4's, at 8 tokens. Raced, the tile is 5 % ahead on the
-// first and 16 % behind on the second (DECISIONS 484).
+// The tile stands in a duel whatever it scores, and a price near the cheapest route's makes the
+// duel worth holding. Matrices of Gemma 4 12B NVFP4 at 8 tokens and one of its drafter's at one.
+// Raced, the tile is 5 % ahead on the first, 16 % behind on the second and 19 % ahead on the third
+// (DECISIONS 484).
 void check_near() {
     if (NINFERNO_BUILD_ARCH != 86) return; // the tile has NVFP4's scales by their lines there alone
     const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
-    const auto menu = [](std::uint32_t pci, int sms, int n, int k) {
-        const Problem p{QType::NVFP4, ops::LinearPolicy::AllowA8, n, k, Epilogue::Store};
+    const auto menu = [](std::uint32_t pci, int sms, int n, int k, int tokens) {
+        const Problem p{QType::NVFP4,
+                        tokens == 1 ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8, n, k,
+                        Epilogue::Store};
         return duel_menu_query(
-            board_class({.pci_device_id = pci, .major = 8, .minor = 6, .sms = sms}), p, 8, 1, false,
-            0);
+            board_class({.pci_device_id = pci, .major = 8, .minor = 6, .sms = sms}), p, tokens, 1,
+            false, 0);
     };
-    const auto near = menu(0x2504, 28, 8192, 3840); // RTX 3060
-    check(near.tile && near.routes.front().family != Family::RingMma &&
-              std::ranges::any_of(near.routes, [](Route r) { return r.family == Family::RingMma; }),
-          "a tile priced near the cheapest route is in the duel, whatever its score");
-    check(!menu(0x2204, 82, 3840, 4096).tile,
-          "one priced far from it is not for that reason"); // 3090
+    const auto tiled = [](const DuelMenu& m) {
+        return std::ranges::any_of(m.routes, [](Route r) { return r.family == Family::RingMma; });
+    };
+    const auto near = menu(0x2504, 28, 8192, 3840, 8); // RTX 3060
+    check(near.tile && near.routes.front().family != Family::RingMma && tiled(near),
+          "a tile priced near the cheapest route is worth a duel, whatever its score");
+    const auto far = menu(0x2204, 82, 3840, 4096, 8); // RTX 3090
+    check(!far.tile && tiled(far), "one priced far from it is not, and stands in one that is held");
+    const auto drafter = menu(0x2504, 28, 1024, 8192, 1);
+    check(!drafter.tile && tiled(drafter), "nor does a list the ranking leaves it out of miss it");
 }
 
 // The ring tile is one of the ranking's routes: a duel times it where the ranking puts it near its
