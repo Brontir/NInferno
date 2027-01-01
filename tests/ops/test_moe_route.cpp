@@ -272,7 +272,8 @@ void check_plan(DeviceContext& device, int experts, int tokens) {
         }
     }
     auto input = to_device(ids);
-    DeviceBuffer output((2 * n + 3 * jobs + 1) * sizeof(int));
+    constexpr int tickets = 97;
+    DeviceBuffer output((2 * n + 3 * jobs + 1 + tickets) * sizeof(int));
     output.fill(0xff);
     moe::PlanArgs p;
     p.ids          = static_cast<int*>(input.p);
@@ -286,13 +287,16 @@ void check_plan(DeviceContext& device, int experts, int tokens) {
     p.job_begin    = p.job_expert + jobs;
     p.job_count    = p.job_begin + jobs;
     p.job_total    = p.job_count + jobs;
+    p.zero_tickets = p.job_total + 1;
+    p.zero_count   = tickets;
     moe::launch_plan(p, device.stream);
     CUDA_CHECK(cudaStreamSynchronize(device.stream));
     if (from_device<int>(p.slot_of, n) != slots || from_device<int>(p.packed_token, n) != packed ||
         from_device<int>(p.job_expert, jobs) != job_expert ||
         from_device<int>(p.job_begin, jobs) != job_begin ||
         from_device<int>(p.job_count, jobs) != job_count ||
-        from_device<int>(p.job_total, 1)[0] != total) {
+        from_device<int>(p.job_total, 1)[0] != total ||
+        from_device<int>(p.zero_tickets, tickets) != std::vector<int>(tickets, 0)) {
         throw std::runtime_error("incorrect MoE job or stable slot map");
     }
 }
@@ -317,6 +321,10 @@ int main() {
                 check_strip_combine(device, t, k, edge);
                 check_strip_combine(device, t, k, edge + 64);
             }
+        }
+        // Cross the first window, the wider CTA and the next round at top-8.
+        for (int e : {128, 256, 257, 512}) {
+            for (int t : {255, 256, 257, 1023, 1024, 1025, 2049}) check_plan(device, e, t);
         }
         for (int e : {255, 256, 257, 512, 513, 640}) {
             check_plan(device, e, 19);
