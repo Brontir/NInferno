@@ -996,6 +996,22 @@ double token_params(const ModelFacts& model) noexcept {
     return once + model.revisit_share * std::max(0.0, once - model.head_params);
 }
 
+// The row of a prompt's linears under exact activations on the 16-bit ring (kPrefillExactEta): null
+// where the ring does not run or nobody measured it.
+const PrefillExactEta* exact_prefill_row(const ModelFacts& model, const QuantOption& quant,
+                                         std::string_view generation) noexcept {
+    if (quant.nvfp4 ? model.moe() : quant.weights == WeightClass::Q8 || !quant.int8_route) {
+        return nullptr;
+    }
+    const ExactPrefill kind = quant.nvfp4   ? ExactPrefill::Nvfp4
+                              : model.moe() ? ExactPrefill::Moe
+                                            : ExactPrefill::Dense;
+    for (const PrefillExactEta& row : kPrefillExactEta) {
+        if (row.generation == generation && row.kind == kind) { return &row; }
+    }
+    return nullptr;
+}
+
 double linear_prefill_now(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
                           Route route, std::uint32_t filled, bool& transferred,
                           ActivationMode activations, bool tiles) {
@@ -1012,9 +1028,17 @@ double linear_prefill_now(const ModelFacts& model, const CardFacts& card, const 
     const double params = token_params(model);
     if (params <= 0) { return 0; }
     const std::string_view gen = generation_of(card);
-    const double eta           = route == Route::Int8 && quant.weights == WeightClass::Q8 && !model.moe()
-                                     ? tiles_eta(card, model.hidden, transferred)
-                                     : prefill_eta(model.moe(), gen, route, transferred);
+    // Decode's compute bound (`tiles` off) stays with the register tiles' rows.
+    const PrefillExactEta* const exact = tiles && activations == ActivationMode::Exact
+                                             ? exact_prefill_row(model, quant, gen)
+                                             : nullptr;
+    if (exact != nullptr) {
+        transferred = transferred || exact->cards < 2 || !generation_known(card.major, card.minor);
+    }
+    const double eta = exact != nullptr ? exact->eta
+                       : route == Route::Int8 && quant.weights == WeightClass::Q8 && !model.moe()
+                           ? tiles_eta(card, model.hidden, transferred)
+                           : prefill_eta(model.moe(), gen, route, transferred);
     double rate = eta * peak(card, route) / (2 * params);
     if (tiles && route != Route::Bf16) {
         if (const double a16 = a16_weight_share(model, quant, card, filled, activations); a16 > 0) {

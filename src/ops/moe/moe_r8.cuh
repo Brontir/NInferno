@@ -772,6 +772,17 @@ __global__ NINFERNO_MOE_R8_BOUNDS(S) void short_down_moe_r8(GemmArgs a) {
 #include "ops/moe/moe_r8_body.inc"
 }
 
+#if NINFERNO_BUILD_ARCH == 120
+template <class C>
+struct R8GatePair;
+
+// Two complete K rounds. One wave of 128 copies holds two router
+// rows. Both four-slot folds keep their existing reduction order.
+struct Iq2SFullGate : generic::R8Schedule<4, 1> {
+    static constexpr int kSerialGateRows = 2;
+};
+#endif
+
 template <class C, class S, int NT, Stage St>
 void launch_moe_r8_slots(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
     constexpr bool kPre = St != Stage::Down;
@@ -787,6 +798,24 @@ void launch_moe_r8_slots(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
         staged + static_cast<std::size_t>(staged > 0 ? moe_r8_grid_offset<C>(slots, k)
                                                      : generic::r8_smem_bytes(slots, k, C::kMin));
     const pdl::LaunchConfig launch{grid, dim3(S::kThreads), smem, stream};
+#if NINFERNO_BUILD_ARCH == 120
+    // Three and four slots currently arrive unpaired. Wider jobs
+    // arrive paired. Let the same kernel serve both at a full K.
+    if constexpr (St == Stage::GateUp && S::kThreads == 128 && S::kRows == 1 &&
+                  ((NT == 4 && std::is_same_v<C, W4a8Iq2SFrag>) ||
+                   (NT == 8 && std::is_same_v<C, R8GatePair<W4a8Iq2SFrag>>))) {
+        if (args.r8_lanes == 32 && k == 2 * 32 * 32 && args.w.k == k &&
+            args.rows % S::kRowsPerCta == 0 && args.expert_codes == nullptr) {
+            using Pair = R8GatePair<W4a8Iq2SFrag>;
+            const auto bytes =
+                sizeof(std::uint32_t) * generic::r8_grid_words<C>() +
+                static_cast<std::size_t>(moe_r8_grid_offset<C>(Iq2SFullGate::kSerialGateRows, k));
+            CUDA_CHECK(pdl::launch({grid, dim3(S::kThreads), bytes, stream}, args.pdl != 0, false,
+                                   moe_r8_kernel<Pair, Iq2SFullGate, 8, St>, args));
+            return;
+        }
+    }
+#endif
     if constexpr (St == Stage::GateUp && NT == 8 && S::kThreads == 128 && S::kRows == 1 &&
                   std::is_same_v<C, W4a8Iq2SFrag>) {
         // With a staged 4 KiB grid, reducing the near activation rows from four

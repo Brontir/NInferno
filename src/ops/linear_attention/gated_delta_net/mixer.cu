@@ -75,7 +75,23 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
     int producers = mixer::convolvers(c.heads.H_qk, c.width, c.batches);
     // Where the device has PDL the state loads go out under the projection's tail.
     const bool early = device_class().features.pdl;
-    auto kernel      = gdn_mix_record_kernel<Gate, false, StateT>;
+#if NINFERNO_BUILD_ARCH >= 80
+    if constexpr (std::is_same_v<StateT, __half>) {
+        // A CTA for a whole head, half an SM's threads: between half a CTA and one an SM. With
+        // fewer heads SMs stand empty, and a second wave costs more than the kernel saves
+        // (DECISIONS 422).
+        const int heads = c.heads.H_v * c.batches;
+        const int sms   = device_class().sms;
+        if (r.sides == nullptr && c.width >= 2 && c.width <= 8 && heads * 2 >= sms &&
+            heads <= sms) {
+            const size_t bytes = c.width * sizeof(MixHeadStage::Token);
+            CUDA_CHECK(pdl::launch({dim3(unsigned(heads)), dim3(1024), bytes, stream}, early, false,
+                                   gdn_mix_head_kernel<Gate>, c));
+            return;
+        }
+    }
+#endif
+    auto kernel = gdn_mix_record_kernel<Gate, false, StateT>;
     if (r.sides != nullptr) {
         // One parent word per lane suffices through 32 columns. Smaller
         // trees do not consistently amortize constructing even one mask.
