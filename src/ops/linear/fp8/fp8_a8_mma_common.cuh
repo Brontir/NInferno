@@ -78,7 +78,8 @@ template <class Schedule>
 struct Fp8HalfSums {
     unsigned half[Schedule::kMmaTokens][Schedule::kMmaRows][2] = {};
 
-    __device__ __forceinline__ void add(float (&sums)[Schedule::kMmaTokens][Schedule::kMmaRows][4]) {
+    __device__ __forceinline__ void
+    add(float (&sums)[Schedule::kMmaTokens][Schedule::kMmaRows][4]) {
 #pragma unroll
         for (int mt = 0; mt < Schedule::kMmaTokens; ++mt) {
 #pragma unroll

@@ -17,11 +17,11 @@ struct Fp8A16Operands {
     int rows, k, tokens;
 };
 
-// How many products of 32 values a tile of E4M3 activations sums in FP16 before it adds them in FP32.
-// On an RTX 40 a product that adds to FP32 runs at half the rate. Nil where it does not (RTX 50's
-// block-scaled form) or where no such product is (before sm_89).
+// How many products of 32 values a tile of E4M3 activations sums in FP16 before it adds them in
+// FP32. On an RTX 40 a product that adds to FP32 runs at half the rate. Nil where it does not (RTX
+// 50's block-scaled form) or where no such product is (before sm_89).
 #ifndef NINFERNO_LAB_HALF
-#define NINFERNO_LAB_HALF 1
+#    define NINFERNO_LAB_HALF 1
 #endif
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 89
 inline constexpr int kFp8HalfSteps = NINFERNO_LAB_HALF;
