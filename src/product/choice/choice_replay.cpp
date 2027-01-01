@@ -329,6 +329,7 @@ json model_json(const ModelFacts& m) {
         {"drafters", std::move(drafters)},
         {"default_drafter", m.default_drafter},
         {"drafter_load_price", m.drafter_load_price},
+        {"drafter_asked_price", m.drafter_asked_price},
         {"moe_route_unqueried", m.moe_route_unqueried},
     };
 }
@@ -409,6 +410,9 @@ ModelFacts model_of(const json& j) {
     // Records before DECISIONS 117 carry none: the drafters were weighed among themselves.
     if (j.contains("drafter_load_price")) {
         read(m.drafter_load_price, j.at("drafter_load_price"));
+    }
+    if (j.contains("drafter_asked_price")) { // since DECISIONS 390
+        read(m.drafter_asked_price, j.at("drafter_asked_price"));
     }
     read(m.moe_route_unqueried, j.at("moe_route_unqueried"));
     m.prefill_routes = prefill_fn(j.at("prefill_routes"));
@@ -714,6 +718,7 @@ json choice_summary(const Choice& c) {
                 {"drafter_not_measured", c.drafter_not_measured},
                 {"drafter_by_load_out", c.drafter_by_load_out},
                 {"drafter_by_context_out", c.drafter_by_context_out},
+                {"drafter_by_asked_out", c.drafter_by_asked_out},
                 {"chunk_by_speed", c.chunk_by_speed},
                 {"chunk_basis", std::string(chunk_basis_name(c.chunk_basis))},
                 {"drafter_by_worth", c.drafter_by_worth},

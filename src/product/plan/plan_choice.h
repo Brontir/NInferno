@@ -96,6 +96,9 @@ struct DrafterAxis {
     bool by_load = false;
     // Each option's load_price at `concurrency` (nullopt: not priced), beside `options`.
     std::vector<std::optional<double>> load_price;
+    // The same at `concurrency` alone: a drafter that loses more than spec::kAskedLoadLoss there
+    // to another one is not the default, whatever it wins below (DECISIONS 390).
+    std::vector<std::optional<double>> asked_price;
 };
 
 //
@@ -129,6 +132,7 @@ struct ServedChoice {
     // Each option's price over the server's loads (DrafterAxis::load_price), the profile's own
     // option and the axis's default (1-based; 0: plain).
     std::vector<std::optional<double>> drafter_load_price;
+    std::vector<std::optional<double>> drafter_asked_price; // DrafterAxis::asked_price
     std::size_t profile_drafter = 0;
     std::size_t default_drafter = 0;
     choice::QuantOption quant; // the quantization planned

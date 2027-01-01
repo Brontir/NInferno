@@ -927,7 +927,9 @@ int check_invariance(const Case& c, std::uint32_t seed) {
     const auto x        = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
     const ops::ScopedPrefillRoutes profile(true);
+    ops::detail::moe::set_staged_router(false); // the register MMA's router: the same bytes
     const Run reference = run_op(c, l, x, 0, wide, residual);
+    ops::detail::moe::set_staged_router(true);
     int failures = 0;
     const std::pair<std::int32_t, std::int32_t> windows[] = {
         {0, 1},  {0, 2},  {0, 4},  {0, 8},  {0, 9},     {5, 3},    {31, 7},  {40, 16}, {299, 1},
@@ -961,7 +963,9 @@ int check_invariant_profile(const Case& c, std::uint32_t seed) {
     for (const bool prefill : {false, true}) {
         const ops::ScopedPrefillRoutes profile(prefill);
         const ops::ScopedInvariantRoutes invariant(true);
+        ops::detail::moe::set_staged_router(false); // the register MMA's router: the same bytes
         const Run reference = run_op(c, l, x, 0, wide, residual);
+        ops::detail::moe::set_staged_router(true);
         const std::pair<std::int32_t, std::int32_t> windows[] = {
             {0, 1},   {7, 1},  {299, 1}, {0, 2},    {3, 4},   {0, 8},   {1, 9},
             {5, 16},  {0, 17}, {40, 33}, {100, 200}, {283, 17}, {1, 299}};
@@ -4322,6 +4326,7 @@ int main(int argc, char** argv) {
                                           {QType::GGML_IQ3_XXS, 4096},
                                           {QType::GGML_IQ3_S, 2048},
                                           {QType::GGML_IQ3_S, 2816},
+                                          {QType::GGML_IQ3_S, 3072},
                                           {QType::GGML_IQ3_S, 4096},
                                           {QType::GGML_IQ2_S, 2048},
                                           {QType::GGML_IQ2_S, 2816},
@@ -4346,7 +4351,8 @@ int main(int argc, char** argv) {
                 c.frag_experts =
                     k <= 2304 && (gate == QType::GGML_IQ3_XXS || gate == QType::GGML_IQ2_S ||
                                   gate == QType::GGML_Q4_K);
-                c.expert_bias = k == 4096;
+                // Cover interleaved rows and bias inside the joined decoder's domain.
+                c.expert_bias = k == 4096 || (gate == QType::GGML_IQ3_S && k == 3072);
                 c.config.activation =
                     c.expert_bias ? ops::MoeActivation::GeGluTanh : ops::MoeActivation::SwiGlu;
                 if (k == 2304) {
@@ -4367,6 +4373,40 @@ int main(int argc, char** argv) {
                 failures +=
                     check_relocation(c, 761U, {1, 8, 17}, "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
             }
+            // Exercise every column of the IQ2_S tile and both halves of each 256-value block.
+            // Six K steps leave the last two warps idle. Compare the whole block against the
+            // two-subtile decoder at the same K order and the FP64 reference.
+            for (const bool fragment : {false, true}) {
+                Case c{};
+                c.label   = fragment ? "IQ2_S paired bytes frag" : "IQ2_S paired bytes plain";
+                c.hidden  = 768;
+                c.inter   = 512;
+                c.experts = 2;
+                c.top_k = c.config.top_k = 2;
+                c.gate_up = c.down = QType::GGML_IQ2_S;
+                c.frag_experts     = fragment;
+                c.expert_bias      = true;
+                c.epilogue         = ops::MoeEpilogue::Store;
+                const ops::ScopedInvariantRoutes invariant(true);
+                failures += check_iq3_block(c, 5731U, "rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16");
+                c.hidden = 1024;
+                c.label += " full";
+                failures += check_iq3_block(c, 5735U, "rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16");
+                if (fragment) {
+                    // Same K=512 weights on a row-parallel schedule instead of split K.
+                    // Two experts, both selected, fill every slot of the tile at T=8.
+                    Case short_down = c;
+                    short_down.label += " short down";
+                    failures += check_iq3_block(short_down, 5741U);
+                    short_down.experts = 64; // more than the twelve slots of the device cache
+                    failures += check_relocation(short_down, 5743U, {1, 3, 4, 8, 17},
+                                                 "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
+                }
+                c.config.activation = ops::MoeActivation::Relu2;
+                c.label += " up";
+                failures += check_iq3_block(c, 5737U, "rmma.m1.n1.w1x8|rmma.m1.n1.w1x8|a16");
+            }
+
             // The same kernel as a non-gated expert's Up: compare with the generic two-subtile path
             // and the FP64 oracle. The padded input (Nemotron's 2688 + 128) has a partial
             // eight-warp iteration. Only the activation's 128 added columns are zero.
@@ -4534,6 +4574,17 @@ int main(int argc, char** argv) {
                 pair.epilogue              = ops::MoeEpilogue::Store;
                 failures +=
                     check_gate_pair(pair, 673U + static_cast<std::uint32_t>(layout), layout == 2);
+                if (layout == 2) {
+                    // The single-wave activation stage needs two complete K rounds.
+                    // Check both sides of that boundary and the interleaved entry.
+                    pair.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+                    pair.expert_bias           = false;
+                    for (int hidden : {1792, 2048, 2304}) {
+                        pair.hidden = hidden;
+                        pair.label  = "IQ2 two-scale gate pair fragment K" + std::to_string(hidden);
+                        failures += check_gate_pair(pair, 676U + hidden, true);
+                    }
+                }
             }
             if (!ops::detail::kNativeNvfp4) {
                 for (bool split : {false, true}) {

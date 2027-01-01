@@ -390,17 +390,20 @@ __device__ __forceinline__ float sigmoid(float x) { return 1.0f / (1.0f + expf(-
 
 // The gate and the norm factor of u (g / sqrt(g^2 mean(v^2) + eps)) of column j, stream s, from
 // phase 1's partial sums (fixed order: the result is the same in every block and call).
+template <int Chunks>
 __device__ __forceinline__ void row_gate(const PostArgs& a, int j, int s, float& gate, float& nsc) {
+    const int chunks  = Chunks ? Chunks : a.chunks;
+    const int blocks  = Chunks ? kQwen4PleStreams * Chunks : a.blocks;
     const float inv_h = 1.0f / float(a.hidden);
-    const float4* p   = a.part + std::int64_t(j) * a.blocks;
+    const float4* p   = a.part + std::int64_t(j) * blocks;
     float sk = 0, sr = 0, sd = 0, sv = 0;
-    for (int i = 0; i < a.chunks; ++i) {
-        const float4 v = p[s * a.chunks + i];
+    for (int i = 0; i < chunks; ++i) {
+        const float4 v = p[s * chunks + i];
         sk += v.x;
         sr += v.y;
         sd += v.z;
     }
-    for (int i = 0; i < a.blocks; ++i) { sv += p[i].w; }
+    for (int i = 0; i < blocks; ++i) { sv += p[i].w; }
     const float rk = 1.0f / sqrtf(sk * inv_h + a.eps);
     const float rq = 1.0f / sqrtf(sr * inv_h + a.eps);
     const float sc = sd * rk * rq / sqrtf(float(a.hidden));
@@ -409,18 +412,21 @@ __device__ __forceinline__ void row_gate(const PostArgs& a, int j, int s, float&
     nsc            = gate / sqrtf(gate * gate * (sv * inv_h) + a.eps);
 }
 
-template <bool Reuse>
+template <bool Reuse, int Chunks = 0>
 __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
+    // Not written into `a`: a changed argument goes to every thread's stack whole.
+    const int chunks = Chunks ? Chunks : a.chunks;
+    const int blocks = Chunks ? kQwen4PleStreams * Chunks : a.blocks;
     __shared__ float4 red[kPostThreads / 32];
     __shared__ float gate_cache[4];
     __shared__ float nsc_cache[kQwen4PleConvHistory];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
 
     // Phase 1: the partial sums of every (column, stream, chunk).
-    const int items1 = a.N * a.blocks;
+    const int items1 = a.N * blocks;
     for (int item = blockIdx.x; item < items1; item += gridDim.x) {
-        const int j = item / a.blocks, sq = item - j * a.blocks;
-        const int s = sq / a.chunks, q = sq - s * a.chunks;
+        const int j = item / blocks, sq = item - j * blocks;
+        const int s = sq / chunks, q = sq - s * chunks;
         const int c   = s * a.hidden + q * kPostThreads + tid;
         const float k = __bfloat162float(a.key[std::int64_t(j) * a.key_ld + c]);
         const float r = a.r_in[std::int64_t(j) * a.channels + c];
@@ -455,13 +461,13 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
     // partials. Recycle the first pair after this stream's reduction. Only
     // w is read across streams and stays read-only throughout.
     const auto factors = [&](int j, int s) -> float4& {
-        return a.part[static_cast<std::int64_t>(j) * a.blocks + s * a.chunks];
+        return a.part[static_cast<std::int64_t>(j) * blocks + s * chunks];
     };
     if constexpr (Reuse) {
         for (int j = blockIdx.x; j < a.N; j += gridDim.x) {
             if (tid < kQwen4PleStreams) {
                 float g, n;
-                row_gate(a, j, tid, g, n);
+                row_gate<Chunks>(a, j, tid, g, n);
                 auto& first = factors(j, tid);
                 first.x     = g;
                 first.y     = n;
@@ -472,10 +478,10 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
 
     // Phase 2: one row of 256 channels per item.
     const bool tree  = a.parents != nullptr;
-    const int items2 = a.blocks * a.N;
+    const int items2 = blocks * a.N;
     for (int item = blockIdx.x; item < items2; item += gridDim.x) {
-        const int cb = item % a.blocks, j = item / a.blocks;
-        const int b = j / a.T, t = j - b * a.T, s = cb / a.chunks;
+        const int cb = item % blocks, j = item / blocks;
+        const int b = j / a.T, t = j - b * a.T, s = cb / chunks;
         const std::int32_t* par = tree ? a.parents + std::int64_t(b) * a.T : nullptr;
         // rows[0] = t, rows[i] = the ancestor at 3 i (or -e: e positions before the call)
         int rows[4];
@@ -485,13 +491,13 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
         if constexpr (!Reuse) {
             if (tid < 4 && rows[tid] >= 0) {
                 float g, n;
-                row_gate(a, b * a.T + rows[tid], s, g, n);
+                row_gate<Chunks>(a, b * a.T + rows[tid], s, g, n);
                 gate_cache[tid] = g;
                 nsc_cache[tid]  = n;
             }
             __syncthreads();
         }
-        const int cin         = (cb - s * a.chunks) * kPostThreads + tid; // within the stream
+        const int cin         = (cb - s * chunks) * kPostThreads + tid; // within the stream
         const int c           = s * a.hidden + cin;
         const int slot        = a.slots != nullptr ? a.slots[b] : b;
         const float* st       = a.state + std::int64_t(slot) * a.slot_stride + c;
@@ -528,19 +534,19 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
     // Phase 3 (plain calls): each state becomes the last nine u of (state ++ rows), after every
     // read of it above.
     cg::this_grid().sync();
-    const int items3 = a.blocks * a.B;
+    const int items3 = blocks * a.B;
     for (int item = blockIdx.x; item < items3; item += gridDim.x) {
-        const int cb = item % a.blocks, b = item / a.blocks, s = cb / a.chunks;
+        const int cb = item % blocks, b = item / blocks, s = cb / chunks;
         const int first = a.T - kQwen4PleConvHistory; // the row state column 0 takes (if >= 0)
         if constexpr (!Reuse) {
             if (tid < kQwen4PleConvHistory && first + tid >= 0) {
                 float g, n;
-                row_gate(a, b * a.T + first + tid, s, g, n);
+                row_gate<Chunks>(a, b * a.T + first + tid, s, g, n);
                 nsc_cache[tid] = n;
             }
             __syncthreads();
         }
-        const int cin  = (cb - s * a.chunks) * kPostThreads + tid;
+        const int cin  = (cb - s * chunks) * kPostThreads + tid;
         const int c    = s * a.hidden + cin;
         const int slot = a.slots != nullptr ? a.slots[b] : b;
         float* st      = a.state + std::int64_t(slot) * a.slot_stride + c;
@@ -560,9 +566,6 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
         if constexpr (!Reuse) { __syncthreads(); }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// commit
 
 __global__ void ple_commit_kernel(float* state, std::int64_t slot_stride, const std::int32_t* slots,
                                   const float* normalized, int channels,
@@ -766,7 +769,14 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
 
     const int items1 = N * a.blocks, items2 = items1;
     // An extra grid barrier only amortizes over several waves of chunks.
-    const auto kernel = items1 >= 4096 ? ple_post_kernel<true> : ple_post_kernel<false>;
+    auto kernel = ple_post_kernel<false>;
+    if (items1 >= 4096) {
+        kernel = ple_post_kernel<true>;
+    } else if (a.chunks == 8) {
+        kernel = ple_post_kernel<false, 8>;
+    } else if (a.chunks == 10) {
+        kernel = ple_post_kernel<false, 10>;
+    }
     const int capacity =
         cooperative_ctas(reinterpret_cast<const void*>(kernel), kPostThreads, 0, stream);
     need(capacity > 0, op, "the post kernel cannot reside on this device");

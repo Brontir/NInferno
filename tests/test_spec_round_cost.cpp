@@ -119,13 +119,45 @@ int main() {
                "the target's weights and recurrent columns, once a row");
         expect(near(one->launches, 4 * node) && near(two->launches, 4 * node),
                "a graph node a matrix launched, whatever its rows");
-        expect(near(*prices.plain(2), two->matrices + sp::kLaunches * two->launches +
-                                          sp::kRowWork * two->row_work +
-                                          sp::kRecurrentRow * two->recurrent_row),
-               "a plain step's seconds: its matrices and the law's constants over its counts");
+        expect(
+            near(*prices.plain(2), two->matrices + two->states + sp::kLaunches * two->launches +
+                                       sp::kRowWork * two->row_work +
+                                       sp::kRecurrentRow * two->recurrent_row),
+            "a plain step's seconds: its matrices, the states moved and the law's constants over "
+            "its counts");
+        // A column's 128 elements in FP16, read once a request.
+        const double state = 1000 * 128 * 2.0 / card.dram_bytes_per_s;
+        expect(near(one->states, state) && near(two->states, 2 * state),
+               "a plain step reads each request's recurrent state");
         expect(near(*prices.matrices(1), one->matrices), "the matrices alone");
         expect(!prices.plain(0) && prices.plain(64) && !prices.plain(65),
                "priced to the widest token column");
+    }
+    // The control of a recurrent layer, two matrices of a row a head: one of the small kernels
+    // beside the matrices up to kControlRows rows, two matrices past them and in the exact mode.
+    {
+        sp::RoundFacts hybrid = facts;
+        const sp::LinearGroup control{.format = "gguf:F32", .n = 4, .k = 200, .count = 6};
+        hybrid.target.recurrent = 4 * 3 * sp::kStateRow; // three layers of four heads
+        hybrid.target.linears.push_back(control);
+        const auto extra = [&](const sp::CardRates& on, std::int32_t rows) {
+            const auto with  = sp::StepPrices(hybrid, on).terms({}, {}, rows);
+            const auto alone = sp::StepPrices(facts, on).terms({}, {}, rows);
+            expect(near(with->launches - alone->launches, 6 * node),
+                   "what stands beside two matrices a layer, at any width");
+            return with->matrices - alone->matrices;
+        };
+        expect(extra(card, sp::kControlRows) == 0, "a control to 32 rows is no matrix");
+        expect(near(extra(card, sp::kControlRows + 1), ms(control, 33)), "past them it is two");
+        sp::CardRates exact = card;
+        exact.activations   = ninferno::ActivationMode::Exact;
+        expect(near(extra(exact, 32), ms(control, 32)), "two in the exact mode");
+        auto& last  = hybrid.target.linears.back();
+        last.format = "nvfp4";
+        expect(near(extra(card, 32), ms(last, 32)), "two in a format the kernel does not read");
+        last   = control;
+        last.n = 5;
+        expect(near(extra(card, 32), ms(last, 32)), "no control: its rows are not the heads'");
     }
     // A round: the target over the chain's rows, the drafter's passes, the head it reads.
     {
@@ -144,9 +176,22 @@ int main() {
                "every pass's weights and the target's recurrent columns, once a row");
         expect(near(mtp3->launches, (4 + 3 * 2) * node), "the drafter's and its head's, a pass");
         expect(near(*prices.round(config("mtp:3")),
-                    mtp3->matrices + sp::kLaunches * mtp3->launches +
+                    mtp3->matrices + mtp3->states + sp::kLaunches * mtp3->launches +
                         sp::kRowWork * mtp3->row_work + sp::kRecurrentRow * mtp3->recurrent_row),
                "a round's seconds");
+        // By the requests and not by the rows: the fold moves a state in and out once more.
+        const double state = 1000 * 128 * 2.0 / card.dram_bytes_per_s;
+        expect(near(mtp3->states, 3 * state) && near(joint->states, 6 * state) &&
+                   near(prices.terms(config("mtp:1"))->states, 3 * state),
+               "a round moves each request's state three times, whatever it drafts");
+        auto exact        = card;
+        exact.activations = ninferno::ActivationMode::Exact;
+        expect(near(sp::StepPrices(facts, exact).terms(config("mtp:3"))->states, 6 * state),
+               "in FP32 under exact activations");
+        auto dense             = facts;
+        dense.target.recurrent = 0;
+        expect(sp::StepPrices(dense, card).terms(config("mtp:3"))->states == 0,
+               "a model without recurrent layers moves none");
         const auto block = prices.terms(config("dflash:7")),
                    pair  = prices.terms(config("dflash:7"), {}, 2);
         expect(block && near(block->matrices,
@@ -267,9 +312,10 @@ int main() {
                "the work a row: the weights of the experts a token routes to, apart from the rest");
         expect(near(one->launches, dense.terms({})->launches),
                "the experts' launches are in their own price");
-        expect(near(*prices.plain(),
-                    one->matrices + sp::kLaunches * one->launches + sp::kRowWork * one->row_work +
-                        sp::kExpertRow * one->expert_row + sp::kRecurrentRow * one->recurrent_row),
+        expect(near(*prices.plain(), one->matrices + one->states + sp::kLaunches * one->launches +
+                                         sp::kRowWork * one->row_work +
+                                         sp::kExpertRow * one->expert_row +
+                                         sp::kRecurrentRow * one->recurrent_row),
                "a MoE's plain step in seconds");
         const auto deep   = prices.terms(config("mtp:5")),
                    beside = prices.terms(config("mtp:3"), {}, 1, 2);

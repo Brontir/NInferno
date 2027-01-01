@@ -333,6 +333,15 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "request's fixed time is not modeled); the exact (BF16) rows were fitted before the "
          "attention term and keep that fit's time",
          "choice_constants.h at the file head and at PrefillEta")},
+    {kChoice, "kPrefillExactEta",
+     Holdout::none(
+         "tools/fits/prefill/fit_prefill.py --exact on tools/fits/data/prefill/rows_exact.json: "
+         "114 "
+         "points at 2K / 9K / 24K-token prompts of 19 files on the RTX 3060, 3090, 4060 Ti, 4070 "
+         "Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090 (2026-12-31)",
+         "every card by the rate of its generation's others: dense within 25 %, MoE within 35 %; "
+         "the NVFP4 rows and Blackwell's MoE rest on one card each",
+         "DECISIONS 406")},
     {kChoice, "kPrefillTilesEta",
      Holdout::none(
          "the census of one ~1.8K-token prompt (nsys; the RTX 4090, 4070 Ti, RTX 3060 and RTX 5070 "
@@ -598,7 +607,7 @@ inline constexpr Holdout h_step = Holdout::checked(
     "the steps of one to eight requests on nine boards of four generations: the registry's tunes "
     "since 2026-12-24, tunes and servers under a steady load (tests/fixtures/round_cost)",
     "each board in turn left out of the fit",
-    "measured / priced, rms inside a board's configurations of one model", "2.9 %",
+    "measured / priced, rms inside a board's configurations of one model", "2.5 %",
     "tests/test_spec_step_exam.cpp");
 
 // The small kernels beside a step's matrices, off profiles of plain steps.
