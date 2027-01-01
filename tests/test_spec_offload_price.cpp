@@ -296,16 +296,18 @@ int main() {
             assistant.rows        = 1;
             assistant.per_draft   = true;
             dense.drafters["mtp"] = assistant;
-            // The mirror's gains at one request and over the loads of eight: 1.392 and 1.373 for
-            // two and three drafts, 1.092 and 1.100.
+            // The law's gains of two and three drafts: 1.456 and 1.450 at one request, 1.12 and
+            // 1.11 at four, 1.12 and 1.16 at eight.
             const auto depth = [&](std::int32_t streams) {
-                Profile p          = profile_of();
-                p.joint_scale      = {{"mtp:1", {{2, 0.80}, {4, 0.75}, {8, 0.80}}},
-                                      {"mtp:2", {{2, 0.80}, {4, 0.80}, {8, 1.00}}},
-                                      {"mtp:3", {{2, 0.80}, {4, 0.90}, {8, 1.30}}}};
-                p.round_price_one  = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
-                p.plain_step_scale = {{2, 1.2}, {4, 1.5}, {8, 6.0}};
-                OffloadPrice at{0.45, 25e9};
+                Profile p         = profile_of();
+                p.round_price_one = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
+                for (std::int32_t c = 2; c <= 8; ++c) {
+                    p.joint_scale["mtp:1"][c] = 1.0;
+                    p.joint_scale["mtp:2"][c] = 1.0 + 0.03 * (c - 2);
+                    p.joint_scale["mtp:3"][c] = 0.95 + 0.12 * (c - 2);
+                    p.plain_step_scale[c]     = 0.75 * c;
+                }
+                OffloadPrice at{0.5, 25e9};
                 at.misses  = offload_misses("gemma4_text");
                 at.streams = streams;
                 (void)price_expert_offload(p, dense, card, at);
