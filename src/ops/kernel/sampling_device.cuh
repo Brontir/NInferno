@@ -19,6 +19,7 @@
 #include <climits>
 #include <cstdint>
 #include <math_constants.h>
+#include <type_traits>
 
 namespace ninferno::ops {
 
@@ -317,13 +318,17 @@ __device__ __forceinline__ void sampling_store_tile(Key (&keys)[kSamplerItemsPer
     }
 }
 
-struct SamplingMergeScratch {
+union SamplingMergeScratch {
+    struct {
+        unsigned int words[(kSamplerPartialsPerGroup - 2) * kSamplerCandidateCap];
+        unsigned int ids[kSamplerPartialsPerGroup * kSamplerCandidateCap];
+    } compact;
     unsigned long long keys[(kSamplerPartialsPerGroup - 2) * kSamplerCandidateCap];
 };
 
 // Fold up to 32 already sorted sublists into a sorted shortlist on warp zero. Only cap
 // entries per list are initialized. Missing lists and tail ranks must not issue a load.
-template <int Width>
+template <int Width, bool Compact = false>
 __device__ __forceinline__ void
 sampling_merge_group_width(SamplingWorkspace workspace, int col, int begin, int count, int cap,
                            SamplingMergeScratch& storage,
@@ -331,22 +336,50 @@ sampling_merge_group_width(SamplingWorkspace workspace, int col, int begin, int 
     static_assert(kSamplerPartialsPerGroup == 32 && kSamplerGroupItemsPerThread == 2);
     const int lane       = threadIdx.x & 31;
     const int warp       = threadIdx.x >> 5;
-    unsigned long long a = 0, b = 0;
+    using Word           = std::conditional_t<Compact, unsigned int, unsigned long long>;
+    Word a = 0, b = 0;
     if (warp < kSamplerPartialsPerGroup / 2) {
         const auto read = [&](int p, int j) {
-            return p < count && j < cap
-                       ? workspace
-                             .partial_keys[sampling_partial_offset(workspace, col, begin + p, j)]
-                       : 0ull;
+            const auto v =
+                p < count && j < cap
+                    ? workspace.partial_keys[sampling_partial_offset(workspace, col, begin + p, j)]
+                    : 0ull;
+            if constexpr (Compact) {
+                // Both levels merge sorted lists spanning disjoint, increasing token ranges.
+                // For equal scores, the earlier list wins, then the earlier rank within it.
+                // The high 16 ordered bits fully distinguish unadjusted BF16 scores.
+                static_assert(kSamplerPartialsPerGroup * kSamplerCandidateCap < 65536);
+                // Each input slot has one writer. The first merge barrier publishes the ids.
+                storage.compact.ids[p * kSamplerCandidateCap + j] = static_cast<unsigned>(v);
+                return (static_cast<unsigned>(v >> 32) & 0xffff0000u) |
+                       (65535u - unsigned(p * kSamplerCandidateCap + j));
+            } else {
+                return v;
+            }
         };
         a = max(read(2 * warp, lane), read(2 * warp + 1, Width - 1 - lane));
         if constexpr (Width == 64)
             b = max(read(2 * warp, 32 + lane), read(2 * warp + 1, 31 - lane));
         sampling_order_run<Width>(a, b);
     }
-    sampling_merge_lists<kSamplerPartialsPerGroup / 2, Width>(storage.keys, a, b);
-    keys[0] = a;
-    keys[1] = b;
+    if constexpr (Compact) {
+        sampling_merge_lists<kSamplerPartialsPerGroup / 2, Width>(storage.compact.words, a, b);
+        const auto expand = [&](unsigned v) {
+            // Padding has no score bits. Even ordered minus infinity has nonzero
+            // high bits. A negative BF16 score has 16 trailing ones after ordering.
+            if (!(v & 0xffff0000u)) return 0ull;
+            const int index    = 65535 - (v & 65535);
+            const auto ordered = (v & 0xffff0000u) | (v >> 31 ? 0u : 0xffffu);
+            return (static_cast<unsigned long long>(ordered) << 32) | storage.compact.ids[index];
+        };
+        if (warp != 0) return;
+        keys[0] = expand(a);
+        keys[1] = expand(b);
+    } else {
+        sampling_merge_lists<kSamplerPartialsPerGroup / 2, Width>(storage.keys, a, b);
+        keys[0] = a;
+        keys[1] = b;
+    }
 }
 
 template <bool Speculative = false>
@@ -365,6 +398,19 @@ sampling_merge_group(SamplingWorkspace workspace, int col, int begin, int count,
     }
 #endif
     sampling_merge_group_width<64>(workspace, col, begin, count, cap, storage, keys);
+}
+
+__device__ __forceinline__ void
+sampling_merge_ordinary_group(bool adjusted, SamplingWorkspace workspace, int col, int begin,
+                              int count, int cap, SamplingMergeScratch& storage,
+                              unsigned long long (&keys)[kSamplerGroupItemsPerThread]) {
+    if (adjusted) {
+        sampling_merge_group(workspace, col, begin, count, cap, storage, keys);
+    } else if (cap <= 32) {
+        sampling_merge_group_width<32, true>(workspace, col, begin, count, cap, storage, keys);
+    } else {
+        sampling_merge_group_width<64, true>(workspace, col, begin, count, cap, storage, keys);
+    }
 }
 
 __device__ inline void
