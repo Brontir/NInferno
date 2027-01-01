@@ -290,20 +290,29 @@ int main() {
         // rounds lose at one request and lead at eight, and both gains fall first, as Gemma 4
         // 26B's do with a third of its experts held.
         {
+            RoundFacts dense = facts;
+            DraftFacts assistant;
+            assistant.pass        = PassFacts{0.4e9, 0.2e9, 0, 0, 0, 0, {}};
+            assistant.rows        = 1;
+            assistant.per_draft   = true;
+            dense.drafters["mtp"] = assistant;
+            // The mirror's gains at one request and over the loads of eight: 1.392 and 1.373 for
+            // two and three drafts, 1.092 and 1.100.
             const auto depth = [&](std::int32_t streams) {
                 Profile p          = profile_of();
-                p.joint_scale      = {{"mtp:1", {{2, 0.80}, {4, 0.75}, {8, 0.70}}},
-                                      {"mtp:2", {{2, 0.80}, {4, 0.80}, {8, 0.90}}},
+                p.joint_scale      = {{"mtp:1", {{2, 0.80}, {4, 0.75}, {8, 0.80}}},
+                                      {"mtp:2", {{2, 0.80}, {4, 0.80}, {8, 1.00}}},
                                       {"mtp:3", {{2, 0.80}, {4, 0.90}, {8, 1.30}}}};
                 p.round_price_one  = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
-                p.plain_step_scale = {{2, 1.2}, {4, 1.5}, {8, 2.0}};
-                OffloadPrice at    = price;
-                at.streams         = streams;
-                (void)price_expert_offload(p, facts, card, at);
+                p.plain_step_scale = {{2, 1.2}, {4, 1.5}, {8, 6.0}};
+                OffloadPrice at{0.45, 25e9};
+                at.misses  = offload_misses("gemma4_text");
+                at.streams = streams;
+                (void)price_expert_offload(p, dense, card, at);
                 return p.overall.config.enabled() ? p.overall.config.k : 0;
             };
             const int one = depth(1), eight = depth(8);
-            expect(one > 0 && one < 3 && eight == 3,
+            expect(one == 2 && eight == 3,
                    "a server for one and one for eight choose depths of their own; got " +
                        std::to_string(one) + " and " + std::to_string(eight));
         }
