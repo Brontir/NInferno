@@ -792,7 +792,9 @@ std::optional<StartPlan> start_at_least_memory(const PlanSourceFacts& facts,
             if (kv.allowed && bytes(kv.codec) < bytes(o.kv_cache)) { o.kv_cache = kv.codec; }
         }
     }
-    if (!pins.ring) { o.sliding_kv_cache = o.kv_cache; }
+    if (!pins.ring && runtime::plan_ring_bytes_per_token(facts.model, o.kv_cache) != 0) {
+        o.sliding_kv_cache = o.kv_cache;
+    }
     if (!pins.state) {
         o.recurrent_state           = RecurrentStateStorage::BF16;
         o.recurrent_state_automatic = false;
