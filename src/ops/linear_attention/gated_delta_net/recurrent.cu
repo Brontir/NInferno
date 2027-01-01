@@ -310,6 +310,172 @@ void launch_replay_fold(const GdnReplayRecords& records, LinearAttentionStateAll
     });
 }
 
+void launch_owed_fold(const GdnReplayRecords& owed, LinearAttentionStateAllLayersView states,
+                      std::int32_t slot, std::int32_t place, std::int32_t columns,
+                      cudaStream_t stream) {
+    // One row, whose records begin at its place.
+    GdnReplayRecords row = owed;
+    const auto past      = [&](Tensor& plane, std::int64_t column_bytes) {
+        plane.data =
+            static_cast<char*>(plane.data) + std::int64_t{place} * owed.spec.width * column_bytes;
+    };
+    past(row.key, std::int64_t{2} * kStateDim * owed.spec.qk_heads);
+    past(row.value, std::int64_t{2} * kStateDim * owed.spec.value_heads);
+    past(row.gate, std::int64_t{8} * owed.spec.value_heads);
+    GdnReplayFoldKernelRows rows{};
+    rows.row[0] = {slot, slot, columns, 0};
+    launch_replay_fold(row, states, rows, 1, stream);
+}
+
+namespace {
+
+// What a round's rows leave to the next one: every layer's history committed and the accepted
+// transitions copied to the rows' places, a chain's columns and an accepted side column one after
+// another.
+struct OweAccess {
+    const __nv_bfloat16* conv_record;
+    const __nv_bfloat16* key_record;
+    const __nv_bfloat16* value_record;
+    const uint2* gate_record;
+    __nv_bfloat16* conv_layer0;
+    std::int64_t conv_layer_stride;
+    __nv_bfloat16* owed_key;
+    __nv_bfloat16* owed_value;
+    uint2* owed_gate;
+    std::int32_t* words; // GdnOwedLayer::slots
+    std::int32_t record_capacity, width;
+    std::int32_t places, owed_width;
+    std::int32_t qk_heads, value_heads, conv_channels;
+    std::int32_t place[8];
+    GdnReplayFoldKernelRows rows;
+};
+
+// The CTA's share of a row and layer: kOweVectors vectors of 128 values, or of 32 heads' {g,beta}.
+inline constexpr int kOweWarps = 4, kOweAtOnce = 4, kOweVectors = kOweWarps * kOweAtOnce;
+
+// Grid: [history CTAs then CTAs of records, rows, layers].
+__global__ void __launch_bounds__(kWarpSize* kOweWarps)
+    gdn_owe_kernel(const __grid_constant__ OweAccess a) {
+    const int layer = blockIdx.z, lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const GdnReplayFoldKernelRow row = a.rows.row[blockIdx.y];
+    const int count                  = row.commit_columns;
+    if (count == 0) { return; }
+    const int histories     = a.conv_channels / kStateDim;
+    const int history_tiles = (histories + kOweVectors - 1) / kOweVectors;
+    const std::int64_t from = (std::int64_t{layer} * a.record_capacity + blockIdx.y) * a.width;
+    const auto column       = [&](int token) {
+        return from + (row.last_column != 0 && token + 1 == count ? row.last_column : token);
+    };
+    const int tile = blockIdx.x;
+    if (tile < history_tiles) {
+        const std::int64_t channels = a.conv_channels;
+        __nv_bfloat16* history =
+            a.conv_layer0 + layer * a.conv_layer_stride + row.destination_state_slot * 3 * channels;
+        uint2 kept[kOweAtOnce][3];
+        const int first = tile * kOweVectors + warp * kOweAtOnce;
+#pragma unroll
+        for (int i = 0; i < kOweAtOnce; ++i) {
+            const int channel = (first + i) * kStateDim + 4 * lane;
+#pragma unroll
+            for (int j = 0; j < 3; ++j) {
+                const int token = count - 3 + j;
+                kept[i][j]      = make_uint2(0, 0);
+                if (first + i < histories) {
+                    kept[i][j] = load_vec<uint2>(
+                        token < 0 ? history + (3 + token) * channels + channel
+                                  : a.conv_record + column(token) * channels + channel);
+                }
+            }
+        }
+#pragma unroll
+        for (int i = 0; i < kOweAtOnce; ++i) {
+            if (first + i >= histories) { break; }
+#pragma unroll
+            for (int j = 0; j < 3; ++j) {
+                store_vec(history + j * channels + (first + i) * kStateDim + 4 * lane, kept[i][j]);
+            }
+        }
+        if (tile == 0 && layer == 0 && threadIdx.x == 0) {
+            a.words[row.destination_state_slot] = count | a.place[blockIdx.y] << 8;
+        }
+        return;
+    }
+    const int gates       = (a.value_heads + kWarpSize - 1) / kWarpSize;
+    const int each        = a.qk_heads + a.value_heads + gates; // vectors a column
+    const std::int64_t to = (std::int64_t{layer} * a.places + a.place[blockIdx.y]) * a.owed_width;
+    const int first       = (tile - history_tiles) * kOweVectors + warp * kOweAtOnce;
+    uint2 kept[kOweAtOnce];
+    uint2* target[kOweAtOnce];
+#pragma unroll
+    for (int i = 0; i < kOweAtOnce; ++i) {
+        const int token = (first + i) / each;
+        int vector      = (first + i) % each;
+        target[i]       = nullptr;
+        if (token >= count) { continue; }
+        const auto copy = [&](const auto* source, auto* owed, std::int64_t heads, int at) {
+            target[i] = reinterpret_cast<uint2*>(owed + (to + token) * heads + at);
+            kept[i]   = load_vec<uint2>(source + column(token) * heads + at);
+        };
+        if (vector < a.qk_heads) {
+            copy(a.key_record, a.owed_key, std::int64_t{a.qk_heads} * kStateDim,
+                 vector * kStateDim + 4 * lane);
+        } else if ((vector -= a.qk_heads) < a.value_heads) {
+            copy(a.value_record, a.owed_value, std::int64_t{a.value_heads} * kStateDim,
+                 vector * kStateDim + 4 * lane);
+        } else {
+            const int head = (vector - a.value_heads) * kWarpSize + lane;
+            if (head < a.value_heads) { copy(a.gate_record, a.owed_gate, a.value_heads, head); }
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < kOweAtOnce; ++i) {
+        if (target[i] != nullptr) { *target[i] = kept[i]; }
+    }
+}
+
+} // namespace
+
+void launch_owe(const GdnReplayRecords& records, LinearAttentionStateAllLayersView states,
+                const GdnReplayFoldKernelRows& rows, const std::int32_t (&places)[8],
+                std::int32_t active_rows, const GdnReplayRecords& owed, const Tensor& words,
+                cudaStream_t stream) {
+    const GdnReplayRecordSpec& spec = records.spec;
+    OweAccess a{
+        static_cast<const __nv_bfloat16*>(records.conv.data),
+        static_cast<const __nv_bfloat16*>(records.key.data),
+        static_cast<const __nv_bfloat16*>(records.value.data),
+        static_cast<const uint2*>(records.gate.data),
+        static_cast<__nv_bfloat16*>(states.conv_layer0.data),
+        states.conv_layer_stride_bytes / static_cast<std::int64_t>(sizeof(__nv_bfloat16)),
+        static_cast<__nv_bfloat16*>(owed.key.data),
+        static_cast<__nv_bfloat16*>(owed.value.data),
+        static_cast<uint2*>(owed.gate.data),
+        static_cast<std::int32_t*>(words.data),
+        spec.record_capacity,
+        spec.width,
+        owed.spec.record_capacity,
+        owed.spec.width,
+        spec.qk_heads,
+        spec.value_heads,
+        spec.conv_channels,
+        {},
+        rows,
+    };
+    int columns = 0;
+    for (std::int32_t row = 0; row < active_rows; ++row) {
+        a.place[row] = places[row];
+        columns      = std::max(columns, static_cast<int>(rows.row[row].commit_columns));
+    }
+    const auto tiles = [](int vectors) { return (vectors + kOweVectors - 1) / kOweVectors; };
+    const int vectors =
+        spec.qk_heads + spec.value_heads + (spec.value_heads + kWarpSize - 1) / kWarpSize;
+    const dim3 grid(
+        static_cast<unsigned>(tiles(spec.conv_channels / kStateDim) + tiles(columns * vectors)),
+        static_cast<unsigned>(active_rows), static_cast<unsigned>(spec.layers));
+    gdn_owe_kernel<<<grid, kWarpSize * kOweWarps, 0, stream>>>(a);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 namespace {
 // Each plane is [128,H,B] and the same B slots are selected for all
 // planes. Intermediate readouts do not feed a transition.

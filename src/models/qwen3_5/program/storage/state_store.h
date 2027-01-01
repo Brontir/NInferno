@@ -452,6 +452,9 @@ public:
             object.source_pins != 0 || object.destination_pinned || has_pending_replica(object)) {
             throw std::logic_error("StateImage active image is not freezable");
         }
+        if (device_->owes_fold(*object.device_slot)) {
+            throw std::logic_error("StateImage is frozen before its last round is folded");
+        }
         object.content_epoch = next_epoch();
         object.frontier      = frontier;
         object.role          = StateImageRole::CheckpointImmutable;
@@ -1019,6 +1022,7 @@ private:
     }
 
     void return_device_slot(std::int32_t slot) noexcept {
+        device_->forget_folds(slot);
         if (poison_) {
             try {
                 device_->fill_slot(slot, poison_value_, poison_stream_);
