@@ -3231,6 +3231,26 @@ and a direct bank. The 16- and 32-slot entries keep scalar stores.
 - Acceptance: at least 1.05 times as fast at both 32 and 64 assignments on each of two GPUs by geometric mean of layer ratios, with identical owners, table and data bytes on valid inputs. Check the all-hit path and smaller calls separately. No end-to-end gain inferred from planner time.
 - A/B on RTX 4080 SUPER and RTX 4090, before any transfers. With 32 and 64 assignments the plan ran 1.263x and 1.516x as fast. All 48 graph pairs beat the prior plan by at least 5%. Eight assignments gave 1.065x. The smallest all-hit ratio was 0.9996x. A host sort checked placement and the GPU payloads matched.
 
+## Share separate HC injection weights across prompt columns
+
+- **Regime.** Qwen3.8-Flash-Next's separate FP32 injection, entry AI
+  (#1592). Each HC mix requests four FP32 rows over K=10240 per column.
+  The Q8_0 down has rank 320 and no injection rows.
+- **Law and prediction before timing.** Eight independent outputs request
+  48 operand bytes per k, or 40 sharing inputs between two rows as in
+  a2adb5f45. Share FP32 weights across four tokens and BF16 inputs
+  across two rows to request 16 bytes before caching and tails. Expect
+  10 to 25% over the faster control from 512 columns. Keep one dot
+  per CTA for small grids. Reject any change in injection bits.
+- **A/B.** For 7 GPUs with held-out GGUF banks, T512+ measured 194.61 to
+  80.38 us, +108.1% over the stronger control, 33/35 cells at least 5%.
+  The 2-row, 4-column tile also covers grids with at least two columns
+  per SM and 16 lane iterations. Across those public-bank cases it
+  gained +68.8%, minimum -3.3%. The first complete RTX 5090 run missed
+  at 4095 and 4096 columns. Keeping the preceding SiLU in the same graph
+  gave +61.2% over both controls on the enabled public-bank cases.
+  These are kernel measurements with generated activations.
+
 ## Long Qwen4 QSA splits over INT8 keys
 
 Qwen4 35B uses ten QSA layers. On INT8 KV from sm_80 both fast
