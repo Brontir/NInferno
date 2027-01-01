@@ -2822,6 +2822,55 @@ int check_fp8_a8(QType qtype, Op op, std::int32_t out_rows, std::int32_t k, std:
     return failures;
 }
 
+// Prompt calls of a row-scaled FP8 weight that its tile of two terms cannot take, each on the
+// 16-bit route --prefill-route a16 names: a workspace too small, none, and gate rows that end inside
+// a tile.
+int check_fp8_pair_stand_ins(QType qtype) {
+    constexpr std::int32_t kK = 1024, kTokens = 75;
+    const auto activation = make_linear_activation(kK, kTokens, 431U, ActivationCompute::A16);
+    DeviceBuffer x(activation.size() * 2);
+    x.copy_from_host(activation.data(), x.bytes);
+    int failures = 0;
+    for (const bool gate : {false, true}) {
+        const std::int32_t rows = gate ? 2600 : 2688;
+        const Weight& weight = cached_weight(qtype, gate ? 2 * rows : rows, kK, 433U).device->weight;
+        const auto run       = [&](std::optional<std::size_t> room) {
+            Tensor tx(x.p, DType::BF16, {kK, kTokens});
+            DeviceBuffer out(static_cast<std::size_t>(rows) * kTokens * 2);
+            Tensor tout(out.p, DType::BF16, {rows, kTokens});
+            generic::Call call = generic::store_call(tx, weight, tout);
+            if (gate) {
+                call.rows = call.segment_rows[0] = call.up_offset = rows;
+                call.epilogue = generic::Epilogue::SwiGlu;
+            }
+            DeviceArena workspace(room.value_or(256));
+            const ops::ScopedPrefillRoutes prefill(true);
+            generic::run(call, ops::LinearPolicy::A16Only, room ? &workspace : nullptr, nullptr);
+            cuda_check(cudaDeviceSynchronize(), "run");
+            return download_bf16(out.p, static_cast<std::size_t>(rows) * kTokens);
+        };
+        ops::RoutePins pins;
+        pins.prefill = ninferno::PrefillRoute::A16;
+        ops::set_route_pins(pins);
+        const auto pinned = run(256);
+        ops::set_route_pins(ops::RoutePins{});
+        const std::size_t whole = generic::workspace_capacity_bytes(
+            {qtype, ops::LinearPolicy::A16Only, rows, kK,
+             gate ? generic::Epilogue::SwiGlu : generic::Epilogue::Store},
+            &weight, kTokens, kTokens);
+        std::vector<std::optional<std::size_t>> rooms = {std::size_t{256}, std::nullopt};
+        if (gate) rooms.push_back(std::max<std::size_t>(whole, 256)); // the rows alone refuse it
+        for (const auto& room : rooms) {
+            if (run(room) == pinned) continue;
+            std::cerr << format_of(qtype).name << (gate ? " gate" : "") << " with "
+                      << (room ? std::to_string(*room) + " bytes" : std::string("no workspace"))
+                      << ": not the 16-bit route's bytes\n";
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 int main() {
     if (!cuda_available()) {
         std::cout << "CUDA unavailable; skipping generic linear test\n";
@@ -3957,6 +4006,9 @@ int main() {
             failures += check_fp8_a8(fp8, op, 2600, 1664, 75, true, 411U, kAuto, true);
         }
         if (generic::fp8_row_terms(ops::LinearPolicy::A16Only) != 2) continue;
+        failures += check_fp8_a8(fp8, Op::Linear, 2688, 1024, 64, true, 413U,
+                                 ninferno::PrefillRoute::A16, true);
+        failures += check_fp8_pair_stand_ins(fp8);
         const std::vector<generic::Route> tiles = {{generic::Family::Fp8BlockMma, 4},
                                                    {generic::Family::Fp8BlockMma, 5},
                                                    {generic::Family::Fp8BlockMma, 6}};

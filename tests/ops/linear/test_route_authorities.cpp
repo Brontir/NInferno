@@ -587,10 +587,12 @@ void check_known() {
         // a route probe forcing quantized activations times that tile too, not the register MMA
         {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 5,
             "route-probe", "", "fp8b.128x128"},
-        // and the tile of a weight with a multiplier a row: with one row an activation beside W4A4
-        // matrices, where they run, else with two, ahead of the table's band of 16-bit routes
+        // and the tile of a weight with a multiplier a row: beside W4A4 matrices, where they run.
+        // Alone it takes two rows an activation where the build has the kernels (below), else the
+        // table's band of 16-bit routes
         {"rtx5090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA8, 4096, true, 0,
-            "fp8-block-rule", "ranker"},
+            ops::detail::kNativeNvfp4 ? "fp8-pair-rule" : "route-table",
+            ops::detail::kNativeNvfp4 ? "ranker" : "measured"},
         {"rtx4090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA4, 4096, true, 0,
             "rmma-rule"},
     };

@@ -223,6 +223,28 @@ std::optional<RouteAnswer> ring_verify(const Ask& ask, const Problem& problem,
     return by_rule(*ring, "ring-verify-rule");
 }
 
+// The FP8 tile's answer to a prefill call, by its heuristic.
+std::optional<Route> fp8_block_route(const Ask& ask, const Problem& problem, const Weight& weight) {
+    if (!ask.prefill() || !fp8_block_a8_admits(problem, ask.tokens)) return std::nullopt;
+    const Route r{Family::Fp8BlockMma,
+                  static_cast<std::uint8_t>(heuristic_fp8_block(problem, ask.tokens))};
+    return route_admits(r, weight, problem.policy) ? std::optional(r) : std::nullopt;
+}
+
+// Whether the tile takes the problem's 16-bit activations as two E4M3 rows each (decision 441).
+// That rule stands here and not among the automatic answers: a call that has to leave its tile asks
+// those for the 16-bit route.
+bool fp8_pairs(const Problem& problem) {
+    return fp8_row_scaled(problem.qtype) && fp8_row_terms(problem.policy) == 2;
+}
+
+std::optional<RouteAnswer> fp8_pair_rule(const Ask& ask, const Problem& problem,
+                                         const Weight& weight) {
+    if (!fp8_pairs(problem)) return std::nullopt;
+    const auto r = fp8_block_route(ask, problem, weight);
+    return r ? std::optional(by_rule(*r, "fp8-pair-rule")) : std::nullopt;
+}
+
 constexpr NamedAuthority kSelectAuthorities[] = {
     {"invariant-profile", invariant_profile},
     {"route-probe", route_probe},
@@ -230,6 +252,7 @@ constexpr NamedAuthority kSelectAuthorities[] = {
     {"route-pin", route_pin},
     {"ring-prefill-rule", ring_prefill},
     {"wide-prefill-rule", wide_prefill},
+    {"fp8-pair-rule", fp8_pair_rule},
     {"volta-hmma", volta_hmma},
     {"ring-verify-rule", ring_verify},
     {"analyzer", analyzer_entry},
@@ -410,11 +433,9 @@ std::optional<RouteAnswer> dense_tune_prefill_band(const Ask& ask, const Problem
 // route table, whose bands for FP8 with a multiplier a row were measured among 16-bit routes.
 std::optional<RouteAnswer> fp8_block_rule(const Ask& ask, const Problem& problem,
                                           const Weight& weight) {
-    if (!ask.prefill() || !fp8_block_a8_admits(problem, ask.tokens)) return std::nullopt;
-    const Route r{Family::Fp8BlockMma,
-                  static_cast<std::uint8_t>(heuristic_fp8_block(problem, ask.tokens))};
-    if (!route_admits(r, weight, problem.policy)) return std::nullopt;
-    return by_rule(r, "fp8-block-rule");
+    if (fp8_pairs(problem)) return std::nullopt;
+    const auto r = fp8_block_route(ask, problem, weight);
+    return r ? std::optional(by_rule(*r, "fp8-block-rule")) : std::nullopt;
 }
 
 constexpr NamedAuthority kAutoAuthorities[] = {
