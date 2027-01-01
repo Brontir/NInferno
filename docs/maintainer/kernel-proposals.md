@@ -82,6 +82,29 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   The replay compared residual, normalized, history and partial buffers.
   These are isolated cooperative launches with generated inputs.
 
+### Mixed IQ2 experts on the eight-slot exact tile
+
+**Regime.** Decision 313 splits mixed experts into two A16 launches. At K2048, T1–32,
+schedule 0, each half still uses the generic path after decision 377. Pinned Qwen4 35B-A3B
+UD-IQ2_XXS has 24/40 trunk banks with IQ2_XXS Gate and IQ2_XS Up. Use complete 16-row
+tiles with eight K warps and two 128-value steps per warp. Keep the rounded BF16 gate.
+
+**Law.** A full CTA reads 16 × 8 × 66 = 8448 Gate bytes or 16 × 8 × 74 = 9472 Up bytes.
+Each lane joins 2 × 2 × 8 = 32 indices and signs. Stage 512 magnitude words and 256 sign
+masks (3072 bytes) for Gate and reuse the IQ2_XS selector for Up. The existing step tile
+removes tail and role checks and distributes the ordered sums without changing their order.
+
+**Prediction and test.** Before the first screen, expect 1.12–1.30× on both projections
+together over the generic halves, and require byte equality at the intermediate and output.
+The layer-0 screen gave 1.367× from the tile, 1.074× from selectors and 1.480× combined.
+Predict 1.30–1.55× on held-out layer 23. Measured 1.464× direct and 1.487×
+relocated in 260 T1–64 cases on 3070/3090/4090/5080. Wider T stress the same schedule.
+Pairing the two Up loads helped the RTX 5080 and lost on the RTX 3090. A separate
+single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispatch.
+
+**On our boards** (decision 417): served in `exact`, +6 % with one chat and +8 % with two on an RTX 3060,
+4070 Ti SUPER and 5070 Ti, texts the same to the byte. Kept.
+
 ### Resolve wide INT8 QSA bitmaps without serial bit enumeration
 
 - **Regime.** A live Qwen3.8-Flash-Next Q2_0 graph at width one and batch
