@@ -4480,6 +4480,18 @@ int main(int argc, char** argv) {
                                                 f < 1024 ? "rmma.m1.n1.w1x4|rmma.m1.n1.w1x4|a16"
                                                          : "rmma.m1.n1.w1x4|rmma.m1.n1.w1x8|a16");
                 }
+                if (down == QType::GGML_IQ4_NL && f == 704) {
+                    // The speed schedule keeps an unsplit K. Match its own generic
+                    // two-subtile fallback and the CPU reference, then move the bank.
+                    Case rows            = c;
+                    rows.label           = "IQ4_NL row Down F704";
+                    constexpr auto kRows = "rmma.m1.n1.w1x4|rmma.m1.n1.w4x1|a16";
+                    failures += check_iq3_block(rows, 8261U, kRows);
+                    rows.experts = 64;
+                    rows.top_k = rows.config.top_k = 4;
+                    rows.epilogue                  = ops::MoeEpilogue::AddResidual;
+                    failures += check_relocation(rows, 8263U, {1, 3, 4, 8, 17}, kRows);
+                }
                 c.experts = 64;
                 c.top_k = c.config.top_k = 4;
                 failures += check_relocation(c, 5029U, {1, 8, 17},

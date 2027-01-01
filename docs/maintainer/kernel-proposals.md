@@ -8299,6 +8299,41 @@ The Linux pre-wait audit found no undeclared loads in 116 kernels.
   to 4352 on 16-row tiles. No change to plan selection or A8. The
   timings cover one A16 stage only. On 360 additional real-bank cases,
   the minimum against the faster of stock 8 and 32 slots was 1.157×.
+
+### Pair IQ4_NL code loads in the unsplit MoE Down schedule
+
+- **Regime.** The short MoE gap next to the split-K entry below. Gemma 4
+  26B UD-IQ3_XXS uses IQ4_NL Down in 29/30 banks. The speed profile
+  chooses four warps over rows at K704, six K visits in the stock decoder.
+  One job of up to eight slots, direct aligned experts, native BF16.
+- **Count.** 64 × 22 × 18 = 25,344 unique weight bytes per active CTA.
+  The generic loader sees the half-step tail on every visit. Issue eleven
+  complete pairs instead. An aligned 64-bit load per lane covers a whole
+  32-byte sector per quad. Two 32-bit instructions touch that sector
+  twice. Exchange one word with the XOR-1 partner per row and pair. Keep
+  two m16n8k16 instructions per scale and the original 22 FP32 FMAs per
+  element. This changes load requests and issue cost, no DRAM byte claim.
+- **Frozen forecasts.** 1.10–1.35× against the generic schedule, 1.05×
+  against the faster of both existing schedules. The paired preload
+  screen expected 5–12% on Ada over its two-visit predecessor. That
+  prediction failed. Its full register unroll Q measured
+  0.944× against current on a 4090. A shared table Z gave
+  1.226× on a 3090. Require identical bytes and at least 5% over
+  the stronger production timing on multiple boards. Preserve the split
+  schedule's different order. No schedule choice by timing.
+- **Test.** Real UD-IQ3_S layer 22, H2816, 128 experts, synthetic top-8
+  jobs and activations, T1–64, eleven alternating ABBA/BAAB samples per
+  cell. Four SM86 boards (3060/70/80/90). The Z confirmation expected
+  1.10–1.22×. It gave 1.206× across direct cases. Q instead gave
+  1.304×, with 1.281× over current for rotating spread and uniform,
+  1.161× over the faster stock median, 98/104 at least 1.05×.
+  Recheck Q's integrated guard on 3070/90, repeat on 3090 and add a 3060. Forecast
+  1.10–1.30× rotating. Actual 1.281×, 1.131× against
+  the faster order. No byte mismatches. No end-to-end speed claim.
+- **Scope.** The existing native BF16 paired-step architecture range
+  only. The 5080 lacked a 5% lead over faster stock in its screen.
+  Other widths, stages and geometries retain their implementations.
+
 ### Exact IQ4_NL grouped Down over two 32-value blocks at a time
 
 - Regime. A16 Down in the narrow invariant route. One eight-slot job,
