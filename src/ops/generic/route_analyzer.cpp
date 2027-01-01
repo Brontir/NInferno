@@ -78,7 +78,11 @@ constexpr int kR8StaticSmem   = 48 * 1024;           // arch_limits.h kStaticSha
 constexpr int kVecWarps       = 4;                   // ggml_vec.cu kVecWarps
 constexpr int kVecTwinBlocks  = 7;                   // ggml_vec.cu kVecBoundedBlocks
 constexpr int kVecKs[]        = {5120, 6144, 17408}; // ggml_vec.cu vec_launch_k
-constexpr double kMixStaged   = 1.52; // of Qwen4's mix on Volta (mix_ns), DECISIONS 400
+// Of Qwen4's mix on Volta (mix_ns, DECISIONS 400): the reads of shared memory, fitted; and the
+// clock the Quadro GV100 of the times ran them at, 1,447 MHz by nvidia-smi, beside the 1,627 of its
+// facts.
+constexpr double kMixStaged   = 1.52;
+constexpr double kMixClock    = 1447.0 / 1627.0;
 constexpr int kVoltaCtaRows   = 32;                  // generic_volta_hmma.cuh kCtaRows
 
 // The narrow-load facts per architecture (probe narrow.cu, #1183): a warp load's issue cap at
@@ -1989,8 +1993,8 @@ std::optional<double> mix_ns(const Card& c, MixSide side, QType qtype, std::int3
     double rounds = 0;
     for (double left = ctas; left > 0; left -= occ * c.sms) {
         const double held = std::ceil(std::min(left, occ * c.sms) / c.sms);
-        rounds +=
-            (std::max(held * kWarps * instructions / kPartitions, stalls) + held * staged) / c.clk;
+        rounds += (std::max(held * kWarps * instructions / kPartitions, stalls) + held * staged) /
+                  (kMixClock * c.clk);
     }
     note("launch", launch);
     note("ctas", ctas);
