@@ -863,7 +863,8 @@ bool wide_tile_runs(const CallSpec& spec, ops::detail::Gemma4PrefillSlices slice
 }
 
 // The prefill tile of a 512-wide group-8 or group-16 layer (32 rows on 128-column warp slices, or
-// 64 rows on 256-column slices, per device and T) must not change a byte: the same call under each.
+// 64 rows on 256-column slices, per device and T) and the tall one of a 64-wide layer (128 or
+// 256 rows) must not change a byte: the same call under each.
 // Where the build runs the narrow tile under both overrides, the comparison is skipped and says so.
 int run_slice_width_invariance(const CallSpec& spec) {
     const Logical data = make_logical(spec);
@@ -1193,7 +1194,8 @@ int main() {
             failures += run_call({&kFull12, 1100, 2560, 0, 0, 0, 1.0F, -1, seed++});
             failures += run_call({&kFull12, 37, 1001, 3, 0, 0, 1.0F, -1, seed++});
             ops::detail::gemma4_attention_set_prefill_slices(Gemma4PrefillSlices::Auto);
-            for (const Geometry* geometry : {&kFull31, &kFull26, &kFull12}) {
+            // And the tall tile of 64-wide heads, 128 rows against 256.
+            for (const Geometry* geometry : {&kFull31, &kFull26, &kFull12, &kOssFull}) {
                 // On the row grid, off it (a call starting 3 tokens into a block), short and long.
                 failures += run_slice_width_invariance({geometry, 1100, 2560, 0, 0, 0, 1.0F, -1,
                                                         seed++});
@@ -1207,7 +1209,8 @@ int main() {
         }
 
         std::printf("chained prefill of the full layers (plain vs chained: bytes)\n");
-        for (const Geometry* geometry : {&kFull26, &kFull31, &kFull12, &kGroup6D512}) {
+        for (const Geometry* geometry : {&kFull26, &kFull31, &kFull12, &kGroup6D512, &kOssFull,
+                                         &kDraftFull26, &kDraftFull31}) {
             // One span (short keys), several, a call off the row grid, both prefill tiles.
             failures += run_chain_invariance({geometry, 300, 0, 0, 0, 0, 1.0F, -1, seed++});
             failures += run_chain_invariance({geometry, 1100, 2560, 0, 0, 0, 1.0F, -1, seed++});
