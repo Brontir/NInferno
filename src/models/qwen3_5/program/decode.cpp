@@ -882,64 +882,64 @@ void ProgramImpl::read_speculative_logprobs(const LaunchRows& part, std::size_t 
     const Tensor& logits = window.mtp ? window.mtp->target_logits : window.dflash->target_logits;
     const Tensor& tokens =
         window.mtp ? window.mtp->licensed_tokens : window.dflash->licensed_tokens;
-    std::int32_t asked = 0;
-    for (std::size_t i = 0; i < part.size; ++i) {
-        const RequestControl& request = requests[part.lanes[i]];
-        if (request.sampling_host.logprobs < 0) { continue; }
-        asked += static_cast<std::int32_t>(request.pending.produced);
+    const auto columns = static_cast<std::int32_t>(width);
+    if (logits.ne[1] != columns || tokens.ne[0] != columns) {
+        throw std::logic_error("a round's logits and tokens have another width than its window");
     }
-    if (asked == 0) { return; }
+    const auto asks = [&](std::size_t i) {
+        return requests[part.lanes[i]].sampling_host.logprobs;
+    };
+    const std::size_t count = part.size * width;
     constexpr std::size_t kRecord = sizeof(ops::TokenLogprobs);
     static_assert(kRecord % sizeof(std::int32_t) == 0);
-    auto scope = work.scope();
-    Tensor records =
-        work.alloc(DType::I32, {static_cast<std::int32_t>(kRecord / sizeof(std::int32_t)), asked});
+    auto scope     = work.scope();
+    Tensor records = work.alloc(DType::I32, {static_cast<std::int32_t>(kRecord / sizeof(std::int32_t)),
+                                             static_cast<std::int32_t>(count)});
     auto* const out = static_cast<ops::TokenLogprobs*>(records.data);
-    std::int32_t at = 0;
-    // `count` tokens of launch row i from its `token`-th on, drawn by the columns from `column` on.
-    const auto launch = [&](std::size_t i, std::int32_t token, std::int32_t column,
-                            std::int32_t count) {
-        if (count == 0) { return; }
-        const std::int64_t row    = static_cast<std::int64_t>(i);
-        const std::int64_t values = (row * logits.ne[1] + column) * logits.ne[0];
-        const Tensor drew(static_cast<std::byte*>(logits.data) +
-                              values * static_cast<std::int64_t>(sizeof(std::uint16_t)),
-                          DType::BF16, {logits.ne[0], count});
-        const Tensor drawn(static_cast<std::int32_t*>(tokens.data) + row * tokens.ne[0] + token,
-                           DType::I32, {count});
-        ops::token_logprobs(drew, drawn, model.traits().public_tokens,
-                            requests[part.lanes[i]].sampling_host.logprobs, out + at,
+    // The records of the tokens from place `token` of launch row `row` on, drawn by the `length`
+    // columns from `column` of that row on.
+    const auto launch = [&](std::size_t row, std::size_t token, std::size_t column,
+                            std::size_t length, std::int32_t alternatives) {
+        const auto first = static_cast<std::int64_t>(row * width + column) * logits.ne[0];
+        const std::size_t place = row * width + token;
+        const auto extent       = static_cast<std::int32_t>(length);
+        const Tensor drew(static_cast<std::uint16_t*>(logits.data) + first, DType::BF16,
+                          {logits.ne[0], extent});
+        const Tensor drawn(static_cast<std::int32_t*>(tokens.data) + place, DType::I32, {extent});
+        ops::token_logprobs(drew, drawn, model.traits().public_tokens, alternatives, out + place,
                             device.stream);
-        at += count;
     };
+    // Rows side by side that ask for as many alternatives share a launch, the columns past their
+    // tokens in it: a column is a CTA, and a launch costs more than those.
+    for (std::size_t i = 0; i < part.size;) {
+        std::size_t end = i + 1;
+        while (end < part.size && asks(end) == asks(i)) { ++end; }
+        if (asks(i) >= 0) { launch(i, 0, 0, (end - i) * width, asks(i)); }
+        i = end;
+    }
     for (std::size_t i = 0; i < part.size; ++i) {
-        const RequestControl& request = requests[part.lanes[i]];
-        if (request.sampling_host.logprobs < 0) { continue; }
         // A row that went on from a side draft drew its last token in that draft's column.
-        const auto count = static_cast<std::int32_t>(request.pending.produced);
-        const auto last  = static_cast<std::int32_t>(request.pending.last_column);
-        const bool side  = last + 1 != count;
-        launch(i, 0, 0, side ? count - 1 : count);
-        if (side) { launch(i, count - 1, last, 1); }
-    }
-    const std::size_t bytes = static_cast<std::size_t>(asked) * kRecord;
-    if (!verify_logprobs_host || verify_logprobs_host->size() < bytes) {
-        std::size_t columns = width;
-        for (const LaunchWindow& other : launch_windows) {
-            columns = std::max(columns, static_cast<std::size_t>(other.drafts) + 1U);
+        const PendingCandidate& pending = requests[part.lanes[i]].pending;
+        if (asks(i) >= 0 && pending.last_column + 1U != pending.produced) {
+            launch(i, pending.produced - 1U, pending.last_column, 1, asks(i));
         }
-        verify_logprobs_host.emplace(max_concurrency * columns * kRecord);
     }
-    CUDA_CHECK(cudaMemcpyAsync(verify_logprobs_host->data(), records.data, bytes,
+    if (!verify_logprobs_host) {
+        std::size_t widest = width;
+        for (const LaunchWindow& other : launch_windows) {
+            widest = std::max(widest, static_cast<std::size_t>(other.drafts) + 1U);
+        }
+        verify_logprobs_host.emplace(max_concurrency * widest * kRecord);
+    }
+    CUDA_CHECK(cudaMemcpyAsync(verify_logprobs_host->data(), records.data, count * kRecord,
                                cudaMemcpyDeviceToHost, device.stream));
     device.synchronize();
     const auto* read = static_cast<const ops::TokenLogprobs*>(verify_logprobs_host->data());
     for (std::size_t i = 0; i < part.size; ++i) {
-        const RequestControl& request = requests[part.lanes[i]];
-        if (request.sampling_host.logprobs < 0) { continue; }
-        std::copy_n(read, request.pending.produced,
-                    round_logprobs.begin() + static_cast<std::ptrdiff_t>(part.rows[i] * width));
-        read += request.pending.produced;
+        if (asks(i) < 0) { continue; }
+        std::copy_n(read + i * width, requests[part.lanes[i]].pending.produced,
+                    round_logprobs.begin() +
+                        static_cast<std::ptrdiff_t>(part.rows[i] * width));
     }
 }
 
@@ -982,7 +982,7 @@ runtime::BatchedGeneratedRound ProgramImpl::publish_step(std::size_t rows,
                 round_logprobs[plain.rows[i] * width] = ordinary_host_egress->logprobs[i];
             }
         }
-        if (speculative.size != 0) { read_speculative_logprobs(speculative, width); }
+        if (any_asks(speculative)) { read_speculative_logprobs(speculative, width); }
     }
     const std::span<const ops::TokenLogprobs> logprobs(round_logprobs);
     if (speculative.size == 0 && ordinary_steps == 1) {
