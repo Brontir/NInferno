@@ -10055,3 +10055,16 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## Pack a short grouped activation block per warp
+
+- **Use.** Grouped MoE activation packing into G32 W4A8 and MXFP8 blocks,
+  including padded and strided rows. Keep the existing wide and flat paths
+  beyond two eight-warp blocks per SM, and all existing paths below SM80.
+- **Prediction.** Split a serial block across four lanes to shorten the max
+  chain and coalesce codes. Estimate 12 to 40 % on small grids. The pilot
+  favored eight lanes, so also try integer warp reductions over 8 to 32.
+- **Measured.** A full warp per G32 block gave 24.75 % at the median of
+  396 active cases with at least 17 rows on eight boards in repeated graphs.
+  One was slower by 1.6 %. The cold single-call median was flat. Avoid
+  spreading large grids across more warps. This is packing time alone.
