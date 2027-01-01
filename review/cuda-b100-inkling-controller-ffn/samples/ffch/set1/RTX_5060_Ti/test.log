@@ -1,0 +1,128 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5060 Ti, 620.73.04, P1, 2572 MHz, 43.80, 150.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+main.cu(117): warning #177-D: function "ninferno::ops::<unnamed>::warp_max" was declared but never referenced
+  __attribute__((device)) __inline__ __attribute__((always_inline)) float warp_max(float v) {
+                                                                          ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+main.cu(117): warning #177-D: function "ninferno::ops::<unnamed>::warp_max" was declared but never referenced
+  __attribute__((device)) __inline__ __attribute__((always_inline)) float warp_max(float v) {
+                                                                          ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+ptxas info    : 33809 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops39_GLOBAL__N__f9278584_7_main_cu_52111a5c22controller_norm_kernelILi256ELi6ELb0EEEvNS1_14ControllerNormES3_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops39_GLOBAL__N__f9278584_7_main_cu_52111a5c22controller_norm_kernelILi256ELi6ELb0EEEvNS1_14ControllerNormES3_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 67.296 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops39_GLOBAL__N__f9278584_7_main_cu_52111a5c25norm_pair_resident_kernelILi16EEEvPK13__nv_bfloat16S5_PS3_i' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops39_GLOBAL__N__f9278584_7_main_cu_52111a5c25norm_pair_resident_kernelILi16EEEvPK13__nv_bfloat16S5_PS3_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 40.963 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops39_GLOBAL__N__f9278584_7_main_cu_52111a5c14control_kernelEPK13__nv_bfloat16S4_S4_S4_PS2_l' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops39_GLOBAL__N__f9278584_7_main_cu_52111a5c14control_kernelEPK13__nv_bfloat16S4_S4_S4_PS2_l
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 19 registers, used 0 barriers
+ptxas info    : Compile time = 3.467 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi4ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi4ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 1536 bytes smem
+ptxas info    : Compile time = 26.246 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi2ELi2ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi2ELi2ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 1024 bytes smem
+ptxas info    : Compile time = 26.404 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 7680 bytes smem
+ptxas info    : Compile time = 31.197 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 0 barriers
+ptxas info    : Compile time = 23.741 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 3584 bytes smem
+ptxas info    : Compile time = 28.940 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE1ELi256ELi6ELb1ELi0ELb1ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE1ELi256ELi6ELb1ELi0ELb1ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 21.960 ms
+ptxas info    : Compiling entry function '_Z9up_kernelILi4ELi4EEv2Upi' for 'sm_120a'
+ptxas info    : Function properties for _Z9up_kernelILi4ELi4EEv2Upi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 7.211 ms
+ptxas info    : Compiling entry function '_Z9up_kernelILi2ELi4EEv2Upi' for 'sm_120a'
+ptxas info    : Function properties for _Z9up_kernelILi2ELi4EEv2Upi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 6.728 ms
+ptxas info    : Compiling entry function '_Z9up_kernelILi1ELi4EEv2Upi' for 'sm_120a'
+ptxas info    : Function properties for _Z9up_kernelILi1ELi4EEv2Upi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 6.524 ms
+ptxas info    : 33809 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10update_ffnILi4EEEvNS2_13ControlUpdateE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10update_ffnILi4EEEvNS2_13ControlUpdateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 0 barriers
+ptxas info    : Compile time = 27.045 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10update_ffnILi2EEEvNS2_13ControlUpdateE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10update_ffnILi2EEEvNS2_13ControlUpdateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 0 barriers
+ptxas info    : Compile time = 21.692 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10update_ffnILi1EEEvNS2_13ControlUpdateE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10update_ffnILi1EEEvNS2_13ControlUpdateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 0 barriers
+ptxas info    : Compile time = 20.296 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10expand_sixILi4EEEvNS2_13ControlExpandE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10expand_sixILi4EEEvNS2_13ControlExpandE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 7.834 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10expand_sixILi2EEEvNS2_13ControlExpandE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10expand_sixILi2EEEvNS2_13ControlExpandE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 7.428 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic10expand_sixILi1EEEvNS2_13ControlExpandE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic10expand_sixILi1EEEvNS2_13ControlExpandE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 7.426 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11down_tripleILi16EEEvNS2_11ControlDownE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11down_tripleILi16EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 7680 bytes smem
+ptxas info    : Compile time = 25.053 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11down_tripleILi8EEEvNS2_11ControlDownE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11down_tripleILi8EEEvNS2_11ControlDownE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 3584 bytes smem
+ptxas info    : Compile time = 20.241 ms
+dependency=1
