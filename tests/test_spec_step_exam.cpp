@@ -81,7 +81,7 @@ void expect(bool ok, const std::string& what) {
 constexpr double kRefitGain    = 0.1;                    // three times it of the level
 constexpr double kMissRefitGain = 0.3;                    // of the misses' error in a step's price
 constexpr double kHoldoutDrift = 0.5;                    // of the score its record states
-// Of each board's cells: the RTX 2080 Ti is the furthest off, 3.3 % within a group and 7.6 in its
+// Of each board's cells: the RTX 2080 Ti is the furthest off, 3.2 % within a group and 7.4 in its
 // level, and an RTX 4090 2.0 and 2.1.
 constexpr double kBoardWithin = 5.7, kBoardLevel = 8.5;
 
