@@ -10012,6 +10012,19 @@ On our boards (decision 430): kept on RTX 30. Gemma 4 26B UD-IQ3_XXS in `fast` o
 - **Measured.** 1,032 to 333 us there, and a quarter of the time on RTX 3090, 4060 Ti, 4070 Ti SUPER and
   5070 Ti. Decision 443.
 
+### One tile for a prompt's i-quant gate and up, joined or a half at a time
+
+Files: `src/ops/moe/moe_iq_prompt_up.cuh`, launched by `moe_gemm_ggml_iq2s_frag.cu`, `moe_gemm_ggml_iq3xxs_frag.cu` and `moe_gemm_ggml_iq3s.cu`.
+
+Problem: a job of 64 slots on the general tile holds two steps of a row for eight column tiles, more registers than a thread has. Decision 384 replaced it for the joined gate and up of IQ2_S. IQ3_XXS, IQ3_S and every pair of banks in two formats still ran it.
+
+Change: the tile of 384 is a template over the decoder and the number of banks (`Sets` 2 for both, 1 for `Stage::Half`). It keeps the planner's jobs, splits one of 64 slots over two CTAs and has one step in flight.
+
+Bytes: every sum adds the same products in the same order; `test_moe_frag` compares them at both edges of a half job and of a whole one.
+
+On our boards (decision 444): kept. Prompts of Inkling 2 Mini UD-IQ3_XXS gain 6 to 8 % on an RTX 3090,
+an RTX 4070 Ti SUPER and an RTX 5070 Ti.
+
 ## Two E4M3 terms for a 16-bit activation (441)
 
 - **Seen.** A prompt's row-scaled FP8 matrices of Nemotron 3.5 30B NVFP4 run on the register MMA

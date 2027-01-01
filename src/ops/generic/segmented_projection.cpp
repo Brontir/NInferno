@@ -44,16 +44,34 @@ bool same_parent(const ProjectionSlice& a, const ProjectionSlice& b) {
            a.parent.input_scale_divisor == b.parent.input_scale_divisor;
 }
 
-std::size_t slice_capacity(const ProjectionSlice& s, std::int32_t min_tokens,
-                           std::int32_t max_tokens) {
-    // Consecutive slices of one parent can become a call up to the parent's rows. The ring tile's
-    // CTAs, and with them its workspace, need not grow with the rows.
+// The consecutive slices of one parent from `begin` on: the slice after them, and their rows.
+struct SliceRun {
+    std::size_t end   = 0;
+    std::int32_t rows = 0;
+};
+
+SliceRun run_from(const SegmentedProjectionWeights& w, std::size_t begin) {
+    SliceRun run{begin + 1, w.slices[begin].rows};
+    while (run.end < w.slices.size() && same_parent(w.slices[run.end - 1], w.slices[run.end])) {
+        run.rows += w.slices[run.end++].rows;
+    }
+    return run;
+}
+
+// The most that one of the projection's calls takes. project() makes a call of every run (no caller
+// has more outputs than a call, generic::kMaxSegments, which would divide one), and a tile's
+// workspace need not grow with the rows: neither a slice's nor the whole parent's bounds a run's.
+std::size_t runs_capacity(const SegmentedProjectionWeights& w, std::int32_t min_tokens,
+                          std::int32_t max_tokens) {
     std::size_t most = 0;
-    for (const std::int32_t rows : {s.rows, std::max(s.rows, s.parent.n)}) {
+    for (std::size_t i = 0; i < w.slices.size();) {
+        const ProjectionSlice& s = w.slices[i];
+        const SliceRun run       = run_from(w, i);
         most =
-            std::max(most, generic::workspace_capacity_bytes({s.parent.qtype, s.policy, rows,
+            std::max(most, generic::workspace_capacity_bytes({s.parent.qtype, s.policy, run.rows,
                                                               s.parent.k, generic::Epilogue::Store},
                                                              &s.parent, min_tokens, max_tokens));
+        i = run.end;
     }
     return most;
 }
@@ -95,24 +113,17 @@ void project(const Tensor& x_matrix, const SegmentedProjectionWeights& w,
         const auto free  = next <= workspace.capacity() ? workspace.capacity() - next : 0;
         int vec_groups   = 0;
         for (std::size_t g = 0; g < w.slices.size();) {
-            std::size_t h       = g + 1;
-            std::int32_t g_rows = w.slices[g].rows;
-            while (h < w.slices.size() && same_parent(w.slices[h - 1], w.slices[h])) {
-                g_rows += w.slices[h].rows;
-                ++h;
-            }
             const ProjectionSlice& s = w.slices[g];
-            if (generic::ggml_vec_takes_tuned(x_matrix, s.parent, s.policy, s.row_begin, g_rows,
+            const SliceRun run       = run_from(w, g);
+            if (generic::ggml_vec_takes_tuned(x_matrix, s.parent, s.policy, s.row_begin, run.rows,
                                               free, stream)) {
                 ++vec_groups;
             }
-            g = h;
+            g = run.end;
         }
-        // Sharing must leave the ordinary workspace for every slice, including those that run
+        // Sharing must leave the ordinary workspace for every call, including those that run
         // a different route. In a short arena the allocation could otherwise change their route.
-        if (vec_groups >= 2 && std::ranges::all_of(w.slices, [&](const ProjectionSlice& s) {
-                return slice_capacity(s, tokens, tokens) <= free;
-            })) {
+        if (vec_groups >= 2 && runs_capacity(w, tokens, tokens) <= free) {
             void* q8 = workspace.alloc_bytes(bytes).data;
             prepared = generic::ggml_vec_quantize(x_matrix, q8, stream);
         }
@@ -135,12 +146,7 @@ void project(const Tensor& x_matrix, const SegmentedProjectionWeights& w,
         return released;
     };
     while (i < w.slices.size()) {
-        std::size_t j     = i + 1;
-        std::int32_t rows = w.slices[i].rows;
-        while (j < w.slices.size() && same_parent(w.slices[j - 1], w.slices[j])) {
-            rows += w.slices[j].rows;
-            ++j;
-        }
+        const auto [end, rows] = run_from(w, i);
         // Logical rows [logical, logical + rows) of parent rows [row_begin, row_begin + rows).
         const ProjectionSlice& first = w.slices[i];
         std::int32_t done            = 0;
@@ -177,14 +183,13 @@ void project(const Tensor& x_matrix, const SegmentedProjectionWeights& w,
             done += taken;
         }
         logical += rows;
-        i = j;
+        i = end;
     }
     launch(false);
 }
 
 std::size_t projection_capacity(const SegmentedProjectionWeights& w, std::int32_t min_tokens,
                                 std::int32_t max_tokens) {
-    std::size_t bytes  = 0;
     std::size_t shared = 0; // project()'s q8_1 activation for the vector kernel's calls
     for (const auto& s : w.slices) {
         if (generic::ggml_vec_format(s.parent.qtype) && allows_a8(s.policy) &&
@@ -195,9 +200,8 @@ std::size_t projection_capacity(const SegmentedProjectionWeights& w, std::int32_
                                      s.parent.k, std::min(max_tokens, generic::kGgmlVecMaxTokens)) +
                                      256);
         }
-        bytes = std::max(bytes, slice_capacity(s, min_tokens, max_tokens));
     }
-    return bytes + shared;
+    return runs_capacity(w, min_tokens, max_tokens) + shared;
 }
 
 // The two halves of a [gate; up] projection as one weight's consecutive rows each, or nullopt.
@@ -208,12 +212,7 @@ gated_halves(const SegmentedProjectionWeights& w) {
     std::optional<generic::PairHalf> gate, up;
     std::int32_t logical = 0;
     for (std::size_t i = 0; i < w.slices.size();) {
-        std::size_t j     = i + 1;
-        std::int32_t rows = w.slices[i].rows;
-        while (j < w.slices.size() && same_parent(w.slices[j - 1], w.slices[j])) {
-            rows += w.slices[j].rows;
-            ++j;
-        }
+        const auto [end, rows] = run_from(w, i);
         const generic::PairHalf h{&w.slices[i].parent, w.slices[i].policy, w.slices[i].row_begin};
         if (logical == 0 && rows == half) {
             gate = h;
@@ -223,7 +222,7 @@ gated_halves(const SegmentedProjectionWeights& w) {
             return std::nullopt;
         }
         logical += rows;
-        i = j;
+        i = end;
     }
     if (!gate || !up) return std::nullopt;
     return std::pair{*gate, *up};
