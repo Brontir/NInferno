@@ -308,17 +308,15 @@ void volta_forms() {
 // 260 x 8192: 35.1, 35.1 and 50.7 us, DECISIONS 337).
 void volta_steps() {
     const auto steps = [](int rows, int k, int tokens, bool chain) {
-        const auto count = gen::volta_hmma_steps(WeightCodec::Q8, gen::Epilogue::Store, rows, k,
-                                                 tokens, 80, {}, chain);
-        return count.value_or(gen::VoltaHmmaSteps{});
+        return gen::volta_hmma_steps(WeightCodec::Q8, gen::Epilogue::Store, rows, k, tokens, 80, {},
+                                     chain)
+            .value_or(0);
     };
-    const double at9 = steps(260, 8192, 9, true).steps, at16 = steps(260, 8192, 16, true).steps,
-                 at32 = steps(260, 8192, 32, true).steps;
+    const double at9 = steps(260, 8192, 9, true), at16 = steps(260, 8192, 16, true),
+                 at32 = steps(260, 8192, 32, true);
     check(at9 > 0 && at9 == at16, "a lone CTA's steps are the same at 9 and 16 columns");
     check(at32 > 1.4 * at16 && at32 < 1.7 * at16, "at 32 columns the tile's own chain is longer");
-    check(steps(260, 8192, 32, false).steps == at16, "which the choice of a form leaves out");
-    check(steps(260, 8192, 9, true).together && !steps(248320, 2048, 9, true).together,
-          "few CTAs go in step, a head's thousands do not");
+    check(steps(260, 8192, 32, false) == at16, "which the choice of a form leaves out");
 }
 
 // What a plan reserves for a prompt's decoded weights on Volta (generic_volta_cutlass_sizes.cpp)

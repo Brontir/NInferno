@@ -83,9 +83,8 @@ std::string_view volta_hmma_format(WeightCodec codec) {
     }
 }
 
-std::optional<VoltaHmmaSteps> volta_hmma_steps(WeightCodec codec, Epilogue epilogue, int rows,
-                                               int k, int tokens, int sms, VoltaHmmaForm form,
-                                               bool chain) {
+std::optional<double> volta_hmma_steps(WeightCodec codec, Epilogue epilogue, int rows, int k,
+                                       int tokens, int sms, VoltaHmmaForm form, bool chain) {
     const int groups = volta_hmma_groups(tokens);
     const bool sides = volta_hmma_sides(codec, epilogue, groups);
     const int teams  = (form.halves ? 2 : 1) * (sides ? 2 : 1);
@@ -108,16 +107,11 @@ std::optional<VoltaHmmaSteps> volta_hmma_steps(WeightCodec codec, Epilogue epilo
     };
     const double share = rows / (32.0 * std::max(sms, 1)); // CTAs an SM
     const double held = own->resident, most = std::ceil(share);
-    VoltaHmmaSteps out{.steps = form.own ? 0.0 : kVoltaConvertSteps, .together = true};
+    const double staging = form.own ? 0.0 : kVoltaConvertSteps;
     // Past some eight waves they no longer stand in step.
-    if (share > 8 * held) {
-        out.steps += share / held * wave(held);
-        out.together = false;
-        return out;
-    }
+    if (share > 8 * held) return staging + share / held * wave(held);
     const double rest = std::fmod(most, held);
-    out.steps += std::floor(most / held) * wave(held) + (rest > 0 ? wave(rest) : 0);
-    return out;
+    return staging + std::floor(most / held) * wave(held) + (rest > 0 ? wave(rest) : 0);
 }
 
 VoltaHmmaForm volta_hmma_form(WeightCodec codec, Epilogue epilogue, int rows, int k, int tokens,
@@ -129,8 +123,8 @@ VoltaHmmaForm volta_hmma_form(WeightCodec codec, Epilogue epilogue, int rows, in
             if (!own && !room) continue;
             const VoltaHmmaForm form{.halves = halves, .own = own};
             const auto count = volta_hmma_steps(codec, epilogue, rows, k, tokens, sms, form, false);
-            if (count && count->steps < least) {
-                least = count->steps;
+            if (count && *count < least) {
+                least = *count;
                 best  = form;
             }
         }

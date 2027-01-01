@@ -1566,9 +1566,8 @@ std::optional<KernelFacts> section_row(const Card& c, std::string_view family,
 }
 
 // The HMMA kernel's price is the count of steps its form is picked by (volta_hmma_steps), at the
-// clock the board runs, and the weights' time on the bus (DECISIONS 337). While the CTAs of an SM
-// go in step each waits for the superblocks of all of them and then computes: the two times add.
-// Once they do not, one CTA's loads pass behind another's work: the root of the sum of squares.
+// clock the board runs, and the weights' time on the bus (DECISIONS 337). The CTAs of an SM go in
+// step: each waits for the superblocks of all of them and then computes, so the two times add.
 std::optional<double> volta_hmma_price(const Card& c, const Settings& s, WeightCodec codec, int n,
                                        int k, int T, double bits, double sets, Epilogue ep) {
     namespace g = detail::generic;
@@ -1581,7 +1580,7 @@ std::optional<double> volta_hmma_price(const Card& c, const Settings& s, WeightC
             groups == 1 ? g::volta_hmma_form(codec, ep, n, k, columns, sms) : g::VoltaHmmaForm{};
         const auto count = g::volta_hmma_steps(codec, ep, n, k, columns, sms, form, true);
         if (!count) return std::nullopt;
-        const double steps = count->steps / c.clk;
+        const double steps = *count / c.clk;
         const double dram  = double(n) * k * bits / 8.0 * sets / c.bus;
         const double ctas  = std::ceil(double(n) / kVoltaCtaRows);
         // The launch that converts the activation goes ahead of the tile's.
@@ -1590,8 +1589,7 @@ std::optional<double> volta_hmma_price(const Card& c, const Settings& s, WeightC
         note("launches", stage + launch_ns(c, s, ctas));
         note("steps", steps);
         note("DRAM", dram);
-        t += stage + launch_ns(c, s, ctas) +
-             (count->together ? steps + dram : std::hypot(steps, dram));
+        t += stage + launch_ns(c, s, ctas) + steps + dram;
     }
     return t;
 }
