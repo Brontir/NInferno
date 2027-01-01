@@ -1,14 +1,25 @@
 #include "core/device.h"
+#include "core/host_cpu_wait.h"
 #include "core/kernel_recording.h"
 #include "core/cuda_error.h"
 #include "ninferno/option_enums.h"
 
+#include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
+
+#if defined(__linux__)
+#    include <fcntl.h>
+#    include <unistd.h>
+#endif
 
 namespace ninferno {
 namespace {
@@ -66,6 +77,97 @@ void rethrow_with_context(const std::string& context) {
     }
 }
 
+// DeviceContext::synchronize()'s other wait: the rule, the file it reads and the event a sleeping
+// thread waits on.
+class HostSleep {
+public:
+    explicit HostSleep(const DeviceContext& context) {
+        context.bind_to_current_thread();
+        CUDA_CHECK(
+            cudaEventCreateWithFlags(&event_, cudaEventBlockingSync | cudaEventDisableTiming));
+    }
+
+    ~HostSleep() {
+        close_file();
+        destroy_event(event_);
+    }
+
+    HostSleep(const HostSleep&)            = delete;
+    HostSleep& operator=(const HostSleep&) = delete;
+
+    // Whether the kernel keeps the time a thread waited for a core.
+    [[nodiscard]] static bool supported() {
+#if defined(__linux__)
+        const int file        = ::open(kFile, O_RDONLY | O_CLOEXEC);
+        const bool has_number = file >= 0 && waited_ns(file).has_value();
+        if (file >= 0) { ::close(file); }
+        return has_number;
+#else
+        return false;
+#endif
+    }
+
+    // Sleeps until the work on `stream` is done where the rule says so; false: the caller waits.
+    bool wait(cudaStream_t stream) {
+        // One thread launches an engine's work. Another that waits at the same moment spins.
+        const std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock) { return false; }
+        const auto now = HostCpuWait::Clock::now();
+        if (rule_.due(now)) { read(now); }
+        sleeps_.store(rule_.sleeps(), std::memory_order_relaxed);
+        if (!rule_.sleeps()) { return false; }
+        CUDA_CHECK(cudaEventRecord(event_, stream));
+        CUDA_CHECK(cudaEventSynchronize(event_));
+        return true;
+    }
+
+    [[nodiscard]] bool sleeps() const noexcept { return sleeps_.load(std::memory_order_relaxed); }
+
+private:
+#if defined(__linux__)
+    static constexpr const char* kFile = "/proc/thread-self/schedstat";
+
+    // "<ns on a core> <ns ready without one> <turns>"
+    [[nodiscard]] static std::optional<std::uint64_t> waited_ns(int file) {
+        char text[96];
+        const ssize_t size = ::pread(file, text, sizeof(text) - 1, 0);
+        if (size <= 0) { return std::nullopt; }
+        text[size]                = '\0';
+        unsigned long long waited = 0;
+        if (std::sscanf(text, "%*llu %llu", &waited) != 1) { return std::nullopt; }
+        return waited;
+    }
+
+    void read(HostCpuWait::Clock::time_point now) {
+        if (file_ < 0 || thread_ != std::this_thread::get_id()) {
+            close_file();
+            thread_ = std::this_thread::get_id();
+            file_   = ::open(kFile, O_RDONLY | O_CLOEXEC);
+            rule_.another_thread();
+        }
+        if (const auto waited = file_ >= 0 ? waited_ns(file_) : std::nullopt) {
+            rule_.read(*waited, now);
+        }
+    }
+
+    void close_file() noexcept {
+        if (file_ >= 0) { ::close(file_); }
+        file_ = -1;
+    }
+#else
+    void read(HostCpuWait::Clock::time_point) {}
+
+    void close_file() noexcept {}
+#endif
+
+    std::mutex mutex_;
+    HostCpuWait rule_;
+    std::atomic<bool> sleeps_{false};
+    cudaEvent_t event_ = nullptr;
+    std::thread::id thread_;
+    int file_ = -1;
+};
+
 DeviceContext::DeviceContext(int device_id) : DeviceContext(device_id, CudaSyncSchedule::Spin) {}
 
 DeviceContext::DeviceContext(int device_id, CudaSyncSchedule sync) : device(device_id) {
@@ -114,13 +216,14 @@ DeviceContext::DeviceContext(int device_id, CudaSyncSchedule sync) : device(devi
 
 DeviceContext::~DeviceContext() {
     if (stream != nullptr || transfer_stream != nullptr) { bind_to_current_thread_noexcept(); }
+    host_sleep_.reset();
     destroy_stream(transfer_stream);
     destroy_stream(stream);
 }
 
 DeviceContext::DeviceContext(DeviceContext&& other) noexcept
     : device(other.device), stream(other.stream), transfer_stream(other.transfer_stream),
-      props(other.props) {
+      props(other.props), host_sleep_(std::move(other.host_sleep_)) {
     other.stream          = nullptr;
     other.transfer_stream = nullptr;
 }
@@ -131,6 +234,7 @@ DeviceContext& DeviceContext::operator=(DeviceContext&& other) noexcept {
     if (stream != nullptr || transfer_stream != nullptr) { bind_to_current_thread_noexcept(); }
     destroy_stream(transfer_stream);
     destroy_stream(stream);
+    host_sleep_ = std::move(other.host_sleep_);
 
     device          = other.device;
     props           = other.props;
@@ -180,8 +284,17 @@ const char* DeviceContext::sync_mode() const {
 
 void DeviceContext::synchronize() const {
     if (KernelRecording::on(stream)) { return; } // nothing runs on it
-    CUDA_CHECK(cudaStreamSynchronize(stream));
+    if (host_sleep_) { (void)host_sleep_->wait(stream); }
+    CUDA_CHECK(cudaStreamSynchronize(stream)); // returns at once after a sleep
 }
+
+void DeviceContext::sleep_while_cores_are_busy() {
+    if (!host_sleep_ && HostSleep::supported()) {
+        host_sleep_ = std::make_unique<HostSleep>(*this);
+    }
+}
+
+bool DeviceContext::sleeps() const noexcept { return host_sleep_ && host_sleep_->sleeps(); }
 
 CudaEventTimer::CudaEventTimer(const DeviceContext& ctx) : CudaEventTimer(ctx, ctx.stream) {}
 
