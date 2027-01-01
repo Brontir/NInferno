@@ -546,6 +546,7 @@ constexpr int kRadixBins     = 4096;
 
 // The CTA has exactly 32 warps. Each warp scans the same vector of 32 warp totals.
 // The callers separate successive uses of warp_totals with a block barrier.
+template <bool RegisterRows = false>
 __device__ __forceinline__ int block_inclusive_scan(int x, int* warp_totals, int& total) {
     static_assert(kSelectWarps == 32);
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -557,19 +558,28 @@ __device__ __forceinline__ int block_inclusive_scan(int x, int* warp_totals, int
     if (lane == 31) warp_totals[warp] = x;
     __syncthreads();
     int t = warp_totals[lane];
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    if constexpr (RegisterRows) {
+        total = __reduce_add_sync(0xffffffffU, t);
+        return x + __reduce_add_sync(0xffffffffU, lane < warp ? t : 0);
+    } else
+#endif
+    {
 #pragma unroll
-    for (int d = 1; d < 32; d *= 2) {
-        const int y = __shfl_up_sync(0xffffffffU, t, d);
-        if (lane >= d) t += y;
+        for (int d = 1; d < 32; d *= 2) {
+            const int y = __shfl_up_sync(0xffffffffU, t, d);
+            if (lane >= d) t += y;
+        }
+        total            = __shfl_sync(0xffffffffU, t, 31);
+        const int before = __shfl_sync(0xffffffffU, t, (warp + 31) & 31);
+        return x + (warp ? before : 0);
     }
-    total            = __shfl_sync(0xffffffffU, t, 31);
-    const int before = __shfl_sync(0xffffffffU, t, (warp + 31) & 31);
-    return x + (warp ? before : 0);
 }
 
 // Adjacent bins form a single vector load per thread. Only the owner of the
 // boundary inspects individual counts. If there are fewer votes than k the
 // caller handles zero scores without reading result.
+template <bool RegisterRows>
 __device__ __forceinline__ int find_bin(const int* hist, int bins, int k, int* warp_totals,
                                         int* result) {
     const int tid = threadIdx.x;
@@ -604,7 +614,51 @@ __device__ __forceinline__ int find_bin(const int* hist, int bins, int k, int* w
     }
     const int per = bins / kSelectThreads;
     const int top = bins - tid * per;
-    int local     = 0;
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    if constexpr (RegisterRows) {
+        int4 v;
+        if (per == 4) {
+            v = *reinterpret_cast<const int4*>(hist + top - 4);
+        } else {
+            const int2 z = *reinterpret_cast<const int2*>(hist + top - 2);
+            v            = make_int4(0, 0, z.x, z.y);
+        }
+        const int local = (v.x + v.y) + (v.z + v.w);
+        // Only the warp containing the requested rank needs its lane prefixes.
+        const int lane = tid & 31, warp = tid >> 5;
+        const int group = __reduce_add_sync(0xffffffffU, local);
+        if (lane == 0) warp_totals[warp] = group;
+        __syncthreads();
+        const int votes  = warp_totals[lane];
+        const int before = __reduce_add_sync(0xffffffffU, lane < warp ? votes : 0);
+        const int total  = __reduce_add_sync(0xffffffffU, votes);
+        if (before < k && k <= before + group) {
+            int incl = local;
+#    pragma unroll
+            for (int d = 1; d < 32; d *= 2) {
+                const int y = __shfl_up_sync(0xffffffffU, incl, d);
+                if (lane >= d) incl += y;
+            }
+            const int above = before + incl - local;
+            if (above < k && k <= before + incl) {
+                // Counts run from high to low as w, z, y, x.
+                // A two-bin load always resolves in the first pair.
+                int rem        = k - above;
+                const bool low = rem > v.w + v.z;
+                rem -= low ? v.w + v.z : 0;
+                const int hi_count = low ? v.y : v.w;
+                const int lo_count = low ? v.x : v.z;
+                const bool tail    = rem > hi_count;
+                result[0]          = top - 1 - int(tail) - 2 * int(low);
+                result[1]          = rem - (tail ? hi_count : 0);
+                result[2]          = tail ? lo_count : hi_count;
+            }
+        }
+        __syncthreads();
+        return total;
+    }
+#endif
+    int local = 0;
     if (per == 4) {
         const int4 v = *reinterpret_cast<const int4*>(hist + top - 4);
         local        = (v.x + v.y) + (v.z + v.w);
@@ -635,6 +689,7 @@ __device__ __forceinline__ int find_bin(const int* hist, int bins, int k, int* w
 
 // The histogram is dead. Use its first 1024 words to hold the equality bitmap
 // for one chunk of 32768 keys. bits already holds the strict winners.
+template <bool RegisterRows>
 __device__ __forceinline__ int fill_equal(unsigned* bits, const unsigned* equal, int words, int k,
                                           int* warp_totals) {
     const int tid = threadIdx.x, lane = tid & 31;
@@ -642,7 +697,7 @@ __device__ __forceinline__ int fill_equal(unsigned* bits, const unsigned* equal,
     const unsigned mask = tid < words ? equal[tid] : 0U;
     const int count     = __popc(mask);
     int total           = 0;
-    const int end       = block_inclusive_scan(count, warp_totals, total);
+    const int end       = block_inclusive_scan<RegisterRows>(count, warp_totals, total);
     const int take      = k - (end - count);
     unsigned selected   = take >= count ? mask : 0U;
     // At most one word needs clipping. Its warp ranks that word's bits in parallel.
@@ -666,7 +721,7 @@ __device__ __forceinline__ unsigned score_key(float s) { return __float_as_uint(
 // One CTA selects one row. The register capacity bounds the number of keys held by
 // a thread. Larger rows use the streaming path when the capacity is exhausted.
 // Ties are resolved in pool order, even when the equality bitmap needs several chunks.
-template <int kHeld, bool TieBallots = false>
+template <int kHeld, bool TieBallots = false, bool RegisterRows = (kHeld < 16)>
 __global__ void __launch_bounds__(kSelectThreads)
     qsa_select_kernel(RowsView rows, SelectionView sel) {
     extern __shared__ __align__(16) unsigned char select_smem[];
@@ -694,7 +749,12 @@ __global__ void __launch_bounds__(kSelectThreads)
     // Up to three radix passes (12, 11, 8 bits) find T, the 512th largest key, and how many
     // of the keys equal to T the selection takes. Up to kHeld keys per thread, the row's
     // keys stay in registers, loaded once for the passes.
+    // A register-only launch is bounded by the selection's full capacity.
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    const bool held = RegisterRows || nv <= kSelectThreads * kHeld;
+#else
     const bool held = nv <= kSelectThreads * kHeld;
+#endif
     unsigned keys[kHeld];
     if (held) {
 #pragma unroll
@@ -741,7 +801,7 @@ __global__ void __launch_bounds__(kSelectThreads)
             }
         }
         __syncthreads();
-        const int votes = find_bin(hist, bins, k, warp_totals, found);
+        const int votes = find_bin<RegisterRows>(hist, bins, k, warp_totals, found);
         if (pass == 0 && votes <= kTopPools) {
             // Exactly k positives means that even subnormals win. Otherwise
             // the zero bucket fills the remaining places in pool order.
@@ -827,7 +887,7 @@ __global__ void __launch_bounds__(kSelectThreads)
                 const int w = e * kSelectWarps + warp;
                 if (w < words) mark(w, e * kSelectThreads + tid, keys[e], bits);
             }
-            fill_equal(bits, equal, words, k, warp_totals);
+            fill_equal<RegisterRows>(bits, equal, words, k, warp_totals);
         } else {
             for (int base = 0; base < words; base += kSelectThreads) {
                 const int len = min(kSelectThreads, words - base);
@@ -835,7 +895,7 @@ __global__ void __launch_bounds__(kSelectThreads)
                     const int j = (base + w) * 32 + lane;
                     mark(w, j, j < nv ? score_key(__ldcg(s + j)) : 0U, bits + base);
                 }
-                k = fill_equal(bits + base, equal, len, k, warp_totals);
+                k = fill_equal<RegisterRows>(bits + base, equal, len, k, warp_totals);
                 __syncthreads();
             }
         }
@@ -1031,10 +1091,19 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     const std::size_t shared = (kRadixBins + std::size_t(s.words)) * 4;
     static_assert(kRadixBins * 4 <= 48 * 1024);
     // Restrict short rows to the register count the full selection envelope needs.
-    const auto select = s.pools > kTopPools && s.pools <= kSelectThreads ? qsa_select_kernel<1>
-                        : s.pools > kSelectThreads && s.pools <= 2 * kSelectThreads
-                            ? qsa_select_kernel<2>
-                            : qsa_select_kernel<16>;
+    auto select = qsa_select_kernel<16>;
+    if (s.pools <= kSelectThreads)
+        select = qsa_select_kernel<1>;
+    else if (s.pools <= 2 * kSelectThreads)
+        select = qsa_select_kernel<2>;
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    else if (s.pools <= 4 * kSelectThreads)
+        select = qsa_select_kernel<4>;
+    else if (s.pools <= 8 * kSelectThreads)
+        select = qsa_select_kernel<8>;
+    else if (s.pools <= 16 * kSelectThreads)
+        select = qsa_select_kernel<16, false, true>;
+#endif
     if (shared > 48 * 1024) {
         CUDA_CHECK(cudaFuncSetAttribute(select, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                         static_cast<int>(shared)));

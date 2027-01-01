@@ -15,9 +15,11 @@ template <class G, int Tokens, class Input, bool Writable>
 void grouped(const CausalAttentionOperands& p, K8V4KvCacheView<Writable> cache, Input input,
              CausalKvPartition partition, CausalPartialView partial, cudaStream_t stream) {
     using Instance    = K8V4KvGroupedInstance<G, Tokens>;
+    using Tiles =
+        std::conditional_t<Writable, typename Instance::Decode, typename Instance::Schedule>;
     const auto invoke = [&]<bool MultiBatch, bool Masked>() {
-        launch_k8v4_kv_grouped_mma<G, typename Instance::Schedule, MultiBatch, Masked>(
-            p, cache, input, partition, partial, stream);
+        launch_k8v4_kv_grouped_mma<G, Tiles, MultiBatch, Masked>(p, cache, input, partition,
+                                                                 partial, stream);
         launch_causal_natural_merge<G, typename Instance::Merge, MultiBatch, Masked, true>(
             p, cache.valid_columns, partition, partial, stream);
     };

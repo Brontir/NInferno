@@ -9,6 +9,8 @@
 #   - A CUDA 12.8 whose math header carries a newer glibc's noexcept patch stops a Volta build.
 #   - `selector-facts` exiting 127 because libcuda.so.1 is missing (no NVIDIA driver) counts as
 #     "no GPU", like exit 2; any other failure stops the run.
+#   - Every file the Windows installer asks a release for is one that a release has (release.md's
+#     table): the archives once had a name for each architecture, and the WSL path kept asking for it.
 set -euo pipefail
 REPO=$(cd "${1:?usage: package_checks_test.sh REPO}" && pwd)
 work=$(mktemp -d)
@@ -109,5 +111,11 @@ expect "no GPU goes on" 0 live no-gpu
 expect "a passing check goes on" 0 live passes
 expect "a failing check stops the run" 1 live differs
 said "the kernels differ" "a failing check"
+
+asked=$(grep -hoE '"ninferno-(linux|windows|wsl)[^"]*"' "$REPO"/tools/release/windows/*.cpp | tr -d '"' | sort -u)
+[ -n "$asked" ] || fail "no file name of a release found in the Windows installer's sources"
+for name in $asked; do
+  grep -qF "| \`$name\` |" "$REPO/docs/maintainer/release.md" || fail "the Windows installer asks a release for $name, which none has"
+done
 
 [ "$failures" = 0 ] && echo "package checks: ok" || { echo "$failures failure(s)"; exit 1; }

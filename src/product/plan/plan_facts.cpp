@@ -1620,6 +1620,16 @@ spec::MoePart moe_part_of(const std::string& name, const std::string& model_type
     return name.find("_shexp.") != std::string::npos ? spec::MoePart::Shared : spec::MoePart::None;
 }
 
+// The side of a hyper-connection mix a GGUF matrix is: "blk.0.hc_ffn_down_inject.weight" (or
+// "..._down.weight", its inject rows apart), "output_hc_up.weight".
+spec::MixPart mix_part_of(const std::string& name) {
+    if (name.find("hc_") == std::string::npos) { return spec::MixPart::None; }
+    if (name.ends_with("_down_inject.weight") || name.ends_with("_down.weight")) {
+        return spec::MixPart::Down;
+    }
+    return name.ends_with("_up.weight") ? spec::MixPart::Up : spec::MixPart::None;
+}
+
 // The bytes of a GGUF's tensor in the converted file. Two kinds take others than their own: what a
 // file keeps in F32 is written in BF16, matrices (the routers of a mixture of experts are the most
 // of them, 17 to 73 MB a model) and norms, but for Qwen4's norms and convolutions; and the rows of
@@ -1657,10 +1667,11 @@ void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool exper
                                 .head   = head,
                                 .expert = expert,
                                 .a16    = head,
-                                .moe    = moe};
+                                .moe    = moe,
+                                .mix    = mix_part_of(t.name)};
     const auto same = std::find_if(pass.linears.begin(), pass.linears.end(), [&](const auto& g) {
         return g.format == one.format && g.n == one.n && g.k == one.k && g.head == one.head &&
-               g.expert == one.expert && g.moe == one.moe;
+               g.expert == one.expert && g.moe == one.moe && g.mix == one.mix;
     });
     if (same != pass.linears.end()) {
         same->count += one.count;

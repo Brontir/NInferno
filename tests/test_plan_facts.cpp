@@ -225,6 +225,21 @@ int gguf_qwen35() {
     failures += check(known && rows_of(ninferno::spec::MoePart::Router) == 64 &&
                           rows_of(ninferno::spec::MoePart::Shared) == 512,
                       "a layer's router and shared expert among its matrices");
+    // A hyper-connection mix's two matrices (spec::MixPart), and no other "down" or "up".
+    GgufFile mixed = file;
+    for (const char* name : {"blk.0.hc_attn_down_inject.weight", "blk.0.hc_ffn_down.weight",
+                             "output_hc_up.weight", "blk.0.ffn_up_proj_down.weight"}) {
+        mixed.tensors.push_back(tensor(name, {8192, 256}, ninferno::convert::ggml::Q8_0, 40));
+    }
+    const auto sides   = pr::plan_facts_of_gguf(mixed, 999999).round_facts;
+    const auto side_of = [&](ninferno::spec::MixPart part) {
+        int n = 0;
+        for (const auto& g : sides->target.linears) { n += g.mix == part ? g.count : 0; }
+        return n;
+    };
+    failures += check(sides && side_of(ninferno::spec::MixPart::Down) == 2 &&
+                          side_of(ninferno::spec::MixPart::Up) == 1,
+                      "a mix's down and up among a file's matrices");
     // Their prefill GEMM (ops/moe w4a8_bank_refusal, bank by bank): Q4_K banks (fragment order) on
     // the grouped W4A8; IQ3_XXS and IQ3_S banks in fragment order the W4A8 does not read, so the
     // 16-bit register MMA; MXFP4 banks their own route.
