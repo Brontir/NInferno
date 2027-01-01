@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/bench"))
 from relative_fit_digest import (OWN, RULES, board_lines, duel_digest, duel_inputs, fit_menu,
                                  fit_scope, kernel_digest, limit_lines, measurement_identity,
-                                 race_limits, scope_lines, selected_inputs, within)
+                                 race_limits, ring_digest, scope_lines, selected_inputs, within)
 
 import relative_board
 import relative_census
@@ -818,6 +818,26 @@ class RelativeFitDigestTest(unittest.TestCase):
                          digest)
         return digest
 
+    def assert_same_ring_digest(self, root):
+        digest = ring_digest(root)
+        self.assertEqual(self.cmake_digest(root, function="ninferno_ring_digest").stderr.strip(),
+                         digest)
+        return digest
+
+    def test_the_reviewed_kernels_are_read_from_their_list(self):
+        root = self.temp / "reviewed"
+        path = root / GENERIC / "relative_fit_aged.txt"
+        path.parent.mkdir(parents=True)
+        read = "ninferno_relative_fit_reviewed"
+        path.write_text("# 75 aa  a comment\n\n86 0a1b  why; not\nring ff  why\n", encoding="utf-8")
+        self.assertEqual(self.cmake_digest(root, function=read).stderr.strip(),
+                         "86:0a1b,ring:ff,")
+        # A line without its reason is no review.
+        path.write_text("86 0a1b\n", encoding="utf-8")
+        refused = self.cmake_digest(root, function=read, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("Invalid line of relative_fit_aged.txt", refused.stderr)
+
     def make_tree(self, name, line_end):
         root = self.temp / name
         files = {
@@ -871,6 +891,13 @@ class RelativeFitDigestTest(unittest.TestCase):
         (root / GENERIC / "common/schedule.h").write_bytes(b"constexpr int kRows = 32;\n")
         self.assertNotEqual(self.assert_same_digest(root), fit)
         self.assertEqual(self.assert_same_duel_digest(root), duel)
+        # The tile's own identity reads its sources and no other kernel's.
+        ring = self.assert_same_ring_digest(root)
+        (own / "q8.cu").write_bytes(b"a third kernel\n")
+        self.assertEqual(self.assert_same_ring_digest(root), ring)
+        kernels[0].write_bytes(b"a third kernel\n")
+        self.assertNotEqual(self.assert_same_ring_digest(root), ring)
+        self.assert_same_ring_digest(ROOT)
         # Every source of an op's own kernels is there: the list of ops names those that run one.
         self.assert_same_duel_digest(ROOT)
         paths = duel_inputs(ROOT)

@@ -2737,6 +2737,33 @@ void prices_prompt_attention() {
     check(e > 0 && e == s && f != g, "exact activations: attention off the prompt kernel's law");
 }
 
+// Past the keys a sparse attention selects, a decode row reads those alone and the index whole
+// (#2357): a step grows with the context by the index's bytes, not by the keys'.
+void a_selecting_row_reads_its_keys() {
+    ch::ModelFacts every; // Qwen4 35B's state: ten attention layers of 10,560 INT8 bytes a token
+    every.family      = "qwen4_moe_text";
+    every.full_layers = 10;
+    every.params = every.active_params = 9e9;
+    every.kv_bytes_per_token           = [](KvCacheStorage) { return std::uint64_t{10560}; };
+    ch::ModelFacts selects             = every;
+    selects.selected_keys              = 2051;
+    selects.index_bytes_per_token      = 640;
+    ch::QuantOption q8;
+    q8.weights      = ch::WeightClass::Q8;
+    q8.weight_bytes = 9.5e9;
+    ch::Candidate c;
+    c.kv                      = KvCacheStorage::Int8Group64;
+    const ch::CardFacts r5090 = board_card(0x2B85);
+    const auto step           = [&](const ch::ModelFacts& m, double context) {
+        return 1 / ch::speed_of(m, r5090, q8, c, 1, context, 0).decode_per_stream;
+    };
+    check(step(selects, 2051) == step(every, 2051), "up to its budget a row reads every key");
+    const double keys  = step(every, 102051) - step(every, 2051); // 100,000 tokens' keys
+    const double index = step(selects, 202051) - step(selects, 102051);
+    check(keys > 0 && std::abs(index / keys * 10560 / 640 - 1) < 0.01,
+          "past it a token adds the index's bytes alone");
+}
+
 // Qwen4's sparse attention by the keys that a row of each kernel goes through (DECISIONS 348):
 // the calls that its figures were fitted on (tools/fits/prefill/fit_qwen4_prompt.py), each against
 // the estimate of a prompt that ends with it. The kernels that read the union of neighbours' keys
@@ -6057,6 +6084,7 @@ int main() {
     prices_dense_prefill_tiles();
     prices_prefill_small_kernels();
     prices_prompt_attention();
+    a_selecting_row_reads_its_keys();
     prices_qwen4_prompt_attention();
     prices_r8_issue();
     weighs_the_drafters(fixture);

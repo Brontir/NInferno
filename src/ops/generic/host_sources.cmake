@@ -94,6 +94,13 @@ include("${CMAKE_CURRENT_LIST_DIR}/relative_fit_digest.cmake")
 ninferno_relative_fit_digest("${PROJECT_SOURCE_DIR}" relative_digest CONFIGURE_DEPENDS)
 set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp" APPEND PROPERTY
   COMPILE_DEFINITIONS "NINFERNO_RELATIVE_KERNEL_SHA256=\"${relative_digest}\"")
+ninferno_ring_digest("${PROJECT_SOURCE_DIR}" ring_digest CONFIGURE_DEPENDS)
+ninferno_relative_fit_reviewed("${PROJECT_SOURCE_DIR}" relative_reviewed)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_LIST_DIR}/relative_fit_aged.txt")
+set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/relative_score.cpp" APPEND PROPERTY
+  COMPILE_DEFINITIONS "NINFERNO_RING_SHA256=\"${ring_digest}\""
+                      "NINFERNO_RELATIVE_REVIEWED=\"${relative_reviewed}\"")
 ninferno_duel_digest("${PROJECT_SOURCE_DIR}" duel_digest CONFIGURE_DEPENDS)
 set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/route_duel.cpp" APPEND PROPERTY
   COMPILE_DEFINITIONS "NINFERNO_DUEL_SHA256=\"${duel_digest}\"")

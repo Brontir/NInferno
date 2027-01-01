@@ -157,17 +157,21 @@ class RelativeSelector(unittest.TestCase):
 
     def test_the_fit_was_raced_on_this_builds_kernels(self):
         # An aged fit keeps ranking, and nothing else would say so before a release ships it:
-        # a kernel change either comes with its races or is listed with its reason.
+        # a kernel change either comes with its races or is listed with its reason. No race
+        # records the ring tile it timed, so the tile is listed in any case.
         answer = self.query([projection(self.pci, relative=True, features_for=[TILE],
                                         fit_candidates=True)])[0]
-        if answer["relative_fit_raced"]:
-            return
         listed = [line.split()[:2] for line in
                   (ROOT / "src/ops/generic/relative_fit_aged.txt").read_text().splitlines()
                   if line.strip() and not line.startswith("#")]
-        self.assertIn([str(self.fitted), answer["fit_kernel_sha256"]], listed,
-                      "the dense kernels changed since the fit's races: race them and refit, "
-                      "or list this build in src/ops/generic/relative_fit_aged.txt")
+        self.assertIn(["ring", answer["fit_ring_sha256"]], listed,
+                      "the ring tile changed: race it and refit, or say in "
+                      "src/ops/generic/relative_fit_aged.txt why the change moves no order")
+        if not answer["relative_fit_raced"]:
+            self.assertIn([str(self.fitted), answer["fit_kernel_sha256"]], listed,
+                          "the dense kernels changed since the fit's races: race them and refit, "
+                          "or list this build in src/ops/generic/relative_fit_aged.txt")
+        self.assertTrue(answer["relative_fit_reviewed"])
 
     def test_the_margin_guards_a_change_of_kernel_family_only(self):
         # Every outcome by its rule, over calls of the fit's own formats: a schedule of the
@@ -381,6 +385,7 @@ class RelativeSelector(unittest.TestCase):
                 release, relative = self.query([base, dict(base, relative=True)])
                 self.assertEqual(relative.pop("relative_fit"), "active")
                 self.assertIsInstance(relative.pop("relative_fit_raced"), bool)
+                self.assertIsInstance(relative.pop("relative_fit_reviewed"), bool)
                 relative.pop("fit_tokens")
                 self.assertEqual(len(relative.pop("relative_board")), 6)
                 relative.pop("fit_board")
