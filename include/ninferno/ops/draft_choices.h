@@ -14,9 +14,10 @@ namespace ninferno::ops {
 // The tokens a draft step reports for each row: its draft and the seven next best.
 inline constexpr std::int32_t kDraftChoices = 8;
 
-// The noise the target draws with where a step's drafts will stand (sampling.h). A row has `steps`
-// columns, one after another: column b is step s = b % steps of row r = b / steps, and its draft
-// follows the token at place positions[r] + offset + s.
+// What the target draws by where a step's drafts will stand (sampling.h): its noise, and the
+// request's penalties and bias. A row has `steps` columns, one after another: column b is step
+// s = b % steps of row r = b / steps, and its draft follows the token at place
+// positions[r] + offset + s.
 struct DraftNoise {
     const SamplingConfig* configs = nullptr; // [B / steps], as sample()'s; null: none
     Tensor positions;                        // I32 [B / steps]
@@ -56,6 +57,12 @@ struct DraftChoices {
  * the tokens go by descending w, equal ones by the rank above, their probabilities are the w scaled
  * to the sum of the eight p, and next[b] is the first. A column whose best logit is infinite has no
  * noise.
+ *
+ * Where configs[r] has a penalty or a bias, at any temperature, w_r is p_r * e^(d_r) * E_r^(...)
+ * with d_r what sample() would add to the logit of token v_r from the counts as they stand (the
+ * row's committed tokens, none of its drafts), -80 at the least. The eight are still the best of
+ * the plain logits. The w are then scaled to m / (1 - sum p + m), m the sum of the p_r * e^(d_r):
+ * the other tokens keep their logits. A token mask is not read.
  *
  * logits is contiguous BF16 [R,B] with 8 <= rows <= R and rows <= 2^20, tokens past `rows` being
  * none a draft may have; id_map is null or a device I32 [rows] array; next is contiguous I32 [B],

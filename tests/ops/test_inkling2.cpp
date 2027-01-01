@@ -1233,7 +1233,10 @@ int main() {
     int failures = 0;
     failures += depth_mix_case(2304, 385, 3, 1, 92u);
     failures += depth_mix_case(3072, 385, 8, 1, 93u);
-    for (int t : {1, 3, 4, 8, 9}) failures += controller_down_case(4608, 64, t);
+    for (int t = 1; t <= 9; ++t) failures += controller_down_case(4608, 64, t);
+    failures += controller_down_case(4576, 64, 4);
+    failures += controller_down_case(4640, 64, 3);
+    failures += controller_down_case(4608, 48, 2);
     failures += controller_down_case(2080, 48, 5);
     for (int t : {1, 3, 16, 64}) failures += projection_pair_case(t);
     for (int t : {1, 3, 4, 8, 9}) failures += control_expand_case(2304, t);
