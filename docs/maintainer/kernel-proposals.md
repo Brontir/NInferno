@@ -8722,7 +8722,7 @@ untouched. Decision 388 has the served results.
 
 - Gap-map regime and counted law. `inkling2_prompt_kernel`, 24 query heads over 8 of 128, 2,048 tokens
   over 24,576 keys. A CTA of 64 rows brings 512 bytes of K and V a key, 9.7 GB a call; an RTX 5070 Ti
-  takes 8.7 ms, 1.1 TB/s from L2. The products (FP32 sums) need about 5 ms of it.
+  takes 8.7 ms, 1.1 TB/s from L2. The products, 320 G with FP32 sums, need about 6 ms at the full rate.
 - Composition. 128 rows a CTA on eight warps halve the bytes; FP16 sums by halves of the head (375) halve
   the products' time; exponentials of base two, no mask on a tile that every row sees whole; the bias by
   distance in one product. Four warps and 64 rows where the launch would leave SMs empty.
