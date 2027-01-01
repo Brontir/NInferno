@@ -88,9 +88,12 @@ public:
 
     // Raw token input is retained for repeatable correctness and performance measurement.
     // allow_prefix_identity false keeps the prompt out of prefix reuse (neither restored from nor
-    // captured into the context cache).
+    // captured into the context cache). `parts_at`: the place a later prompt is expected to part
+    // from this one at; the context cache keeps its state a little before it (kPartsNowhere: none;
+    // kPartsAtGap: where the text before the cursor ends, read from the prompt's own markers).
     [[nodiscard]] PreparedPrompt prepare_tokens(std::vector<TokenId> token_ids,
-                                                bool allow_prefix_identity = true) const;
+                                                bool allow_prefix_identity = true,
+                                                std::uint32_t parts_at     = kPartsNowhere) const;
 
     // Artifact-tokenizer raw-text encoding. No chat template or implicit special token is added.
     [[nodiscard]] std::vector<TokenId> tokenize_text(std::string_view text) const;
