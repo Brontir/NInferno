@@ -1,0 +1,7 @@
+arch,version,registers,stack,local,static_shared_elf,section_text,pdl_controller,pdl_attention
+86,linked,35,0,0,4640,6016,unavailable,unavailable
+89,linked,35,0,0,4640,6016,unavailable,unavailable
+120,full,36,0,0,5664,7424,0,15
+86,combined,35,0,0,4640,6016,unavailable,unavailable
+89,combined,35,0,0,4640,6016,unavailable,unavailable
+120,combined,36,0,0,5664,7424,0,15

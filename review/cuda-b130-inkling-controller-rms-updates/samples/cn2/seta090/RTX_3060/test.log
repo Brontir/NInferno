@@ -1,0 +1,58 @@
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_4889norm_bandILi4ELb1EEEvNS1_14ControllerNormES3_S3_if' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_4889norm_bandILi4ELb1EEEvNS1_14ControllerNormES3_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 5152 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 23.349 ms
+ptxas info    : Compiling entry function '__nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_4889norm_bandILi2ELb1EEEvNS1_14ControllerNormES3_S3_if' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_4889norm_bandILi2ELb1EEEvNS1_14ControllerNormES3_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 5152 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 28.075 ms
+ptxas info    : Compiling entry function '__nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_4889norm_bandILi3ELb0EEEvNS1_14ControllerNormES3_S3_if' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_4889norm_bandILi3ELb0EEEvNS1_14ControllerNormES3_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 5156 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 17.722 ms
+ptxas info    : Compiling entry function '__nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_4889norm_bandILi2ELb0EEEvNS1_14ControllerNormES3_S3_if' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_4889norm_bandILi2ELb0EEEvNS1_14ControllerNormES3_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 5156 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 22.139 ms
+ptxas info    : Compiling entry function '__nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48810fixed_normILi256ELi5ELb0EEEvNS1_14ControllerNormES3_S3_if' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48810fixed_normILi256ELi5ELb0EEEvNS1_14ControllerNormES3_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 36 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 29.830 ms
+ptxas info    : Compiling entry function '__nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48822controller_norm_kernelILi256ELi5ELb0EEEvNS1_14ControllerNormES3_S3_if' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48822controller_norm_kernelILi256ELi5ELb0EEEvNS1_14ControllerNormES3_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 36 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 31.522 ms
+ptxas info    : Compiling entry function '__nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48822controller_norm_kernelILi512ELi2ELb1EEEvNS1_14ControllerNormES3_S3_if' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48822controller_norm_kernelILi512ELi2ELb1EEEvNS1_14ControllerNormES3_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 29 registers, used 1 barriers, 68 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 16.262 ms
+ptxas info    : Compiling entry function '__nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48822controller_norm_kernelILi512ELi8ELb0EEEvNS1_14ControllerNormES3_S3_if' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48822controller_norm_kernelILi512ELi8ELb0EEEvNS1_14ControllerNormES3_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 41 registers, used 1 barriers, 68 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 45.779 ms
+ptxas info    : Compiling entry function '__nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48822controller_norm_kernelILi256ELi6ELb0EEEvNS1_14ControllerNormES3_S3_if' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48822controller_norm_kernelILi256ELi6ELb0EEEvNS1_14ControllerNormES3_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 36 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 35.208 ms
+ptxas info    : Compiling entry function '__nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48827controller_norm_rows_kernelENS1_14ControllerNormES2_S2_if' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__a6ad4dd8_7_main_cu_60386728_488__ZN8ninferno3ops43_GLOBAL__N__a6ad4dd8_7_main_cu_60386728_48827controller_norm_rows_kernelENS1_14ControllerNormES2_S2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 35 registers, used 1 barriers, 4640 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 16.075 ms
+PASS captured 72 guarded and fallback symbols sms=28
+PASS checks=82
