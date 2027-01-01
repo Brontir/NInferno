@@ -11653,6 +11653,16 @@ increase the spills.
 - **Measured.** 602 to 687 us at first: 1.5 TB/s of weights from L2. With four lanes to one line of the
   cache 384 us, and half the time on RTX 3090 and 4060 Ti. Decision 448.
 
+## Keep the leading logprob bucket when it fits in shared memory
+
+The first coarse digit identifies a short suffix of the ordered histogram
+that covers every requested key. Its population is known before the second
+vocabulary read. When at most 128 keys qualify, collect those keys and rank
+them directly, bypassing one whole gather, one bounded scan and two block
+scans. Keep radix narrowing when the leading buckets are dense. Expect 10 to
+30% on dispersed logits at 128K to 262K. Require exact rows and 5% on
+several boards. Inspect constant rows and the capacity boundary separately.
+
 ## FP8 on the wide prompt tile (449)
 
 - **Seen.** With BF16 on the tile, FP8 is the last format of a prompt whose products add to FP32 on RTX
