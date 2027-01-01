@@ -292,6 +292,49 @@ int main() {
         p.joint_scale.clear();
         expect(sp::load_label(sp::facts_load(p)) == "2:0", "nothing priced: plain from two");
     }
+    // The depth of a start's choice goes by the loads it is started for (DECISIONS 450): what loses
+    // more than a hundredth at the load asked for is out, whatever a hair it leads by alone.
+    {
+        sp::Profile p;
+        const auto measure = [&](const char* config, double tokens_a_second) {
+            sp::Measurement m;
+            m.config  = sp::SpecConfig::parse(config);
+            m.family  = "code";
+            m.tokens  = 1000;
+            m.rounds  = 400;
+            m.seconds = 1000 / tokens_a_second;
+            p.measurements.push_back(m);
+        };
+        measure("plain", 100);
+        measure("mtp:2", 140.5);
+        measure("mtp:3", 140.4);
+        measure("mtp:4", 139.8);
+        p.joint_scale = {{"mtp:2", {{2, 0.90}, {4, 0.95}, {8, 1.00}}},
+                         {"mtp:3", {{2, 0.92}, {4, 0.99}, {8, 1.06}}},
+                         {"mtp:4", {{2, 0.93}, {4, 0.90}, {8, 0.85}}}};
+        sp::EngineSupport support;
+        support.mtp_depth  = 5;
+        const auto started = [&](std::uint32_t streams, const sp::EngineSupport& can) {
+            sp::Profile at         = p;
+            at.overall.config      = sp::SpecConfig::parse("mtp:2");
+            at.overall.tok_s       = 140.5;
+            at.overall.plain_tok_s = 100;
+            const bool moved       = sp::depths_over_loads(at, streams, can);
+            expect(moved == (at.overall.config.k != 2), "it says whether a depth moved");
+            return at.overall;
+        };
+        expect(started(1, support).config.k == 2, "one request: the depth chosen there");
+        const sp::Choice eight = started(8, support);
+        expect(eight.config.k == 3 && near(eight.speedup(), 1.404, 1e-9),
+               "eight: the depth that wins there, its gain at one request its own");
+        // At two, four drafts lead two by 2.8 % and three by less than the price can tell.
+        expect(started(2, support).config.k == 3, "two: the shallower of a tie");
+        support.mtp_depth = 2;
+        expect(started(8, support).config.k == 2, "no depth the Engine does not run");
+        support.mtp_depth      = 5;
+        p.joint_scale["mtp:3"] = {{2, 0.90}, {4, 0.955}, {8, 1.009}};
+        expect(started(8, support).config.k == 2, "within what the price can tell it stays");
+    }
     // The overall default's gain at a shallower depth is over every section, as its own gain is:
     // mtp:1 doubles the speed of math, code and prose and runs the thinking section at a tenth,
     // so over the mix it gains 0.2 / 0.195; at R_1 / R_2 = 0.6 the non-thinking sections' gain
