@@ -1388,6 +1388,177 @@ int test_written_call() {
     return failures;
 }
 
+// The same of the syntaxes that write the arguments as one object: JSON with any escapes and blanks,
+// Gemma 4's own values, now and then a byte lost or too many.
+int test_written_object() {
+    using Format            = fi::ToolCallFormat;
+    int failures            = 0;
+    const std::string tool  = R"({"type":"function","function":{"name":"write","parameters":)"
+                              R"({"type":"object","properties":{}}}})";
+    const auto contract_for = [&](Format format) {
+        return fi::build_tool_call_output_contract(std::span<const std::string>(&tool, 1), true,
+                                                   format);
+    };
+    const auto framed = [](Format format, const std::string& object) -> std::string {
+        switch (format) {
+        case Format::Harmony:
+            return "<|start|>assistant<|channel|>commentary to=functions.write "
+                   "<|constrain|>json<|message|>" +
+                   object + "<|call|>";
+        case Format::HermesJson:
+            return "<tool_call>\n{\"name\": \"write\", \"arguments\": " + object +
+                   "}\n</tool_call>";
+        case Format::MistralJson:
+            return "[TOOL_CALLS]write[ARGS]" + object;
+        default:
+            return "<|tool_call>call:write" + object + "<tool_call|>";
+        }
+    };
+    std::mt19937 random(11);
+    const auto below = [&](std::size_t n) { return static_cast<std::size_t>(random() % n); };
+    const std::vector<std::string> json_pieces = {
+        "a",       "word ",  "\\n",      "\\\"",     "\\\\",           "\\/",      "\\t",
+        "\\u00e9", "\\u0416", "\\u0000", "\\ud83d\\ude42", "\xC3\xA9", "\xD0\x96", "\xF0\x9F\x99\x82",
+        "{",       "}",      "[",        "]",        ",",              ":",        "<|call|>",
+        "</tool_call>", "'", "<|\\\"|>"};
+    const std::vector<std::string> gemma_pieces = {
+        "a", "word ", "\n", "\"", "\\", "\\n", "\xC3\xA9", "\xD0\x96", "\xF0\x9F\x99\x82", "{", "}",
+        "[", "]", ",", ":", "<", "<|", "<|\"", "|>", "<tool_call|>", "'"};
+    const auto blank = [&]() -> std::string {
+        constexpr std::array<const char*, 8> kBlanks = {"", "", "", "", "", " ", "\n", "\r\n  "};
+        return kBlanks[below(kBlanks.size())];
+    };
+    const auto value = [&](auto&& self, bool gemma, std::size_t depth) -> std::string {
+        const auto string = [&] {
+            const std::vector<std::string>& pieces = gemma ? gemma_pieces : json_pieces;
+            std::string text                       = gemma ? "<|\"|>" : "\"";
+            for (std::size_t n = below(depth == 0 ? 90 : 12); n > 0; --n) {
+                text += pieces[below(pieces.size())];
+            }
+            return text + (gemma ? "<|\"|>" : "\"");
+        };
+        const std::size_t kind = below(depth < 3 ? 9 : 6);
+        if (kind < 4) { return string(); }
+        if (kind < 6) {
+            static const std::vector<std::string> json = {"1",    "-20",   "1.50", "3e2",
+                                                          "true", "false", "null", "18446744073709551615"};
+            static const std::vector<std::string> bare = {
+                "1", "-20", "1.50", "true", "null", "pending", "a b", "\"x, y\"", "\"C:\\dir\\\"",
+                "ok<|\"|>"};
+            return gemma ? bare[below(bare.size())] : json[below(json.size())];
+        }
+        std::string text = kind == 6 ? "[" : "{";
+        for (std::size_t n = below(5), i = 0; i < n; ++i) {
+            text += (i == 0 ? "" : ",") + blank();
+            if (kind != 6) {
+                const std::string key = "key" + std::to_string(i) + std::string(1U + i, 'k');
+                const std::size_t how = gemma ? below(4) : 0U;
+                text += (how == 1   ? "<|\"|>" + key + "<|\"|>"
+                         : how == 2 ? key
+                         : how == 3 ? key + " "
+                                    : "\"" + key + "\"") +
+                        blank() + ":";
+            }
+            text += blank() + self(self, gemma, depth + 1) + blank();
+        }
+        return text + (kind == 6 ? "]" : "}");
+    };
+    for (const Format format :
+         {Format::Harmony, Format::HermesJson, Format::MistralJson, Format::Gemma4}) {
+        const auto contract = contract_for(format);
+        const bool gemma    = format == Format::Gemma4;
+        std::size_t calls = 0, early = 0, whole = 0;
+        for (int round = 0; round < 12000; ++round) {
+            std::string object = "{";
+            for (std::size_t n = 1U + below(4), i = 0; i < n; ++i) {
+                object += (i == 0 ? "" : ",") + blank() + (gemma ? "" : "\"") + "name" +
+                          std::to_string(i) + std::string(1U + i, 'n') + (gemma ? "" : "\"") +
+                          ":" + blank() + value(value, gemma, 0) + blank();
+            }
+            object += "}";
+            std::string text  = framed(format, object);
+            const bool broken = below(5) == 0;
+            if (broken) {
+                // An ASCII byte of the object lost, doubled or changed.
+                const std::size_t at = text.find(object) + below(object.size());
+                constexpr std::string_view kBytes = "\"\\,:{}[]<|> n1";
+                if (static_cast<unsigned char>(text[at]) < 0x80) {
+                    switch (below(3)) {
+                    case 0:
+                        text.erase(at, 1);
+                        break;
+                    case 1:
+                        text.insert(at, 1, kBytes[below(kBytes.size())]);
+                        break;
+                    default:
+                        text[at] = kBytes[below(kBytes.size())];
+                    }
+                }
+            }
+            if (below(8) == 0) {
+                std::size_t size = below(text.size()) + 1U;
+                while (size < text.size() && (text[size] & 0xC0) == 0x80) { ++size; }
+                text.resize(size);
+            }
+            fi::ToolCallOutputDecoder decoder(contract, 64);
+            std::string name, sent;
+            for (std::size_t at = 0; at < text.size();) {
+                std::size_t size = below(4) == 0 ? 1U : 1U + below(30);
+                while (at + size < text.size() && (text[at + size] & 0xC0) == 0x80) { ++size; }
+                (void)decoder.feed(std::string_view(text).substr(at, size));
+                at += size;
+                if (const auto delta = decoder.take_written()) {
+                    failures += check(delta->name.empty() == !name.empty(), "a written call's name");
+                    name += delta->name;
+                    sent += delta->arguments;
+                }
+            }
+            const auto done = decoder.finish();
+            early += sent.empty() ? 0U : 1U;
+            if (!sent.empty()) {
+                failures += check(!Json::accept(sent), "a written call was sent whole");
+            }
+            if (done.tool_calls.empty() || !done.content.empty()) { continue; }
+            ++calls;
+            const std::string& read = done.tool_calls.front().arguments_json;
+            whole += !sent.empty() && read.size() < sent.size() + 64U ? 1U : 0U;
+            if (!read.starts_with(sent)) {
+                ++failures;
+                std::cerr << "a call does not go on from what was sent of it: " << Json(text).dump()
+                          << "\n  sent " << sent << "\n  read " << read << '\n';
+                break;
+            }
+        }
+        const std::string counts = std::to_string(calls) + " calls, " + std::to_string(early) +
+                                   " sent early, " + std::to_string(whole) + " of them to the end";
+        std::cout << "written objects, format " << static_cast<int>(format) << ": " << counts
+                  << '\n';
+        failures += check(calls > 8000 && early > 3000 && whole > 2000,
+                          "too few written objects: " + counts);
+
+        const auto sent_of = [&](const std::string& object) {
+            fi::ToolCallOutputDecoder decoder(contract, 64);
+            std::string sent;
+            for (const char byte : framed(format, object)) {
+                (void)decoder.feed(std::string_view(&byte, 1));
+                if (const auto delta = decoder.take_written()) { sent += delta->arguments; }
+            }
+            return sent;
+        };
+        const std::string body(4000, 'x');
+        const auto quoted = [&](const std::string& word) {
+            return gemma ? "<|\"|>" + word + "<|\"|>" : "\"" + word + "\"";
+        };
+        const std::string key = gemma ? "text" : "\"text\"";
+        failures += check(sent_of("{" + key + ": " + quoted(body) + "}") ==
+                              R"({"text":")" + body + "\"",
+                          "a long value was not sent as it was written");
+        failures += check(sent_of("{" + key + ": " + quoted("short") + "}").empty(),
+                          "a short call was sent in parts");
+    }
+    return failures;
+}
+
 } // namespace
 
 // ---- Strict tool calls: the grammar and the parser accept one language -------------------------
@@ -1612,6 +1783,7 @@ int main() {
     int failures = 0;
     failures += test_strict_tool_grammar_matches_parser();
     failures += test_written_call();
+    failures += test_written_object();
     failures += test_basic_legacy_parsing();
     failures += test_multiple_calls();
     failures += test_json_argument_body();

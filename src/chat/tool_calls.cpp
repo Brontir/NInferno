@@ -1753,18 +1753,37 @@ void WrittenToolCall::write_value(std::string_view value, bool closed) {
     if (closed) { ready_.push_back('"'); }
 }
 
+// The call of a syntax that writes its arguments as an object.
+bool WrittenToolCall::read_head(std::string_view region, const Contract& contract,
+                                const ToolCallSyntax& syntax) {
+    const std::optional<ToolCallSyntax::WrittenHead> head = syntax.written_head(region);
+    if (!head) { return false; }
+    tool_ = find_tool_contract(contract, head->name);
+    at_   = tool_ != nullptr ? At::Object : At::End;
+    if (tool_ != nullptr) { object_.begin(head->arguments, head->gemma4); }
+    return true;
+}
+
 std::optional<ToolCallDelta> WrittenToolCall::advance(std::string_view region,
-                                                      const Contract& contract) {
+                                                      const Contract& contract,
+                                                      const ToolCallSyntax& syntax) {
     for (bool more = true; more && at_ != At::End;) {
         switch (at_) {
         case At::Header:
-            more = read_header(region, contract);
+            more = contract.format == ToolCallFormat::QwenXml
+                       ? read_header(region, contract)
+                       : read_head(region, contract, syntax);
             break;
         case At::Parameter:
             more = read_parameter(region);
             break;
         case At::Value:
             more = read_value(region);
+            break;
+        case At::Object:
+            object_.advance(region, ready_);
+            any_ = any_ || ready_.size() > 1; // more than the object's '{'
+            more = false;
             break;
         case At::End:
             break;
@@ -1780,11 +1799,8 @@ std::optional<ToolCallDelta> WrittenToolCall::advance(std::string_view region,
 }
 
 std::optional<ToolCallDelta> ToolCallOutputDecoder::take_written() {
-    if (!saw_tool_marker_ || bare_region_ || contract_->discarded ||
-        contract_->format != ToolCallFormat::QwenXml) {
-        return std::nullopt;
-    }
-    return written_.advance(tool_region_, *contract_);
+    if (!saw_tool_marker_ || bare_region_ || contract_->discarded) { return std::nullopt; }
+    return written_.advance(tool_region_, *contract_, *syntax_);
 }
 
 // A bare call region is closed where its object ends: a complete call object becomes the call, the
@@ -2405,9 +2421,63 @@ public:
 };
 
 // <tool_call>\n{"name": NAME, "arguments": {...}}\n</tool_call>, calls separated by whitespace.
+// What a syntax's call header being written is read by: each step moves pos past what it expects
+// or says that it may still come (waits) or is something else (fails), and then the rest do nothing.
+struct HeadReader {
+    std::string_view text;
+    std::size_t pos = 0;
+    bool waits      = false;
+    bool fails      = false;
+
+    [[nodiscard]] bool reads() const noexcept { return !waits && !fails; }
+
+    HeadReader& tag(std::string_view expected) {
+        if (!reads()) { return *this; }
+        skip_format_whitespace(text, pos);
+        const std::string_view rest = text.substr(pos);
+        if (rest.starts_with(expected)) {
+            pos += expected.size();
+        } else if (expected.starts_with(rest)) {
+            waits = true;
+        } else {
+            fails = true;
+        }
+        return *this;
+    }
+
+    // The bytes up to `end`, and past it.
+    std::string_view until(std::string_view end) {
+        if (!reads()) { return {}; }
+        const std::size_t at = text.find(end, pos);
+        if (at == std::string_view::npos) {
+            waits = true;
+            return {};
+        }
+        const std::string_view out = text.substr(pos, at - pos);
+        pos                        = at + end.size();
+        return out;
+    }
+
+    // The object that must come next: the head of a call of `name`.
+    [[nodiscard]] std::optional<ToolCallSyntax::WrittenHead> object(std::string_view name,
+                                                                    bool gemma4 = false) {
+        tag("{");
+        if (waits) { return std::nullopt; }
+        if (fails) { return ToolCallSyntax::WrittenHead{}; }
+        return ToolCallSyntax::WrittenHead{.name = name, .arguments = pos - 1, .gemma4 = gemma4};
+    }
+};
+
 class HermesJsonSyntax final : public ToolCallSyntax {
 public:
     [[nodiscard]] std::string_view open() const noexcept override { return kToolOpen; }
+
+    [[nodiscard]] std::optional<WrittenHead> written_head(std::string_view region) const override {
+        HeadReader head{region};
+        head.tag(kToolOpen).tag("{").tag("\"name\"").tag(":").tag("\"");
+        const std::string_view name = head.until("\""); // a declared name has no escapes
+        return head.tag(",").tag("\"arguments\"").tag(":").object(name);
+    }
 
     [[nodiscard]] std::span<const std::string_view> bare_call_header() const noexcept override {
         return kBareJsonHeader;
@@ -2496,6 +2566,16 @@ public:
         return kHeader;
     }
 
+    [[nodiscard]] std::optional<WrittenHead> written_head(std::string_view region) const override {
+        HeadReader head{region};
+        head.tag(kOpen);
+        if (head.reads() && !starts_with_at(region, head.pos, ":")) { head.tag("call"); }
+        head.tag(":");
+        const std::string_view name = head.until("{");
+        if (head.reads()) { --head.pos; }
+        return head.object(name, true);
+    }
+
     [[nodiscard]] std::string_view close() const noexcept override { return kClose; }
     [[nodiscard]] std::optional<CutCallName> cut_call_name(std::string_view body) const override {
         // The 4-bit checkpoints' shorthand writes the name after a bare colon (":NAME{").
@@ -2576,7 +2656,6 @@ public:
             });
     }
 
-private:
     struct Reader {
         std::string_view text;
         std::size_t pos = 0;
@@ -2609,6 +2688,34 @@ private:
             if (parsed.is_discarded() || !parsed.is_string()) { return std::nullopt; }
             pos = colon;
             return parsed.get<std::string>();
+        }
+
+        // A key and its colon.
+        std::optional<std::string> key() {
+            std::string key;
+            if (starts_with_at(text, pos, kQuote)) {
+                std::optional<std::string> quoted_key = quoted();
+                if (!quoted_key) { return std::nullopt; }
+                key = std::move(*quoted_key);
+                skip();
+                if (pos >= text.size() || text[pos] != ':') { return std::nullopt; }
+            } else if (std::optional<std::string> json_key = json_quoted_key()) {
+                // A key written as a JSON string ("urn:id": 1) keeps its colons and escapes.
+                key = std::move(*json_key);
+            } else {
+                const std::size_t colon = text.find(':', pos);
+                if (colon == std::string_view::npos) { return std::nullopt; }
+                key = std::string(trim_format_whitespace(text.substr(pos, colon - pos)));
+                // A key the model wrote as JSON ("start_line": 400) is the name without its
+                // quotes: the tool would ignore "\"start_line\"" (vLLM #71397).
+                if (key.size() >= 2 && key.front() == '"' && key.back() == '"') {
+                    key = key.substr(1, key.size() - 2);
+                }
+                pos = colon;
+            }
+            if (key.empty()) { return std::nullopt; }
+            ++pos;  // ':'
+            return key;
         }
 
         std::optional<OrderedJson> value() {
@@ -2666,33 +2773,12 @@ private:
             }
             for (;;) {
                 skip();
-                std::string key;
-                if (starts_with_at(text, pos, kQuote)) {
-                    std::optional<std::string> quoted_key = quoted();
-                    if (!quoted_key) { return std::nullopt; }
-                    key = std::move(*quoted_key);
-                    skip();
-                    if (pos >= text.size() || text[pos] != ':') { return std::nullopt; }
-                } else if (std::optional<std::string> json_key = json_quoted_key()) {
-                    // A key written as a JSON string ("urn:id": 1) keeps its colons and escapes.
-                    key = std::move(*json_key);
-                } else {
-                    const std::size_t colon = text.find(':', pos);
-                    if (colon == std::string_view::npos) { return std::nullopt; }
-                    key = std::string(trim_format_whitespace(text.substr(pos, colon - pos)));
-                    // A key the model wrote as JSON ("start_line": 400) is the name without its
-                    // quotes: the tool would ignore "\"start_line\"" (vLLM #71397).
-                    if (key.size() >= 2 && key.front() == '"' && key.back() == '"') {
-                        key = key.substr(1, key.size() - 2);
-                    }
-                    pos = colon;
-                }
-                if (key.empty()) { return std::nullopt; }
-                ++pos;  // ':'
+                const std::optional<std::string> name = key();
+                if (!name) { return std::nullopt; }
                 std::optional<OrderedJson> item = value();
                 if (!item) { return std::nullopt; }
                 // A key written twice keeps its last value, as the JSON and XML parsers do.
-                result[key] = std::move(*item);
+                result[*name] = std::move(*item);
                 skip();
                 if (pos < text.size() && text[pos] == ',') {
                     ++pos;
@@ -2786,6 +2872,13 @@ public:
     static constexpr std::string_view kArgs = "[ARGS]";
 
     [[nodiscard]] std::string_view open() const noexcept override { return kOpen; }
+    [[nodiscard]] std::optional<WrittenHead> written_head(std::string_view region) const override {
+        HeadReader head{region};
+        head.tag(kOpen);
+        if (head.reads()) { skip_format_whitespace(region, head.pos); }
+        const std::string_view name = head.until(kArgs); // the older list of calls never has it
+        return head.object(name);
+    }
     [[nodiscard]] ParsedToolCallOutput parse(const std::string& text, std::size_t max_length,
                                              const Contract& contract) const override {
         return parse_calls(text, kOpen, max_length, contract,
@@ -2965,6 +3058,18 @@ public:
     static constexpr std::string_view kEnd          = "<|end|>";
 
     [[nodiscard]] std::string_view open() const noexcept override { return kOpen; }
+    [[nodiscard]] std::optional<WrittenHead> written_head(std::string_view region) const override {
+        HeadReader head{region};
+        const std::string_view header = head.until(kMessage);
+        if (!head.reads()) { return std::nullopt; }
+        const std::size_t to = header.find(kRecipient);
+        if (to == std::string_view::npos ||
+            header.find("<|channel|>commentary") == std::string_view::npos) {
+            return WrittenHead{};
+        }
+        const std::string_view name = header.substr(to + kRecipient.size());
+        return head.object(name.substr(0, name.find_first_of(" \t\r\n<")));
+    }
     [[nodiscard]] ParsedToolCallOutput parse(const std::string& text, std::size_t max_length,
                                              const Contract& contract) const override {
         const bool any_recipient = contract.discarded;
@@ -3772,6 +3877,219 @@ private:
 };
 
 } // namespace
+
+void WrittenObject::begin(std::size_t at, bool gemma4) {
+    pos_    = at;
+    gemma4_ = gemma4;
+    at_     = At::Value;
+}
+
+void WrittenObject::advance(std::string_view region, std::string& out) {
+    for (bool more = true; more && at_ != At::End;) {
+        if (at_ != At::String) { skip_format_whitespace(region, pos_); }
+        if (pos_ >= region.size()) { return; }
+        switch (at_) {
+        case At::Key:
+            more = read_key(region, out);
+            break;
+        case At::Value:
+            more = read_value(region, out);
+            break;
+        case At::String:
+            more = read_string(region, out);
+            break;
+        case At::Next:
+            more = read_next(region, out);
+            break;
+        case At::End:
+            break;
+        }
+    }
+}
+
+bool WrittenObject::stop() {
+    at_ = At::End;
+    return true;
+}
+
+bool WrittenObject::open(bool object, std::string& out) {
+    levels_.push_back(Level{.object = object});
+    out.push_back(object ? '{' : '[');
+    at_ = object ? At::Key : At::Value;
+    ++pos_;
+    return true;
+}
+
+bool WrittenObject::close(bool object, std::string& out) {
+    if (levels_.back().object != object || levels_.size() == 1) { return stop(); }
+    levels_.pop_back();
+    out.push_back(object ? '}' : ']');
+    at_ = At::Next;
+    ++pos_;
+    return true;
+}
+
+bool WrittenObject::read_key(std::string_view region, std::string& out) {
+    using Gemma4 = Gemma4Syntax;
+    Level& level = levels_.back();
+    if (region[pos_] == '}') { return level.any ? stop() : close(true, out); }
+    const std::string_view rest = region.substr(pos_);
+    std::optional<std::string> key;
+    std::size_t end = pos_;
+    if (gemma4_ && rest.front() != '"') {
+        // Up to the colon, which a quoted key may hold: then it is past the closing quote.
+        if (Gemma4::kQuote.starts_with(rest)) { return false; }
+        std::size_t from = 0;
+        if (rest.starts_with(Gemma4::kQuote)) {
+            from = rest.find(Gemma4::kQuote, Gemma4::kQuote.size());
+            if (from == std::string_view::npos) { return false; }
+        }
+        if (rest.find(':', from) == std::string_view::npos) { return false; }
+        Gemma4::Reader reader{region, pos_};
+        key = reader.key();
+        end = reader.pos;
+    } else {
+        if (rest.front() != '"') { return stop(); }
+        const std::optional<std::size_t> close = any_json_value_end(region, pos_);
+        if (!close) { return false; }
+        end = *close;
+        skip_format_whitespace(region, end);
+        if (end == region.size()) { return false; }
+        const OrderedJson name =
+            OrderedJson::parse(region.substr(pos_, *close - pos_), nullptr, false);
+        // Gemma 4's reader takes other bytes before the colon for a part of the name.
+        if (region[end] != ':' || !name.is_string()) { return stop(); }
+        key = name.get<std::string>();
+        ++end;
+    }
+    if (!key || (gemma4_ && key->empty()) ||
+        std::find(level.keys.begin(), level.keys.end(), *key) != level.keys.end()) {
+        return stop();
+    }
+    if (level.any) { out.push_back(','); }
+    out += encode_json_string(*key);
+    out.push_back(':');
+    level.any = true;
+    level.keys.push_back(std::move(*key));
+    pos_ = end;
+    at_  = At::Value;
+    return true;
+}
+
+bool WrittenObject::read_value(std::string_view region, std::string& out) {
+    using Gemma4                = Gemma4Syntax;
+    const char first            = region[pos_];
+    const std::string_view rest = region.substr(pos_);
+    if (levels_.empty()) { return first == '{' ? open(true, out) : stop(); }
+    Level& level = levels_.back();
+    if (!level.object && !level.any && first == ']') { return close(false, out); }
+    const auto comma = [&] {
+        if (!level.object && level.any) { out.push_back(','); }
+        level.any = true;
+    };
+    if (first == '{' || first == '[') {
+        comma();
+        return open(first == '{', out);
+    }
+    if (gemma4_ && rest.size() < Gemma4::kQuote.size() && Gemma4::kQuote.starts_with(rest)) {
+        return false;
+    }
+    if (gemma4_ ? rest.starts_with(Gemma4::kQuote) : first == '"') {
+        comma();
+        out.push_back('"');
+        pos_ += gemma4_ ? Gemma4::kQuote.size() : 1U;
+        at_ = At::String;
+        return true;
+    }
+    OrderedJson value;
+    std::size_t end = pos_;
+    if (gemma4_) {
+        // A string in ASCII quotes is told from a bare value by what follows its closing quote.
+        if (first == '"') {
+            const std::optional<std::size_t> close = any_json_value_end(region, pos_);
+            if (!close) { return false; }
+            std::size_t next = *close;
+            skip_format_whitespace(region, next);
+            if (next == region.size()) { return false; }
+        }
+        Gemma4::Reader reader{region, pos_};
+        std::optional<OrderedJson> read = reader.value();
+        if (reader.pos >= region.size()) { return false; }
+        if (!read) { return stop(); }
+        value = std::move(*read);
+        end   = reader.pos;
+    } else {
+        end = region.find_first_of(",]} \t\r\n", pos_);
+        if (end == std::string_view::npos) { return false; }
+        value = OrderedJson::parse(region.substr(pos_, end - pos_), nullptr, false);
+        if (value.is_discarded()) { return stop(); }
+    }
+    comma();
+    out += value.dump();
+    pos_ = end;
+    at_  = At::Next;
+    return true;
+}
+
+bool WrittenObject::read_string(std::string_view region, std::string& out) {
+    std::size_t end = pos_; // of what is certain of the string
+    bool closed     = false;
+    std::string text;
+    if (gemma4_) {
+        constexpr std::string_view kQuote = Gemma4Syntax::kQuote;
+        end                               = region.find(kQuote, pos_);
+        closed                            = end != std::string_view::npos;
+        if (!closed) {
+            end = region.size();
+            for (std::size_t held = std::min(kQuote.size() - 1U, end - pos_); held != 0; --held) {
+                if (kQuote.starts_with(region.substr(end - held))) {
+                    end -= held;
+                    break;
+                }
+            }
+        }
+        text = region.substr(pos_, end - pos_);
+    } else {
+        while (end < region.size() && region[end] != '"') {
+            std::size_t size = 1;
+            if (region[end] == '\\') {
+                // An escape whole, with the second half of a pair it begins.
+                const auto unit = [&](std::size_t at) { return region.substr(at, 2) == "\\u"; };
+                size            = unit(end) ? 6U : 2U;
+                if (unit(end) && end + 4U <= region.size() &&
+                    (region[end + 2] == 'd' || region[end + 2] == 'D') &&
+                    std::string_view("89abAB").find(region[end + 3]) != std::string_view::npos) {
+                    size = 12U;
+                }
+            }
+            if (end + size > region.size()) { break; }
+            end += size;
+        }
+        closed = end < region.size() && region[end] == '"';
+        const OrderedJson piece =
+            OrderedJson::parse('"' + std::string(region.substr(pos_, end - pos_)) + '"', nullptr,
+                               false);
+        if (!piece.is_string()) { return stop(); }
+        text = piece.get<std::string>();
+    }
+    const std::string piece = encode_json_string(text);
+    out.append(piece, 1, piece.size() - 2U);
+    pos_ = end;
+    if (!closed) { return false; }
+    out.push_back('"');
+    pos_ += gemma4_ ? Gemma4Syntax::kQuote.size() : 1U;
+    at_ = At::Next;
+    return true;
+}
+
+bool WrittenObject::read_next(std::string_view region, std::string& out) {
+    const char byte = region[pos_];
+    if (byte == '}' || byte == ']') { return close(byte == '}', out); }
+    if (byte != ',') { return stop(); }
+    ++pos_;
+    at_ = levels_.back().object ? At::Key : At::Value;
+    return true;
+}
 
 const ToolCallSyntax& tool_call_syntax(ToolCallFormat format) {
     static const QwenXmlSyntax qwen_xml;
