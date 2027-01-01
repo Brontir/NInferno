@@ -3231,6 +3231,26 @@ and a direct bank. The 16- and 32-slot entries keep scalar stores.
 - Acceptance: at least 1.05 times as fast at both 32 and 64 assignments on each of two GPUs by geometric mean of layer ratios, with identical owners, table and data bytes on valid inputs. Check the all-hit path and smaller calls separately. No end-to-end gain inferred from planner time.
 - A/B on RTX 4080 SUPER and RTX 4090, before any transfers. With 32 and 64 assignments the plan ran 1.263x and 1.516x as fast. All 48 graph pairs beat the prior plan by at least 5%. Eight assignments gave 1.065x. The smallest all-hit ratio was 0.9996x. A host sort checked placement and the GPU payloads matched.
 
+## Share separate HC injection weights across prompt columns
+
+- **Regime.** Qwen3.8-Flash-Next's separate FP32 injection, entry AI
+  (#1592). Each HC mix requests four FP32 rows over K=10240 per column.
+  The Q8_0 down has rank 320 and no injection rows.
+- **Law and prediction before timing.** Eight independent outputs request
+  48 operand bytes per k, or 40 sharing inputs between two rows as in
+  a2adb5f45. Share FP32 weights across four tokens and BF16 inputs
+  across two rows to request 16 bytes before caching and tails. Expect
+  10 to 25% over the faster control from 512 columns. Keep one dot
+  per CTA for small grids. Reject any change in injection bits.
+- **A/B.** For 7 GPUs with held-out GGUF banks, T512+ measured 194.61 to
+  80.38 us, +108.1% over the stronger control, 33/35 cells at least 5%.
+  The 2-row, 4-column tile also covers grids with at least two columns
+  per SM and 16 lane iterations. Across those public-bank cases it
+  gained +68.8%, minimum -3.3%. The first complete RTX 5090 run missed
+  at 4095 and 4096 columns. Keeping the preceding SiLU in the same graph
+  gave +61.2% over both controls on the enabled public-bank cases.
+  These are kernel measurements with generated activations.
+
 ## Long Qwen4 QSA splits over INT8 keys
 
 Qwen4 35B uses ten QSA layers. On INT8 KV from sm_80 both fast
@@ -11946,6 +11966,22 @@ with the greedy path and check against that shortcut by itself. Predict
 10 to 30% on 128K to 262K finalizers and at least 5% on multiple boards.
 Require matching ids and count increments on mixed, tied and adjusted rows.
 
+## Merge BF16 shortlists using their rank within the group
+
+Both levels of the ordinary sampler merge up to 32 ordered lists of 64
+candidates. Their disjoint token intervals are in increasing order.
+Break score ties by list index and then rank, using a local slot number
+instead of the complete id. Unadjusted BF16 scores fit in the other half
+of a 32-bit key. Restore the original key from the winning slot in shared memory.
+Keep the FP32 network for adjusted logits. Check both group boundaries
+and ties involving ids above 65535.
+
+A 32-bit comparator replaces two 64-bit shuffles per score comparison
+with one 32-bit shuffle. A slot array keeps the inverted ids on chip and
+adds 512 bytes to the existing merge scratch. Expect 5 to 15% for
+multi-candidate finalization. Compare the gather alternative too, with
+2 to 7% extra expected if the reload stalls the winning warp.
+
 ## FP8 on the wide prompt tile (449)
 
 - **Seen.** With BF16 on the tile, FP8 is the last format of a prompt whose products add to FP32 on RTX
@@ -12223,3 +12259,22 @@ dipped to 0.992× there. The timings cover just the operation.
   that takes each job by its own count wins at every length. Several CTAs an SM were up to 31 % slower:
   the superblocks on their way want more lines than L1 has.
 - **Decision.** 478.
+
+### Half-row bands and full K steps for grouped Inkling controllers
+
+- **Count.** Three rank-64 Down projections at input width 4608
+  expose 12 blocks of 16 rows. Eight-row bands double the grid and
+  drop half of each block's accumulator exchange. Each warp has
+  exactly 18 or nine whole steps depending on the selected split.
+- **Prediction.** Aim for 1.10× over the grouped call. Compare a
+  half tile alone, a fixed full tile and packed shared partials.
+- **Measured.** 8 GPUs, Inkling 2 Mini block 9, T1–8, generated
+  BF16 inputs with one and 24 banks. 1.284× over shipping,
+  1.073× over the best of shipping and either half-change,
+  0.997× vs the packed pilot. Including six real expansions
+  at four widths yielded 1.152×. Worst direct ratio 0.985×
+  on a 4060 Ti with sixteen K warps. Planner and fallback stay intact.
+  Without requiring the K split to match, compare the faster of WK8
+  and WK16 on each side per GPU, T and address count. The mean is
+  1.249× across 128 cells, with a 1.005× minimum. Changing the split
+  is a timing comparison only, because it changes the FP32 fold.

@@ -43,6 +43,7 @@
 // 6 % of the kernel's time at 8 tokens and up to 21 % at 32.
 
 #include "ops/generic/generic_gemm.cuh"
+#include "ops/generic/generic_ring_e4m3.cuh"
 #include "ops/generic/ggml_iq_tables.cuh"
 
 #include <cuda_bf16.h>
@@ -661,7 +662,7 @@ struct Nvfp4 {
         value.__x = static_cast<__nv_fp8_storage_t>(byte);
         return static_cast<float>(value);
 #else
-        return e4m3_value(byte);
+        return e4m3_scale(byte);
 #endif
     }
 

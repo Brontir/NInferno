@@ -60,6 +60,14 @@ __device__ __forceinline__ float noised_score(const DeviceArgs& a, float edge, f
                       logf(sampling_noise(seed, position, kSamplePurposeDecode, token));
 }
 
+// A candidate's score by what the target will draw with: the request's penalties and bias, from the
+// counts as the last round left them, and for a noised row the noise.
+__device__ __forceinline__ float weighed_score(const DeviceArgs& a, const SamplingConfig& config,
+                                               bool noised, float edge, int position, int token) {
+    if (sampling_has_penalties(config)) { edge += draft_adjustment(edge, token, config); }
+    return noised ? noised_score(a, edge, config.temperature, config.seed, position, token) : edge;
+}
+
 // The probabilities written here are the same FP32 values consumed by the draw; a greedy row,
 // which draws nothing, reports those of temperature 1.
 template <bool Prepared = false>
@@ -165,11 +173,12 @@ template <bool Generic, Codec Fixed = Codec::Bf16>
 __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
     __shared__ SelectorShared<Generic> shared;
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, batch = blockIdx.x;
+    const auto config = warp == 0 ? row_config(a, batch) : SamplingConfig{};
     if (tid == 0) {
         shared.predecessor   = a.anchors[batch];
         shared.base_position = a.positions[batch];
-        shared.temperature   = row_config(a, batch).temperature;
-        shared.seed          = row_config(a, batch).seed;
+        shared.temperature   = config.temperature;
+        shared.seed          = config.seed;
     }
 #pragma unroll 1
     for (int step = 0; step < a.steps; ++step) {
@@ -179,9 +188,9 @@ __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
             float edge         = capped(a, lane < kCandidates ? shared.edge[lane] : -CUDART_INF_F);
             const int position = shared.base_position + step;
             const bool noised  = a.noised && shared.temperature > 0.0F;
-            if (noised && lane < kCandidates) {
-                edge = noised_score(a, edge, shared.temperature, shared.seed, position,
-                                    a.ids[column * kCandidates + lane]);
+            if (lane < kCandidates) {
+                edge = weighed_score(a, config, noised, edge, position,
+                                     a.ids[column * kCandidates + lane]);
             }
             const int selected = draw_rank(edge, noised ? 0.0F : shared.temperature, shared.seed,
                                            position, a.q + column * kCandidates);
@@ -246,9 +255,8 @@ __global__ __launch_bounds__(512) void selector_prepared_walk_kernel(DeviceArgs 
             const int column = col0 + step;
             float edge        = capped(a, lane < kCandidates ? edges[lane] : -CUDART_INF_F);
             const bool noised = a.noised && config.temperature > 0.0F;
-            if (noised && lane < kCandidates) {
-                edge = noised_score(a, edge, config.temperature, config.seed, position + step,
-                                    ids[step]);
+            if (lane < kCandidates) {
+                edge = weighed_score(a, config, noised, edge, position + step, ids[step]);
             }
             int rank = draw_rank<prepare>(edge, noised ? 0.0F : config.temperature, config.seed,
                                           prepare ? step : position + step,
@@ -268,9 +276,9 @@ __device__ __forceinline__ void write_transition(const DeviceArgs& a, float* edg
     const auto config = row_config(a, batch);
     float edge        = capped(a, lane < kCandidates ? scores[lane] : -CUDART_INF_F);
     const bool noised = a.noised && config.temperature > 0.0F;
-    if (noised && lane < kCandidates) {
-        edge = noised_score(a, edge, config.temperature, config.seed, a.positions[batch] + step,
-                            a.ids[column * kCandidates + lane]);
+    if (lane < kCandidates) {
+        edge = weighed_score(a, config, noised, edge, a.positions[batch] + step,
+                             a.ids[column * kCandidates + lane]);
     }
     // The counter depends on step, not on earlier decisions. Only
     // the realized path will expose this distribution and choice.
