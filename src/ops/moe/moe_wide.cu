@@ -239,25 +239,82 @@ __device__ __forceinline__ int copy_of(const GemmArgs& a, int slot) {
     return a.packed_token != nullptr ? a.packed_token[slot] : slot;
 }
 
-// A lane's two sums of a slot to their place: the rows of two outputs, or a gate and its up.
-template <Stage S>
-__device__ __forceinline__ void write_rows(const GemmArgs& a, int slot, int row, int second,
-                                           float one, float other) {
-    auto* const to =
-        static_cast<__nv_bfloat16*>(a.out_bf16) + static_cast<std::int64_t>(slot) * a.ldo;
-    if constexpr (S == Stage::GateUp) {
-        if (row < a.rows) to[row] = __float2bfloat16_rn(moe_activation(a, one, other));
+// The end of a CTA: a lane's sums of its tokens and rows to their place, through `kept`, its place
+// in shared memory. output_row(f, i): the row of the lane's rows f, i.
+template <Stage S, int Eights, class Row>
+__device__ __forceinline__ void store_rows(const GemmArgs& a, const wide::Sums<Eights>& sum,
+                                           uint4* kept, const float* token_scales, int col0,
+                                           int count, const Row& output_row) {
+    const int c     = threadIdx.x & 3;
+    const auto cell = [&](int slot, int row) {
+        return static_cast<__nv_bfloat16*>(a.out_bf16) + static_cast<std::int64_t>(slot) * a.ldo +
+               row;
+    };
+    if constexpr (S == Stage::Down) {
+#pragma unroll
+        for (int n = 0; n < Eights; ++n) {
+#pragma unroll
+            for (int t = 0; t < 2; ++t) {
+                const int column = 8 * n + 2 * c + t;
+                if (column >= count) continue;
+                const float by = token_scales[copy_of(a, col0 + column)];
+#pragma unroll
+                for (int f = 0; f < wide::kSixteens; ++f) {
+#pragma unroll
+                    for (int i = 0; i < 2; ++i) {
+                        if (output_row(f, i) >= a.rows) continue;
+                        const float2 two = __half22float2(wide::half2_of(sum.at[f][n][i]));
+                        *cell(col0 + column, output_row(f, i)) =
+                            __float2bfloat16_rn((t == 0 ? two.x : two.y) * sum.unit[f][i] * by);
+                    }
+                }
+            }
+        }
         return;
     }
+    // The activation, a turn of a loop for a pair of tokens by the lane's two rows of a sixteen.
+    // With every output spelt out the code left the SM's cache at each CTA's end: a gate and up of
+    // NVFP4 took 18 % longer (RTX 3090, 2,048 by 2,048 values).
+    wide::store_part(sum, kept);
+    const auto word = [&](int at, int i) {
+        return reinterpret_cast<const unsigned*>(kept + at * generic::kWideThreads)[i];
+    };
+#pragma unroll 1
+    for (int v = 0; v < Eights * wide::kSixteens; ++v) {
+        const int n = v / wide::kSixteens, f = v % wide::kSixteens, column = 8 * n + 2 * c;
+        if (column >= count) break;
+        if (output_row(f, 0) >= a.rows) continue;
+        float value[2][2]; // of row i, token t
 #pragma unroll
-    for (int i = 0; i < 2; ++i) {
-        const int at      = i == 0 ? row : second;
-        const float value = i == 0 ? one : other;
-        if (at >= a.rows) continue;
-        if constexpr (S == Stage::Half) {
-            to[at] = moe_half(a, value, to + at);
-        } else {
-            to[at] = __float2bfloat16_rn(S == Stage::Up ? moe_up_activation(a, value) : value);
+        for (int i = 0; i < 2; ++i) {
+            const float unit = __uint_as_float(word(Eights, 2 * f + i));
+            const float2 two = __half22float2(wide::half2_of(word(n, 2 * f + i)));
+            value[i][0]      = two.x * unit;
+            value[i][1]      = two.y * unit;
+        }
+#pragma unroll
+        for (int t = 0; t < 2; ++t) {
+            if (column + t >= count) break;
+            const int slot  = col0 + column + t;
+            const float by  = token_scales[copy_of(a, slot)];
+            const float one = value[0][t] * by, other = value[1][t] * by;
+            if constexpr (S == Stage::Half) {
+#pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    auto* const to = cell(slot, output_row(f, i));
+                    if (output_row(f, i) < a.rows) *to = moe_half(a, i == 0 ? one : other, to);
+                }
+                continue;
+            }
+            if constexpr (S == Stage::GateUp) {
+                *cell(slot, output_row(f, 0)) = __float2bfloat16_rn(moe_activation(a, one, other));
+            } else {
+                *cell(slot, output_row(f, 0)) = __float2bfloat16_rn(moe_up_activation(a, one));
+                if (output_row(f, 1) < a.rows) {
+                    *cell(slot, output_row(f, 1)) =
+                        __float2bfloat16_rn(moe_up_activation(a, other));
+                }
+            }
         }
     }
 }
@@ -433,61 +490,7 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
             }
         }
     }
-    if constexpr (S == Stage::Down) {
-        const auto cell = [&](int slot, int row) {
-            return static_cast<__nv_bfloat16*>(a.out_bf16) +
-                   static_cast<std::int64_t>(slot) * a.ldo + row;
-        };
-#pragma unroll
-        for (int n = 0; n < Eights; ++n) {
-#pragma unroll
-            for (int t = 0; t < 2; ++t) {
-                const int column = 8 * n + 2 * c + t;
-                if (column >= count) continue;
-                const float by = token_scales[copy_of(a, col0 + column)];
-#pragma unroll
-                for (int f = 0; f < kSixteens; ++f) {
-#pragma unroll
-                    for (int i = 0; i < 2; ++i) {
-                        if (output_row(f, i) >= a.rows) continue;
-                        const float2 two = __half22float2(wide::half2_of(sum.at[f][n][i]));
-                        *cell(col0 + column, output_row(f, i)) =
-                            __float2bfloat16_rn((t == 0 ? two.x : two.y) * sum.unit[f][i] * by);
-                    }
-                }
-            }
-        }
-        return;
-    }
-    // The activation, a turn of a loop for a pair of tokens by the lane's two rows of a sixteen.
-    // With every output spelt out the code left the SM's cache at each CTA's end: a gate and up of
-    // NVFP4 took 18 % longer (RTX 3090, 2,048 by 2,048 values).
-    wide::store_part(sum, kept);
-    const auto word = [&](int at, int i) {
-        return reinterpret_cast<const unsigned*>(kept + at * generic::kWideThreads)[i];
-    };
-#pragma unroll 1
-    for (int v = 0; v < Eights * kSixteens; ++v) {
-        const int n = v / kSixteens, f = v % kSixteens, column = 8 * n + 2 * c;
-        if (column >= count) break;
-        if (output_row(f, 0) >= a.rows) continue;
-        float value[2][2]; // of row i, token t
-#pragma unroll
-        for (int i = 0; i < 2; ++i) {
-            const float unit = __uint_as_float(word(Eights, 2 * f + i));
-            const float2 two = __half22float2(wide::half2_of(word(n, 2 * f + i)));
-            value[i][0]      = two.x * unit;
-            value[i][1]      = two.y * unit;
-        }
-#pragma unroll
-        for (int t = 0; t < 2; ++t) {
-            if (column + t >= count) break;
-            const int slot  = col0 + column + t;
-            const float by  = token_scales[copy_of(a, slot)];
-            const float one = value[0][t] * by, other = value[1][t] * by;
-            write_rows<S>(a, slot, output_row(f, 0), output_row(f, 1), one, other);
-        }
-    }
+    store_rows<S>(a, sum, kept, token_scales, col0, count, output_row);
 }
 
 // Whether the registers hold two superblocks of a lane's rows in the format. Of Q5_K they do not,
@@ -521,15 +524,10 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
     unsigned row_blocks = static_cast<unsigned>(superblocks);
     if constexpr (C::kRowNumbers) row_blocks = C::kNumbers;
     unsigned at[Eights];
-    float by[Eights][2]; // the factors of the lane's two tokens
 #pragma unroll
     for (int n = 0; n < Eights; ++n) {
         const int token = copy_of(a, col0 + min(8 * n + q, count - 1));
         at[n] = static_cast<unsigned>(token) * static_cast<unsigned>(superblocks * kPairs);
-#pragma unroll
-        for (int t = 0; t < 2; ++t) {
-            by[n][t] = token_scales[copy_of(a, col0 + min(8 * n + 2 * c + t, count - 1))];
-        }
     }
     float unit[kSixteens][2]; // of NVFP4's rows
 #pragma unroll
@@ -583,10 +581,10 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
 #pragma unroll
             for (int n = 0; n < Eights; ++n) sum.at[f][n][0] = sum.at[f][n][1] = 0U;
 #pragma unroll
-            for (int i = 0; i < 2; ++i) {
-                sum.unit[f][i] = wide::unit_of<C>(now.head[f][i]);
-                scales[f][i]   = C::scales(c, now.head[f][i], wide::inverse_power(sum.unit[f][i]));
-            }
+        for (int i = 0; i < 2; ++i) {
+            sum.unit[f][i] = wide::unit_of<C>(now.head[f][i]);
+            scales[f][i]   = C::scales(c, now.head[f][i], wide::inverse_power(sum.unit[f][i]));
+        }
         }
 #pragma unroll
         for (int u = 0; u < 4; ++u) {
@@ -596,25 +594,23 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
                 for (int f = 0; f < kSixteens; ++f) {
                     unsigned words[4];
 #pragma unroll
-                    for (int i = 0; i < 2; ++i) {
-                        unsigned two[2];
-                        C::weights(now.run[f][i][u], scales[f][i], u, step, two);
-                        words[i]     = two[0];
-                        words[i + 2] = two[1];
-                    }
+                for (int i = 0; i < 2; ++i) {
+                    unsigned two[2];
+                    C::weights(now.run[f][i][u], scales[f][i], u, step, two);
+                    words[i]     = two[0];
+                    words[i + 2] = two[1];
+                }
 #pragma unroll
-                    for (int n = 0; n < Eights; ++n) {
-                        const uint4 v = x[2 * (u & 1) + (step >> 1)][n];
-                        wide::multiply(sum.at[f][n], words,
-                                       (step & 1) == 0 ? make_uint2(v.x, v.y)
-                                                       : make_uint2(v.z, v.w));
-                        // The pairs of the run after this one, one between two products.
-                        const int of = (step * kSixteens + f) * Eights + n - 4;
-                        if (of >= 0 && of < 2 * Eights) {
-                            ask_x(s + (u == 3 && !last ? 1 : 0), 2 * ((u + 1) & 3) + of % 2,
-                                  of / 2);
-                        }
+                for (int n = 0; n < Eights; ++n) {
+                    const uint4 v = x[2 * (u & 1) + (step >> 1)][n];
+                    wide::multiply(sum.at[f][n], words,
+                                   (step & 1) == 0 ? make_uint2(v.x, v.y) : make_uint2(v.z, v.w));
+                    // The pairs of the run after this one, one between two products.
+                    const int of = (step * kSixteens + f) * Eights + n - 4;
+                    if (of >= 0 && of < 2 * Eights) {
+                        ask_x(s + (u == 3 && !last ? 1 : 0), 2 * ((u + 1) & 3) + of % 2, of / 2);
                     }
+                }
                 }
             }
         }
@@ -624,25 +620,8 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
         now    = next;
         if (s + 2 < superblocks) ask(s + 2, next);
     }
-#pragma unroll
-    for (int n = 0; n < Eights; ++n) {
-#pragma unroll
-        for (int t = 0; t < 2; ++t) {
-            const int column = 8 * n + 2 * c + t;
-            if (column >= count) continue;
-#pragma unroll
-            for (int f = 0; f < kSixteens; ++f) {
-                float value[2];
-#pragma unroll
-                for (int i = 0; i < 2; ++i) {
-                    const float2 two = __half22float2(wide::half2_of(sum.at[f][n][i]));
-                    value[i]         = (t == 0 ? two.x : two.y) * sum.unit[f][i] * by[n][t];
-                }
-                write_rows<S>(a, col0 + column, output_row(f, 0), output_row(f, 1), value[0],
-                              value[1]);
-            }
-        }
-    }
+    store_rows<S>(a, sum, reinterpret_cast<uint4*>(wide::wide_smem + kKeptAt<C>) + threadIdx.x,
+                  token_scales, col0, count, output_row);
 }
 
 // kFew: of a call where many jobs are short (launch).
