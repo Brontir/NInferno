@@ -2580,8 +2580,9 @@ void prices_prefill_small_kernels() {
 }
 
 // An MoE's whole prefill through the tiles (DECISIONS 66): the model's facts (speed_measured.json)
-// with its linears and recurrent state, against the prefill rows of master f8d4399d (fit_prefill.py's
-// method: 2K / 7K / 22K-token prompts, the median of three; the server's chunk). Printed, and the
+// with its linears and recurrent state, against the prefill rows of master f8d4399d (RTX 5090) and
+// of decision 447 (RTX 4090; fit_prefill.py's method: 2K / 7K / 22K-token prompts, the median; the
+// server's chunk). Printed, and the
 // estimate within 15 % of each (the router, the plan and the selection not yet priced).
 void prefills_moe_by_tiles(const json& fixture) {
     struct Point {
@@ -2590,12 +2591,17 @@ void prefills_moe_by_tiles(const json& fixture) {
         std::uint32_t chunk, prompt;
         double measured;
     };
+
     const Point points[] = {
-        {"Qwen3.6-35B-A3B", "RTX 4090", 2048, 1785, 17375.5}, {"Qwen3.6-35B-A3B", "RTX 4090", 2048, 7406, 17842.8},
-        {"Qwen3.6-35B-A3B", "RTX 4090", 2048, 21928, 16292.6}, {"Qwen3.6-35B-A3B", "RTX 5090", 1024, 1785, 20170.4},
-        {"Qwen3.6-35B-A3B", "RTX 5090", 1024, 7406, 20817.6}, {"Qwen3.6-35B-A3B", "RTX 5090", 1024, 21928, 19535.4},
-        {"gemma-4-26B-A4B", "RTX 4090", 2048, 1752, 15719.1}, {"gemma-4-26B-A4B", "RTX 4090", 2048, 7347, 16157.3},
-        {"gemma-4-26B-A4B", "RTX 4090", 2048, 21721, 14127.9},
+        {"Qwen3.6-35B-A3B", "RTX 4090", 2048, 1815, 25442},
+        {"Qwen3.6-35B-A3B", "RTX 4090", 2048, 7456, 25205},
+        {"Qwen3.6-35B-A3B", "RTX 4090", 2048, 22031, 22594},
+        {"Qwen3.6-35B-A3B", "RTX 5090", 1024, 1785, 20170.4},
+        {"Qwen3.6-35B-A3B", "RTX 5090", 1024, 7406, 20817.6},
+        {"Qwen3.6-35B-A3B", "RTX 5090", 1024, 21928, 19535.4},
+        {"gemma-4-26B-A4B", "RTX 4090", 2048, 1784, 21297},
+        {"gemma-4-26B-A4B", "RTX 4090", 2048, 7400, 21812},
+        {"gemma-4-26B-A4B", "RTX 4090", 2048, 21826, 20044},
     };
     double worst = 0;
     for (const Point& p : points) {
@@ -2611,6 +2617,8 @@ void prefills_moe_by_tiles(const json& fixture) {
                           {1024, 2048, 320, true}, {2048, 512, 320, true}};
         } else {
             mf.layers = 30, mf.hidden = 2816;
+            mf.full_layers = 5, mf.full_head_dim = 512, mf.full_kv_heads = 1;
+            mf.sliding_layers = 25, mf.sliding_head_dim = 256, mf.sliding_kv_heads = 8;
             mf.prompt_tail_calls = 2; // the census (RTX 4090): two decode steps' kernels after the chunk, 13 ms
             mf.linears = {{8192, 2816, 25, false}, {2816, 4096, 25, false}, {9216, 2816, 5, false},
                           {2816, 8192, 5, false},  {4224, 2816, 30, false}, {2816, 2112, 30, false},
@@ -2621,7 +2629,7 @@ void prefills_moe_by_tiles(const json& fixture) {
         q.rest_weights     = ch::WeightClass::Q8; // UD-Q4_K_M's linears beside the experts
         const ch::CardFacts cf = card_of(fixture.at("cards").at(p.card));
         ch::Candidate c;
-        c.kv    = KvCacheStorage::Int8Group64;
+        c.kv             = qwen ? KvCacheStorage::Int8Group64 : KvCacheStorage::Fp8E4M3Row256;
         c.chunk = p.chunk;
         const double est = ch::speed_of(mf, cf, q, c, 1, p.prompt, p.prompt).prefill;
         worst            = std::max(worst, std::abs(est / p.measured - 1));
@@ -2727,6 +2735,33 @@ void prices_prompt_attention() {
     const double f        = ch::speed_of(mm, r5090, q8, fast, 1, 16384, 16384).prefill;
     const double g        = ch::speed_of(shares, r5090, q8, fast, 1, 16384, 16384).prefill;
     check(e > 0 && e == s && f != g, "exact activations: attention off the prompt kernel's law");
+}
+
+// Past the keys a sparse attention selects, a decode row reads those alone and the index whole
+// (#2357): a step grows with the context by the index's bytes, not by the keys'.
+void a_selecting_row_reads_its_keys() {
+    ch::ModelFacts every; // Qwen4 35B's state: ten attention layers of 10,560 INT8 bytes a token
+    every.family      = "qwen4_moe_text";
+    every.full_layers = 10;
+    every.params = every.active_params = 9e9;
+    every.kv_bytes_per_token           = [](KvCacheStorage) { return std::uint64_t{10560}; };
+    ch::ModelFacts selects             = every;
+    selects.selected_keys              = 2051;
+    selects.index_bytes_per_token      = 640;
+    ch::QuantOption q8;
+    q8.weights      = ch::WeightClass::Q8;
+    q8.weight_bytes = 9.5e9;
+    ch::Candidate c;
+    c.kv                      = KvCacheStorage::Int8Group64;
+    const ch::CardFacts r5090 = board_card(0x2B85);
+    const auto step           = [&](const ch::ModelFacts& m, double context) {
+        return 1 / ch::speed_of(m, r5090, q8, c, 1, context, 0).decode_per_stream;
+    };
+    check(step(selects, 2051) == step(every, 2051), "up to its budget a row reads every key");
+    const double keys  = step(every, 102051) - step(every, 2051); // 100,000 tokens' keys
+    const double index = step(selects, 202051) - step(selects, 102051);
+    check(keys > 0 && std::abs(index / keys * 10560 / 640 - 1) < 0.01,
+          "past it a token adds the index's bytes alone");
 }
 
 // Qwen4's sparse attention by the keys that a row of each kernel goes through (DECISIONS 348):
@@ -6049,6 +6084,7 @@ int main() {
     prices_dense_prefill_tiles();
     prices_prefill_small_kernels();
     prices_prompt_attention();
+    a_selecting_row_reads_its_keys();
     prices_qwen4_prompt_attention();
     prices_r8_issue();
     weighs_the_drafters(fixture);

@@ -121,14 +121,14 @@ __device__ __forceinline__ bool any_missing(uint4 v) {
     return v.x == kMissing || v.y == kMissing || v.z == kMissing || v.w == kMissing;
 }
 
-template <class C>
-[[nodiscard]] constexpr RingCodec shared_of() {
-    return {C::kRow, C::kMins, C::kTable};
-}
-
 // A codec's work (generic_ring_launch.cuh, by NINFERNO_RING_CODECS).
 template <class C>
 struct WorkOf;
+
+template <class C>
+[[nodiscard]] constexpr RingCodec shared_of() {
+    return {C::kRow, C::kMins, C::kTable, WorkOf<C>::value};
+}
 
 // The shared memory of a tile (ring_shared_bytes), in bytes from ring_smem: the codec's tables, a
 // weight stage a slot and half, an activation stage a slot and superblock of the unit, the second
@@ -141,8 +141,8 @@ struct TileMemory {
     static constexpr int kWeight      = kHalfRows * C::kRow;
     static constexpr int kActivation  = ring_activation_bytes(kCodec, kTile);
     static constexpr int kActivationAt = C::kTable + 4 * kWeight;
-    static constexpr int kSlots        = ring_slots(kTile); // of the activation
-    static constexpr bool kDirect      = ring_direct(kTile);
+    static constexpr int kSlots        = ring_slots(kCodec, kTile); // of the activation
+    static constexpr bool kDirect      = ring_direct(kCodec, kTile);
     static constexpr bool kPastL1      = ring_past_l1(kCodec, kTile);
     static constexpr bool kMarks       = ring_marks(kCodec, WorkOf<C>::value, kTile);
     static constexpr bool kShortReads  = ring_short_reads(kCodec, kTile);

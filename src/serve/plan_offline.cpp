@@ -554,6 +554,8 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
     // A chat thinks where the model's template does and the server does not switch it off.
     out.inputs.ask.thinking = out.inputs.ask.thinking && model.facts.shape.thinks;
     out.inputs.gpu.thinks   = out.inputs.ask.thinking;
+    out.inputs.gpu.block_drafters =
+        !runtime::host_table_on_disk(model.facts.model, device, out.inputs.options.host_table);
     if (!model.artifact.empty()) {
         out.subject =
             product::speculation_subject(model.artifact, out.inputs.gpu, options.spec_profile);

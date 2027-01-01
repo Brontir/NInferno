@@ -336,6 +336,10 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     out.kv_bytes_per_token = [m](KvCacheStorage storage) {
         return runtime::plan_kv_bytes_per_token(m, storage);
     };
+    if (m.state.indexer_dense_keys != 0) {
+        out.selected_keys         = m.state.indexer_dense_keys;
+        out.index_bytes_per_token = 2.0 * m.state.indexer_width * m.full_layers; // BF16 keys
+    }
     if (m.sliding_layers != 0) {
         out.ring_bytes_per_token = [m](KvCacheStorage storage) {
             return runtime::plan_ring_bytes_per_token(m, storage);
@@ -1210,6 +1214,8 @@ ArtifactPlan plan_artifact(const std::filesystem::path& artifact, DryRunInputs i
     out.facts         = plan_facts_of_artifact(artifact);
     inputs.ask.thinking = inputs.ask.thinking && out.facts.shape.thinks;
     inputs.gpu.thinks   = inputs.ask.thinking;
+    inputs.gpu.block_drafters =
+        !runtime::host_table_on_disk(out.facts.model, inputs.device, inputs.options.host_table);
     out.subject       = std::make_unique<SpeculationSubject>(
         speculation_subject(artifact, inputs.gpu, spec_profile));
     inputs.subject    = out.subject.get();
@@ -1399,6 +1405,8 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);
         inputs.ask.thinking               = ask.thinking && facts.shape.thinks;
         inputs.gpu.thinks                 = inputs.ask.thinking;
+        inputs.gpu.block_drafters =
+            !runtime::host_table_on_disk(facts.model, inputs.device, options.host_table);
         const SpeculationSubject subject = speculation_subject(artifact, inputs.gpu, spec_profile);
         inputs.subject                    = &subject;
         return choose_at_weights(facts, inputs, pins);
