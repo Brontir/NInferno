@@ -17,20 +17,19 @@ struct Fp8A16Operands {
     int rows, k, tokens;
 };
 
-// How many products of 32 values a tile of E4M3 activations sums in FP16 before it adds them in
-// FP32. On an RTX 40 a product that adds to FP32 runs at half the rate. Nil where it does not (RTX
-// 50's block-scaled form) or where no such product is (before sm_89).
-#ifndef NINFERNO_LAB_HALF
-#    define NINFERNO_LAB_HALF 1
-#endif
+// How many products of 32 values an E4M3 tile sums in FP16 before it adds them in FP32: on an RTX 40
+// a product that adds to FP32 runs at half the rate. None where it does not (RTX 50's block-scaled
+// form) or where there is no such product (before sm_89). One number for every tile, so a token's
+// bytes do not depend on the call's width.
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 89
-inline constexpr int kFp8HalfSteps = NINFERNO_LAB_HALF;
+inline constexpr int kFp8HalfSteps = 4;
 #else
 inline constexpr int kFp8HalfSteps = 0;
 #endif
 
-// The code of a token's largest activation. The FP16 sum of 32 kFp8HalfSteps products of it and the
-// largest weight code, 448, stays within FP16's 65,504.
+// The code of a token's largest activation. With FP16 sums no row of weight codes, 448 at most, can
+// take the sum past FP16's 65,504. An activation then keeps E4M3's three bits down to 1/72 of the
+// largest, and a step of 1/576 below.
 inline constexpr float kFp8LargestCode = kFp8HalfSteps == 0 ? 448.0F : 4.5F / kFp8HalfSteps;
 static_assert(kFp8HalfSteps == 0 || 448.0F * 32 * kFp8HalfSteps * kFp8LargestCode <= 65504.0F);
 
