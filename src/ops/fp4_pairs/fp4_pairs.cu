@@ -10,8 +10,10 @@
 
 #include "core/device.h"
 #include "ops/common/math.cuh"
+#include "ops/common/warp.cuh"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_w4a4.cuh"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/generic/generic_wide.h"
 #include "ops/linear/nvfp4/nvfp4_a4_plan.h"
 #include "ops/linear/nvfp4/nvfp4_a4_terms.cuh"
