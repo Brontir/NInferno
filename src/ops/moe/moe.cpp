@@ -783,7 +783,7 @@ bool mx8_banks(const MoeWeights& w) {
 }
 
 // NVFP4 expert banks take the FP4 block-scaled MMA with the activation in two NVFP4 rows instead of
-// the int8 W4A8 where the build has it (launch_moe_a4x2): K steps of 128, a job of 64 slots.
+// the int8 W4A8 where the build has it (launch_moe_a4x2): K steps of 128, jobs of up to 128 slots.
 bool a4x2_banks(const MoeWeights& w) {
     const auto whole = [](const Weight& b) {
         return generic::codec_of(b) == generic::WeightCodec::Nvfp4 && b.k % 128 == 0;

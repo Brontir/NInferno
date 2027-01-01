@@ -3819,6 +3819,35 @@ int check_own_scale_tiles() {
     return failures;
 }
 
+// MoeWeights::prompt_a8 over experts recorded A16Only: a prompt's call takes them on the grouped
+// W4A8 tier and matches the oracle with both activations quantized; a round's call keeps 16 bits.
+int check_prompt_a8(Case c, std::uint32_t seed) {
+    c.label += " prompt_a8";
+    if (filtered_out(c.label)) return 0;
+    c.expert_policy     = ops::LinearPolicy::A16Only;
+    Layer l             = make_layer(c, seed);
+    l.weights.prompt_a8 = true;
+    constexpr std::int32_t kTokens = 130;
+    const auto x = random_bf16(static_cast<std::size_t>(kTokens) * c.hidden, seed + 31, -1.0, 1.0);
+    const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
+    int failures        = 0;
+    for (const bool prompt : {true, false}) {
+        const ops::ScopedPrefillRoutes profile(prompt);
+        const auto plan        = moe::select_plan(l.weights, c.config, kTokens, prompt);
+        const std::string name = c.label + (prompt ? ", a prompt" : ", a round");
+        if (plan.w4a8() != prompt || (!prompt && (plan.gate_up_r8 >= 0 || plan.down_r8 >= 0))) {
+            std::cerr << name << ": took " << moe::plan_name(plan) << '\n';
+            ++failures;
+            continue;
+        }
+        const Run run = run_op(c, l, x, 0, kTokens, residual);
+        failures += compare_run(c, l, x, residual, 0, kTokens, run,
+                                prompt ? A8Stages{true, true, false, fp4_banks(c)} : A8Stages{},
+                                name);
+    }
+    return failures;
+}
+
 // NVFP4 experts on the FP4 MMA, the activation in two NVFP4 rows (moe_a4x2.cu): every activation
 // and both row orders, biases, a divisor per matrix, rows that end inside a CTA's 128, K steps of
 // 128 to more than are in flight, and relocated experts.
@@ -3843,6 +3872,7 @@ int check_fp4() {
         c.config.limit      = 0.75F;
         c.label             = "fp4 " + std::to_string(static_cast<int>(activation));
         failures += check_w4a8(c, seed++, {17, 70, 130, 257});
+        failures += check_prompt_a8(c, seed++);
         Case hard           = c;
         hard.expert_bias    = true;
         hard.split_divisors = true;
