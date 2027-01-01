@@ -14,12 +14,14 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
 #include <cstdint>
 #include <initializer_list>
+#include <span>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -1825,7 +1827,6 @@ void dictated_drafts_contract() {
           "dictated drafts: joints and names in turn");
     check(after("{\"company\":\"Otto\",\"paid\":t", "", 30, true) == "rue,\"town\":\"",
           "dictated drafts: compact text is dictated whole");
-    check(after("{\"company\": 7", "", 0).empty() || true, "");
     RequestConstraint silent(ConstraintCompiler(vocabulary()).compile(schema_spec(schema)), false);
     silent.commit(bytes_of("{\""));
     std::array<TokenId, 4> chain{};
