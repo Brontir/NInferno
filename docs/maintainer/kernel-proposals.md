@@ -10564,6 +10564,18 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
 
+## Three columns of the vector kernel bounded to 72 registers on Volta (454)
+
+- **Seen.** `ggml_vec`, the runtime-K plain instance, sm_70: 35.6 us a kernel at three columns and 30.0
+  at four, in a trace of Qwen4 35B UD-IQ3_XXS on a Quadro GV100. nvcc 12.8 gives three columns 80 to 128
+  registers, three to six CTAs an SM, so the larger matrices fill the board twice.
+- **Idea.** The twin that four columns have: bounded to seven CTAs, 66 to 72 registers, no stack, the same
+  bytes.
+- **Prediction.** About 30 us a kernel, 2 % of a step of Qwen4.
+- **Measured.** Qwen4 gains 0.2 to 0.5 %, a quarter of that at most. The dense models gain more, for the
+  vector kernel is most of their step: Qwen3.5 9B 3.7 %, Gemma 4 12B 1.1 %. Qwen3.5 4B loses 0.8 %.
+  Decision 454.
+
 ## Read the Mamba2 prompt scan's B in both directions from one plane
 
 - **Regime.** Decision 443, BF16 tensor-core scan, N128 P64. The
@@ -11283,3 +11295,18 @@ increase the spills.
 - **Measured.** The 144 admitted cells on five boards averaged 1.297x geometrically against the
   fastest existing control. The K/V/relative graphs averaged 1.108x including fallback calls.
   On the RTX 5060 Ti this graph measured 0.968x at one address and 1.017x at 24 addresses.
+
+## Gather the embedding inside the MTP input normalization
+
+- **Use.** Both Nemotron-H MTP branches consume the embedding
+  only through the normalized join with the hidden row. The
+  separate gather stores and reads a temporary even for one token.
+- **Prediction.** Save 10 to 35 % of time by gathering inside
+  the two-plane grid. Compare direct pairs and shared quartets.
+  The latter restore the existing 256-lane reduction order.
+- **Measured.** Eight cards, eight widths from 2176 to 3072,
+  BF16 and split Q6/Q8 tables. Repeated and changing IDs both
+  took 22 % less time at the median. After cache pressure the
+  ratio was 1.10 times, with 83 of 1152 cases slower. Keep the
+  previous calls at 2048, above six passes and for other formats.
+  Issuing the gain load early made the median worse.
