@@ -1976,8 +1976,8 @@ int test_message_count_limit() {
 
 // POST /v1/completions: the prompt as written, the fields it shares with Chat, its own answer.
 int test_text_completions() {
-    int failures           = 0;
-    const auto parse_text  = [](Json body) {
+    int failures          = 0;
+    const auto parse_text = [](Json body) {
         body["model"] = "m";
         return parse_completion_request(body, limits());
     };
@@ -1987,11 +1987,11 @@ int test_text_completions() {
     };
     const Json text{{"prompt", "def add(a, b):"}};
     const OpenAIChatRequest plain = parse_text(text);
-    failures += check(plain.text_completion && plain.generation.messages.empty() &&
-                          plain.generation.raw_prompt->text == "def add(a, b):" &&
-                          plain.generation.raw_prompt->tokens.empty() &&
-                          plain.generation.notes.empty(),
-                      "a text prompt is kept as written");
+    failures +=
+        check(plain.text_completion && plain.generation.messages.empty() &&
+                  plain.generation.raw_prompt->text == "def add(a, b):" &&
+                  plain.generation.raw_prompt->tokens.empty() && plain.generation.notes.empty(),
+              "a text prompt is kept as written");
     failures += check(plain.generation.max_tokens == 16 && !plain.output_tokens_explicit,
                       "sixteen tokens where the request names no limit");
     const Json one = Json::array({"one"});
@@ -2016,14 +2016,14 @@ int test_text_completions() {
         body[key] = value;
         failures += check(refused(body, key), std::string("refused: ") + key);
     }
-    Json full           = text;
-    full["max_tokens"]  = 64;
-    full["logprobs"]    = 2;
-    full["stop"]        = "\n\n";
-    full["temperature"] = 0;
-    full["suffix"]      = nullptr;
-    full["best_of"]     = 1;
-    full["stream"]      = true;
+    Json full                     = text;
+    full["max_tokens"]            = 64;
+    full["logprobs"]              = 2;
+    full["stop"]                  = "\n\n";
+    full["temperature"]           = 0;
+    full["suffix"]                = nullptr;
+    full["best_of"]               = 1;
+    full["stream"]                = true;
     const OpenAIChatRequest asked = parse_text(full);
     failures += check(asked.stream && asked.generation.max_tokens == 64 &&
                           asked.generation.sampling.logprobs == 2U &&
@@ -2051,12 +2051,12 @@ int test_text_completions() {
         {.bytes = "y", .logprob = -1.0F, .top = {{.bytes = "z", .logprob = -0.25F}}}};
     const Json whole  = Json::parse(make_chat_completion_response(shape, outcome));
     const Json choice = whole["choices"][0];
-    failures += check(whole["object"] == "text_completion" &&
-                          whole["id"].get<std::string>().starts_with("cmpl-") &&
-                          choice["text"] == "h\u00e9y" && !choice.contains("message") &&
-                          choice["finish_reason"] == "stop" &&
-                          whole["usage"]["completion_tokens"] == 2,
-                      "the answer is a text");
+    failures +=
+        check(whole["object"] == "text_completion" &&
+                  whole["id"].get<std::string>().starts_with("cmpl-") &&
+                  choice["text"] == "h\u00e9y" && !choice.contains("message") &&
+                  choice["finish_reason"] == "stop" && whole["usage"]["completion_tokens"] == 2,
+              "the answer is a text");
     failures += check(choice["logprobs"]["tokens"] == Json::array({"h\u00e9", "y"}) &&
                           choice["logprobs"]["token_logprobs"] == Json::array({-0.5, -1.0}) &&
                           choice["logprobs"]["text_offset"] == Json::array({0, 2}) &&
@@ -2071,16 +2071,13 @@ int test_text_completions() {
     const std::vector<std::string> events = stream.finish(outcome);
     const Json rest                       = parse_sse(events[0]);
     const Json last                       = parse_sse(events[1]);
-    failures += check(first["object"] == "text_completion" &&
-                          first["choices"][0]["text"] == "h\u00e9" &&
-                          !first["choices"][0].contains("delta") &&
-                          rest["choices"][0]["text"] == "y" &&
-                          rest["choices"][0]["logprobs"]["text_offset"] == Json::array({2}) &&
-                          last["choices"][0]["text"] == "" &&
-                          last["choices"][0]["finish_reason"] == "stop" &&
-                          parse_sse(events[2])["choices"].empty() &&
-                          events.back() == "data: [DONE]\n\n",
-                      "the stream carries texts, and its places go on");
+    failures += check(
+        first["object"] == "text_completion" && first["choices"][0]["text"] == "h\u00e9" &&
+            !first["choices"][0].contains("delta") && rest["choices"][0]["text"] == "y" &&
+            rest["choices"][0]["logprobs"]["text_offset"] == Json::array({2}) &&
+            last["choices"][0]["text"] == "" && last["choices"][0]["finish_reason"] == "stop" &&
+            parse_sse(events[2])["choices"].empty() && events.back() == "data: [DONE]\n\n",
+        "the stream carries texts, and its places go on");
     return failures;
 }
 

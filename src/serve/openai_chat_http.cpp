@@ -27,15 +27,15 @@ std::string sse_error_event(const ApiError& error) {
 
 void HttpServer::handle_chat_completions(const httplib::Request& req, httplib::Response& res,
                                          bool text_completion) {
-    const char* const protocol =
-        text_completion ? "openai_completions" : "openai_chat_completions";
+    const char* const protocol = text_completion ? "openai_completions" : "openai_chat_completions";
     OpenAIChatRequest request;
     try {
         const RequestLimits limits = request_limits();
         const RequestJson body     = parse_json_body(req, limits);
-        request = text_completion ? parse_completion_request(body, limits)
-                                  : parse_chat_completion_request(
-                                        body, limits, options_.auto_system_shared_prefix);
+        request =
+            text_completion
+                ? parse_completion_request(body, limits)
+                : parse_chat_completion_request(body, limits, options_.auto_system_shared_prefix);
     } catch (const ApiException& exception) {
         refuse(req, res, exception.error());
         return;
@@ -71,13 +71,13 @@ void HttpServer::handle_chat_completions(const httplib::Request& req, httplib::R
         return;
     }
 
-    OpenAIChatResponseIdentity identity = make_openai_chat_response_identity(request.model, text_completion);
+    OpenAIChatResponseIdentity identity =
+        make_openai_chat_response_identity(request.model, text_completion);
     for (const ToolDefinition& tool : request.generation.tools) {
         if (tool.custom) { identity.custom_tools.push_back(tool.name); }
     }
-    auto lifecycle = begin_request(make_request_log_context(req_id, protocol,
-                                                            request.generation, metadata, prepared),
-                                   res);
+    auto lifecycle = begin_request(
+        make_request_log_context(req_id, protocol, request.generation, metadata, prepared), res);
     lifecycle->hold(std::move(kept_turn));
     if (const std::string warning = notes_header_value(request.generation); !warning.empty()) {
         res.set_header("X-NInferno-Warning", warning);

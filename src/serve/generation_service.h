@@ -357,7 +357,8 @@ private:
 
     // Refuses (HTTP 400) a request draft depth past the window the Engine captured at startup.
     void check_draft_depth(std::uint32_t depth) const;
-    // A Completions prompt: no template. `reuses_prefixes`: read from and kept in the context cache.
+    // A Completions prompt: no template. `reuses_prefixes`: read from and kept in the context
+    // cache.
     [[nodiscard]] ninferno::PreparedPrompt prepare_raw_prompt(const RawPrompt& raw,
                                                               bool reuses_prefixes) const;
     // Chooses the request's speculation (--spec auto) into request_options and prepared; a depth

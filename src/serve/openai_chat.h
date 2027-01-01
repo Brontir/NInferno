@@ -1,8 +1,9 @@
 #pragma once
 
 // OpenAI Chat Completions wire adapter, and that of the older Completions endpoint, which differs
-// by its prompt and by the shape of a choice. Parsing produces one protocol envelope plus an executable
-// GenerationRequest; response builders consume protocol-neutral GenerationOutcome values.
+// by its prompt and by the shape of a choice. Parsing produces one protocol envelope plus an
+// executable GenerationRequest; response builders consume protocol-neutral GenerationOutcome
+// values.
 
 #include "serve/request.h"
 #include "serve/request_json.h"

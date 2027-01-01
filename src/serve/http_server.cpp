@@ -73,8 +73,7 @@ bool is_openai_path(std::string_view path) {
     if (path.starts_with("/v1/")) { return true; }
     const std::string_view endpoint = api_endpoint(path);
     return endpoint.starts_with("/chat/") || endpoint == "/completions" ||
-           endpoint.starts_with("/models") ||
-           endpoint.starts_with("/responses");
+           endpoint.starts_with("/models") || endpoint.starts_with("/responses");
 }
 
 void ensure_openai_request_id(const httplib::Request& request, httplib::Response& response) {

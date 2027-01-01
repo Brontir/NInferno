@@ -1066,19 +1066,50 @@ OpenAIChatRequest parse_completion_request(const Json& body, const RequestLimits
     parse_stream_options(body, output);
     parse_response_observations(body, output);
     parse_output_limit(body, limits, output);
-    const auto named = [&](const char* key) { return body.contains(key) && !body.at(key).is_null(); };
+    const auto named = [&](const char* key) {
+        return body.contains(key) && !body.at(key).is_null();
+    };
     if (!named("max_tokens") && !named("max_completion_tokens") && !named("n_predict")) {
-        output.generation.max_tokens = std::min(limits.default_max_tokens, kDefaultCompletionTokens);
+        output.generation.max_tokens =
+            std::min(limits.default_max_tokens, kDefaultCompletionTokens);
     }
-    output.generation.draft_tokens = parse_ninferno_extension(body).draft_tokens;
-    static constexpr std::string_view kKnown[] = {
-        "best_of", "echo", "frequency_penalty", "grammar", "guided_choice",
-        "guided_decoding_backend", "guided_grammar", "guided_json", "guided_regex",
-        "guided_whitespace_pattern", "ignore_eos", "logit_bias", "logprobs",
-        "max_completion_tokens", "max_tokens", "min_p", "model", "n", "n_predict", "ninferno",
-        "presence_penalty", "prompt", "repetition_penalty", "response_format", "return_progress",
-        "seed", "stop", "stream", "stream_options", "structured_outputs", "suffix", "temperature",
-        "timings_per_token", "top_k", "top_p", "user"};
+    output.generation.draft_tokens             = parse_ninferno_extension(body).draft_tokens;
+    static constexpr std::string_view kKnown[] = {"best_of",
+                                                  "echo",
+                                                  "frequency_penalty",
+                                                  "grammar",
+                                                  "guided_choice",
+                                                  "guided_decoding_backend",
+                                                  "guided_grammar",
+                                                  "guided_json",
+                                                  "guided_regex",
+                                                  "guided_whitespace_pattern",
+                                                  "ignore_eos",
+                                                  "logit_bias",
+                                                  "logprobs",
+                                                  "max_completion_tokens",
+                                                  "max_tokens",
+                                                  "min_p",
+                                                  "model",
+                                                  "n",
+                                                  "n_predict",
+                                                  "ninferno",
+                                                  "presence_penalty",
+                                                  "prompt",
+                                                  "repetition_penalty",
+                                                  "response_format",
+                                                  "return_progress",
+                                                  "seed",
+                                                  "stop",
+                                                  "stream",
+                                                  "stream_options",
+                                                  "structured_outputs",
+                                                  "suffix",
+                                                  "temperature",
+                                                  "timings_per_token",
+                                                  "top_k",
+                                                  "top_p",
+                                                  "user"};
     note_unknown_fields(body, kKnown, output.generation);
     return output;
 }
