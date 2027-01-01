@@ -113,6 +113,10 @@ struct DramCeiling {
 constexpr DramCeiling kDramCeiling[] = {
     {"70", 0.7608}, {"75", 0.9494}, {"86", 0.9518}, {"89", 0.9499}, {"120a", 0.9467}};
 
+// A law fitted on GDDR boards at their nominal bus holds their ceiling in its constants. On other
+// memory it reads at what the die streams beside theirs: 0.80 of the bus for the GV100's HBM2.
+constexpr double kGddrCeiling = 0.9467; // the lowest of kDramCeiling's GDDR rows
+
 // The bits a weight value of a format takes (format_facts.h), its rmma latency-variant
 // threshold class and the formats the law prices.
 struct FormatRow {
@@ -929,7 +933,8 @@ Card clocked(const Card& c, const Settings& s) {
 double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n, double k,
                 double T, double bits, double sets, int Wp, int R, double act, double smem,
                 bool finite_launch, const Codebook& book) {
-    const double sms = c.sms, clk = c.clk, bus = c.bus, pitch = sets * k * bits / 8.0;
+    const double sms = c.sms, clk = c.clk, pitch = sets * k * bits / 8.0;
+    const double bus = c.bus * std::min(1.0, c.ceil / kGddrCeiling);
     const auto quant = [&](double ctas, double out_per_value) {
         return launch_ns(c, s, ctas) + c.l0 + second_kernel(c) +
                T * k * (2.0 + out_per_value) / (c.l2bpc * std::min(ctas, sms) * clk);
@@ -1536,8 +1541,7 @@ VoltaKind volta_takes(QType q, int k, int T) {
 }
 
 // The formats' names in the kernels' rows (compiled_codecs.h).
-std::string_view volta_fmt(WeightCodec codec, VoltaKind kind) {
-    if (kind == VoltaKind::Hmma) return detail::generic::volta_hmma_format(codec);
+std::string_view volta_gemv_format(WeightCodec codec) {
     switch (codec) {
 #define NINFERNO_VOLTA_NAME(CODEC, TYPE)                                                           \
     case WeightCodec::CODEC:                                                                       \
@@ -1562,6 +1566,35 @@ std::optional<KernelFacts> section_row(const Card& c, std::string_view family,
     return r->second;
 }
 
+// The HMMA kernel's price is the count of steps its form is picked by (volta_hmma_steps), at the
+// clock the board runs, and the weights' time on the bus (DECISIONS 337). The CTAs of an SM go in
+// step: each waits for the superblocks of all of them and then computes, so the two times add.
+std::optional<double> volta_hmma_price(const Card& c, const Settings& s, WeightCodec codec, int n,
+                                       int k, int T, double bits, double sets, Epilogue ep) {
+    namespace g = detail::generic;
+    // A wide call: launches of kVoltaHmmaColumns columns, then one of what is left.
+    double t = 0;
+    for (int left = T; left > 0; left -= g::kVoltaHmmaColumns) {
+        const int columns = std::min(left, g::kVoltaHmmaColumns), sms = static_cast<int>(c.sms);
+        const int groups = g::volta_hmma_groups(columns);
+        const auto form =
+            groups == 1 ? g::volta_hmma_form(codec, ep, n, k, columns, sms) : g::VoltaHmmaForm{};
+        const auto count = g::volta_hmma_steps(codec, ep, n, k, columns, sms, form, true);
+        if (!count) return std::nullopt;
+        const double steps = *count / c.clk;
+        const double dram  = double(n) * k * bits / 8.0 * sets / c.bus;
+        const double ctas  = std::ceil(double(n) / kVoltaCtaRows);
+        // The launch that converts the activation goes ahead of the tile's.
+        const double stage =
+            form.own ? 0.0 : launch_ns(c, s, std::min(std::ceil(k / 256.0) * groups * 4, 640.0));
+        note("launches", stage + launch_ns(c, s, ctas));
+        note("steps", steps);
+        note("DRAM", dram);
+        t += stage + launch_ns(c, s, ctas) + steps + dram;
+    }
+    return t;
+}
+
 std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n, double k,
                                       double T, double bits, double sets, QType q, Epilogue ep,
                                       VoltaKind kind) {
@@ -1569,45 +1602,18 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
     const std::string E = std::to_string(epi_of(ep));
     const auto codec    = codec_of(q);
     if (!codec) return std::nullopt;
-    const std::string fmt(volta_fmt(*codec, kind));
-    double warps = 0, rows_cta = 0, ctas = 0, depth = 1.0, iters = std::ceil(k / 256.0);
-    double stage = 0.0; // the launch that stages the activation
-    std::optional<KernelFacts> r;
     if (kind == VoltaKind::Hmma) {
-        // A wide call: launches of kVoltaHmmaColumns columns, then one of what is left.
-        if (T > g::kVoltaHmmaColumns) {
-            const double whole = std::floor((T - 1) / g::kVoltaHmmaColumns);
-            const auto a =
-                volta_sub_price(c, s, n, k, g::kVoltaHmmaColumns, bits, sets, q, ep, kind);
-            const auto b = volta_sub_price(c, s, n, k, T - whole * g::kVoltaHmmaColumns, bits, sets,
-                                           q, ep, kind);
-            if (!a || !b) return std::nullopt;
-            return whole * *a + *b;
-        }
-        const int t = static_cast<int>(T), groups = g::volta_hmma_groups(t);
-        const bool sides = g::volta_hmma_sides(*codec, ep, groups);
-        const auto [halves, own] =
-            groups == 1 ? g::volta_hmma_form(*codec, ep, static_cast<int>(n), static_cast<int>(k),
-                                             t, static_cast<int>(c.sms))
-                        : g::VoltaHmmaForm{};
-        warps = 4.0 * (halves ? 2 : 1) * (sides ? 2 : 1), rows_cta = kVoltaCtaRows;
-        ctas = std::ceil(n / rows_cta);
-        r    = section_row(c, "vhmma",
-                           fmt + ' ' + E + ' ' + std::to_string(groups) + (halves ? " 1" : " 0") +
-                               (sides ? " 1" : " 0") + (own ? " 1" : " 0"));
-        // The superblocks of weights a warp loads ahead, and the one it works on.
-        depth = groups == 1 ? 3.0 : 2.0;
-        if (!own) stage = launch_ns(c, s, std::min(std::ceil(iters * groups * 4), 640.0)) + c.l0;
-        if (halves) iters = std::ceil(iters / 2);
-        if (sides) sets = 1.0;
-    } else {
-        const int R = ep == Epilogue::Store && std::ceil(n / 32) >= 4 * c.sms ? 4 : 1;
-        warps = 8, rows_cta = 8.0 * R;
-        ctas                 = std::ceil(n / rows_cta);
-        const std::string nt = T <= 1 ? "1" : T <= 2 ? "2" : "4";
-        r = R > 1 ? section_row(c, "vgemvr", fmt + ' ' + E + ' ' + nt + ' ' + std::to_string(R))
-                  : section_row(c, "vgemv", fmt + ' ' + E + ' ' + nt);
+        return volta_hmma_price(c, s, *codec, static_cast<int>(n), static_cast<int>(k),
+                                static_cast<int>(T), bits, sets, ep);
     }
+    const std::string fmt(volta_gemv_format(*codec));
+    const int R        = ep == Epilogue::Store && std::ceil(n / 32) >= 4 * c.sms ? 4 : 1;
+    const double warps = 8, rows_cta = 8.0 * R, iters = std::ceil(k / 256.0);
+    const double ctas    = std::ceil(n / rows_cta);
+    const std::string nt = T <= 1 ? "1" : T <= 2 ? "2" : "4";
+    const auto r =
+        R > 1 ? section_row(c, "vgemvr", fmt + ' ' + E + ' ' + nt + ' ' + std::to_string(R))
+              : section_row(c, "vgemv", fmt + ' ' + E + ' ' + nt);
     if (!r) return std::nullopt;
     double occ          = occupancy(c, warps, r->registers);
     const double shared = static_cast<double>(r->static_shared_bytes);
@@ -1615,11 +1621,10 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
         occ = std::max(std::min(occ, std::floor(c.smem_sm / (shared + c.smem_res))), 1.0);
     const double tot        = loop_i(*r, &LoopCounts::total),
                  stall      = sched(*r, &StaticSchedule::stall_sum);
-    const double rows_warp  = kind == VoltaKind::Hmma ? 8.0 : rows_cta / warps;
+    const double rows_warp  = rows_cta / warps;
     const double bytes_iter = rows_warp * 256.0 * bits / 8.0 * sets;
-    const double kloops =
-        kind == VoltaKind::Hmma ? 1.0 : std::max(loop_i(*r, &LoopCounts::loops), 1.0);
-    double t = stage + launch_ns(c, s, ctas) + c.l0;
+    const double kloops     = std::max(loop_i(*r, &LoopCounts::loops), 1.0);
+    double t                = launch_ns(c, s, ctas) + c.l0;
     note("launch + L0", t);
     note("ctas", ctas);
     note("ctas an SM", occ);
@@ -1632,19 +1637,19 @@ std::optional<double> volta_sub_price(const Card& c, const Settings& s, double n
         const double issue = w_sm * tot / kPartitions / c.clk;
         const double chain = (tot + stall) / c.clk;
         const double dram  = nc * warps * bytes_iter / c.bus;
-        t += iters * kloops * std::max({issue, chain, c.l0 / depth + dram / kloops});
+        t += iters * kloops * std::max({issue, chain, c.l0 + dram / kloops});
         if (g_terms != nullptr && (rounds == 1 || left - nc <= 0)) {
             // The first and the last round's sides over the K loop: issue, the dependent chain,
-            // and the bytes behind L0 / depth; a round costs the largest.
+            // and the bytes behind L0; a round costs the largest.
             const std::string head = "round " + std::to_string(rounds) + " (" +
                                      std::to_string(static_cast<long long>(nc)) + " CTAs)";
             note(head + " issue", iters * kloops * issue);
             note(head + " chain", iters * kloops * chain);
-            note(head + " L0 / depth + DRAM", iters * kloops * (c.l0 / depth + dram / kloops));
+            note(head + " L0 + DRAM", iters * kloops * (c.l0 + dram / kloops));
         }
         left -= nc;
     }
-    note("rounds (each K-loop iters x max(issue, chain, L0 / depth + DRAM))", rounds);
+    note("rounds (each K-loop iters x max(issue, chain, L0 + DRAM))", rounds);
     return t;
 }
 
