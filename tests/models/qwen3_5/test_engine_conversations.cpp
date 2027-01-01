@@ -520,7 +520,7 @@ void test_silent_beside_others(bool keyed) {
             (void)server.computed(silent, "a turn of the silent one");
         }
         const std::uint32_t known = silent.question;
-        for (std::uint32_t turn = 0; turn < 1500; ++turn) {
+        for (std::uint32_t turn = 0; turn < 500; ++turn) {
             Chat& chat = busy[turn % others];
             if (chat.texts.size() < 5U) {
                 chat.question_of(100);

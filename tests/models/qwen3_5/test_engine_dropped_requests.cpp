@@ -874,7 +874,7 @@ void alone_on_a_small_pool(std::uint32_t lanes, std::uint32_t states, std::uint3
     options.context_cache.max_shared_prefixes.reset();
     options.context_cache.max_long_anchors_per_continuation.reset();
     options.context_cache.host_state_slots       = host;
-    options.context_cache.host_kv_capacity_bytes = host == 0 ? 0 : std::size_t{256} << 20U;
+    options.context_cache.host_kv_capacity_bytes = host == 0 ? 0 : std::size_t{64} << 20U;
     Served engine(options, 8, 1024);
     for (std::uint32_t person = 0; person < others; ++person) {
         (void)engine.run(prompt(10 + person, 900, {448, 832}), 4);
