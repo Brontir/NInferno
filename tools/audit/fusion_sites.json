@@ -255,7 +255,7 @@
                         "function": "fused_text_qk_norm_rope"
                     },
                     "rule_today":
-                        "rmsnorm_rope when tokens <= ops::rmsnorm_rope_text_fused_max_tokens (the launch-amortisation law of #661; 256, kFusedTextQkNormRopeDefaultMaximumTokens, until its excess and the kernel facts are committed), theta 1e7, eps 1e-6, head_dim 256, rotary 64, no YaRN, one position axis; else two rmsnorms + rope. Both branches are the same arithmetic bit for bit.",
+                        "rmsnorm_rope when tokens <= ops::rmsnorm_rope_text_fused_max_tokens (the launch-amortisation law of #661, pending its chain excess. Until then use 256 or the width fitting both Q/K inputs and outputs in a quarter of L2, whichever is larger), theta 1e7, eps 1e-6, head_dim 256, rotary 64, no YaRN, one position axis; else two rmsnorms + rope. Both branches are the same arithmetic bit for bit.",
                     "alternatives": [
                         "rmsnorm_rope (one launch)",
                         "2 x rmsnorm + rope"
@@ -267,8 +267,8 @@
                     "priced": {
                         "status": "literal",
                         "by":
-                            "the 256-token bound, measured on an RTX 5090 alone (fused +22..52 % through 256 tokens, -22 % at 1024)",
-                        "unpriced": "wave fill on every other card"
+                            "the original 256-token bound, measured on one RTX 5090, plus a cache bound measured in paired-head trials",
+                        "unpriced": "wave fill and cache contention under other traffic"
                     },
                     "byte_promise": "Equal",
                     "one_card_literal": true,

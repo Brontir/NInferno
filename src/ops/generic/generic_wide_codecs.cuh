@@ -11,6 +11,7 @@
 //                  (wide_asks_ahead);
 //   kAllRuns       whether the body of the kernel's loop holds a superblock's four runs at 64
 //                  columns and fewer too, as timed (generic_wide.cuh, kPairsOfRuns);
+//   kOneRun        a 32-column tile keeps one run of activations (generic_wide.cuh, kHeld);
 //   kTable         bytes of its table in the CTA's shared memory, which tables() fills; none, 0;
 //   Head, head     what a superblock is scaled by, as it lies in the planes of the call's weight;
 //   largest        a bound of the superblock's weights over 64 (kWideWeightBound), one number for
@@ -25,6 +26,8 @@
 // FP16 subtracts from it exactly. So every weight is rounded once, in the FMA that scales it (its
 // scale and its block's min are rounded to FP16 before).
 
+#include "ops/common/fp8_e4m3.cuh"
+#include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.cuh"
 #include "ops/generic/generic_wide_shape.h"
 #include "ops/generic/ggml_iq_tables.cuh"
@@ -34,6 +37,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail::generic::wide {
 
@@ -113,6 +117,7 @@ struct PlaneBytes {
 };
 
 struct NoTable {
+    static constexpr bool kOneRun     = false;
     static constexpr int kTable    = 0;
     static constexpr bool kAhead   = false;
     static constexpr bool kAllRuns = true;
@@ -599,6 +604,7 @@ struct Iq4Xs : NoTable {
 // the shared memory of ggml's words of four bytes.
 template <class Codec, int Entries>
 struct Grid {
+    static constexpr bool kOneRun     = false;
     static constexpr WideOrder kOrder = WideOrder::Straight;
     static constexpr int kTable       = 8 * Entries;
     static constexpr bool kAhead      = true;
@@ -763,6 +769,7 @@ __device__ __forceinline__ unsigned with_eighth_signs(unsigned seven) {
 // word as IQ3_XXS's, signs under ls (codes); an FP16 d (scales). A value is d (2 ls + 1) / 8 times
 // its magnitude. An entry of the table is half an entry of the grid, here as below.
 struct Iq2Xxs : Grid<Iq2Xxs, 512> {
+    static constexpr bool kOneRun = true;
     static constexpr PlaneBytes kPlanes{64, 0, 2};
 
     struct Head {
@@ -815,6 +822,7 @@ struct Iq2Xxs : Grid<Iq2Xxs, 512> {
 // an FP16 d (scales). A value is d (2 ls + 1) / 8 times its magnitude.
 template <class Codec, int Entries>
 struct RunScales : Grid<Codec, Entries> {
+    static constexpr bool kOneRun = true;
     struct Scales {
         unsigned pair[2], more; // of runs 0 and 1, 2 and 3; what else the head has
     };
@@ -922,12 +930,254 @@ struct Iq2S : RunScales<Iq2S, 2048> {
     }
 };
 
+// What IQ1_S and IQ1_M share: a value is d (2 ls + 1) (g + delta), g of -1, 0 or 1 from ggml's
+// iq1s_grid and delta +- 1 / 8. So under one scale and one delta there are three values. They are
+// scaled once, and the table's entry holds the byte permutes that pick among them: a grid entry's
+// eight values are four selectors of sixteen bits.
+template <class Codec>
+struct Ternary : Grid<Codec, 2048> {
+    // Codes 0 and 1 in `low`, 2 in `high`'s lower half.
+    struct Values {
+        unsigned low, high;
+    };
+
+    __device__ __forceinline__ static void tables(int thread) {
+        auto* const to = reinterpret_cast<uint2*>(wide_smem + kWideOutputBytes);
+        for (int i = thread; i < 2048; i += kWideThreads) {
+            const unsigned grid = ggml_iq::kIq1sGrid[i]; // a nibble a code
+            // A code c is the bytes 2c and 2c + 1.
+            const auto selectors = [](unsigned four) {
+                const unsigned bytes = (four & 0xfU) | ((four & 0xf0U) << 4) |
+                                       ((four & 0xf00U) << 8) | ((four & 0xf000U) << 12);
+                return bytes * 0x22U + 0x10101010U;
+            };
+            to[i] = make_uint2(selectors(grid & 0xffffU), selectors(grid >> 16));
+        }
+    }
+
+    // `unit` is an eighth of the scale.
+    __device__ __forceinline__ static Values values(float unit, bool minus) {
+        const float delta = minus ? -unit : unit;
+        return {two_halves(delta - 8.0F * unit, delta), two_halves(delta + 8.0F * unit, 0.0F)};
+    }
+
+    // Weights of at most 15 * 9 / 8 d.
+    template <class Head>
+    __device__ __forceinline__ static float largest(const Head& h) {
+        return 0.265625F * fabsf(half_value(h.d));
+    }
+
+    __device__ __forceinline__ static void pick(unsigned index, int step, const Values& v,
+                                                unsigned (&out)[2]) {
+        const unsigned two = shared_load<unsigned>(kWideOutputBytes + 8U * index + 4U * (step & 1));
+        out[0]             = __byte_perm(v.low, v.high, two);
+        out[1]             = __byte_perm(v.low, v.high, two >> 16);
+    }
+};
+
+// IQ1_S: the low bytes of a superblock's 32 indices, eight values each (codes), a halfword a
+// 32-value block: three more bits of each of its four indices, ls in bits 12 .. 14, the delta's
+// sign in bit 15 (high); an FP16 d (scales).
+struct Iq1S : Ternary<Iq1S> {
+    static constexpr PlaneBytes kPlanes{32, 16, 2};
+
+    struct Head {
+        uint2 low;      // the indices of blocks 2c and 2c + 1
+        unsigned words; // their halfwords
+        unsigned d;
+    };
+
+    struct Scales {
+        Values block[2];
+        uint2 low;
+        unsigned words;
+    };
+
+    using Run = unsigned; // nothing: the head has the codes
+
+    template <class Args>
+    __device__ __forceinline__ static Head head(const Args& a, int c, unsigned block) {
+        return {plane_load<uint2>(a.codes, block, 32, 8 * c),
+                plane_load<unsigned>(a.high, block, 16, 4 * c),
+                plane_load<std::uint16_t>(a.scales, block, 2)};
+    }
+
+    __device__ __forceinline__ static Scales scales(int /*c*/, const Head& h, float by) {
+        const float d = 0.125F * half_value(h.d) * by;
+        const float2 s =
+            two_bytes(((h.words >> 11) & 0xeU) | ((h.words >> 19) & 0xe00U) | 0x0101U, false);
+        return {{values(d * s.x, (h.words & 0x8000U) != 0U),
+                 values(d * s.y, (h.words & 0x80000000U) != 0U)},
+                h.low,
+                h.words};
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& /*a*/, int /*c*/, unsigned /*block*/,
+                                              int /*u*/, const Run& /*before*/) {
+        return 0U;
+    }
+
+    __device__ __forceinline__ static void weights(const Run& /*r*/, const Scales& s, int u,
+                                                   int step, unsigned (&out)[2]) {
+        const int group     = 2 * (u & 1) + (step >> 1);
+        const unsigned low  = ((u < 2 ? s.low.x : s.low.y) >> (8 * group)) & 255U;
+        const unsigned high = (s.words >> (16 * (u >> 1) + 3 * group)) & 7U;
+        pick(low | (high << 8), step, s.block[u >> 1], out);
+    }
+};
+
+// IQ1_M: the indices' low bytes as IQ1_S's (codes); a nibble an index: three more bits and its
+// delta's sign (high, 16 bytes a superblock); four halfwords: a 3-bit ls a 16 values in their bits
+// 0 .. 11, and an FP16 d in their top nibbles (scales).
+struct Iq1M : Ternary<Iq1M> {
+    static constexpr PlaneBytes kPlanes{32, 16, 8};
+
+    struct Head {
+        uint2 low;
+        unsigned nibbles; // of the quarter's eight indices
+        unsigned ls, d;
+    };
+
+    struct Scales {
+        Values run[4]; // for a delta of + 1 / 8
+        uint2 low;
+        unsigned nibbles;
+    };
+
+    using Run = unsigned; // nothing: the head has the codes
+
+    template <class Args>
+    __device__ __forceinline__ static Head head(const Args& a, int c, unsigned block) {
+        const auto w = plane_load<uint2>(a.scales, block, 8);
+        return {plane_load<uint2>(a.codes, block, 32, 8 * c),
+                plane_load<unsigned>(a.high, block, 16, 4 * c),
+                ((c < 2 ? w.x : w.y) >> (16 * (c & 1))) & 0xfffU,
+                ((w.x >> 12) & 0xfU) | ((w.x >> 24) & 0xf0U) | ((w.y >> 4) & 0xf00U) |
+                    ((w.y >> 16) & 0xf000U)};
+    }
+
+    __device__ __forceinline__ static Scales scales(int /*c*/, const Head& h, float by) {
+        const float d        = 0.125F * half_value(h.d) * by;
+        const unsigned bytes = ((h.ls << 1) & 0xeU) | ((h.ls << 6) & 0xe00U) |
+                               ((h.ls << 11) & 0xe0000U) | ((h.ls << 16) & 0xe000000U) |
+                               0x01010101U;
+        const float2 a = two_bytes(bytes, false), b = two_bytes(bytes, true);
+        return {{values(d * a.x, false), values(d * a.y, false), values(d * b.x, false),
+                 values(d * b.y, false)},
+                h.low,
+                h.nibbles};
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& /*a*/, int /*c*/, unsigned /*block*/,
+                                              int /*u*/, const Run& /*before*/) {
+        return 0U;
+    }
+
+    // Under a delta of - 1 / 8 a code c has the value of 2 - c, negated.
+    __device__ __forceinline__ static void weights(const Run& /*r*/, const Scales& s, int u,
+                                                   int step, unsigned (&out)[2]) {
+        const int group       = 2 * (u & 1) + (step >> 1);
+        const unsigned low    = ((u < 2 ? s.low.x : s.low.y) >> (8 * group)) & 255U;
+        const unsigned nibble = s.nibbles >> (16 * (u >> 1) + 4 * group);
+        const unsigned two    = shared_load<unsigned>(
+            kWideOutputBytes + 8U * (low | ((nibble & 7U) << 8)) + 4U * (step & 1));
+        const bool minus    = (nibble & 8U) != 0U;
+        const unsigned mine = minus ? 0x64646464U - two : two, sign = minus ? 0x80008000U : 0U;
+        out[0] = __byte_perm(s.run[u].low, s.run[u].high, mine) ^ sign;
+        out[1] = __byte_perm(s.run[u].low, s.run[u].high, mine >> 16) ^ sign;
+    }
+};
+
+// The published int4 weights of AWQ, GPTQ and compressed-tensors: 128 bytes of codes a superblock,
+// two consecutive values a byte (codes), a zero point (high, a byte under 128) and an FP16 scale
+// (scales) a group of Group values. A value is its group's scale times the code less the zero. A
+// byte's second value keeps its bits where they lie, sixteenfold, and has a scale and a zero of its
+// own.
+template <int Group>
+struct U4Zp : NoTable {
+    static_assert(Group == 32 || Group == 64 || Group == 128);
+    static constexpr WideOrder kOrder = WideOrder::Straight;
+    static constexpr PlaneBytes kPlanes{128, 256 / Group, 512 / Group};
+    static constexpr int kGroups = Group == 32 ? 2 : 1; // of a lane
+
+    struct Head {
+        unsigned scale, zero; // of the lane's groups
+    };
+
+    struct Scales {
+        unsigned less[kGroups], scale[kGroups]; // of a byte's two values
+    };
+
+    using Run = uint2;
+
+    template <class Args>
+    __device__ __forceinline__ static Head head(const Args& a, int c, unsigned block) {
+        if constexpr (Group == 32) {
+            return {plane_load<unsigned>(a.scales, block, kPlanes.scales, 4 * c),
+                    plane_load<std::uint16_t>(a.high, block, kPlanes.high, 2 * c)};
+        } else {
+            const int g = Group == 64 ? c : c >> 1;
+            return {plane_load<std::uint16_t>(a.scales, block, kPlanes.scales, 2 * g),
+                    plane_load<std::uint8_t>(a.high, block, kPlanes.high, g)};
+        }
+    }
+
+    // A weight is at most its scale times 15 or the zero. The four lanes of a row hold its groups.
+    __device__ __forceinline__ static float largest(const Head& h) {
+        const float2 zero = two_bytes(h.zero, false);
+        float most        = fabsf(half_value(h.scale & 0xffffU)) * fmaxf(zero.x, 15.0F);
+        if constexpr (kGroups == 2) {
+            most = fmaxf(most, fabsf(half_value(h.scale >> 16)) * fmaxf(zero.y, 15.0F));
+        }
+        most = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, 1));
+        most = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, 2));
+        return 0.015625F * most;
+    }
+
+    __device__ __forceinline__ static Scales scales(int /*c*/, const Head& h, float by) {
+        const float2 zero = two_bytes(h.zero, false);
+        Scales out;
+#pragma unroll
+        for (int g = 0; g < kGroups; ++g) {
+            const float z = g == 0 ? zero.x : zero.y;
+            const float s = half_value((h.scale >> (16 * g)) & 0xffffU) * by;
+            out.less[g]   = two_halves(-1024.0F - z, -1024.0F - 16.0F * z);
+            out.scale[g]  = two_halves(s, 0.0625F * s);
+        }
+        return out;
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
+        return plane_load<uint2>(a.codes, block, 128, 32 * c + 8 * u);
+    }
+
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
+                                                   unsigned (&out)[2]) {
+        const int g      = kGroups == 2 ? u >> 1 : 0;
+        const unsigned w = step < 2 ? r.x : r.y;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            // 1024 and the byte's low four bits, 1024 and its high ones.
+            const unsigned two =
+                __byte_perm(w, 0x64646464U, 0x4040U + 0x101U * (2 * (step & 1) + i)) & 0xfff0ff0fU;
+            out[i] =
+                bits_of(__hmul2(__hadd2(half2_of(two), half2_of(s.less[g])), half2_of(s.scale[g])));
+        }
+    }
+};
+
 // NVFP4: 128 bytes of E2M1 codes a superblock, two consecutive values a byte (codes), an E4M3 scale
 // a 16 values (scales), a group's word of a lane's four runs where nvfp4_scale_offset has it, and a
 // divisor a row. Its scales lie by the row, so a superblock's number keeps the row apart
 // (kRowNumbers): the row times kNumbers, and the superblock of the row, or its quarter if Short.
 // Short: of rows that end inside a superblock, as ShortRows.
-template <bool Short>
+// Paired: two neighbouring runs fit together below 96 columns. Their code bytes use the
+// native E2M1 instruction or one table of FP16 pairs, one entry per thread.
+template <bool Short, bool Paired = false>
 struct Nvfp4 : NoTable {
     using AsShort                     = Nvfp4<true>;
     static constexpr WideOrder kOrder = WideOrder::Straight;
@@ -946,7 +1196,14 @@ struct Nvfp4 : NoTable {
         unsigned pair[2]; // of runs 0 and 1, 2 and 3
     };
 
-    using Run = uint2;
+    using Run                   = std::conditional_t<Paired, uint4, uint2>;
+    static constexpr int kTable = Paired && !kNativeNvfp4 ? 256 * sizeof(unsigned) : 0;
+
+    __device__ __forceinline__ static void tables(int thread) {
+        static_assert(kWideThreads == 256);
+        auto* const to = reinterpret_cast<unsigned*>(wide_smem + kWideOutputBytes);
+        to[thread]     = bits_of(e2m1x2_to_half2(thread));
+    }
 
     template <class Args>
     __device__ __forceinline__ static int quarters(const Args& a, unsigned block) {
@@ -978,7 +1235,16 @@ struct Nvfp4 : NoTable {
     }
 
     __device__ __forceinline__ static float scale_value(unsigned scales, int u) {
-        return e4m3_value((scales >> (8 * u)) & 255U);
+        if constexpr (!Paired) return e4m3_value((scales >> (8 * u)) & 255U);
+        const unsigned word = scales >> (16 * (u >> 1));
+        __half2 h           = e4m3x2_to_half2(word);
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ < 890
+        // The bit conversion widens a reserved code to +/-480. Restore NaN in that half.
+        const unsigned codes = __byte_perm(word, 0U, 0x1404U) & 0x7f007f00U;
+        const unsigned bad   = (codes + 0x01000100U) & 0x80008000U;
+        h                    = half2_of(bits_of(h) | (bad - (bad >> 6)));
+#endif
+        return u & 1 ? __high2float(h) : __low2float(h);
     }
 
     // Weights of at most 6 scales. The four lanes of a row hold a quarter of its scales each.
@@ -999,9 +1265,12 @@ struct Nvfp4 : NoTable {
 
     template <class Args>
     __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
-                                              const Run& /*before*/) {
+                                              const Run& before) {
         const unsigned quarter = c < quarters(a, block) ? c : 0;
-        return *reinterpret_cast<const uint2*>(codes_at(a, block) + quarter * 32 + 8 * u);
+        if constexpr (Paired) {
+            if (u & 1) return make_uint4(before.z, before.w, 0U, 0U);
+        }
+        return *reinterpret_cast<const Run*>(codes_at(a, block) + quarter * 32 + 8 * u);
     }
 
     // The high bytes of a halfword's four values in FP16, whose low bytes are zeros: one permute
@@ -1009,7 +1278,19 @@ struct Nvfp4 : NoTable {
     // the two by the nibble's top bit.
     __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
                                                    unsigned (&out)[2]) {
-        const unsigned nibbles = halfword(r, step);
+        const unsigned nibbles = halfword(make_uint2(r.x, r.y), step);
+        if constexpr (Paired) {
+            const auto one = [](unsigned byte) {
+                if constexpr (kNativeNvfp4) return e2m1x2_to_half2(byte);
+                const auto* const table =
+                    reinterpret_cast<const unsigned*>(wide_smem + kWideOutputBytes);
+                return half2_of(table[byte & 255U]);
+            };
+            const __half2 by = both(s.pair[u >> 1], (u & 1) != 0);
+            out[0]           = bits_of(__hmul2(one(nibbles), by));
+            out[1]           = bits_of(__hmul2(one(nibbles >> 8), by));
+            return;
+        }
         const unsigned pick    = nibbles & 0x7777U;
         const unsigned high    = __byte_perm(__byte_perm(0x3e3c3800U, 0x46444240U, pick),
                                              __byte_perm(0xbebcb880U, 0xc6c4c2c0U, pick),

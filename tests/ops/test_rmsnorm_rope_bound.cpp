@@ -1,7 +1,7 @@
 // The fused text qk-norm + RoPE's width bound as the dispatch reads it
 // (rmsnorm_rope_text_fused_max_tokens, #617 G), on substituted boards: the production composition,
 // not a copy of its arithmetic. The Fitted chain excess is pending (route_cost::kPendingFits), so
-// every board and geometry answers 256 (the RTX 5090's measured width). The law's own composition
+// the fallback now includes paired heads within a cache budget. The law's own composition
 // (launch node of the generation, SMs, resident warps from the kernel's facts, clock, heads of the
 // geometry) is checked with an explicit excess and explicit kernel facts: the snapshots carry no
 // facts of the text kernel yet, so the law reading them refuses. No GPU.
@@ -11,6 +11,7 @@
 #include "ninferno/ops/rmsnorm_rope.h"
 #include "ops/rmsnorm_rope/launch.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -58,14 +59,29 @@ int main() {
     const DeviceClass rtx4060ti = board(0x2803, 8, 9, 34, 32 * kMiB, 16ULL * 1024 * kMiB);
     const DeviceClass rtx2080ti = board(0x1E04, 7, 5, 68, 6 * kMiB, 11ULL * 1024 * kMiB);
 
-    // Uncalibrated: 256 everywhere, at every geometry; an uninstantiated geometry too.
+    // Four live read/write volumes must fit in L2 for the paired extension.
     for (const DeviceClass* d : {&rtx5090, &rtx4090, &rtx4060ti, &rtx2080ti}) {
         for (const auto& g : kGeometries) {
-            expect(ops::rmsnorm_rope_text_fused_max_tokens(*d, g[0], g[1]) == 256,
-                   d->name + ": 256 while the excess is uncalibrated");
+            const int cost = 4 * (g[0] + g[1]) * 256 * 2 * 2;
+            const int end  = std::max(256, static_cast<int>(d->l2_bytes / cost));
+            expect(ops::rmsnorm_rope_text_fused_max_tokens(*d, g[0], g[1]) == end,
+                   d->name + ": uncalibrated cache bound");
+            expect(ops::rmsnorm_rope_text_takes_width(*d, g[0], g[1], end) &&
+                       !ops::rmsnorm_rope_text_takes_width(*d, g[0], g[1], end + 1),
+                   d->name + ": last admissible token");
         }
         expect(ops::rmsnorm_rope_text_fused_max_tokens(*d, 12, 3) == 256, "default off-table");
     }
+    auto edge     = rtx4090;
+    edge.l2_bytes = 257 * (16 + 4) * 1024 * 4;
+    expect(ops::rmsnorm_rope_text_fused_max_tokens(edge, 16, 4) == 257, "exact fit");
+    --edge.l2_bytes;
+    expect(ops::rmsnorm_rope_text_fused_max_tokens(edge, 16, 4) == 256, "one byte short");
+    edge.l2_bytes     = 0;
+    edge.facts.l2_mib = 32;
+    expect(ops::rmsnorm_rope_text_fused_max_tokens(edge, 16, 4) == 409, "machine facts");
+    edge.facts.l2_mib = 0;
+    expect(ops::rmsnorm_rope_text_fused_max_tokens(edge, 16, 4) == 256, "unknown L2");
 
     namespace d         = ninferno::ops::detail;
     const double excess = 2000.0;
