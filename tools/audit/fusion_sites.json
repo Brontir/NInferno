@@ -267,7 +267,7 @@
                     "priced": {
                         "status": "literal",
                         "by":
-                            "the original 256-token bound from one RTX 5090 plus a cache bound from paired-head trials",
+                            "the original 256-token bound, measured on one RTX 5090, plus a cache bound measured in paired-head trials",
                         "unpriced": "wave fill and cache contention under other traffic"
                     },
                     "byte_promise": "Equal",
