@@ -75,16 +75,15 @@ double cache_fraction_of(const OffloadPrice& price, const SpecConfig& config) {
 }
 
 // The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:
-// config {}): the verify's 1 + `drafted` rows with `sides` side drafts beside them, each drafter pass
-// its own rows.
+// config {}): the verify's 1 + `drafted` rows with `sides` side drafts beside them, each drafter
+// pass its own rows.
 double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config, OffloadPrice price,
                             std::int32_t streams, double drafted, std::int32_t sides = 0) {
     price.cache_fraction = cache_fraction_of(price, config);
     const auto d =
         config.enabled() ? facts.drafters.find(mode_name(config.mode)) : facts.drafters.end();
-    double missed =
-        offload_call_bytes(facts.target, config.enabled() ? 1 + drafted : 1, streams, price, 1,
-                           config.enabled() ? sides : 0);
+    double missed = offload_call_bytes(facts.target, config.enabled() ? 1 + drafted : 1, streams,
+                                       price, 1, config.enabled() ? sides : 0);
     if (d != facts.drafters.end()) {
         const int passes = d->second.per_draft ? config.k : 1;
         missed += passes * offload_call_bytes(d->second.pass, d->second.rows, streams, price,
