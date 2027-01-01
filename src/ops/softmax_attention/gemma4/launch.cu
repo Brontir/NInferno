@@ -859,8 +859,9 @@ int tall_resident(bool fp8) {
             gemma4_fp16_prompt_kernel<Geo, kTallChainWR<Geo>, kGemma4TallKeys, Fp8, true>();
         static ::ninferno::PerDevice<int> held;
         return held.get([&](int) {
-            return kernel_resident_ctas_per_sm(reinterpret_cast<const void*>(kernel), Tile::Threads,
-                                               Tile::SmemBytes);
+            return kernel_resident_ctas_per_sm(
+                reinterpret_cast<const void*>(kernel), Tile::Threads,
+                Tile::SmemBytes * kGemma4PromptTiles<Geo, kGemma4TallKeys, kGemma4BuildArch>);
         });
     };
     return (fp8 ? of.template operator()<true>() : of.template operator()<false>()) *
