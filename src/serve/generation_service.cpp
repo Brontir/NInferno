@@ -1365,7 +1365,7 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
                 return acquire_media(part, prepared.lifetime->deadline, is_cancelled,
                                      remaining_media_bytes, options_);
             });
-        prepared.discard_tool_calls = input.options.tool_calls_discarded;
+        prepared.discard_tool_calls                     = input.options.tool_calls_discarded;
         std::vector<PromptCacheMarker> protocol_markers = std::move(input.context_cache.markers);
         const bool protocol_allows_engine_automatic =
             input.context_cache.allow_engine_automatic_shared_prefixes;

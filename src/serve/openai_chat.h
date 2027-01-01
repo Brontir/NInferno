@@ -79,7 +79,7 @@ private:
     std::string content_;
     StreamedCall call_;
     std::optional<ninferno::GenerationTimingObservation> live_timing_;
-    nlohmann::json pending_logprobs_ = nlohmann::json::array();
+    nlohmann::json pending_logprobs_        = nlohmann::json::array();
     std::uint32_t prompt_tokens_            = 0;
     std::uint32_t cached_tokens_            = 0;
     std::uint32_t last_progress_tokens_     = 0;

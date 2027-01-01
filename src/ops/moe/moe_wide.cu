@@ -493,10 +493,12 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     store_rows<S>(a, sum, kept, token_scales, col0, count, output_row);
 }
 
-// Whether the registers hold two superblocks of a lane's rows in the format. Of Q5_K they do not,
-// and the spilled words made narrow_tile 54 % longer than wide_tile (RTX 3060, 144 tokens).
+// Whether the short jobs of a bank in the format take narrow_tile. Of Q5_K the registers do not
+// hold two superblocks, and the spilled words made it 54 % longer than wide_tile (RTX 3060, 144
+// tokens). NVFP4 spends its time on the decode, which a job has to do whole: served, its prompts of
+// 40 to 430 tokens were 1 to 5 % slower (RTX 3090 and 4090).
 template <class C>
-inline constexpr bool kHoldsTwo = !std::is_same_v<C, wide::Q45K<5>>;
+inline constexpr bool kNarrow = !std::is_same_v<C, wide::Q45K<5>> && !C::kRowNumbers;
 
 // wide_tile for a job of one or two eights. A superblock's products are so few that its weights are
 // late if a run asks for the next one's, and the lines that two runs share have left L1 by then: a
@@ -706,7 +708,7 @@ void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* 
     };
     // At most 64 slots an expert on average, by max_jobs. In a call of more the branch to
     // narrow_tile gains nothing and makes the other jobs up to 4 % longer.
-    if constexpr (kHoldsTwo<C>) {
+    if constexpr (kNarrow<C>) {
         if (jobs <= 2 * a.table_experts) return with.template operator()<true>();
     }
     with.template operator()<false>();

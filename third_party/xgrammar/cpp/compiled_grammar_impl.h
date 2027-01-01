@@ -105,32 +105,30 @@ XGRAMMAR_MEMBER_TABLE(
  * \sa xgrammar::GrammarMatcher
  */
 class CompiledGrammar::Impl {
- public:
-  /*! \brief The grammar for the GrammarMatcher. */
-  Grammar grammar{NullObj{}};
+public:
+    /*! \brief The grammar for the GrammarMatcher. */
+    Grammar grammar{NullObj{}};
 
-  /*! \brief The tokenizer information. */
-  TokenizerInfo tokenizer_info{NullObj{}};
+    /*! \brief The tokenizer information. */
+    TokenizerInfo tokenizer_info{NullObj{}};
 
-  /*! \brief Default constructor. */
-  Impl() = default;
+    /*! \brief Default constructor. */
+    Impl() = default;
 
-  /*! \brief Mapping from the parser state to the adaptive token mask. */
-  std::unordered_map<ParserState, AdaptiveTokenMask, StateHashForCache, StateEqualForCache>
-      adaptive_token_mask_cache;
+    /*! \brief Mapping from the parser state to the adaptive token mask. */
+    std::unordered_map<ParserState, AdaptiveTokenMask, StateHashForCache, StateEqualForCache>
+        adaptive_token_mask_cache;
 
-  Grammar GetGrammar() const { return grammar; }
+    Grammar GetGrammar() const { return grammar; }
 
-  TokenizerInfo GetTokenizerInfo() const { return tokenizer_info; }
+    TokenizerInfo GetTokenizerInfo() const { return tokenizer_info; }
 
-  friend struct member_trait<Impl>;
-  friend picojson::value SerializeJSONValue(const Impl& impl);
-  friend std::optional<SerializationError> DeserializeJSONValue(
-      CompiledGrammar::Impl* impl,
-      const picojson::value& json_value,
-      const TokenizerInfo& tokenizer_info
-  );
-  friend std::size_t MemorySize(const Impl& impl);
+    friend struct member_trait<Impl>;
+    friend picojson::value SerializeJSONValue(const Impl& impl);
+    friend std::optional<SerializationError>
+    DeserializeJSONValue(CompiledGrammar::Impl* impl, const picojson::value& json_value,
+                         const TokenizerInfo& tokenizer_info);
+    friend std::size_t MemorySize(const Impl& impl);
 };
 
 XGRAMMAR_MEMBER_TABLE(
