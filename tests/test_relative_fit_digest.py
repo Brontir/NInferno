@@ -27,6 +27,7 @@ from relative_fit_digest import (OWN, RULES, board_lines, duel_digest, duel_inpu
 
 import relative_board
 import relative_census
+import relative_replay
 from relative_fit_folds import (SHAPE_FOLDS, as_in_a_round, band, carried_bands, carry_votes,
                                 fold_of, margin_lead, margin_pair, model_fold, race_weight,
                                 regret_table, served_pick, time_weight)
@@ -757,6 +758,28 @@ class RelativeFitDigestTest(unittest.TestCase):
         for changed in ([1.0, 2.5], None):
             self.assertNotEqual(
                 input_digest(sample[86], [dict(relative_inputs=[changed]), *answers[1:]]), identity)
+
+    def test_the_replay_says_whether_moved_inputs_are_listed_or_fitted(self):
+        def call(tokens, **times):
+            return dict(query=dict(pci_id=0x2204, format="q4k", policy="a8", tokens=tokens),
+                        times_us=times)
+        rows = [call(4, a=100.0, b=100.9), call(8, a=100.0, b=101.0), call(12, a=10.0, b=12.0),
+                call(12, a=10.0, b=10.0)]
+        # Within the gate as a group, and a route the stored race lacks moves a call alone.
+        before = ["a", "a", "a", "a"]
+        self.assertEqual(relative_replay.compare(rows, before, ["b", "b", "a", "c"]), (3, []))
+        self.assertIn("list the new digest", relative_replay.verdict(rows, before, before))
+        moved, worse = relative_replay.compare(rows, before, ["a", "a", "b", "b"])
+        self.assertEqual((moved, [(key, round(ratio, 2)) for key, ratio in worse]),
+                         (2, [((0x2204, "to 16", "q4k", "a8"), 1.1)]))
+        said = relative_replay.verdict(rows, before, ["a", "a", "b", "b"])
+        self.assertIn("2 of 4 first candidates", said)
+        self.assertIn("fit again", said)
+
+    def test_the_first_candidates_of_the_fit_are_those_of_its_races(self):
+        for arch in (75, 86, 89, 120):
+            self.assertEqual(len(relative_replay.stored(arch)),
+                             sum(1 for _ in relative_replay.races(arch)))
 
     def test_checked_in_fit_carries_the_scope_of_its_archive(self):
         # The table is derived, never typed: the fit in the tree states the scope of the
