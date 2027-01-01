@@ -4274,6 +4274,7 @@ int main(int argc, char** argv) {
                                           {QType::GGML_IQ3_XXS, 4096},
                                           {QType::GGML_IQ3_S, 2048},
                                           {QType::GGML_IQ3_S, 2816},
+                                          {QType::GGML_IQ3_S, 3072},
                                           {QType::GGML_IQ3_S, 4096},
                                           {QType::GGML_IQ2_S, 2048},
                                           {QType::GGML_IQ2_S, 2816},

@@ -63,6 +63,14 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Join the IQ3_S A16 gate index at the gather
+
+- **Regime.** Decision 377, exact streaming GateUp with native BF16 on Ampere. One eight-warp K split, one subtile, two or three full 1,024-value rounds. This covers the 32 IQ3_S trunk GateUp pairs of the pinned Qwen4 35B-A3B UD-IQ3_XXS. It leaves short R8 decode, the wide prefill tiles and Down alone.
+- **Count.** At K2048, 256 threads × 2 steps × 2 sets × 2 rows give 2,048 runs. Each uses eight indices. U gathers the low bytes of 0/2, 1/3, 4/6, 5/7 directly into pairs with their high bits. Eight byte permutes per run instead of six followed by four in the simpler paired-index control P. Relative to the shipping scalar bit joins, the SM86 MSVC build counted 1,096 → 1,040 static instructions per direct kernel and 120 → 108 registers.
+- **Forecast.** Pre-expanding the table was expected to return 1.05–1.14× and failed, 0.933× on RTX 3090. The direct gather forecast was 1.05–1.10× on Ampere. The pilot ran 1.048/1.066× on RTX 3070/3090. A new seed returned 1.076/1.081/1.075× on RTX 3070/3080/3090 but 1.008/1.011× on RTX 4090/5080. Freeze U before the separate layer 23 holdout. Require exact bytes and ≥1.05× on at least two boards both over the model-like spread and over all direct patterns.
+- **A/B.** The review kit command is *bash run.sh 86 13 59473*. Real layer 23 weights, synthetic top-8 assignments and BF16 inputs, 13 alternating quartets per cell. The direct T1–64 holdout gave 1.079/1.078/1.071× on RTX 3070/3080/3090, 108/108 cells faster and 88 at least 1.05×. The model pattern gave 1.087/1.084/1.078×. Relative to the fastest per-cell experimental alternative, U gave 0.991/0.987/0.990×. The X control also changes scale arithmetic. The RTX 3070 T3 absolute timings drifted. Restricting the diagnostic to within-quartet pairs with ≤2% spread gives 1.07616× pooled, versus 1.07612× unfiltered. The RTX 3080 K4096 T4 synthetic control lost 13/13 quartets (0.98845×). Narrow the original eligibility to two or three full rounds. No model throughput estimate.
+- **Cost.** Two SM86 kernel bodies add 33,920 instruction bytes. All 82 previous bodies remained identical and SM89 added none. No new plan, weight layout, device fact, reduction order or route-table entry. A test extends the existing FP64 and relocated-byte fixtures to a third complete round.
+
 ### Resolve wide INT8 QSA bitmaps without serial bit enumeration
 
 - **Regime.** A live Qwen3.8-Flash-Next Q2_0 graph at width one and batch
