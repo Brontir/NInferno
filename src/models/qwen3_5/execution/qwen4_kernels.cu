@@ -319,7 +319,7 @@ void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t st
     }
     const std::int64_t quads = residual.numel() / 4;
     const int blocks         = static_cast<int>(std::min<std::int64_t>((quads + 255) / 256, 1024));
-    const auto run = [&]<class Four>() {
+    const auto run           = [&]<class Four>() {
         residual_bf16_kernel<Four><<<blocks, 256, 0, stream>>>(
             static_cast<const Four*>(residual.data), static_cast<__nv_bfloat162*>(out.data), quads);
     };

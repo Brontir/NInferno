@@ -2047,10 +2047,10 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
     const auto halves = [](const Qwen4HcMixParameters& m) {
         return ops::qwen4_hc_half_residual(m.weights, m.policy);
     };
-    const bool half =
-        prefill && halves(q.head) &&
-        std::all_of(q.layers.begin(), q.layers.end(),
-                    [&](const auto& l) { return halves(l.hc_attention) && halves(l.hc_ffn); });
+    const bool half = prefill && halves(q.head) &&
+                      std::all_of(q.layers.begin(), q.layers.end(), [&](const auto& l) {
+                          return halves(l.hc_attention) && halves(l.hc_ffn);
+                      });
     bool past_ple = q.ple_layer < 0;
 
     const auto mix = [&](const Qwen4HcMixParameters& m, bool head, Tensor& out_mixed) {

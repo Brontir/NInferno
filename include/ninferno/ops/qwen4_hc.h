@@ -79,8 +79,8 @@ inline constexpr float kQwen4HcHalfUnit = 16.0F;
 /// int8 form, whose int8 activations round it far coarser. Every mix of the pass has to.
 [[nodiscard]] bool qwen4_hc_half_residual(const Qwen4HcMixWeights& weights, LinearPolicy policy);
 
-/// residual: FP32 [S*H, T], or FP16 (qwen4_hc_half_residual); mixed: BF16 [H, T]; inject: FP32 [S, T] when down has inject rows,
-/// else empty.
+/// residual: FP32 [S*H, T], or FP16 (qwen4_hc_half_residual); mixed: BF16 [H, T]; inject: FP32 [S,
+/// T] when down has inject rows, else empty.
 struct Qwen4HcMixOutputs {
     Tensor residual;
     Tensor mixed;

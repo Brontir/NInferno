@@ -163,8 +163,7 @@ struct Entry {
         return static_cast<const std::uint8_t*>(m.residual) + at * kResidualBytes;
     }
 
-    __device__ __forceinline__ void load(const std::uint8_t* residual,
-                                         const __nv_bfloat16* block) {
+    __device__ __forceinline__ void load(const std::uint8_t* residual, const __nv_bfloat16* block) {
         if constexpr (HalfIn) {
 #pragma unroll
             for (int i = 0; i < kPart / 8; ++i) {
@@ -325,7 +324,7 @@ constexpr bool kWholeSlice = kEarly && Warps < kWarps;
 // more pieces each.
 template <Fmt D, int NT, Qwen4HcEntry E, int Warps, bool Pair = false, bool HalfIn = false>
 __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
-    using Run = Entry<E, HalfIn>;
+    using Run            = Entry<E, HalfIn>;
     constexpr int kBytes = kValueBytes<D>, kStepRuns = kRuns<D>;
     constexpr int NB = 8 * NT, kPieces = kStep / kPart, kPitch = kBytes * kStep + 16;
     static_assert(!Pair || (D == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine && Warps == 8 &&
@@ -1056,7 +1055,7 @@ void launch(Params a, int bands, cudaStream_t stream) {
         CUDA_CHECK(
             pdl::launch_dependent({dim3(S * slices / a.slices, tiles, kWarps / W), dim3(32 * W),
                                    a.slices > 1 ? sizeof(Down) : offsetof(Down, total), stream},
-                                   kernel, a));
+                                  kernel, a));
     };
     bool paired = false;
     if constexpr (D == Fmt::Q8 && F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine &&
@@ -1172,11 +1171,11 @@ Cut cut_for(const Int8Mix& mix, int most_eights) {
                        .groups            = mix.hidden / kChannels,
                        .eights            = most_eights,
                        .four_bands_tokens = kQuarteredColumns,
-                       .down_bytes = static_cast<std::size_t>(mix.down.row_stride) * mix.rows,
-                       .up_bytes   = static_cast<std::size_t>(mix.up.row_stride) * S * mix.hidden,
-                       .column_bytes =
-                           mix.hidden * (S * (mix.kept == Kept::Half ? sizeof(__half) : sizeof(float)) +
-                                         sizeof(*mix.block))};
+                       .down_bytes   = static_cast<std::size_t>(mix.down.row_stride) * mix.rows,
+                       .up_bytes     = static_cast<std::size_t>(mix.up.row_stride) * S * mix.hidden,
+                       .column_bytes = mix.hidden * (S * (mix.kept == Kept::Half ? sizeof(__half)
+                                                                                 : sizeof(float)) +
+                                                     sizeof(*mix.block))};
     const DeviceClass& board = device_class();
     return cut_of(call, {.sms = board.sms, .l2_bytes = class_l2_bytes(board), .early = kEarly});
 }

@@ -2621,7 +2621,7 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         m.tokens       = tokens;
         m.eps          = eps;
         m.entry        = entry.kind;
-        m.kept         = !half                                     ? Kept::Full
+        m.kept         = !half                                 ? Kept::Full
                          : entry.residual.dtype == DType::FP16 ? Kept::Half
                                                                : Kept::Narrowed;
         m.residual     = res_in;
