@@ -93,6 +93,25 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and slot permutations, byte equality throughout. The R8
   fused epilogue keeps its previous code.
 
+### Send Inkling 2 filtered K and V directly to the prompt cache
+
+- **Where.** At D128 and Dr16, a prompt above 128 total columns puts
+  prepared K and V back in the frame and rereads them in a cache copy.
+  Without the observer the next consumer reads only the cache.
+- **Prediction before timing on 0d77e5400.** Pair each query with its
+  relative row and clip both in one warp. Normalize filtered K and V in
+  dedicated warps and write each BF16 result just once. Expect over 10%
+  above 128 columns through 4096 versus both current launches and a
+  forced extension of the short in-place append.
+- **Results.** Pairing alone with in-place append lost up to 11.58%
+  in the screen. The direct version measured 15.824 to 11.264 us
+  on Inkling 2 Mini shapes with two public pairs of clip tables and
+  generated activations. Median speedup +37.63% over dispatch,
+  +25.49% against the faster control per pair across 6 GPUs.
+  236 of 240 cells reached 5%. The 10% forecast missed some short
+  prompts. Keep the existing observer boundary and short path.
+  This times preparation and append only.
+
 ### Let the Inkling 2 prompt warps walk bias, scores and values without meeting
 
 Before measuring at 67c01e161 (#2493 and #2510). A CTA on a wide
@@ -651,6 +670,25 @@ kernel applies on this capture under both guards.
 - Prototype: `gemma4_attention_bench` on the 3060 at 24K, then `mdecl.sh`.
 - Decision: open. It is a B1 byte class, so the choice must be a fact of the arch.
 
+### Keep two logical workers per lane in Gemma 4 vision residual normalization
+
+- **Prediction before timing on 0d77e5400.** Keep the eight original
+  FP32 warp sums but compute paired virtual warps on 128 threads. Add
+  the rounded branch to the residual with native BF16 pair addition.
+  Expect at least 5% on short vision rows with one barrier per norm.
+- **Scope after screening.** Larger working sets can lose bandwidth.
+  At D1152, P1296, RTX 4090 lost 6.52% in the rotation test. Limit the
+  change to five BF16 pairs per worker and two MiB per plane
+  on native BF16 targets. In the next sweep, forcing D1278 P225 with
+  a shifting transaction offset on RTX 4070 Ti lost 16.04%. Retain the
+  original kernel unless the row pitch is a multiple of 128 bytes.
+- **Confirmation.** On 7 GPUs with independent inputs at all thirteen
+  admitted widths, 3.162 to 2.816 us per call, +11.27% paired.
+  1117 of 1246 cells reached 5%, worst -9.42%. D1152 with a following
+  norm gained +14.66%, final residual only +9.16%. Synthetic BF16
+  planes and eight independent sets of gains. This measures a vision
+  encoder operation only.
+
 ### Specialize whole pair stripes in Gemma 4's rounded norms
 
 The scale and vision paths launch the same pair loop for full and ragged
@@ -747,6 +785,22 @@ names, grids, blocks and call counts and average two run medians per arm.
   bytes in all 240 cases. The new 96 functions did not spill.
   The broader four-tile and multi-token versions were rejected
   after regressions up to 22% and 6% respectively.
+
+### Keep all three Gemma 4 vision projections in the same warp
+
+- **Regime.** WFG05 already shares the rotation table among four heads.
+  The D72 path still needs twelve warps to handle three projections per
+  head, plus a reload when rotating over the 36-element half.
+- **Prediction before timing on 0d77e5400.** Use four warps with three
+  independent norm chains each. Keep Q and K in registers and recover
+  opposite lanes with a four-lane offset at D72. Expect 15% above the
+  current tile once enough heads cover trigonometric latency.
+- **Evidence.** Below 16 head warps per SM, forcing this version cost
+  8.21% in the rotating test. Keep stock there. Across nine GPUs the
+  enabled calls took 10.008 to 7.296 us, +22.86% over the better of
+  WFG05 and the generic warp per pair. 403/452 reached 5%, worst -2.77%.
+  D72 H16 gained 26.03% and D64 H12 23.31%. Generated input planes with
+  both real strides. This measures QKV preparation only.
 
 ### GV01. Direct axial position lookup for Gemma 4 vision
 
@@ -3071,6 +3125,39 @@ width. Minimum 1.0515x vs the selected width.
 All 1128 full-output comparisons matched. Generated inputs and
 job assignments. Isolated kernel times only.
 
+## Plan contiguous MoE windows with global expert counts
+
+Forecast before the holdout. At 2K–4K prompt tokens, independent windows
+should take 1.5–3x less time than asking one CTA to assign all slots.
+Count earlier and later assignments into the outer quarters of the prefix
+table. Its middle warps then have global offsets for exactly one disjoint
+window, so the slot order stays token-major within every expert. Limit
+rereads to 32 windows. Keep the existing planner below 2,048 assignments
+and above 512 experts. A larger CTA fits when there are at most 256 experts
+and becomes useful as the grid reaches its round limit.
+
+The isolated standalone planner measured 2.210x over the strongest tested
+stock schedule on 465 shapes with 128/256/512 experts across five GPUs.
+All 465 passed 1.05x, worst 1.173x. The extreme concentrated test averaged
+1.597x. Three of 490 low-fan-in stress cases lost, worst 0.929x.
+All slot maps, job lists, counts and tickets matched a CPU stable grouping.
+
+## Specialize full standalone MoE rows for eight picks
+
+The generic standalone prompt selector runs one warp per row. With
+128 or 256 experts, every lane reads exactly four or eight logits and
+eight winners use the same eight elections and ordered sum. Supply the
+constants so the compiler can unroll the elections and remove each
+expert bound. Use four warps per CTA so partial scans expose more CTAs,
+and remove unused bias and scaling from plain softmax. Forecast 10–30%
+over the current kernel for prompts beyond the 16-token fused route.
+
+The final replay on five GPUs and 480 cases measured 1.314x over the
+stronger current control, including 1.372x for 256 experts. Two of the
+128-expert cases on RTX 4070 Ti at T17 were slower, worst 0.929x.
+All output words matched. A prior prefix proposal had only 1.047x
+and a 0.821x minimum, so the existing ranking network stays intact.
+
 ## Store both rows of an aligned W4A8 Down lane together
 
 The first IQ4_NL permutation screen gained 2.8% on a 5080,
@@ -3648,6 +3735,26 @@ C1/4/8 and 128 requested tokens at context 4096, all 12 traces used generic RoPE
 prepare with zero D256 calls. Together the untouched operators took 60.559 → 61.232 µs, 0.997×
 paired over 5 matched signatures (578/581 candidate replays). The minimum was 0.9304×. This
 control is excluded from all D256 speedup counts.
+
+### Split generic R64 rotation into eight-head tiles on short grids
+
+- **Regime.** Qwen3.8-Flash-Next uses 24 Q and 2 K heads at D256.
+  The fixed 24/4 and fused choices do not take this geometry. Preserve
+  runtime frequencies, including MRoPE, YaRN and R64 vision.
+- **Prediction before timing on a441c49ca.** A generic CTA loops over
+  26 heads after the coefficient barrier. Issue both BF16 loads first,
+  distribute one head per warp, and share the 32 dynamic coefficients
+  across eight warps. Expect >1.3x on small 24/2 grids. Keep the existing
+  kernel for up to four heads and beyond four tiles per SM in total.
+- **Result.** Eight GPUs and 530 admitted cases, 2.599 to 1.637 us.
+  All gained at least 5% over the default. The median gain over the
+  fastest of eight equivalent launches was 15.67%, 489 cases at least
+  5%. The worst forced comparison (-13.51%) reached +6.67% on repeat.
+  24/2 gained 21.98% over the forced controls. The faster static
+  frequency table changed BF16 bits. Keep both cosine contractions
+  explicit to preserve overflow behavior on scaled inputs. Large 24/2
+  grids lost 16.88% to forced controls and keep the original launch.
+  These are operator timings on generated inputs.
 
 ### AI. The Qwen4 kernels at Qwen3.8-Flash-Next's geometry (#1590, PR #1592): built before its entry
 - **Regime.** Qwen3.8-Flash-Next (`qwen4exp`) on every card. It has hidden 2560, 24 query heads
@@ -7680,6 +7787,26 @@ This retains the selector's existing price for GGML preparation.
   Down sweep itself. Same-plan and auto Down averaged 1.1145x
   and 1.1125x. All 1408 plan and width digests matched across
   the four processes. Unforced MoE calls averaged 1.031x.
+
+## Pair the embedding broadcasts in short Qwen4 MTP stems
+
+- **Regime.** Four HC streams with H=2048 or 2560, supplied or gathered
+  embedding, before the MTP input projection. The existing embedding CTA
+  writes four packed copies while each hidden CTA writes only one.
+- **Prediction before timing on a441c49ca.** Split the four stores
+  between two embedding CTAs and use a single barrier per row. Each
+  warp combines the same eight sums of squares in XOR-4,2,1 order.
+  Keep the 256-lane accumulation and FP32 quotient rounding. Expect
+  10 to 25% on short calls. Only use six CTAs per column when the
+  grid fits one block per SM.
+- **Result.** 6 GPUs, 2.486 to 1.960 us, +18.39% over the best of
+  both existing paths and 68cdcdda2. 213/232 cases reached 5%. The
+  minimum was -3.71%, including the RTX 2080 Ti short-grid losses.
+  The original five-CTA kernel and streaming fallback retain their
+  device code. The possible 257 to 512 column extension did not
+  improve on forced alternatives, so its dispatch is unchanged.
+  Generated activation rows, kernel time only.
+
 ## Compute Qwen4 GDN rate and beta directly from two independent control banks
 
 The RTX 3090 Qwen4 35B-A3B IQ1_S four-stream trace has 60 calls
@@ -11750,6 +11877,75 @@ with the greedy path and check against that shortcut by itself. Predict
 10 to 30% on 128K to 262K finalizers and at least 5% on multiple boards.
 Require matching ids and count increments on mixed, tied and adjusted rows.
 
+## Finish the ordinary sample distribution in one warp
+
+One warp already owns the last two sorted half lists. Instead of making
+the entire CTA participate in normalization, keep its two logits per lane,
+compute ranks 0 through 31 first and start the second half at that same
+ordered mass. Count the retained lanes by ballot. Require identical picks
+with top-k on both sides of 32, penalties, masks and near ties. Expect
+5 to 15% for short supports, without losing the wider ones.
+
+Also test 16 warps, one for each pair of input lists, against the 32-warp
+launch with and without the ordered prefixes. At most two loads per lane
+cover even the widest allowed row in the singleton path. Keep the two
+changes together if the combined finalizer wins across support sizes.
+
+## Prove the logprob shortlist is complete before rereading the row
+
+Keep one or two local winners per increasing stripe. After the first
+histogram the count of all values above the selected bucket, including
+the bucket, is known. When the number of local winners meeting the
+threshold equals this count, there cannot be a third matching item in
+any stripe. Otherwise do the same second pass without reusing the slots.
+Measure this against the exact coarse-bucket path and try packing a local
+rank or a global token id. Test deliberate collisions, broad ties and the
+existing one-token and no-alternative contracts. Expect 5 to 25% on rows
+that used the coarse shortcut.
+
+## Keep the leading logprob bucket when it fits in shared memory
+
+The first coarse digit identifies a short suffix of the ordered histogram
+that covers every requested key. Its population is known before the second
+vocabulary read. When at most 128 keys qualify, collect those keys and rank
+them directly, bypassing one whole gather, one bounded scan and two block
+scans. Keep radix narrowing when the leading buckets are dense. Expect 10 to
+30% on dispersed logits at 128K to 262K. Require exact rows and 5% on
+several boards. Inspect constant rows and the capacity boundary separately.
+
+## Return the single requested logprob winner during normalization
+
+On token_logprobs with one alternative, each row currently builds a 4096-bin
+histogram during online log-sum-exp, narrows a 36-bit key twice and reads the
+whole vocabulary again for the unique key. The normalization already visits
+every element in id order within each thread. Keep the first maximum id and
+reduce it once, retaining the original FP32 operations. Two full row reads and
+three block scans should disappear. Predict 15 to 45% on 128K to 262K rows.
+Require a 5% gain on multiple boards and bitwise agreement on all supplied
+rows, including mixed requests, ties, NaN and signed zero. Check wider requests
+for collateral cost.
+
+## Finalize an ordinary one-candidate sample with a direct maximum
+
+Both partial paths already publish one winner per tile when top_k is
+one. The ordinary finalizer still merges up to 32 lists twice and draws
+from a one-item distribution. Take the same maximum as the greedy row.
+A positive temperature does not change the result, the draw is stateless
+and the winning count still increments once. Compare to the original
+finalizer before changing the partial layout. Require matching tied,
+masked and mixed rows and measure both kernels together as a control.
+
+## Pack sampler singleton keys at unit stride
+
+Ordinary greedy sampling currently leaves one eight-byte key at the front
+of each 512-byte partial slot. The finishing CTA issues up to 1024 separate
+sector reads. Keep one contiguous row per column for the singleton keys and
+keep the current workspace reservation. Positive-temperature top_k=1 also
+has only one possible token. Its random draw has no state. Reduce that case
+with the greedy path and check against that shortcut by itself. Predict
+10 to 30% on 128K to 262K finalizers and at least 5% on multiple boards.
+Require matching ids and count increments on mixed, tied and adjusted rows.
+
 ## FP8 on the wide prompt tile (449)
 
 - **Seen.** With BF16 on the tile, FP8 is the last format of a prompt whose products add to FP32 on RTX
@@ -11874,6 +12070,18 @@ Require matching ids and count increments on mixed, tied and adjusted rows.
   faster control, with a 1.155x geometric mean. Including RMS the mean was 1.106x.
   Combining the two kernels of the tail instead had cost 2.5% in an earlier screen.
 
+## Assign the Qwen4 PLE commit planes to cooperating warps
+
+The text executor commits a chain with null parents. Every thread walks
+nine rows and the one updating token history can also walk the ancestors.
+For a chain all addresses follow directly from the accepted tip. Try
+either one or three or nine warps per group and load all old values
+before writing any state. Use the same slot pitch and leave trees on the
+existing path. Compare against both stock and simple chain specialization,
+including rejected tips, long and short chains and every allowed history
+size. Expect 5 to 20% for active calls at 8192 channels. Verify entire
+buffers against a host reference, including aliases into previous state.
+
 ## Apply the Inkling 2 FFN control inside the paired BF16 expansion
 
 - **Seen.** The short FFN controller projected 64 values into two BF16 vectors, wrote them
@@ -11885,3 +12093,88 @@ Require matching ids and count increments on mixed, tied and adjusted rows.
 - **Measured.** Across seven boards, all 336 direct cases cleared 5% against the quickest
   control with a 1.309x geometric mean. Including RMS the mean was 1.177x. Including input
   normalization and Down as well it was 1.054x, with 106/168 clearing 5%.
+
+### Feed Inkling 2's FFN filter from the short expert combine
+
+The separate GPU reduction of eight expert slots writes a BF16 row before a static
+four-tap filter consumes it. A block covering 64 channels and T1–8 keeps the same
+two BF16 roundings and saves one launch plus a BF16 round trip. A second barrier
+protects the three history rows when the ring wraps. Keep the existing paths for
+offload, observers, existing combined Down and unsupported layouts.
+
+Predicted over 20% including the short ring. The held-out 2304-channel block 16
+filter on synthetic routed rows measured 1.817× over the pair in 240 cells across
+3080, 3090, 4080 Super, 4090 and 5070 Ti. The weakest cell was 1.561×. All 500
+complete output and state comparisons matched. A paired SM89 graph capture removed
+48 nodes at each of T1–8 in fast and exact. Overlap with Down and whole-model
+throughput require separate measurements.
+
+### Split the paired score tree after the first XOR in Inkling 2 attention
+
+In the width-128, three-head decode path the first butterfly makes duplicate
+partials. One half-warp per key can finish the two trees in the same order.
+Broadcast scores on SM86/89. On SM12x exchange maxima, evaluate one weight
+per half and broadcast both before zeroing an absent key.
+
+Predicted over 5% in both groups. With public block 14 and 17 biases and
+generated cache data, 360 paired timing cells gave 1.113× including the
+existing split join, 1.056× on SM86/89 and 1.172× on SM120a. The slowest
+cell was 1.001×. The previous conditional shuffle yielded only 1.026× on
+SM120a. Output and FP32 split records agreed byte for byte across eight
+boards. These numbers concern the isolated attention call.
+
+### Publish eight warp partials once in the Inkling 2 controller input norm
+
+A pair of 2,304-wide inputs uses exactly nine 256-lane strides. There are
+24 FFN pair calls and up to 24 Q/K/V joint calls in a repeated pass.
+The reduction owns a fresh shared array. Keep the original addition order
+but synchronize only after publication. Limit the specialization to T1–8.
+
+Predicted over 5% on both input paths. Across eight boards, all 192 direct
+cases cleared 5% at 1.183× overall. The loop bound alone gave 1.084× and
+a constant width gave 1.112×. Including Q/K/V Down on block 9 weights,
+the 128 cases averaged 1.043×. All normalized rows and projected bytes agreed
+with the prior kernels. Whole-model speed was not measured.
+
+### Distribute the gated split-attention join across one warp
+
+One lane per split computes the exponent. Broadcast maxima, weights and
+denominators in the original order while reading and writing adjacent
+channels together. A 130-float record preserves pair alignment. Keep the
+original join when the gate is absent or any pair would be unaligned.
+
+Predicted over 10% on the join. Eight boards from Turing through SM120a
+gave 1.302× on all 275 naturally split calls and 1.019× including the
+producer. All 120 fixed fan-ins also cleared 5%. Compact runtime-loop
+alternatives measured 0.827–0.840×. The static specializations cost
+88–127 kB in a separate device object audit. The consumer matched every
+output byte with public blocks 18 and 23 and generated KV data.
+
+### Compact the last pass of short plain RMSNorm rows
+
+Between 2,048 and 3,072 channels, a ragged CTA has four full passes and
+up to two more. Assign two logical BF16 pairs to one physical lane and
+preserve the original tree through half-warp shuffles. Use the exact
+pass count, one tail and one barrier. Require aligned packed rows with
+at most 16 rows in the grid.
+
+Predicted over 10% on three held-out public norm widths. Seven GPUs gave
+1.177× on block 15 vectors at 2304, 2688 and 2816, with a 1.122× minimum.
+FinalCheck alone gave 1.037×. The full in-place sweep passed on all 254
+eligible widths. Keep longer grids on the original path, since the screen
+dipped to 0.992× there. The timings cover just the operation.
+
+### One warp for paired Inkling depth scores
+
+- **Count.** At most 16 live totals per CTA for the paired grid.
+  Replace 60 shared totals and two barriers with warp shuffles
+  and a single publication of the final weights. Preserve the
+  ordered chunk and state sums and the positive-zero term.
+- **Prediction.** Aim for 1.15× on the output and 1.05× including
+  its unchanged sum producer. Compare fixing nine chunks alone.
+- **Measured.** Five GPUs, five real Inkling 2 Mini residual and
+  message query banks, generated BF16 states and eight short widths.
+  Output 1.151×, minimum 1.077×, both stages 1.064×. Fixing nine
+  chunks alone reached 1.121×. The selected dynamic form also covers
+  one to eight chunks. Its worst synthetic full pair measured 0.990×.
+  CUDA 13.4.59 matched all 80 other entry points on three targets.

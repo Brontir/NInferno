@@ -694,6 +694,10 @@ int post_round_case(int T, int B, bool tree, std::uint32_t seed, bool implicit =
                 tree ? (t == 0 ? -1 : std::int32_t(rng() % std::uint32_t(t + 1)) - 1) : t - 1;
         }
         tips[std::size_t(b)] = b == 1 ? -1 : std::int32_t(rng() % std::uint32_t(T));
+        if (!tree && B >= 3) {
+            if (b == 0) tips[0] = 0;
+            if (b == 2) tips[2] = T - 1;
+        }
     }
     const CallInputs in = make_inputs(T * B, seed + 11);
     auto oracle_hist    = hist;
@@ -990,6 +994,8 @@ int main(int argc, char** argv) {
     failures += post_round_case(8, 1, false, 89u);
     failures += post_round_case(1, 3, false, 92u);
     failures += post_round_case(24, 4, false, 93u);
+    // Last accepted tip leaves one old plane, none, or drops a new plane.
+    for (int n : {8, 9, 10}) { failures += post_round_case(n, 4, false, 109u + n); }
     failures += post_round_case(8, 3, true, 97u);
     failures += post_round_case(3, 3, true, 101u);
     failures += linear_case(1, 103u);

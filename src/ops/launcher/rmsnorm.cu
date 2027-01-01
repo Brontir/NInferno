@@ -184,6 +184,22 @@ void launch_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor* z, Tens
         auto* ov        = reinterpret_cast<__nv_bfloat162*>(out_bf16);
         const auto grid = static_cast<unsigned int>(rows);
         if (d <= 3072) {
+            if constexpr (Epilogue == RmsEpilogue::Plain) {
+                // A short grid can afford the two logical accumulators per lane.
+                // Four scalar elements per pack keep all later rows aligned.
+                const auto addresses = reinterpret_cast<std::uintptr_t>(xv) |
+                                       reinterpret_cast<std::uintptr_t>(wv) |
+                                       reinterpret_cast<std::uintptr_t>(ov);
+                if (d > 2048 && d % 4 == 0 && rows <= 16 && addresses % alignof(uint2) == 0) {
+                    const auto kernel =
+                        d <= 2560 ? rmsnorm_ragged_short_kernel<5> : rmsnorm_ragged_short_kernel<6>;
+                    kernel<<<grid, 128, 0, stream>>>(reinterpret_cast<const uint2*>(xv),
+                                                     reinterpret_cast<const uint2*>(wv),
+                                                     reinterpret_cast<uint2*>(ov), d, eps);
+                    CUDA_CHECK(cudaGetLastError());
+                    return;
+                }
+            }
             rmsnorm_cta_bf16x2_kernel<Epilogue, 256, 6, true, 0, true>
                 <<<grid, 256, 0, stream>>>(xv, wv, zv, ov, d, rows, eps);
         } else if (kGateOnGrid && rows > kRmsPrefetchBlocks) {

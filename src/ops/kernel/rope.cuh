@@ -249,6 +249,49 @@ __device__ __forceinline__ void generic_axis_frequency(int axes, int head_dim, i
     }
 }
 
+// Short generic R64. Issue both input loads before the CTA forms its
+// rotary coefficients. A warp consumes one complete head, with one
+// scalar pair per lane even for odd token strides.
+static __global__ void rope_r64_kernel(const std::int32_t* positions, int axes, __nv_bfloat16* q,
+                                       __nv_bfloat16* k, int head_dim, float theta, int q_heads,
+                                       int k_heads, int tokens, std::int64_t q_stride,
+                                       std::int64_t k_stride, const float* inv, float scale) {
+    const int token  = blockIdx.x;
+    const int pair   = threadIdx.x & 31;
+    const int head   = blockIdx.y * kRopeTileHeads + threadIdx.x / 32;
+    const bool live  = head < q_heads + k_heads;
+    __nv_bfloat16* p = nullptr;
+    float a = 0.f, b = 0.f;
+    if (live) {
+        const bool query  = head < q_heads;
+        const auto row    = std::int64_t(token) * (query ? q_stride : k_stride);
+        const auto offset = std::int64_t(query ? head : head - q_heads) * head_dim;
+        p                 = (query ? q : k) + row + offset + pair;
+        a                 = __bfloat162float(p[0]);
+        b                 = __bfloat162float(p[32]);
+    }
+    __shared__ float sine[32], cosine[32];
+    if (threadIdx.x < 32) {
+        int axis;
+        float exponent;
+        generic_axis_frequency(axes, head_dim, 64, pair, &axis, &exponent);
+        const float frequency = inv ? inv[pair] : powf(theta, exponent);
+        const float angle     = float(positions[std::int64_t(axis) * tokens + token]) * frequency;
+        float s, c;
+        sincosf(angle, &s, &c);
+        sine[pair]   = inv ? s * scale : s;
+        cosine[pair] = inv ? c * scale : c;
+    }
+    __syncthreads();
+    if (live) {
+        const float s = sine[pair], c = cosine[pair];
+        // Contract the cosine term in both halves as in the scalar
+        // fallback. Swapping the rounded product can change BF16 bits.
+        p[0]  = __float2bfloat16_rn(__fmaf_rn(a, c, -__fmul_rn(b, s)));
+        p[32] = __float2bfloat16_rn(__fmaf_rn(b, c, __fmul_rn(a, s)));
+    }
+}
+
 template <bool Packed = false>
 static __global__ void
 rope_generic_kernel(const std::int32_t* positions, std::int32_t axes, __nv_bfloat16* q,
