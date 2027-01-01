@@ -1576,16 +1576,25 @@ __device__ __forceinline__ void w4a8_mma_tile(float (&acc)[S::kMmaM][S::kMmaN][4
             ldmatrix_x2(bf[n][0], bf[n][1],
                         smem_addr(cur.b_codes + row * 128 +
                                   16 * w4a8_chunk(row, 2 * kk + ((lane >> 3) & 1))));
-            if constexpr (Scales4) {
-                ws[n][0] = lane_of(ws4[n][0], kk);
-                ws[n][1] = lane_of(ws4[n][1], kk);
+            if constexpr (requires { C::scale_row(base_row, kk); }) {
+                const int index = C::scale_row(base_row + 2 * t, kk);
+                const auto x    = reinterpret_cast<const float4*>(cur.b_scale)[index];
+                ws[n][0]        = x.x;
+                ws[n][1]        = x.z;
+                wmin[n][0]      = x.y;
+                wmin[n][1]      = x.w;
             } else {
-                ws[n][0] = cur.b_scale[(base_row + 2 * t) * 4 + kk];
-                ws[n][1] = cur.b_scale[(base_row + 2 * t + 1) * 4 + kk];
-            }
-            if constexpr (kAux) {
-                wmin[n][0] = cur.b_min[(base_row + 2 * t) * 4 + kk];
-                wmin[n][1] = cur.b_min[(base_row + 2 * t + 1) * 4 + kk];
+                if constexpr (Scales4) {
+                    ws[n][0] = lane_of(ws4[n][0], kk);
+                    ws[n][1] = lane_of(ws4[n][1], kk);
+                } else {
+                    ws[n][0] = cur.b_scale[(base_row + 2 * t) * 4 + kk];
+                    ws[n][1] = cur.b_scale[(base_row + 2 * t + 1) * 4 + kk];
+                }
+                if constexpr (kAux) {
+                    wmin[n][0] = cur.b_min[(base_row + 2 * t) * 4 + kk];
+                    wmin[n][1] = cur.b_min[(base_row + 2 * t + 1) * 4 + kk];
+                }
             }
             if constexpr (kHalfMin) {
 #pragma unroll

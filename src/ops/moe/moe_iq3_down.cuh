@@ -1,6 +1,7 @@
 #pragma once
 
 // IQ3_XXS grouped register MMA GateUp, Up and Down, published and fragment banks.
+#include "ops/moe/moe_iq_prompt_down.cuh"
 #include "ops/moe/moe_iq_short_down.cuh"
 #include "ops/moe/moe_step_tile.cuh"
 
@@ -44,7 +45,7 @@ struct Iq3DownSigns : Iq3Signs<Base> {
 
 // A five-CTA register budget helps short loops. At four or more
 // full blocks it can cost throughput on every iteration.
-constexpr bool short_iq3xxs_down(std::int64_t k) { return k > 0 && k % 256 == 0 && k / 256 < 4; }
+constexpr bool short_iq3xxs_down(std::int64_t k) { return short_iq_prompt_down(k); }
 
 static_assert(short_iq3xxs_down(256) && short_iq3xxs_down(512) && short_iq3xxs_down(768));
 static_assert(!short_iq3xxs_down(0) && !short_iq3xxs_down(384));
@@ -62,6 +63,11 @@ __global__ __launch_bounds__(Iq3DownTile::kThreads, 5) void iq3xxs_down(GemmArgs
 }
 
 template <class Base>
+bool launch_iq3xxs_prompt_down(const GemmArgs& a, dim3 grid, int tiles, cudaStream_t stream) {
+    return launch_iq_prompt_down<Iq3DownSigns<Base>>(a, grid, tiles, stream);
+}
+
+template <class Base>
 void launch_iq3xxs_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                        cudaStream_t stream) {
     using Steps = StepDecoder<Iq3Signs<Base>>;
@@ -74,6 +80,11 @@ void launch_iq3xxs_moe(Stage stage, int schedule, const GemmArgs& args, dim3 gri
     }
     if (stage == Stage::Down && args.sub_tiles == 1) {
         const auto tile = schedule_info(schedule);
+        if constexpr (std::is_same_v<Base, generic::GgmlIq3XxsFragDecoder>) {
+            if (tile.warps_m == 4 && tile.warps_k == 1 && tile.m_tiles == 1 &&
+                launch_iq3xxs_prompt_down<Base>(args, grid, tile.n_tiles, stream))
+                return;
+        }
         if (tile.warps_m == Iq3DownTile::kWarpsM && tile.warps_k == Iq3DownTile::kWarpsK &&
             tile.m_tiles == Iq3DownTile::kMTiles && tile.n_tiles == Iq3DownTile::kNTiles) {
             if (args.row_step == 1 && args.rows % Iq3DownTile::kRowsPerCta == 0 &&
