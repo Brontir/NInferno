@@ -7787,6 +7787,26 @@ This retains the selector's existing price for GGML preparation.
   Down sweep itself. Same-plan and auto Down averaged 1.1145x
   and 1.1125x. All 1408 plan and width digests matched across
   the four processes. Unforced MoE calls averaged 1.031x.
+
+## Pair the embedding broadcasts in short Qwen4 MTP stems
+
+- **Regime.** Four HC streams with H=2048 or 2560, supplied or gathered
+  embedding, before the MTP input projection. The existing embedding CTA
+  writes four packed copies while each hidden CTA writes only one.
+- **Prediction before timing on a441c49ca.** Split the four stores
+  between two embedding CTAs and use a single barrier per row. Each
+  warp combines the same eight sums of squares in XOR-4,2,1 order.
+  Keep the 256-lane accumulation and FP32 quotient rounding. Expect
+  10 to 25% on short calls. Only use six CTAs per column when the
+  grid fits one block per SM.
+- **Result.** 6 GPUs, 2.486 to 1.960 us, +18.39% over the best of
+  both existing paths and 68cdcdda2. 213/232 cases reached 5%. The
+  minimum was -3.71%, including the RTX 2080 Ti short-grid losses.
+  The original five-CTA kernel and streaming fallback retain their
+  device code. The possible 257 to 512 column extension did not
+  improve on forced alternatives, so its dispatch is unchanged.
+  Generated activation rows, kernel time only.
+
 ## Compute Qwen4 GDN rate and beta directly from two independent control banks
 
 The RTX 3090 Qwen4 35B-A3B IQ1_S four-stream trace has 60 calls
