@@ -760,7 +760,7 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
             state.rewrite_checkpoint = {};
         }
         if (state_store->role(state.state.read) == StateImageRole::ActiveMutable) {
-            state_store->freeze(state.state.read, state.text_kv_valid);
+            freeze_state(state.state.read, state.text_kv_valid);
             state_store->trim_rings(state.state.read);
         } else if (state_store->role(state.state.read) != StateImageRole::CheckpointImmutable) {
             return out;

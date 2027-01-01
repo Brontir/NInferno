@@ -11650,6 +11650,36 @@ increase the spills.
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
 
+## Sixteen warps for the wide int8 ring tile on RTX 30: refuted
+
+- **Seen.** Rounds of 24 columns on an RTX 3090 (Qwen3.8 27B UD-IQ3_XXS, eight requests, nsys): the tiles
+  of its ten codebook and low K-quant formats take 20.3 ms of a round's 29.4, and their weights need 10.4
+  from DRAM. Q4_K's run at the DRAM's rate.
+- **Law.** One call of 17408x5120, 24 tokens, ncu at 1.97 to 1.99 GHz. An SM has room for one CTA of eight
+  warps, two a scheduler:
+
+  | | IQ3_XXS | IQ3_S | Q4_K |
+  |---|---:|---:|---:|
+  | time, us | 61 | 66 | 71 |
+  | read at 894 GB/s, us | 41 | 43 | 56 |
+  | instructions at one a clock, us | 32 | 33 | 23 |
+  | cycles in which a scheduler issues | 56 % | 53 % | 36 % |
+  | warps ready to issue, a scheduler | 0.81 | 0.78 | 0.52 |
+
+  Neither the instructions nor the read explain the time. It was taken for a want of warps.
+- **Idea.** The same shared memory, twice the warps: 128 rows by two superblocks where a CTA holds them
+  (IQ3_XXS, IQ2_S), or 256 rows of one.
+- **Prediction.** IQ3_XXS 61.6 to 46-50 us: the read would bound it.
+- **Measured.** 62 to 60 us. The faster of the two forms before and after, 24 and 32 tokens, six shapes:
+  IQ3_XXS +3.7 and +2.6 %, IQ3_S +7 and +10, IQ2_S +12 and +11. 256 split rows take 30 to 75 % longer on
+  the larger matrices.
+- **Why.** With sixteen warps 1.5 a scheduler are ready, and it still issues in 59 % of the cycles: the
+  stalls for the arithmetic and the memory pipe double and triple. The warps begin a unit at one barrier,
+  decode together and multiply together, so they queue for the same pipe. In 256 split rows the queue for
+  shared memory is the longest stall by far. Shifting the halves against each other was tried before and
+  closed.
+- **Decision.** Not taken, no kernel kept.
+
 ## Overlap the next weight group with full-head products
 
 - **Use.** Full Q8 and row FP8 DFlash heads compute eight groups

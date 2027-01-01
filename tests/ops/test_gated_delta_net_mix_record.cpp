@@ -536,6 +536,92 @@ void replay(const Case& c, std::uint32_t seed) {
     CUDA_CHECK(cudaStreamDestroy(stream));
 }
 
+// Rounds whose folds are left to the next call (GdnOwedFolds) beside rounds folded at once: the
+// outputs, records, states and histories are the same bytes after every one. The last round's are
+// settled. Rows that accept nothing, a side column, several places and a slot that owes nothing.
+void owed(const Case& c, std::uint32_t seed) {
+    constexpr std::int32_t kMost = 8, kPlaces = 8;
+    Layer now(c, seed), later(c, seed);
+    LayoutBuilder plan;
+    const auto layout = plan_gdn_owed_records(plan,
+                                              {.layers          = 2,
+                                               .record_capacity = kPlaces,
+                                               .width           = kMost,
+                                               .conv_channels   = c.channels(),
+                                               .qk_heads        = c.qk_heads,
+                                               .value_heads     = c.value_heads,
+                                               .key_dim         = kDim,
+                                               .value_dim       = kDim},
+                                              2 * c.batch);
+    DeviceBuffer storage(plan.finish(256));
+    storage.fill(0xff);
+    ops::GdnOwedFolds folds({storage.p, storage.bytes}, layout, later.states->all_layers_view(),
+                            nullptr);
+    const ops::GdnOwedLayer owes = folds.layer(1);
+    const ops::GdnReplayFoldPlan at_once(now.records, now.states->all_layers_view());
+    DeviceArena paged(256);
+    const auto same_states = [&](const std::string& where) {
+        cuda_synchronize();
+        for (const std::int32_t slot : now.slot) {
+            const auto bytes = [&](const Layer& l, bool history) {
+                const Tensor t =
+                    history ? l.states->conv_slot(1, slot) : l.states->recurrent_slot(1, slot);
+                return from_device<std::uint8_t>(t.data, t.bytes());
+            };
+            check(bytes(now, false) == bytes(later, false), where + ": the state");
+            check(bytes(now, true) == bytes(later, true), where + ": the history");
+        }
+    };
+    constexpr int kRounds = 4;
+    for (int round = 0; round < kRounds; ++round) {
+        const std::string where = c.name() + " owed, round " + std::to_string(round);
+        if (round > 0) {
+            for (Layer* l : {&now, &later}) { l->redraw(seed + 50U * round, round); }
+        }
+        const ops::GdnSideColumns sides[] = {now.sides(), later.sides()};
+        const Call a(now, c.beside > 0 ? &sides[0] : nullptr);
+        Call b(later, c.beside > 0 ? &sides[1] : nullptr);
+        b.record.owed = &owes;
+        for (const std::int32_t slot : later.slot) { folds.prepare(slot, nullptr); }
+        ops::gated_delta_net_mix_record(a.record, paged, nullptr);
+        ops::gated_delta_net_mix_record(b.record, paged, nullptr);
+        for (const std::int32_t slot : later.slot) { folds.folded(slot); }
+        cuda_synchronize();
+        check(written_by(now, a) == written_by(later, b), where + ": what the call writes");
+        // Before the folds of this round every state is whole.
+        for (const std::int32_t slot : now.slot) {
+            const Tensor x = now.states->recurrent_slot(1, slot),
+                         y = later.states->recurrent_slot(1, slot);
+            check(from_device<std::uint8_t>(x.data, x.bytes()) ==
+                      from_device<std::uint8_t>(y.data, y.bytes()),
+                  where + ": the state after the call");
+        }
+
+        std::vector<ops::GdnReplayFoldRow> rows;
+        std::vector<std::int32_t> places;
+        for (std::int32_t row = 0; row < c.batch; ++row) {
+            ops::GdnReplayFoldRow fold{now.slot[row], now.slot[row], 0};
+            const std::int32_t last = now.valid[row] - 1;
+            const auto side         = static_cast<std::int32_t>(now.text(row, last).size());
+            if (last >= now.chain[row] && side >= 2 && side <= kMost && (row + round) % 2 == 0) {
+                fold.commit_columns = side;
+                fold.last_column    = last;
+            } else if ((row + round) % 4 != 3) {
+                fold.commit_columns =
+                    std::min({1 + (row + 2 * round) % kMost, now.chain[row], kMost});
+            }
+            rows.push_back(fold);
+            places.push_back((row + 3 * round) % kPlaces);
+        }
+        at_once.execute(rows, nullptr);
+        folds.owe(later.records, rows, places, nullptr);
+        if (round + 1 == kRounds || round == 1) { // one goes on from whole states
+            for (const std::int32_t slot : later.slot) { folds.settle(slot, nullptr); }
+            same_states(where);
+        }
+    }
+}
+
 void check_refusals() {
     Layer l({16, 32, 4, 2, 16, DType::FP32, 0, false}, 9000U);
     const Call call(l, nullptr);
@@ -638,6 +724,14 @@ int main() {
         compare({16, 32, 8, batch, 16, f16, 0, false}, seed += 10);
         replay({16, 32, 4, batch, 16, f16, 0, false, ops::GateActivation::Sigmoid}, seed += 1000);
     }
+    for (const DType state : {f16, b16, f32}) {
+        owed({16, 48, 3, 8, 16, state, 0, false}, seed += 1000);
+        owed({16, 32, 8, 2, 0, state, 3, false}, seed += 1000);
+        owed({16, 48, 14, 1, 16, state, 0, true, ops::GateActivation::Sigmoid}, seed += 1000);
+    }
+    owed({16, 32, 4, 8, 0, f16, 1, false}, seed += 1000);
+    owed({16, 32, 13, 4, 0, f16, 7, false}, seed += 1000);   // parents in one word a lane
+    owed({16, 48, 40, 1, 16, f16, 34, false}, seed += 1000); // in two
     check_refusals();
     std::cout << (failures == 0 ? "OK" : "FAIL") << " gated delta net mix record\n";
     return failures == 0 ? 0 : 1;

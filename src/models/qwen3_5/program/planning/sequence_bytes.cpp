@@ -23,6 +23,10 @@ namespace {
 
 constexpr std::size_t kArenaAlign = 256ULL;
 
+// The accepted columns a lane leaves to its next round's calls (GdnOwedFolds): each is shared
+// memory of every recurrence CTA, 304 bytes, and 0.8 MB of a 27B model's device memory.
+constexpr std::int32_t kMostOwedColumns = 8;
+
 std::int32_t checked_i32(std::uint64_t value, const char* label) {
     if (value == 0 ||
         value > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
@@ -265,17 +269,23 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
     out.state_images = qwen3_5::plan_state_image_device_pool(builder, state_image_spec);
     plan_prefill_ahead(builder, shape, plan, &state_image_spec.linear, out);
     if (plan.speculative_backend != SpeculativeBackend::None) {
-        out.replay_records = plan_gdn_replay_records(
-            builder, GdnReplayRecordSpec{
-                         .layers          = dimension(shape.recurrent_layers),
-                         .record_capacity = 1, // of all the columns; a window lays out its rows
-                         .width           = static_cast<std::int32_t>(frame_columns(plan)),
-                         .conv_channels   = conv_channels,
-                         .qk_heads        = shape.key_heads,
-                         .value_heads     = shape.value_heads,
-                         .key_dim         = shape.key_dim,
-                         .value_dim       = shape.value_dim,
-                     });
+        GdnReplayRecordSpec records{
+            .layers          = dimension(shape.recurrent_layers),
+            .record_capacity = 1, // of all the columns; a window lays out its rows
+            .width           = static_cast<std::int32_t>(frame_columns(plan)),
+            .conv_channels   = conv_channels,
+            .qk_heads        = shape.key_heads,
+            .value_heads     = shape.value_heads,
+            .key_dim         = shape.key_dim,
+            .value_dim       = shape.value_dim,
+        };
+        out.replay_records = plan_gdn_replay_records(builder, records);
+        // A place a lane. A row that accepts more is folded after its round.
+        records.record_capacity = static_cast<std::int32_t>(plan.max_concurrency);
+        records.width =
+            std::min(static_cast<std::int32_t>(widest_window(plan)) + 1, kMostOwedColumns);
+        out.owed_folds = plan_gdn_owed_records(
+            builder, records, static_cast<std::int32_t>(state_image_spec.linear.slot_count));
     }
     if (plan.features.masked_draft()) {
         const DrafterStateShape& draft = drafter_of(shape);

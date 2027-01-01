@@ -123,6 +123,8 @@ gated_delta_net::gdn_mix_record_kernel<.*> 40,48,56,176,180,196,200,?
 # The indirect state address still follows the initial slot. A padded row skips its state read.
 gated_delta_net::gdn_mix_packed_kernel<.*> 40,48,56,176,180,196,200,?
 gated_delta_net::gdn_mix_record_short_kernel<.*> 40,48,56,176,180,196,200,?
+# What the slots owe is read after the wait, and the states it changes are stored after it.
+gated_delta_net::gdn_mix_owed_kernel<.*> 40,48,56,176,180,196,200,?
 # Whole-head variant only reads the slot, live length and previous state before the wait.
 gated_delta_net::gdn_mix_head_kernel<.*> 40,48,56,180,?
 

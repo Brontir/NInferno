@@ -1,6 +1,7 @@
 #include "ninferno/ops/gated_delta_net.h"
 #include "ninferno/ops/gdn_replay.h"
 
+#include "core/device.h"
 #include "ops/linear_attention/gated_delta_net/common.h"
 #include "ops/linear_attention/gated_delta_net/launch.h"
 #include "ops/linear_attention/gated_delta_net/mixer.h"
@@ -166,6 +167,16 @@ void validate_mix_record(const GdnMixRecord& r) {
         require_tensor(r.sides->places, DType::I32, {width, rows}, 4, kOp, "places");
         require_tensor(r.sides->chain_columns, DType::I32, {rows}, 4, kOp, "chain columns");
         tensors.insert(tensors.end(), {&r.sides->places, &r.sides->chain_columns});
+    }
+    if (r.owed != nullptr) {
+        const std::int32_t width = r.owed->key.ne[2], places = r.owed->key.ne[3];
+        bf16(r.owed->key, {kStateDim, qk_heads, width, places}, "owed keys");
+        bf16(r.owed->value, {kStateDim, value_heads, width, places}, "owed values");
+        require_tensor(r.owed->gate, DType::FP32, {2, value_heads, width, places}, 8, kOp,
+                       "owed gates");
+        require_tensor(r.owed->slots, DType::I32, {slots}, 4, kOp, "owed slots");
+        tensors.insert(tensors.end(),
+                       {&r.owed->key, &r.owed->value, &r.owed->gate, &r.owed->slots});
     }
     std::vector<MemoryRange> ranges;
     for (const Tensor* tensor : tensors) { ranges.push_back(tensor_range(*tensor, kOp)); }
@@ -346,6 +357,86 @@ void GdnReplayFoldPlan::execute(std::span<const GdnReplayFoldRow> rows, cudaStre
         validate_fold_rows(records_, states_, rows);
     detail::gated_delta_net::launch_replay_fold(records_, states_, packed,
                                                 static_cast<std::int32_t>(rows.size()), stream);
+}
+
+GdnOwedFolds::GdnOwedFolds(DeviceSpan backing, const GdnOwedRecordLayout& layout,
+                           LinearAttentionStateAllLayersView states, cudaStream_t stream)
+    : states_(states), slots_(static_cast<std::size_t>(states.spec.slot_count)) {
+    owed_.key                       = layout.key.bind(backing);
+    owed_.value                     = layout.value.bind(backing);
+    owed_.gate                      = layout.gate.bind(backing);
+    owed_.spec                      = layout.spec;
+    words_                          = layout.slots.bind(backing);
+    const GdnReplayRecordSpec& spec = layout.spec;
+    if (!is_registered_fold_geometry(spec) || spec.key_dim != kStateDim ||
+        spec.value_dim != kStateDim || spec.width > 255 || words_.ne[0] != states.spec.slot_count ||
+        states.spec.layers != static_cast<std::uint32_t>(spec.layers) ||
+        states.spec.value_heads != spec.value_heads) {
+        throw std::invalid_argument("gdn_owed_folds: the records do not match the states");
+    }
+    CUDA_CHECK(cudaMemsetAsync(words_.data, 0, words_.bytes(), stream));
+}
+
+GdnOwedLayer GdnOwedFolds::layer(std::int32_t layer) const {
+    const std::int32_t places = owed_.spec.record_capacity, first = layer * places;
+    if (layer < 0 || layer >= owed_.spec.layers) {
+        throw std::out_of_range("gdn_owed_folds: layer index out of range");
+    }
+    return {.key   = owed_.key.slice(3, first, places),
+            .value = owed_.value.slice(3, first, places),
+            .gate  = owed_.gate.slice(3, first, places),
+            .slots = words_};
+}
+
+void GdnOwedFolds::owe(const GdnReplayRecords& records, std::span<const GdnReplayFoldRow> rows,
+                       std::span<const std::int32_t> places, cudaStream_t stream) {
+    const detail::gated_delta_net::GdnReplayFoldKernelRows packed =
+        validate_fold_rows(records, states_, rows);
+    if (places.size() != rows.size()) {
+        throw std::invalid_argument("gdn_owed_folds: a row without a place");
+    }
+    std::int32_t kept[kMaximumRows]{};
+    for (std::size_t b = 0; b < rows.size(); ++b) {
+        const GdnReplayFoldRow& row = rows[b];
+        if (row.commit_columns == 0) { continue; }
+        if (row.source_state_slot != row.destination_state_slot ||
+            row.commit_columns > most_columns() || places[b] < 0 ||
+            places[b] >= owed_.spec.record_capacity) {
+            throw std::invalid_argument("gdn_owed_folds: the row cannot be owed");
+        }
+        // Its own round folded what the slot owed; another slot may still have the place.
+        for (std::size_t other = 0; other < slots_.size(); ++other) {
+            if (slots_[other].columns == 0) { continue; }
+            if (static_cast<std::int32_t>(other) == row.source_state_slot) {
+                throw std::logic_error("gdn_owed_folds: the slot owes an earlier round");
+            }
+            if (slots_[other].place == places[b]) {
+                settle(static_cast<std::int32_t>(other), stream);
+            }
+        }
+        slots_[static_cast<std::size_t>(row.source_state_slot)] = {.columns = row.commit_columns,
+                                                                   .place   = places[b]};
+        kept[b]                                                 = places[b];
+    }
+    detail::gated_delta_net::launch_owe(records, states_, packed, kept,
+                                        static_cast<std::int32_t>(rows.size()), owed_, words_,
+                                        stream);
+}
+
+void GdnOwedFolds::settle(std::int32_t slot, cudaStream_t stream) {
+    const Slot owed = slots_.at(static_cast<std::size_t>(slot));
+    if (owed.columns == 0) { return; }
+    detail::gated_delta_net::launch_owed_fold(owed_, states_, slot, owed.place, owed.columns,
+                                              stream);
+    forget(slot);
+}
+
+void GdnOwedFolds::prepare(std::int32_t slot, cudaStream_t stream) {
+    Slot& owed = slots_.at(static_cast<std::size_t>(slot));
+    if (!owed.word_stale) { return; }
+    CUDA_CHECK(cudaMemsetAsync(static_cast<std::int32_t*>(words_.data) + slot, 0,
+                               sizeof(std::int32_t), stream));
+    owed.word_stale = false;
 }
 
 } // namespace ninferno::ops
