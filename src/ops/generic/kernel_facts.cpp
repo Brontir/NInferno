@@ -106,6 +106,7 @@ constexpr SectionFamily kSections[] = {
     {"vhmma", "family fmt E NG halves sides own registers stack local shared", 1, 5, true},
     {"vgemv", "family fmt E NT registers stack local shared", 1, 2, true},
     {"vgemvr", "family fmt E NT R registers stack local shared", 1, 3, true},
+    {"vmix", "family side fmt NT registers stack local shared", 1, 2, true},
 };
 static_assert(std::size(kSections) == std::size(kSectionFamilies));
 
