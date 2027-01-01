@@ -1,0 +1,80 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.99.02, P8, 225 MHz, 45, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+d=256 h=8 t=33 pairs=128 pad=0 turn=0 arms=5 equal
+d=512 h=8 t=17 pairs=64 pad=0 turn=0 arms=4 equal
+d=256 h=8 t=41 pairs=17 pad=24 turn=0 arms=5 equal
+d=512 h=8 t=17 pairs=255 pad=8 turn=0 arms=4 equal
+d=256 h=16 t=4 pairs=1 pad=8 turn=0 arms=5 equal
+d=512 h=16 t=4 pairs=1 pad=16 turn=0 arms=4 equal
+d=256 h=16 t=4 pairs=8 pad=8 turn=0 arms=5 equal
+d=512 h=16 t=4 pairs=8 pad=16 turn=0 arms=4 equal
+d=256 h=16 t=4 pairs=15 pad=8 turn=0 arms=5 equal
+d=512 h=16 t=4 pairs=15 pad=16 turn=0 arms=4 equal
+d=256 h=16 t=4 pairs=16 pad=8 turn=0 arms=5 equal
+d=512 h=16 t=4 pairs=16 pad=16 turn=0 arms=4 equal
+d=256 h=16 t=4 pairs=31 pad=8 turn=0 arms=5 equal
+d=512 h=16 t=4 pairs=31 pad=16 turn=0 arms=4 equal
+d=256 h=16 t=4 pairs=32 pad=8 turn=0 arms=5 equal
+d=512 h=16 t=4 pairs=32 pad=16 turn=0 arms=4 equal
+d=256 h=16 t=4 pairs=63 pad=8 turn=0 arms=5 equal
+d=512 h=16 t=4 pairs=63 pad=16 turn=0 arms=4 equal
+d=256 h=16 t=4 pairs=64 pad=8 turn=0 arms=5 equal
+d=512 h=16 t=4 pairs=64 pad=16 turn=0 arms=4 equal
+d=256 h=16 t=4 pairs=65 pad=8 turn=0 arms=5 equal
+d=512 h=16 t=4 pairs=65 pad=16 turn=0 arms=4 equal
+d=256 h=16 t=4 pairs=127 pad=8 turn=0 arms=5 equal
+d=512 h=16 t=4 pairs=127 pad=16 turn=0 arms=4 equal
+d=256 h=16 t=4 pairs=128 pad=8 turn=0 arms=5 equal
+d=512 h=16 t=4 pairs=128 pad=16 turn=0 arms=4 equal
+d=256 h=8 t=33 pairs=128 pad=0 turn=1 arms=5 equal
+d=512 h=8 t=17 pairs=64 pad=0 turn=1 arms=4 equal
+d=256 h=8 t=41 pairs=17 pad=24 turn=1 arms=5 equal
+d=512 h=8 t=17 pairs=255 pad=8 turn=1 arms=4 equal
+d=256 h=16 t=4 pairs=1 pad=8 turn=1 arms=5 equal
+d=512 h=16 t=4 pairs=1 pad=16 turn=1 arms=4 equal
+d=256 h=16 t=4 pairs=8 pad=8 turn=1 arms=5 equal
+d=512 h=16 t=4 pairs=8 pad=16 turn=1 arms=4 equal
+d=256 h=16 t=4 pairs=15 pad=8 turn=1 arms=5 equal
+d=512 h=16 t=4 pairs=15 pad=16 turn=1 arms=4 equal
+d=256 h=16 t=4 pairs=16 pad=8 turn=1 arms=5 equal
+d=512 h=16 t=4 pairs=16 pad=16 turn=1 arms=4 equal
+d=256 h=16 t=4 pairs=31 pad=8 turn=1 arms=5 equal
+d=512 h=16 t=4 pairs=31 pad=16 turn=1 arms=4 equal
+d=256 h=16 t=4 pairs=32 pad=8 turn=1 arms=5 equal
+d=512 h=16 t=4 pairs=32 pad=16 turn=1 arms=4 equal
+d=256 h=16 t=4 pairs=63 pad=8 turn=1 arms=5 equal
+d=512 h=16 t=4 pairs=63 pad=16 turn=1 arms=4 equal
+d=256 h=16 t=4 pairs=64 pad=8 turn=1 arms=5 equal
+d=512 h=16 t=4 pairs=64 pad=16 turn=1 arms=4 equal
+d=256 h=16 t=4 pairs=65 pad=8 turn=1 arms=5 equal
+d=512 h=16 t=4 pairs=65 pad=16 turn=1 arms=4 equal
+d=256 h=16 t=4 pairs=127 pad=8 turn=1 arms=5 equal
+d=512 h=16 t=4 pairs=127 pad=16 turn=1 arms=4 equal
+d=256 h=16 t=4 pairs=128 pad=8 turn=1 arms=5 equal
+d=512 h=16 t=4 pairs=128 pad=16 turn=1 arms=4 equal
+d=256 h=8 t=1 pairs=128 pad=8 turn=0 arms=5 equal
+d=512 h=8 t=1 pairs=64 pad=16 turn=0 arms=4 equal
+d=256 h=8 t=5 pairs=128 pad=8 turn=0 arms=5 equal
+d=512 h=8 t=5 pairs=64 pad=16 turn=0 arms=4 equal
+d=256 h=8 t=16 pairs=128 pad=8 turn=0 arms=5 equal
+d=512 h=8 t=16 pairs=64 pad=16 turn=0 arms=4 equal
+d=256 h=8 t=24 pairs=128 pad=8 turn=0 arms=5 equal
+d=512 h=8 t=24 pairs=64 pad=16 turn=0 arms=4 equal
+d=256 h=8 t=64 pairs=128 pad=8 turn=0 arms=5 equal
+d=512 h=8 t=64 pairs=64 pad=16 turn=0 arms=4 equal
+d=256 h=8 t=513 pairs=128 pad=8 turn=0 arms=5 equal
+d=512 h=8 t=513 pairs=64 pad=16 turn=0 arms=4 equal
+d=256 h=8 t=4096 pairs=128 pad=8 turn=0 arms=5 equal
+d=512 h=8 t=4096 pairs=64 pad=16 turn=0 arms=4 equal
+all fields equal
