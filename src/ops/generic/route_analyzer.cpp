@@ -610,20 +610,38 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
 // CTA's rows. No warp leaves the ring before its CTA ends, so of W warps at a station that works D
 // for each, one stays there R = D (1 + (W - 1) R / t), t being the lap (the mean value analysis of
 // a closed network, Schweitzer's approximation), and no lap is shorter than W D. The lap is the
-// sum of the stays, of the stall clocks the static schedule has beside the warp's own work, and of
-// the loads it waits for one after another (loads_in_line).
+// sum of the stays, of the stall clocks the static schedule has beside the warp's own work (none
+// where its work at the pipes is longer than they are: a warp waits for nothing less than no time),
+// and of the loads it waits for one after another (loads_in_line).
 //
 // The tensor cores put the warps out of step. While they are held a share phi of the lap, that
 // share of the activations an SM's CTAs could have taken from each other's lines in the L1 comes
 // from the L2 again (counted, RTX 3090, T 8: phi 0.21 / 0.39 / 0.75 at n1 / n2 / n4 w1x4, read
 // again 0.03 / 0.28 / 0.72), and that share of a weight row's pieces opens the row anew.
 //
-// Fitted: the two below, over seven boards (RTX 2080 Ti, 3090, 4070 Ti, 4070 Ti SUPER, 4090, 5070
-// Ti, 5090), seven shapes in Q4 and four in Q5, Q6 and BF16, 4 to 32 columns, every schedule. The
-// rest are facts of the board and of the kernel. At 1 to 3 columns, in no fit, the best schedule's
-// price is 1-9 % off in the mean of a board and format, the round law's 5-33 %.
-constexpr double kRowCycleNs = 64.0; // a DRAM bank's time for one opening of a row
-constexpr double kRowMerge   = 1.35; // a row's other pieces read at one opening, by the free banks
+// Fitted: the two below, over the fastest schedule of each raced call at 1 to 32 columns, eight
+// boards (RTX 2080 Ti, 3060, 3090, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti, 5090), Q4, BF16 and
+// ggml's Q4_K, Q5_K, Q6_K, IQ2_XXS and IQ3_XXS (DECISIONS @@N). The rest are facts of the board and
+// of the kernel.
+constexpr double kRowCycleNs = 42.0; // a DRAM bank's time for one opening of a row
+constexpr double kRowMerge   = 0.5;  // a row's other pieces read at one opening, by the free banks
+
+// What a call takes beside an empty kernel's launch and the law of its family, raced as a round
+// runs it, behind what pushes its code and its weight out of the caches: the same from 2 to 50 MB
+// of weight. An RTX 40 takes about 1 us at 6 MB and less and nothing above, an RTX 50 none: no rows
+// (DECISIONS @@N).
+struct CallStart {
+    int cc;
+    double r8_ns, rmma_ns;
+};
+
+constexpr CallStart kCallStart[] = {{75, 4000.0, 2700.0}, {86, 1950.0, 1500.0}};
+
+CallStart call_start(const Card& c) {
+    for (const CallStart& row : kCallStart)
+        if (row.cc == c.cc) return row;
+    return {c.cc, 0.0, 0.0};
+}
 
 constexpr double kRowPageBytes = 8192.0; // the consecutive bytes that lie in one open DRAM row
 constexpr double kL2Held       = 0.7;    // of the L2, what a call's weight or its spills may fill
@@ -700,7 +718,8 @@ double price_rmma_queue(const Card& c, const Settings& s, const KernelFacts& r, 
     // Of one weight row: a load's part, half a trip's (all of it in BF16, whose lanes load 16 B).
     const double loads = q == QType::BF16 ? 1.0 : 2.0;
     const double piece = kiter / loads * (pitch / sets / k);
-    const double chain = sched(r, &StaticSchedule::stall_sum) / clk - tensor - port;
+    const double chain =
+        std::max(0.0, sched(r, &StaticSchedule::stall_sum) / clk - tensor - port);
     const double waits = loads_in_line(c, q, *r.loop->stream);
     const double out   = (sched(r, &StaticSchedule::outside_stall) +
                         c.shfl * sched(r, &StaticSchedule::outside_waits)) /
@@ -777,9 +796,11 @@ double price_rmma_queue(const Card& c, const Settings& s, const KernelFacts& r, 
     const double again = pass * rows * pitch / C < kL2Held * memory.l2 ? 0.0 : 1.0;
     const bool later   = ctas > first + 0.5;
     const double begin = std::min(full, first / slots); // rounds
-    double ns          = launch_ns(c, s, ctas);
+    const double start = call_start(c).rmma_ns;
+    double ns          = launch_ns(c, s, ctas) + start;
     if (g_terms != nullptr) {
-        note("launch", ns);
+        note("launch", ns - start);
+        note("the call beside it", start);
         note("ctas", ctas);
         note("ctas an SM", occ);
         note("K trips a warp", trips);
@@ -972,11 +993,13 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
     // which the weights' DRAM bytes and the activation's L1 requests share: their totals
     // over the launch compose by hypot (ncu, GA102 / AD104 at T 2 / 4: each one's busy share of the
     // call is its hypot share, e.g. RTX 3090 T 2 DRAM 72 % with L1 65 %).
+    const double start = s.queue_law ? call_start(c).r8_ns : 0.0; // a step's price, as the lookups
     const double lat = (rounds - 1) * rnd(slots) + rnd(last);
     const double mem =
         std::hypot((rounds - 1) * dram(slots) + dram(last), (rounds - 1) * l1(slots) + l1(last));
     if (g_terms != nullptr) {
         note("launch", launch_ns(c, s, ctas));
+        note("the call beside it", start);
         note("pre-pass (quantizer)", T <= 1 ? 0.0 : pre);
         note("rounds", rounds);
         note("warp chain", chain);
@@ -986,7 +1009,7 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
         note("load path: activation and codebook L1", (rounds - 1) * l1(slots) + l1(last));
         note("load-path bound (hypot)", mem);
     }
-    const double ns = launch_ns(c, s, ctas) + (T <= 1 ? 0.0 : pre) + std::max(lat, mem);
+    const double ns = launch_ns(c, s, ctas) + start + (T <= 1 ? 0.0 : pre) + std::max(lat, mem);
     if (finite_launch && rounds == 1) {
         // A single residency round has no following round to cover the drain.
         // The chain above already accounts for one resident CTA's share.
