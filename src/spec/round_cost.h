@@ -178,6 +178,11 @@ inline constexpr double kRecurrentRow = 32;     // r: SM clocks a recurrent colu
 // The elements of a recurrent layer's state a column: a head's 128 x 128 over its 128 columns.
 inline constexpr double kStateRow = 128;
 
+// A recurrent layer's control is two matrices of a row a head. Up to this many rows, and not in the
+// exact mode, one kernel takes both with the norm before them and the gates behind
+// (ops::kSegmentedFusedControlMaxTokens). Wider they are two launches of their own.
+inline constexpr std::int32_t kControlRows = 32;
+
 // The widest step priced, in rows: the widest token column the matrices' price covers (the
 // register MMA's eight 8-token tiles, the ring tile's 64 columns).
 inline constexpr std::int32_t kMostPricedRows = 64;

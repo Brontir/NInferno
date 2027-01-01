@@ -6,6 +6,7 @@
 #include "core/weight_view.h"
 #include "models/common/weight_use.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ninferno/ops/segmented_projection.h"
 #include "ninferno/types.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ring.h"
@@ -32,6 +33,8 @@ namespace {
 
 namespace generic = ops::detail::generic;
 namespace ra      = ops::route_analyzer;
+
+static_assert(kControlRows == ops::kSegmentedFusedControlMaxTokens);
 
 // The card's board as the dispatch reads it: a class of no device of this process, whose duels are
 // that device's. By its PCI id, as the ranker knows the boards it was fitted on (their chip and
