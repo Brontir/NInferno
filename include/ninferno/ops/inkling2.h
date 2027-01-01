@@ -156,6 +156,16 @@ struct Inkling2ControlExpansion {
 [[nodiscard]] bool try_inkling2_control_expand(Inkling2ControlExpansion (&calls)[3],
                                                DeviceArena& work, cudaStream_t stream);
 
+/// A short FFN controller expansion immediately consumed by its state update.
+/// The two rounded coefficients stay local. The output is the rounded BF16 state.
+/// Use the ordinary pair's two distinct destination buffers as out and scratch
+/// to ask the same two projection plans. The scratch contents are unspecified.
+[[nodiscard]] bool try_inkling2_control_update(const Tensor& x, const Weight& gain,
+                                               const Weight& forget, const Weight& packed,
+                                               const Tensor& current, const Tensor& message,
+                                               Tensor& out, Tensor& scratch, DeviceArena& work,
+                                               cudaStream_t stream);
+
 // A rounded controller update followed by an ordinary weighted RMSNorm.
 // Each output must be fresh. Returns false without launching if the geometry,
 // alignment or disjointness of one FFN or three attention planes does not fit.

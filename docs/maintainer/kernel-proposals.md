@@ -10091,3 +10091,15 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   cleared 1.05× against the best control. The outputs, low-rank
   vectors and guards agreed byte for byte. The observations concern
   forced schedules in isolated graph segments.
+
+## Apply the Inkling 2 FFN control inside the paired BF16 expansion
+
+- **Seen.** The short FFN controller projected 64 values into two BF16 vectors, wrote them
+  to scratch, then read both back to update the state. There are 24 calls per packed pass.
+- **Idea.** Compute both 64-row tiles in one CTA, round each coefficient as before, and use
+  the two register values for the same tanh update. Keep RMS and the existing plan checks.
+- **Prediction.** Save one launch and two BF16 round trips per channel. Target more than
+  5% on expansion and control against the best separate implementation.
+- **Measured.** Across seven boards, all 336 direct cases cleared 5% against the quickest
+  control with a 1.309x geometric mean. Including RMS the mean was 1.177x. Including input
+  normalization and Down as well it was 1.054x, with 106/168 clearing 5%.
