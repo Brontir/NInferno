@@ -1,0 +1,42 @@
+blk.8.ffn_down_exps.weight 191102976 9db01867e4edba1c313a615b75a6c978d73815d60df63b6c0f868e4a6ba9bea9
+blk.8.exp_probs_b.bias 512 170b27f0d0856722125ca3225a4ecd5af90dc9813ea4f113f2d08ef38b5f2b52
+blk.8.ffn_down_exps.scale 512 2f6fcdb502c58837530a8025055427786f1a81f6c9677dd66fd68886360bb9aa
+blk.8.ffn_gate_inp.weight 1179648 7a618e789871d536779ae37910627dc001934d221f277f67c4bf2d8492a2976b
+blk.8.ffn_norm.weight 9216 d070f4cac4a14bb377a88d0eae3ac063dce6127f4ddc2da90aaaf56865ee5fe4
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_5466narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi3EEEvNS2_8GemmArgsEPKhPKf' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_5466narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi3EEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 148 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 163.656 ms
+ptxas info    : Compiling entry function '__nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_5466narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi2EEEvNS2_8GemmArgsEPKhPKf' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_5466narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi2EEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 144 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 175.687 ms
+ptxas info    : Compiling entry function '__nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_5466narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi1EEEvNS2_8GemmArgsEPKhPKf' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_5466narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi1EEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 134 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 178.853 ms
+ptxas info    : Compiling entry function '__nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_5466narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi0EEEvNS2_8GemmArgsEPKhPKf' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_5466narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi0EEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 132 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 81.482 ms
+ptxas info    : Compiling entry function '__nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_54615moe_wide_kernelINS1_7generic4wide5Nvfp4ILb1ELb0EEELNS2_5StageE2ELb0EEEvNS2_8GemmArgsEPKhPKf' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_54615moe_wide_kernelINS1_7generic4wide5Nvfp4ILb1ELb0EEELNS2_5StageE2ELb0EEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 244 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 282.628 ms
+ptxas info    : Compiling entry function '__nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_54616moe_wide_prepareINS1_7generic4wide5Nvfp4ILb1ELb0EEEEEvPK13__nv_bfloat16iiiPhPf' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ec24c936_7_main_cu_bb5d381a_546__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ec24c936_7_main_cu_bb5d381a_54616moe_wide_prepareINS1_7generic4wide5Nvfp4ILb1ELb0EEEEEvPK13__nv_bfloat16iiiPhPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 8.606 ms
+PASS checks=56 cpu_values=15584

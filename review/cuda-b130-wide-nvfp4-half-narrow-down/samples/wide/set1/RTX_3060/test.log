@@ -1,0 +1,38 @@
+blk.8.ffn_down_exps.weight 191102976 9db01867e4edba1c313a615b75a6c978d73815d60df63b6c0f868e4a6ba9bea9
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_11156narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi3EEEvNS2_8GemmArgsEPKhPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_11156narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi3EEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 148 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 342.759 ms
+ptxas info    : Compiling entry function '__nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_11156narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi2EEEvNS2_8GemmArgsEPKhPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_11156narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi2EEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 144 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 380.496 ms
+ptxas info    : Compiling entry function '__nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_11156narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi1EEEvNS2_8GemmArgsEPKhPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_11156narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi1EEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 134 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 382.799 ms
+ptxas info    : Compiling entry function '__nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_11156narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi0EEEvNS2_8GemmArgsEPKhPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_11156narrowINS1_7generic4wide5Nvfp4ILb1ELb0EEELi0EEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 132 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 183.761 ms
+ptxas info    : Compiling entry function '__nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_111515moe_wide_kernelINS1_7generic4wide5Nvfp4ILb1ELb0EEELNS2_5StageE2ELb0EEEvNS2_8GemmArgsEPKhPKf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_111515moe_wide_kernelINS1_7generic4wide5Nvfp4ILb1ELb0EEELNS2_5StageE2ELb0EEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 244 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 608.229 ms
+ptxas info    : Compiling entry function '__nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_111516moe_wide_prepareINS1_7generic4wide5Nvfp4ILb1ELb0EEEEEvPK13__nv_bfloat16iiiPhPf' for 'sm_86'
+ptxas info    : Function properties for __nv_static_33__4b50de71_7_main_cu_bb4f423b_1115__ZN8ninferno3ops6detail3moe44_GLOBAL__N__4b50de71_7_main_cu_bb4f423b_111516moe_wide_prepareINS1_7generic4wide5Nvfp4ILb1ELb0EEEEEvPK13__nv_bfloat16iiiPhPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 18.807 ms
+cpu 17 98 45 2816 -894.242676 122453.68

@@ -1,0 +1,27 @@
+blk.16.ffn_down_exps.weight 191102976 7bebba94936ada3a8df1776989b1f4bbba08d95f76667ab95ea321b17495d0e3
+blk.16.exp_probs_b.bias 512 8aa8399739c13477271900f5e8a20d2fe9ce593d00ca7d710bb958e72b7ac3d7
+blk.16.ffn_down_exps.scale 512 e28a20ca4a64033d4a12f036f82dc10ae02c14357c10a33700d359c5abc5833f
+blk.16.ffn_gate_inp.weight 1179648 0aaf851bd912d20a1aeb7bdd3445eba262b05cf457f56c0bc942d1c30edbe010
+blk.16.ffn_norm.weight 9216 7d586ef6209c3c97e092cb85dfeb032466bd6d7aebf3617b5ce9e5886b360d76
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+ptxas info    : 33811 bytes gmem, 88 bytes cmem[4]
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__b33ef335_7_main_cu_94f9b0197revised18narrow_down_kernelINS1_7generic4wide5Nvfp4ILb1ELb0EEEEEvNS2_8GemmArgsEPKhPKf' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__b33ef335_7_main_cu_94f9b0197revised18narrow_down_kernelINS1_7generic4wide5Nvfp4ILb1ELb0EEEEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 149 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 349.833 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__b33ef335_7_main_cu_94f9b01915moe_wide_kernelINS1_7generic4wide5Nvfp4ILb1ELb0EEELNS2_5StageE2ELb0EEEvNS2_8GemmArgsEPKhPKf' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__b33ef335_7_main_cu_94f9b01915moe_wide_kernelINS1_7generic4wide5Nvfp4ILb1ELb0EEELNS2_5StageE2ELb0EEEvNS2_8GemmArgsEPKhPKf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 238 registers, used 0 barriers, 928 bytes cmem[0]
+ptxas info    : Compile time = 603.294 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__b33ef335_7_main_cu_94f9b01916moe_wide_prepareINS1_7generic4wide5Nvfp4ILb1ELb0EEEEEvPK13__nv_bfloat16iiiPhPf' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__b33ef335_7_main_cu_94f9b01916moe_wide_prepareINS1_7generic4wide5Nvfp4ILb1ELb0EEEEEvPK13__nv_bfloat16iiiPhPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 22.097 ms
+PASS checks=33 cpu_values=31890
