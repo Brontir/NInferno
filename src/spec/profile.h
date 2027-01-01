@@ -336,12 +336,12 @@ struct SelectOptions {
     // weights), which price its rounds with every pair's tokens a round (spec/pairs.h);
     // null: the pair's own, another file's or the lab's conversion.
     std::shared_ptr<const RoundFacts> facts;
-    // By configuration label: its gain's mean scale over the served stream counts (1 to 8: R_1 /
-    // R_C priced with the expert offload's misses, 1 at one request), which a candidate's speed
-    // is weighed at (price_expert_offload, #1570). Under offload a depth's gain can rise with the
-    // requests (the misses of C requests overlap): judged at one request alone, a profile turned
-    // plain whose depth wins at every C past 1, and plain at one request kept every C plain.
-    // A choice's speed stays its one-request one. Empty: one request.
+    // By configuration label: what its speed is multiplied by where the candidates are weighed
+    // (price_expert_offload, #1570): its gain over the loads of the server against the one at one
+    // request. Under the offload a depth's gain can rise with the requests (the misses of C
+    // requests overlap): judged at one request alone, a profile turned plain whose depth wins at
+    // every C past 1, and plain at one request kept every C plain. A choice's speed stays its
+    // one-request one. Empty: one request.
     std::map<std::string, double> load_mean;
     // A default runs every section it covers, and one that loses to plain decode on any of them
     // is no candidate: here, a section may run at this fraction of plain decode's speed. 1 from

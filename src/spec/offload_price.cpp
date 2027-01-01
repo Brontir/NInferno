@@ -140,6 +140,55 @@ OverLoads drafter_start_gain(const Profile& p, const ServedChoices& runs, const 
     return out;
 }
 
+// What each configuration's one-request gain is multiplied by where a depth is chosen for all the
+// loads of the server (SelectOptions::load_mean): its gain over them by load_weight (DECISIONS
+// 352), each load at the best depth up to its own that the load table may run there, or plain
+// decode, over its one-request gain. A deeper verify's misses grow slower with the requests than a
+// plain step's (they overlap), so a depth that is behind at one request can lead at eight. One
+// factor common to all raises them until the first is at its one-request gain at least: a depth
+// that wins at one request and loses from two on is the table's to drop there (2:0), not a reason
+// to run one request plain (RTX 4090 and 5070 Ti, Qwen4: -11 and -12 %). Raised each by itself they
+// all came out at their one-request gains, and eight requests ran the depth of one (DECISIONS 355).
+std::map<std::string, double> depth_factors(const Profile& p, const OffloadPrice& price) {
+    const std::vector<std::uint32_t> loads =
+        server_loads(static_cast<std::uint32_t>(std::clamp(price.streams, 1, kPricedStreams)));
+    const auto gain_at = [&](const SpecConfig& config, std::int32_t streams) {
+        const auto one   = priced_gain(p, config, std::nullopt);
+        const auto scale = p.joint_scale.find(config.label());
+        if (!one || scale == p.joint_scale.end() || !scale->second.contains(streams)) {
+            return 0.0;
+        }
+        return *one * scale->second.at(streams);
+    };
+    std::map<std::string, double> factors;
+    double first = 0, raise = 1; // the greatest gain over the loads, and what it lacks
+    for (const auto& [label, by_streams] : p.joint_scale) {
+        const SpecConfig config = SpecConfig::parse(label);
+        const auto one          = priced_gain(p, config, std::nullopt);
+        if (!one || *one <= 0) { continue; }
+        double over = load_weight(loads, 0) * std::log(*one);
+        for (std::size_t i = 1; i < loads.size(); ++i) {
+            const auto streams = static_cast<std::int32_t>(loads[i]);
+            std::int32_t cap   = config.k;
+            for (const LoadBound& b : p.load_cap) {
+                if (b.lanes <= streams) { cap = std::min(config.k, b.depth); }
+            }
+            double best = 1; // plain decode
+            for (SpecConfig at = config; at.k >= 1; --at.k) {
+                if (at.k <= cap) { best = std::max(best, gain_at(at, streams)); }
+            }
+            over += load_weight(loads, i) * std::log(best);
+        }
+        factors[label] = std::exp(over) / *one;
+        if (std::exp(over) > first) {
+            first = std::exp(over);
+            raise = std::max(1.0, 1.0 / factors[label]);
+        }
+    }
+    for (auto& [label, factor] : factors) { factor *= raise; }
+    return factors;
+}
+
 } // namespace
 
 double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
@@ -318,25 +367,10 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         }
         p.round_price_one.at(label) = one;
     }
-    // Each depth weighed at its gain's mean over one to eight requests where that is above its
-    // one-request gain (SelectOptions::load_mean): under offload a deeper verify's misses grow
-    // slower with the requests than a plain step's (they overlap), so a depth that loses at one
-    // request can win from two on. Never below: a depth that wins at one request and loses from
-    // two on is the load bounds' to drop there (2:0), not a reason to run one request plain
-    // (RTX 4090 and 5070 Ti, Qwen4: weighed at the mean, C1 ran plain, -11 and -12 %).
+    // Each depth weighed at what a start with it serves over the loads of this server.
     SelectOptions served = options;
     served.section_floor = 0.90;
-    for (const auto& [label, by_streams] : p.joint_scale) {
-        double sum = 1;
-        int n      = 1;
-        for (const auto& [streams, scale] : by_streams) {
-            if (streams >= 2 && streams <= 8 && scale > 0) {
-                sum += scale;
-                ++n;
-            }
-        }
-        served.load_mean[label] = std::max(1.0, sum / n);
-    }
+    served.load_mean     = depth_factors(p, price);
     p.served.reset();
     p.portable.reset();
     select(p, served);
