@@ -300,15 +300,16 @@ __device__ __forceinline__ void store_part(const Sums<Eights>& part, uint4* to) 
                    __float_as_uint(part.unit[1][0]), __float_as_uint(part.unit[1][1]));
 }
 
-template <int Eights>
-__device__ __forceinline__ void load_part(Sums<Eights>& part, const uint4* from) {
+// first counts groups of eight tokens. Row units follow the full set of groups.
+template <int Eights, int PlaneEights = Eights>
+__device__ __forceinline__ void load_part(Sums<Eights>& part, const uint4* from, int first = 0) {
 #pragma unroll
     for (int n = 0; n < Eights; ++n) {
-        const uint4 v    = from[n * kWideThreads];
+        const uint4 v    = from[(first + n) * kWideThreads];
         part.at[0][n][0] = v.x, part.at[0][n][1] = v.y;
         part.at[1][n][0] = v.z, part.at[1][n][1] = v.w;
     }
-    const uint4 v   = from[Eights * kWideThreads];
+    const uint4 v   = from[PlaneEights * kWideThreads];
     part.unit[0][0] = __uint_as_float(v.x), part.unit[0][1] = __uint_as_float(v.y);
     part.unit[1][0] = __uint_as_float(v.z), part.unit[1][1] = __uint_as_float(v.w);
 }
@@ -594,17 +595,20 @@ __global__ void __launch_bounds__(kWideThreads, 1)
     a.store(row0, token0, total, x.scales, warp, lane);
 }
 
-// The outputs of the units that no CTA of the tile stores (WideGrid::own of 0), from their parts:
-// a warp for a warp's rows of a unit, so that all SMs read at once.
-template <int Columns, class Args>
+// The outputs of the units that no CTA of the tile stores (WideGrid::own of 0), from their parts.
+template <int Columns, class Args, int kGroups = wide_collect_groups(Columns)>
 __global__ void wide_collect_kernel(const Args a, const Activation x, const WideGrid grid) {
     pdl::trigger_dependents();
     pdl::wait_for_dependencies();
-    constexpr int kEights = Columns / 8, kTogether = 3;
+    static_assert(Columns % (16 * kGroups) == 0);
+    constexpr int kEights = Columns / (8 * kGroups), kTogether = 3;
     const int lane = threadIdx.x & 31;
     const int at   = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
-    if (at >= grid.collectors()) return;
-    const int unit = grid.whole + at / kWideWarps, warp = at % kWideWarps;
+    if (at >= grid.collectors() * kGroups) return;
+    const int unit = grid.whole + at / (kGroups * kWideWarps), warp = at % kWideWarps;
+    const int first = at / kWideWarps % kGroups * kEights;
+    const int token = grid.token_of(unit) + first * 8;
+    if (kGroups > 1 && token >= a.tokens) return;
     const uint4* const from = x.sums +
                               static_cast<std::size_t>(grid.handed_at(unit, 0)) *
                                   wide_sum_chunks(Columns) * kWideThreads +
@@ -617,8 +621,10 @@ __global__ void wide_collect_kernel(const Args a, const Activation x, const Wide
 #pragma unroll
         for (int i = 0; i < kTogether; ++i) {
             if (added + i < grid.parts) {
-                load_part(parts[i], from + static_cast<std::size_t>(added + i) *
-                                               wide_sum_chunks(Columns) * kWideThreads);
+                load_part<kEights, Columns / 8>(parts[i],
+                                                from + static_cast<std::size_t>(added + i) *
+                                                           wide_sum_chunks(Columns) * kWideThreads,
+                                                first);
             }
         }
 #pragma unroll
@@ -626,8 +632,9 @@ __global__ void wide_collect_kernel(const Args a, const Activation x, const Wide
             if (added + i < grid.parts) add_part(total, parts[i]);
         }
     }
-    a.store(grid.row_of(unit) + warp * kWideWarpRows, grid.token_of(unit), total, x.scales, warp,
-            lane);
+    // The local warp owns the scratch, even when two warps work on the same row set.
+    a.store(grid.row_of(unit) + warp * kWideWarpRows, token, total, x.scales,
+            kGroups == 1 ? warp : threadIdx.x >> 5, lane);
 }
 
 } // namespace ninferno::ops::detail::generic::wide
