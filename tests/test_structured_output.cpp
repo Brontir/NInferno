@@ -1863,8 +1863,6 @@ void dictated_drafts_contract() {
     check(silent.dictate({}, chain).length == 0, "dictated drafts: none without a tokenizer");
 }
 
-||||||| 2cfb9c520
-
 // A mask kept from an earlier place (TokenMaskMemo of the bundled xgrammar) is the one that place
 // would compute: at every step of a second walk, by another request, each token of the vocabulary
 // is in the mask exactly where the matcher accepts it.
@@ -1944,7 +1942,6 @@ int main() {
     key_order_contract(compiler);
     speculative_rows_contract(compiler);
     dictated_drafts_contract();
-||||||| 2cfb9c520
     kept_masks_contract();
     reasoning_gate_contract(compiler);
     self_opened_reasoning_contract();
