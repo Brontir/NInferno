@@ -3427,13 +3427,13 @@ int test_gemma4_merged_patches() {
     const auto value = [](std::uint16_t word) {
         return std::bit_cast<float>(static_cast<std::uint32_t>(word) << 16);
     };
-    const auto apart     = prepare(false);
-    const auto together  = prepare(true);
-    const auto& grid     = apart.vision_items.at(0).grid;
-    const auto patches   = apart.media_payloads.at(0)->span();
-    const auto merged    = together.media_payloads.at(0)->span();
-    const int width      = grid.width;
-    bool same            = patches.size() == merged.size() && width % 3 == 0 && grid.height % 3 == 0 &&
+    const auto apart    = prepare(false);
+    const auto together = prepare(true);
+    const auto& grid    = apart.vision_items.at(0).grid;
+    const auto patches  = apart.media_payloads.at(0)->span();
+    const auto merged   = together.media_payloads.at(0)->span();
+    const int width     = grid.width;
+    bool same = patches.size() == merged.size() && width % 3 == 0 && grid.height % 3 == 0 &&
                 apart.input_ids == together.input_ids;
     std::size_t at = 0;
     for (int row = 0; same && row < grid.height / 3; ++row) {
