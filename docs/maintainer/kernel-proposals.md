@@ -4553,6 +4553,41 @@ claim for overall throughput.
   Q8_0 on an RTX 4060 Ti loses up to 14 % to ggml's kernel. A ring tile of 96 columns is the kernel for
   them.
 
+### The wide tile's last wave collected in slices of a unit
+
+- Prediction before timing, d95532225 with the activation preparation update.
+  Of 144 measured nine-bank wide calls on four boards, 35 assigned part
+  collection to a separate kernel. A warp keeps 32 to 96 tokens for 32
+  rows and three parts plus their sum. That can mean 208 data registers
+  or a single warp on an SM. Instead give the same rows to several
+  warps, each keeping 16, 32 or 48 tokens while reading the same row
+  scales. Compare reusing the present warp grouping and regrouping for
+  the new count. Expect 10 to 30% on small last waves and long parts,
+  any gain at risk on 32 columns where bandwidth is the limit.
+- Keep admission, every work cut and unit, the original register
+  arithmetic in part order and the full producer layout. Check real
+  plans, partial units, segmented outputs, gated and residual stores
+  and all final output bytes. Look for corresponding improvements on
+  complete projections before proposing the extra kernel work.
+
+- Result. Keep the 16/32/32-token slices for units of 32/64/96 tokens
+  and regroup the warps to finish within one wave. Keep the original
+  full-width collector when the slices would need another wave. This
+  leaves the producer's memory and price unchanged. An alternative
+  with sixteen tokens everywhere gained 18.70% at the median but lost
+  up to 42.39% on the collector and 7.14% on the whole projection.
+- Nine Q4_K and Q5_K weights, fifteen widths from 65 to 1024 and
+  four boards gave 109 separate collection calls in 540 plans. All
+  output bytes matched the original. The median paired collector
+  gains including three original-width calls were 16.87% on RTX 3090,
+  19.31% on RTX 4060 Ti, 11.40% on RTX 4090 and 31.73% on RTX 5080.
+  Of the 109 calls 86 gained at least 5%, the worst lost 0.87%. The
+  whole projections gained 0.92% at the median and lost up to 0.22%.
+  Only seven weight and board pairs used the collector at 1024.
+  Four and eight passes on those pairs gained 0.37% and 0.35%.
+  These are projection times with generated activations, in the
+  automatic profile, with paired activation preparation on both sides.
+
 ### Narrow GDN split control, CTA publication and readout
 
 Forecast on 2206ee76a before code. The segmented Q8 control profile on 4070 Ti shows 48 calls
@@ -9067,6 +9102,78 @@ untouched. Decision 388 has the served results.
 - **Measured.** -24 to -29 % there on four boards, -1 to -13 % at 64 tokens; -77 to -80 % on an RTX 2080
   Ti, where every product had turned BF16 to FP16 anew. FP16 sums without the wider CTA gained nothing.
 - **Decision.** Kept: [425](decisions/425.md).
+
+### Share rotated append and score columns in grouped K8V4
+
+- **Regime.** D256 fast grouped K8V4 append, one to eight tokens. In the
+  same CTA the previous fused path encodes the planes in series, writes V
+  with half a warp and then uses one score warp per 16 rows. Before native
+  FP8 each score step widens six registers for two FP16 MMAs. Its work
+  can dominate six warps widening values.
+- **Counted change.** Give K and V a warp each and share the standalone
+  row code. On SM8x before SM89, give one or two row tiles eight warps
+  each, leave at least six to widen V and split the score columns into
+  two or four whole stripes. Pass raw FP32 dots to the original owner.
+  Keep every dot, score scale, statistics fold, PV order and merge.
+- **Before timing.** Expect 1.05–1.18× on SM86 at 129–2048 keys for
+  append alone, and 1.08–1.23× for paired scores at T3–4 over 8–64K.
+  Hold out other keys, head counts and batches. Require at least 1.05×
+  on T3–4 at 8K+ over stock on two SM86 devices and matching outputs,
+  cache and partial bytes. All forecasts are in the replay sources.
+- **Measured.** The new E2M1 read table alone missed the gate. The
+  score trial lost at T3–4 on Ada. Native FP8 keeps the prior schedule.
+  On SM86 calls using score stripes, 260/262 reached 1.05×, 0 were slower, minimum 1.046×.
+  Other shapes receive just the append change.
+  The lowest median was 0.965× on RTX 4090 H16/KV2 T4 B8 at 421 keys (9.472→9.813 µs).
+  These are grouped kernel measurements on generated operands.
+
+### The wide tile prepares both tokens at once
+
+- Prediction before timing, 8d9426ed3. A wide prefill's preparation
+  reads two BF16 tokens serially, each with a barrier of the CTA,
+  then each thread writes four 16-byte chunks of their FP16 at a
+  position a unit step apart from the next thread. Adjacent columns
+  are in separate instructions. Reduce both peaks together and have
+  four adjacent lanes fill one aligned 64-byte run. Permute the
+  16-byte chunks of the kept inputs and the steps so neither the
+  writes to shared memory nor the transposed reads alias the banks.
+  Keep both tokens' powers, the layout and the four spare steps,
+  zero all the unit's padding (228), keep the L1 split and PDL
+  contract of 176. The six orders and the re-read of long K all count.
+- Expect 8 to 25 % at 2K to 8K hidden dimensions. Compare the
+  one-barrier change and the paired warp groups independently of
+  the new stores. Require whole output, scale, guard and flag checks
+  including special-value inputs, independent host conversion of
+  bounded values and a complete projection comparison on real
+  weights before asking to change the engine. A high isolated gain
+  with slower wide projections is insufficient.
+- After screening, test the stores alone with both peak reductions
+  left untouched. Grouping the stores gave most of the gain. Expect
+  10 to 30 % in activation preparation across all six orders.
+  Compare stock, the stores alone, pairing them with the one-barrier
+  reduction, and the shared memory permutation. Check whether real
+  projections with rotating weights retain any of the benefit.
+- **Observed on the final source.** Median paired gains against the sole
+  preparation in `WideMma`, 114 shapes and orders per GPU. The projections
+  include preparation, the real wide tile and its collector where needed,
+  36 cells per GPU on nine Q4_K or Q5_K GGUF banks.
+
+| GPU | Prep gain | ≥5% | Worst prep | Projection gain | Faster | Worst projection |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3090 | +31.75% | 113/114 | +2.35% | +1.62% | 36/36 | +0.52% |
+| RTX 4060 Ti | +98.75% | 108/114 | -2.58% | +2.09% | 36/36 | +0.40% |
+| RTX 4090 | +74.48% | 97/114 | -2.74% | +2.90% | 36/36 | +0.76% |
+| RTX 5090 | +32.41% | 60/114 | +0.00% | +2.01% | 36/36 | +0.17% |
+
+The two tokens now take one barrier. The original sums, unit padding,
+workspace and L1 split stand. Retain the grouped stores without the
+shared-memory permutation, whose worst preparation cell was -15.97%.
+At K17408 T1024 isolated preparation lost 2.05 to 2.58% across all
+six orders on RTX 4060 Ti. The Q4_K Down projection of that size still
+gained 0.89% on that board. The other three losses were on RTX 4090,
+at most 0.086 us in the median. All six orders agreed bytewise on each
+board. The ordinary prefill profile reaches this tile. The
+invariant profile bypasses it. No model throughput was measured.
 
 ## IQ4_XS Down, paired superblock on the single 8-slot 4 × 1 warp tile
 
