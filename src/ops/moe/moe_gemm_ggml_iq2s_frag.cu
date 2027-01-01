@@ -1,6 +1,7 @@
 // Generic MoE grouped GEMM, ggml_iq2_s banks in ggml_frag_v1: every compiled schedule and stage.
 #define NINFERNO_MOE_HALVES
-#include "ops/moe/moe_iq2s_prompt.cuh"
+#include "ops/moe/moe_iq2_down.cuh"
+#include "ops/moe/moe_iq_prompt_up.cuh"
 #include "ops/moe/moe_iq_short_down.cuh"
 
 namespace ninferno::ops::detail::moe {
@@ -45,7 +46,9 @@ inline bool launch_iq2s_frag_short(Stage stage, int schedule, const GemmArgs& a,
 
 void launch_gemm_ggml_iq2s_frag(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                                 cudaStream_t stream) {
-    if (launch_iq2s_prompt_gate_up(stage, schedule, args, grid, stream)) return;
+    if (launch_iq_prompt_up<Iq2Signs<generic::GgmlIq2SFragDecoder, 128>>(stage, schedule, args,
+                                                                         grid, stream))
+        return;
 #if NINFERNO_BUILD_ARCH >= 80
     if (launch_iq2s_frag_short(stage, schedule, args, grid, stream)) return;
 #endif
