@@ -696,11 +696,11 @@ std::string take_offload(ServeOptions& options, const product::PlanSourceFacts& 
         !runtime::expert_offload_family(facts.model.model_type)) {
         return "";
     }
-    ServeOptions with            = options;
-    with.expert_offload          = ExpertOffload::Auto;
-    product::DryRunInputs other  = inputs;
-    const std::string drafter    = inputs.options.speculative.drafter;
-    other.options                = engine_options_of(with);
+    ServeOptions with                 = options;
+    with.expert_offload               = ExpertOffload::Auto;
+    product::DryRunInputs other       = inputs;
+    const std::string drafter         = inputs.options.speculative.drafter;
+    other.options                     = engine_options_of(with);
     other.options.speculative.drafter = drafter; // planning_of's
     try {
         const product::StartPlan offloaded = product::start_plan(facts, other);
@@ -735,7 +735,8 @@ std::string offload_advice(ServeOptions options) {
     } catch (const std::exception&) { return ""; } // the refusal stands without it
 }
 
-OfflinePlan plan_without_load(const ServeOptions& asked, std::optional<std::uint64_t> weight_bytes) {
+OfflinePlan plan_without_load(const ServeOptions& asked,
+                              std::optional<std::uint64_t> weight_bytes) {
     ServeOptions options = asked;
     // The choice, its plan and the plan shown now lay out many rungs alike: one memo of their
     // arenas (#1505).

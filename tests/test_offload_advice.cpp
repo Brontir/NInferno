@@ -160,9 +160,9 @@ int main() {
     whole_plan.rung = other.rung = ninferno::runtime::PlanRung{
         .max_context = 32768, .kv_pages = 4 * 512, .prefill_chunk = 1024};
     whole_plan.holds_requests = other.holds_requests = true;
-    whole_plan.seconds        = [] { return 3.0; };
-    other.seconds             = [] { return 2.9; };
-    other.pinned_expert_bytes = std::uint64_t{18} << 30;
+    whole_plan.seconds                               = [] { return 3.0; };
+    other.seconds                                    = [] { return 2.9; };
+    other.pinned_expert_bytes                        = std::uint64_t{18} << 30;
     check(!pr::offload_reason(whole_plan, other).empty(), "the faster of two that hold as much");
     other.seconds = [] { return 2.99; };
     check(pr::offload_reason(whole_plan, other).empty(), "a gain within the noise moves nothing");

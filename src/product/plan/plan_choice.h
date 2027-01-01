@@ -92,6 +92,7 @@ struct StartPlan {
     bool every_expert_held            = false;
     std::function<std::optional<double>()> seconds; // start_seconds, priced when asked
 };
+
 [[nodiscard]] StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs);
 
 // Why a start without --expert-offload keeps the experts in system RAM by itself (DECISIONS 457),
