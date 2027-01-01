@@ -17,6 +17,23 @@ struct Fp8A16Operands {
     int rows, k, tokens;
 };
 
+// How many products of 32 values a tile of E4M3 activations sums in FP16 before it adds them in FP32.
+// On an RTX 40 a product that adds to FP32 runs at half the rate. Nil where it does not (RTX 50's
+// block-scaled form) or where no such product is (before sm_89).
+#ifndef NINFERNO_LAB_HALF
+#define NINFERNO_LAB_HALF 1
+#endif
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 89
+inline constexpr int kFp8HalfSteps = NINFERNO_LAB_HALF;
+#else
+inline constexpr int kFp8HalfSteps = 0;
+#endif
+
+// The code of a token's largest activation. The FP16 sum of 32 kFp8HalfSteps products of it and the
+// largest weight code, 448, stays within FP16's 65,504.
+inline constexpr float kFp8LargestCode = kFp8HalfSteps == 0 ? 448.0F : 4.5F / kFp8HalfSteps;
+static_assert(kFp8HalfSteps == 0 || 448.0F * 32 * kFp8HalfSteps * kFp8LargestCode <= 65504.0F);
+
 // A row's multiplier as FP32, exact from either word.
 __device__ __forceinline__ float fp8_row_scale(__nv_bfloat16 scale) {
     return __bfloat162float(scale);

@@ -53,7 +53,7 @@ __global__ __launch_bounds__(Threads,
     if (warp == 0) {
         maximum = lane < warps ? warp_maxima[lane] : 0.0F;
         maximum = warp_max(maximum);
-        if (lane == 0) { token_scale = maximum > 0.0F ? maximum / 448.0F : 0.0F; }
+        if (lane == 0) { token_scale = maximum > 0.0F ? maximum / kFp8LargestCode : 0.0F; }
     }
     __syncthreads();
 
@@ -111,7 +111,7 @@ __global__ __launch_bounds__(Threads,
     if (lane == 0) maxima[tid >> 5] = maximum;
     __syncthreads();
     const float token_max = __uint_as_float(reduce(lane < warps ? maxima[lane] : 0U));
-    const float scale     = token_max > 0.0F ? token_max / 448.0F : 0.0F;
+    const float scale     = token_max > 0.0F ? token_max / kFp8LargestCode : 0.0F;
     const float inv       = scale > 0.0F ? 1.0F / scale : 0.0F;
     const auto encode     = [&](unsigned bits) {
         const auto v = bf16x2_bits_to_float2(bits);
