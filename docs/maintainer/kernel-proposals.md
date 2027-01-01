@@ -83,6 +83,9 @@ relocated in 260 T1–64 cases on 3070/3090/4090/5080. Wider T stress the same s
 Pairing the two Up loads helped the RTX 5080 and lost on the RTX 3090. A separate
 single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispatch.
 
+**On our boards** (decision 417): served in `exact`, +6 % with one chat and +8 % with two on an RTX 3060,
+4070 Ti SUPER and 5070 Ti, texts the same to the byte. Kept.
+
 ### Resolve wide INT8 QSA bitmaps without serial bit enumeration
 
 - **Regime.** A live Qwen3.8-Flash-Next Q2_0 graph at width one and batch
