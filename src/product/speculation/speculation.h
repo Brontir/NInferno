@@ -19,7 +19,9 @@
 #include "spec/offload_price.h"
 #include "spec/profile.h"
 #include "spec/registry.h"
+#include "spec/server_loads.h"
 
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -344,16 +346,22 @@ struct MixPart {
 // where the mix's time on its pool is no longer than on plain decode's, ln T weighted over the
 // parts as DECISIONS 73 weighs them (each part's mix_steps, plain decode at a gain of 1, both
 // under the same step prices) and averaged over the loads the server runs (pool_loads, #1389: the
-// mix sent by that many clients, each load weighing the same); `over_plain` is the head pool's
-// speed over plain decode's, exp of minus that mean log ratio. Not priced (any part at any load: a
-// gain or a step price the facts
-// do not give, such as on a card whose generation has no round-cost row, Ampere today): the rule
-// before #777, a literal kept until the facts exist (basis Unknown, DECISIONS 80): the head pays
-// where it holds at least four fifths of the whole contexts plain decode does (or of every one
-// served); `over_plain` is then nullopt.
+// mix sent by that many clients, weighed by choice::load_weight); `over_plain` is the head pool's
+// speed over plain decode's, exp of minus that mean log ratio, and `asked` the same at the load
+// asked for alone, where the head may lose no more than spec::kAskedLoadLoss (DECISIONS 390). Not
+// priced (any part at any load: a gain or a step price the facts do not give, such as on a card
+// whose generation has no round-cost row, Ampere today): the rule before #777, a literal kept until
+// the facts exist (basis Unknown, DECISIONS 80): the head pays where it holds at least four fifths
+// of the whole contexts plain decode does (or of every one served); `over_plain` is then nullopt.
 struct HeadPrice {
     bool pays = false;
     std::optional<double> over_plain;
+    std::optional<double> asked;
+
+    // Both in ln, where priced.
+    [[nodiscard]] spec::OverLoads loads() const {
+        return {std::log(*over_plain), std::log(*asked)};
+    }
 };
 
 //
@@ -398,10 +406,10 @@ pool_head_gain(const spec::Profile& priced, const ServedSpeculation& head, std::
 // its served table runs there and that depth's one-request gain over every section times the
 // joint verify's R_1 / R_C (pool_head_gain from `priced`, the profile that measured its mode:
 // drafter_priced_profile), against plain decode's under the same plain step prices. Its speed
-// over plain decode's (HeadPrice::over_plain); nullopt where a load is not priced (an unpriced or
-// literal table, a gain nobody measured) or it does not draft.
-[[nodiscard]] std::optional<double>
-load_price(const spec::Profile& priced, const ServedSpeculation& served, std::uint32_t concurrency);
+// over plain decode's (HeadPrice::over_plain, and ::asked at `concurrency` alone); neither where a
+// load is not priced (an unpriced or literal table, a gain nobody measured) or it does not draft.
+[[nodiscard]] HeadPrice load_price(const spec::Profile& priced, const ServedSpeculation& served,
+                                   std::uint32_t concurrency);
 
 // The pool rule (--spec auto with an automatic KV pool): when the served drafter leaves the pool
 // `with_drafter` whole contexts, fewer than `concurrency`, and plain decode holds more

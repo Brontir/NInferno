@@ -223,11 +223,24 @@ LinearPriceNs& linear_price() {
     return price;
 }
 
+// Whether `g`, of a pass with `recurrent` columns, holds the two matrices of each recurrent layer's
+// control, and one kernel runs them over `rows` rows (kControlRows), in the formats it reads. They
+// are told by their rows: one a head, each head kStateRow columns.
+bool one_control(const LinearGroup& g, double recurrent, std::int32_t rows,
+                 ActivationMode activations) {
+    if (recurrent <= 0 || rows > kControlRows || activations == ActivationMode::Exact) {
+        return false;
+    }
+    const auto format = format_of_facts(g.format);
+    return (format == QType::BF16 || format == QType::Q8_G32_FP16) && g.count % 2 == 0 &&
+           double(g.n) * g.count * kStateRow == 2 * recurrent;
+}
+
 // Matrices a pass runs one after another, on one board: seconds by rows, each width asked once.
 class Matrices {
 public:
-    Matrices(CardRates card, std::vector<LinearGroup> groups)
-        : card_(std::move(card)), groups_(std::move(groups)) {
+    Matrices(CardRates card, std::vector<LinearGroup> groups, double recurrent)
+        : card_(std::move(card)), groups_(std::move(groups)), recurrent_(recurrent) {
         seconds_.fill(-1);
     }
 
@@ -239,6 +252,7 @@ public:
         if (at < 0) {
             double ns = 0;
             for (const LinearGroup& g : groups_) {
+                if (one_control(g, recurrent_, rows, card_.activations)) { continue; }
                 const double call = linear_price()(card_, g, rows);
                 if (!(call > 0)) {
                     ns = 0;
@@ -254,6 +268,7 @@ public:
 private:
     CardRates card_;
     std::vector<LinearGroup> groups_;
+    double recurrent_ = 0;
     std::mutex mutex_;
     std::array<double, kMostPricedRows> seconds_; // -1: not asked, 0: no price
 };
@@ -270,7 +285,8 @@ Asked& asked() {
 }
 
 // Null where there is none.
-std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const CardRates& card) {
+std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const CardRates& card,
+                                      double recurrent = 0) {
     std::erase_if(groups,
                   [](const LinearGroup& g) { return g.count <= 0 || g.n <= 0 || g.k <= 0; });
     if (groups.empty()) { return nullptr; }
@@ -278,7 +294,7 @@ std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const Car
                       std::to_string(card.compute_capability) + ":" + std::to_string(card.sms) +
                       ":" + std::to_string(card.clock_hz) + ":" +
                       std::to_string(card.dram_bytes_per_s) + ":" + std::to_string(card.l2_bytes) +
-                      ":" + std::to_string(int(card.activations));
+                      ":" + std::to_string(int(card.activations)) + ":" + std::to_string(recurrent);
     for (const LinearGroup& g : groups) {
         key += "|" + g.format + ":" + std::to_string(g.n) + ":" + std::to_string(g.k) + ":" +
                std::to_string(g.count) + (g.a16 ? ":a16" : "") + (g.expert ? ":expert" : "") +
@@ -288,7 +304,7 @@ std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const Car
     }
     const std::lock_guard<std::mutex> lock(asked().mutex);
     auto& at = asked().by_key[key];
-    if (!at) { at = std::make_shared<Matrices>(card, std::move(groups)); }
+    if (!at) { at = std::make_shared<Matrices>(card, std::move(groups), recurrent); }
     return at;
 }
 
@@ -296,7 +312,7 @@ std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const Car
 std::shared_ptr<Matrices> dense_of(const PassFacts& pass, const CardRates& card) {
     auto groups = pass.linears;
     std::erase_if(groups, [](const LinearGroup& g) { return g.expert; });
-    return matrices_of(std::move(groups), card);
+    return matrices_of(std::move(groups), card, pass.recurrent);
 }
 
 // The matrices of `part` alone, each `size` times as many rows: null where the pass lists none.
@@ -370,6 +386,17 @@ struct StepPrices::Impl {
         step.expert_row += times * double(rows) * weights / clocks_per_s();
         step.recurrent_row += times * double(rows) * pass.recurrent / clocks_per_s();
         return true;
+    }
+
+    // The target's recurrent states moved to and from memory (kStateRow): a plain step reads each
+    // request's and the write drains behind the kernels that follow; a round reads them for its
+    // verify (gated_delta_net_mix_record), and the fold reads and writes them once more with the
+    // drafts that were accepted (GdnReplayFoldPlan::execute). Whoever changes one of the passes
+    // changes the 3 (DECISIONS 412).
+    [[nodiscard]] double states(std::int32_t streams, bool drafts) const {
+        const double element = card.activations == ActivationMode::Exact ? 4 : 2; // FP32, else FP16
+        return double(streams) * facts.target.recurrent * kStateRow * element * (drafts ? 3 : 1) /
+               card.dram_bytes_per_s;
     }
 
     [[nodiscard]] double clocks_per_s() const { return double(card.sms) * card.clock_hz; }
@@ -486,6 +513,7 @@ std::optional<StepTerms> StepPrices::terms(const SpecConfig& config, const Propo
     if (!impl_->add(step, target, impl_->target, std::int32_t(rows), streams, 1, sides)) {
         return std::nullopt;
     }
+    step.states = impl_->states(streams, drafts);
     if (!drafts) { return step; }
     const std::string mode = mode_name(config.mode);
     const auto d           = impl_->facts.drafters.find(mode);

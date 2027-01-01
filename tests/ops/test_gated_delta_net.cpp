@@ -813,6 +813,52 @@ int bf16_state_case(const Case& test_case, std::uint32_t seed, const std::vector
     return failures;
 }
 
+// The last token reads the first chunk's FP16 state. A one-hot key at
+// token zero and no further updates leave both signs outside FP16 range
+// until the chunk boundary. BF16 rounds +/-65504 back to +/-65536.
+int clipped_chunk_case() {
+    constexpr int width = 17;
+    auto in             = make_inputs({"clipped chunk", 1, 1, width, false}, 17720U);
+    for (auto* values : {&in.q, &in.k, &in.g, &in.beta, &in.state}) {
+        std::fill(values->begin(), values->end(), 0.0F);
+    }
+    // The output is the state by the query by 1/sqrt(128): a query of sqrt(128) reads the state
+    // back.
+    const float scale = 1.0F / std::sqrt(static_cast<float>(kStateDim));
+    in.k[0] = in.beta[0] = 1.0F;
+    in.q[16 * kStateDim] = 1.0F / scale;
+    std::fill(in.v.begin(), in.v.end(), 0.0F);
+    for (int i = 0; i < kStateDim; ++i) { in.v[i] = i & 1 ? -131072.0F : 131072.0F; }
+
+    DeviceInputs device(in);
+    DeviceBuffer state = to_device_f16(in.state);
+    DeviceBuffer out(in.v.size() * sizeof(std::uint16_t));
+    Tensor q(device.q.p, DType::BF16, {kStateDim, 1, width});
+    Tensor k(device.k.p, DType::BF16, {kStateDim, 1, width});
+    Tensor v(device.v.p, DType::BF16, {kStateDim, 1, width});
+    Tensor g(device.g.p, DType::FP32, {1, width});
+    Tensor beta(device.beta.p, DType::FP32, {1, width});
+    Tensor output(out.p, DType::BF16, {kStateDim, 1, width});
+    Tensor image(state.p, DType::FP16, {kStateDim, kStateDim, 1});
+    DeviceContext context;
+    const ops::ScopedPrefillRoutes prefill;
+    GuardedDeviceBuffer scratch(ops::gated_delta_net_workspace_capacity_bytes(1, 1, 1, width));
+    WorkspaceArena workspace(DeviceSpan{scratch.data(), scratch.bytes()});
+    ops::gated_delta_net(q, k, v, g, beta, scale, false, workspace, image, output,
+                         execution(context.stream));
+    cuda_synchronize();
+    const auto got = from_device_bf16(out.p, in.v.size());
+    const auto end = from_device_f16(state.p, in.state.size());
+    for (int i = 0; i < kStateDim; ++i) {
+        const float sign = i & 1 ? -1.0F : 1.0F;
+        if (got[16 * kStateDim + i] != sign * 65536.0F || end[i * kStateDim] != sign * 65504.0F) {
+            std::cerr << "FP16 state overflow at chunk boundary, row " << i << '\n';
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // A BF16 or FP16 state value as the chunked scan stores it (gated_delta_net/chunked/recurrence.cu,
 // stored_value): BF16 rounded to nearest, FP16 saturated at its largest finite value first.
 float round_to_state(float value, DType dtype) {
@@ -1275,6 +1321,7 @@ int main() {
     failures += batch_update_case({"35b mixed fork destinations", 16, 32, 1, true}, {0, 2, 4, 6},
                                   {1, 3, 5, 7}, 8, 13101u);
 
+    failures += clipped_chunk_case();
     failures += bf16_state_contract_cases();
     failures += bf16_state_case({"27b", 16, 48, 0, true}, 17001U, {1024, 1024, 17}, 64);
     failures += bf16_state_case({"35b-a3b", 16, 32, 0, true}, 17002U, {4096}, 256);

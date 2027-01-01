@@ -29,7 +29,7 @@ import numpy as np
 
 
 # kMoeChunkShare (choice_constants.h): tokens per expert -> share of the saturated rate.
-CHUNK_SHARE = [(8, 0.409), (16, 0.635), (32, 0.813), (64, 0.952), (128, 1.0)]
+CHUNK_SHARE = [(8, 0.409), (16, 0.635), (32, 0.813), (64, 0.952), (128, 1.0), (256, 1.055), (512, 1.08)]
 
 
 def chunk_share(model, chunk):
@@ -41,7 +41,7 @@ def chunk_share(model, chunk):
     for (x0, s0), (x1, s1) in zip(CHUNK_SHARE, CHUNK_SHARE[1:]):
         if x <= x1:
             return s0 + np.log2(x / x0) / np.log2(x1 / x0) * (s1 - s0)
-    return 1.0
+    return CHUNK_SHARE[-1][1]
 
 
 def att_flops(n, full, sliding, window):

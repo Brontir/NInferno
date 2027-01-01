@@ -1427,6 +1427,16 @@ void decides_by_generation(const json& fixture) {
     wide.chunk = 2048;
     const double grows = ch::speed_of(moe, bw, q, wide, 1, 2048).prefill / ch::speed_of(moe, bw, q, fast, 1, 2048).prefill;
     check(std::abs(grows - 0.952 / 0.813) < 1e-6, "an MoE's prefill at chunk 2048");
+    // And past 128 tokens an expert (DECISIONS 439): 4096 is 128 of these experts' tokens, 8192
+    // 256.
+    ch::ModelFacts twice = moe;
+    twice.experts        = moe.experts / 2;
+    ch::Candidate widest;
+    widest.chunk       = 4096;
+    const double wider = ch::speed_of(twice, bw, q, widest, 1, 4096).prefill /
+                         ch::speed_of(moe, bw, q, widest, 1, 4096).prefill;
+    check(wider > 1.03 && wider < 1.055 + 1e-6,
+          "an MoE's prefill still grows from 128 to 256 tokens an expert");
     const ch::Speed dense_wide = ch::speed_of(t.model, volta, t.quants[0], wide, 1, 2048);
     check(dense_wide.prefill == v.prefill, "a dense model's prefill does not take the chunk");
     // A 256-token prompt fills 256 of the chunk: 8 tokens per expert (the linears: attention apart).
@@ -2940,6 +2950,20 @@ void weighs_the_drafters(const json& fixture) {
             }
         }
         check(said, "DFlash explained: lower over the loads");
+        // MTP gains more over the loads and is slower at the streams asked for: DFlash (390).
+        Bench slower                     = loads;
+        slower.model.drafter_asked_price = {1.4, 1.5};
+        const ch::Choice as_asked = ch::choose(slower.model, slower.card, slower.quants[0], allowed,
+                                               {}, task, oracle_with(40e9), open);
+        check(as_asked.chosen && chosen(as_asked).candidate.drafter == 2 &&
+                  as_asked.drafter_by_asked_out == std::vector<std::size_t>{1} &&
+                  as_asked.drafter_by_load_out.empty(),
+              "slower at the streams asked for: out");
+        said = false;
+        for (const ch::Alternative& a : ch::explain(as_asked)) {
+            said = said || (a.axis == ch::Axis::Drafter && a.why_code == "slower_as_asked");
+        }
+        check(said, "MTP explained: slower as asked");
         ch::Task pair_task       = task;
         pair_task.concurrency    = 2;
         const ch::Choice drafts  = ch::choose(loads.model, loads.card, loads.quants[0], allowed, {},
@@ -3236,6 +3260,19 @@ void a_drafters_context_has_a_price(const json& fixture) {
         last = drafts;
     }
     check(turns == 1 && last, "one turn from 8K to 40K: " + std::to_string(turns));
+    // Faster at the streams asked for too, it is never out as slower there, whatever its context
+    // costs (DECISIONS 390); slower there, it is out at every context.
+    for (std::uint32_t each = 8192; each <= 40960; each += 1024) {
+        const auto takes = [&](std::vector<double> asked) {
+            b.model.drafter_asked_price = std::move(asked);
+            const ch::Choice c          = beside(four, each);
+            return c.chosen ? chosen(c).candidate.drafter : 0;
+        };
+        const auto before = takes({}), faster = takes({1.8, 1.85}), slower = takes({1.8, 1.7});
+        check(faster == before && slower == 1,
+              "DFlash2 with " + std::to_string(each) + " tokens, by its speed as asked");
+    }
+    b.model.drafter_asked_price.clear();
     // An asked context is held, whatever a drafter gains without it.
     ch::Task asked             = four;
     asked.contexts             = {32768};

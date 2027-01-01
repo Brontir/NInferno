@@ -99,11 +99,11 @@ inline constexpr std::uint32_t kPlanEqualChunk = 512;
 // The widest automatic prefill chunk (#1483): the top rungs prefill plan_widest_chunk tokens per
 // call and give the width back, halving down to the configured chunk, before anything the asked
 // context, the pool, the cached states or the drafter hold. An MoE's prefill grows with the tokens
-// each routed expert takes from a chunk until kPlanSaturatedTokensPerExpert (the choice's
-// kMoeChunkShare reaches 1.0 there); a dense model's prefill does not grow past the floor
-// quality's chunk (RTX 3060, Qwen3.5-9B and Gemma 4 12B: 512 to 4096 within 1 % at 512, 4K and
-// 32K tokens), so it keeps that chunk.
-inline constexpr std::uint32_t kPlanSaturatedTokensPerExpert = 128;
+// each routed expert takes from a chunk; past kPlanSaturatedTokensPerExpert twice the chunk, and
+// its workspace, buys 2 to 3 % more (the choice's kMoeChunkShare, DECISIONS 439); a dense model's
+// prefill does not grow past the floor quality's chunk (RTX 3060, Qwen3.5-9B and Gemma 4 12B: 512
+// to 4096 within 1 % at 512, 4K and 32K tokens), so it keeps that chunk.
+inline constexpr std::uint32_t kPlanSaturatedTokensPerExpert = 256;
 inline constexpr std::uint32_t kPlanWidestAutomaticChunk     = 4096;
 // Under expert offload a call copies the experts its layer lacks once whatever its width, beside
 // the attention and the recurrence of the next layer. At 32768 tokens those hide the copies (RTX
@@ -120,11 +120,8 @@ inline constexpr std::uint32_t kPlanWidestOffloadChunk = 32768;
 
 // The families (family_registry.cpp model types; a test holds each to that table, so a rename fails
 // it instead of widening again) whose MoE keeps its configured chunk: no real start at the wide
-// chunk has been checked yet. Nemotron-H and Inkling 2 report their experts since #1483 (4096 by
-// the shares), and the dense loader's MoE (moe_decoder: Qwen3-MoE 128 x 8 would take 2048;
-// gpt-oss saturates at 1024 anyway).
-inline constexpr std::array<std::string_view, 4> kPlanUnwidenedFamilies{
-    "nemotron_h", "nemochonk", "inkling2_text", "moe_decoder"};
+// chunk has been checked yet.
+inline constexpr std::array<std::string_view, 1> kPlanUnwidenedFamilies{"nemochonk"};
 
 // Whether a family's MoE takes the widest automatic chunk: every family but
 // kPlanUnwidenedFamilies.
