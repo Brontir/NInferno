@@ -9097,3 +9097,18 @@ untouched. Decision 388 has the served results.
   -7 to -12 % on a 5070 Ti; on the 5090 -12 to -21 % with spans at 768 to 2,048 tokens. Heads of 128 on 256
   rows: 2.1 to 4 times as slow (registers), refuted. Spans on the 5070 Ti: -3 to +7 %, not taken.
 - **Decision.** Kept: [434](decisions/434.md).
+
+## A prompt tile with FP16 sums that keeps the next tile beside it in shared memory
+
+- Gap-map regime and counted law. gpt-oss's full layers, 4,096 tokens after 16,384 on an RTX 5070 Ti (`ncu`): the tensor
+  cores work 52 % of the time, instructions issue in 44 % of the cycles, and a third of a warp's wait is for a unit
+  that another warp has. Four barriers a tile of 64 keys, eight over one-byte rows, put all warps into the same
+  phase: products, exponents, products.
+- Composition. Two tiles of keys and values in shared memory. A thread asks for its chunks two tiles ahead into
+  registers and writes them, widened, a tile ahead. One barrier a tile; the order of every sum as it was.
+  Variants: a third tile with every second warp a step late; no mask over BF16 tiles that are seen whole.
+- Predicted: 15 to 25 % less, for the time outside the products (48 %) falls to what does not hide behind them.
+- **Measured,** RTX 5070 Ti and 4070 Ti, a call: heads of 64 over FP8 -23 to -27 %, over BF16 -15 to -18 %; heads of
+  128 -6 to -12 % with two tiles and 3 % more with three on the 5070 Ti. The mask alone: -3 to -5 % for heads of
+  64, -1 to -2 % for those of 128. Three tiles for heads of 64: +1 % over FP8, refuted.
+- **Decision.** Kept: [440](decisions/440.md).

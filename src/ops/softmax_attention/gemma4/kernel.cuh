@@ -492,8 +492,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // More than one tile of keys and values in shared memory: while the warps work on one, each
     // thread writes its chunks of the next, which it asked for a tile earlier, so one barrier a
     // tile is left. Every warp folds its tiles in the same order, so the bytes are the same.
-    constexpr int Tiles = Sum16 ? detail::kGemma4PromptTiles<Geo, Bc, kGemma4BuildArch> : 1;
-    constexpr bool Ring = Tiles > 1;
+    constexpr int Tiles       = Sum16 ? detail::kGemma4PromptTiles<Geo, Bc, kGemma4BuildArch> : 1;
+    constexpr bool Ring       = Tiles > 1;
     constexpr bool BytePrompt = Fp8 && Ring;
     // NINFERNO-SPECIAL(arch:sm100,sm110,sm120): ptxas folds the rescale into the tile add
     // on Blackwell. Keep its one rounding across the scale branch, two on older boards.
@@ -789,7 +789,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             }
         }
     };
-    // Ring: this thread's chunks of the tile after the next, of both planes, and their rows' scales.
+    // Ring: this thread's chunks of both planes, asked for ahead, and the scales of their rows.
     constexpr int RingValues = Fp8 ? 16 : 8; // in a chunk of 16 bytes
     constexpr int RingChunks = D / RingValues;
     constexpr int RingIters  = div_up(Bc * RingChunks, Threads);
@@ -827,14 +827,16 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                    static_cast<std::int64_t>(slot_of(row)) * width;
         };
         if constexpr (Ring) {
-            using Element    = std::conditional_t<Fp8, std::uint8_t, __nv_bfloat16>;
-            const auto* ring = static_cast<const Element*>(value_plane ? args.cache_v : args.cache_k);
-            const auto* own  = static_cast<const Element*>(value_plane ? args.call_v : args.call_k);
+            using Element = std::conditional_t<Fp8, std::uint8_t, __nv_bfloat16>;
+            const auto* ring =
+                static_cast<const Element*>(value_plane ? args.cache_v : args.cache_k);
+            const auto* own = static_cast<const Element*>(value_plane ? args.call_v : args.call_k);
 #pragma unroll
             for (int i = 0; i < RingIters; ++i) {
                 const int chunk = tid + i * Threads;
                 const int row   = chunk / RingChunks;
-                const bool live = row < valid_rows && row >= dead_rows; // so chunks past Bc rows not
+                // A chunk past the tile's rows is none of the valid ones.
+                const bool live = row < valid_rows && row >= dead_rows;
                 ring_rows[value_plane][i] =
                     live ? __ldcg(reinterpret_cast<const uint4*>(row_at(ring, own, row, D) +
                                                                  chunk % RingChunks * RingValues))
@@ -1498,7 +1500,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         };
         const auto ask = [&](int kb) {
             if (kb >= t1) { return; }
-            const int k0 = range_lo + kb * Bc;
+            const int k0   = range_lo + kb * Bc;
             const int dead = kb == t0 || kWideBlock ? max(0, first_dead - (k0 - range_lo)) : 0;
             stage(false, k0, dead);
             stage(true, k0, dead);
