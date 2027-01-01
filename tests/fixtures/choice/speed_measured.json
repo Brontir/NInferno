@@ -429,8 +429,8 @@
    "concurrency": 1,
    "context": 22184,
    "decode": 69.91,
-   "prefill": 1567,
-   "source": "run_sw.sh 2026-10-23 exact",
+   "prefill": null,
+   "source": "run_sw.sh 2026-10-23 exact (its prompt, 1567, ran on the kernels before decision 399)",
    "prompt": 21365
   },
   {
