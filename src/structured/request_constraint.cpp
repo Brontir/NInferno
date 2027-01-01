@@ -25,6 +25,8 @@ constexpr std::size_t kJointTries = 4;
 // Bytes of text a draft is expected to need at most, so that a chain's text is not cut short.
 constexpr std::size_t kDraftBytes      = 12;
 constexpr std::string_view kJointBytes = " \t\n\r:,{}[]\"";
+// A free text ends at a quote (JSON, Python) or at markup (Qwen's, Gemma's and Atem's calls).
+constexpr std::string_view kTextEnds = "\"<";
 
 bool blank(std::string_view bytes) noexcept {
     return !bytes.empty() && std::all_of(bytes.begin(), bytes.end(), [](char c) {
@@ -629,6 +631,15 @@ DictatedChain RequestConstraint::dictate(std::span<const TokenId> drafts,
             text += view_.presented(token);
             return true;
         };
+        // Inside a text of the model's own, and no draft that could end it: nothing to dictate, and
+        // the GPU waits while an MTP chain is read.
+        const bool ends = std::any_of(drafts.begin(), drafts.end(), [&](TokenId token) {
+            return view_.presented(token).find_first_of(kTextEnds) != std::string_view::npos;
+        });
+        if (!ends && matcher_.accept_bytes("x")) {
+            matcher_.rollback(1);
+            return {};
+        }
         std::size_t at = 0;
         std::string forced;
         for (; count < chain.size() && !matcher_.terminated(); ++at) {
