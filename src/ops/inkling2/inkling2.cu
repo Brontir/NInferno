@@ -11,7 +11,6 @@
 #include "ops/inkling2/prompt_attention.h"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
-#include <cuda/std/bit>
 #include <cuda_bf16.h>
 
 #include <algorithm>
@@ -678,8 +677,8 @@ struct AttnParams {
 constexpr int kAttnPart = 2 + 128; // m, z, acc[128]
 
 __device__ __forceinline__ void unpack_attn4(uint2 w, float (&x)[4]) {
-    const __nv_bfloat162 a = cuda::std::bit_cast<__nv_bfloat162>(w.x);
-    const __nv_bfloat162 b = cuda::std::bit_cast<__nv_bfloat162>(w.y);
+    const __nv_bfloat162 a = reinterpret_cast<const __nv_bfloat162&>(w.x);
+    const __nv_bfloat162 b = reinterpret_cast<const __nv_bfloat162&>(w.y);
     x[0] = __low2float(a), x[1] = __high2float(a), x[2] = __low2float(b), x[3] = __high2float(b);
 }
 
