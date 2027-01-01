@@ -808,6 +808,29 @@ int rng_key_contract() {
     return failures;
 }
 
+// A positive temperature still leaves exactly one candidate. Test a
+// winner in the final partial, then an earlier tie from a different group.
+int last_single_partial_contract() {
+    constexpr int vocab = 524288;
+    std::vector<float> column(vocab + 1, -1.0f);
+    column[vocab - 1] = 1.0f;
+    column[vocab]     = 100.0f;
+    ops::SamplingConfig config{};
+    config.temperature = 0.75f;
+    config.top_k       = 1;
+    config.top_p       = 0.82f;
+    config.min_p       = 0.1f;
+    int failures       = 0;
+    for (int winner : {vocab - 1, 513}) {
+        column[winner]    = 1.0f;
+        const auto result = run_homogeneous_batch(column, vocab + 1, vocab, 1, config, 37,
+                                                  ops::kSamplePurposeDecode);
+        failures += result.integrity_failures;
+        failures += verify_exact("sample top-one last partial", result.tokens, {winner});
+    }
+    return failures;
+}
+
 // All partials live at the multiblock upper bound. Only the last one owns the winning id.
 int last_greedy_partial_contract() {
     constexpr int vocab = 524288;
@@ -1472,6 +1495,7 @@ int main() {
     failures += real_shape_distribution_contract();
     failures += rng_key_contract();
     failures += last_greedy_partial_contract();
+    failures += last_single_partial_contract();
     failures += workspace_route_boundary_contract();
     failures += increment_counts_contract();
     failures += token_logprobs_contract(248320, 248077);
