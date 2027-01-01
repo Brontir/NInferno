@@ -29,7 +29,11 @@
     X(GgmlIq2S, wide::Iq2S)                                                                        \
     X(GgmlIq2Xs, wide::Iq2Xs)                                                                      \
     X(GgmlIq2Xxs, wide::Iq2Xxs)                                                                    \
-    X(Nvfp4, wide::Nvfp4<false>)
+    X(Nvfp4, wide::Nvfp4<false>)                                                                   \
+    X(Bf16, wide::Bf16<false>)                                                                     \
+    X(Fp8, wide::Fp8RowBf16)                                                                       \
+    X(Fp8RowF32, wide::Fp8RowF32)                                                                  \
+    X(Fp8B128, wide::Fp8Block128)
 
 namespace ninferno::ops::detail::generic {
 
@@ -40,7 +44,9 @@ namespace ninferno::ops::detail::generic {
 // Whether the tile takes a codec's rows that end inside a superblock, at a whole quarter of it
 // (wide::ShortRows). ggml gives a K-quant's tensor of such rows one of these formats.
 [[nodiscard]] constexpr bool wide_short_rows(WeightCodec codec) noexcept {
-    return codec == WeightCodec::Q8 || codec == WeightCodec::GgmlQ40 || codec == WeightCodec::Nvfp4;
+    return codec == WeightCodec::Q8 || codec == WeightCodec::GgmlQ40 ||
+           codec == WeightCodec::Nvfp4 || codec == WeightCodec::Bf16 || codec == WeightCodec::Fp8 ||
+           codec == WeightCodec::Fp8RowF32 || codec == WeightCodec::Fp8B128;
 }
 
 // Whether the tile takes rows of k values of a format.
