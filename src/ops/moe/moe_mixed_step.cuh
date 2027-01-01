@@ -105,7 +105,7 @@ __global__ __launch_bounds__(256, 2) void mixed_step_kernel(GemmArgs a, GemmArgs
     const float u = dot(1) + moe_bias(b, r);
     // Keep decision 313's BF16 rounding, including clamping the Up separately.
     __nv_bfloat16 rounded{};
-    rounded                                      = moe_half(a, g, &rounded);
+    rounded        = moe_half(a, g, &rounded);
     const auto dst = static_cast<std::int64_t>(col0 + c) * a.ldo + local + row;
     static_cast<__nv_bfloat16*>(a.out_bf16)[dst] = moe_half(b, u, &rounded);
 }
