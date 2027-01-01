@@ -490,7 +490,11 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     }
 }
 
-// A CTA of jobs of at most 16 slots: half the warps of wide_tile's, and several an SM.
+// A CTA of jobs of at most 16 slots. One of a gate and up fills an SM. A Down's has half the warps,
+// and an SM holds three, so that one starts while another writes its outputs: its rows are short.
+// A gate and up of long rows gains nothing by that. Three CTAs of 128 rows each, with two
+// superblocks of every row on their way, want more lines than L1 has, and where superblocks share
+// sectors (IQ2_S) those are fetched again: 13 to 31 % longer (sm_86, sm_89, sm_120a).
 template <Stage S>
 inline constexpr int kNarrowThreads =
     S == Stage::Down ? generic::kWideThreads / 2 : generic::kWideThreads;
@@ -670,8 +674,7 @@ __global__ void __launch_bounds__(generic::kWideThreads, 1)
     }
 }
 
-// The same over jobs of at most 16 slots. An SM holds two CTAs of a gate and up, and three of a
-// Down, whose rows are short and the CTA's start and end a larger part of it.
+// The same over jobs of at most 16 slots.
 template <class C, Stage S, bool kRelocated>
 __global__ void __launch_bounds__(kNarrowThreads<S>, S == Stage::Down ? 3 : 1)
     moe_narrow_kernel(GemmArgs a, const std::uint8_t* values, const float* scales) {
