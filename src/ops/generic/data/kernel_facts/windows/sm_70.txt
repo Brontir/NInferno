@@ -3006,7 +3006,7 @@ family gemma4
 # (core/kernel_occupancy.h), never the host's kernels.
 # The columns: the key, then the resources as above.
 family_nvcc 12.8.93
-family_kernels 246
+family_kernels 270
 family_columns family kernel D G slice rows Bc partial fp8 chain registers stack local shared
 gemma4 attention 64 0 128 1 32 1 0 0 209 0 0 0
 gemma4 attention 64 0 128 1 32 1 1 0 194 0 0 0
@@ -3020,6 +3020,8 @@ gemma4 attention 64 0 128 4 32 1 0 0 181 0 0 0
 gemma4 attention 64 0 128 4 32 1 1 0 183 0 0 0
 gemma4 attention 64 0 128 4 64 0 0 0 203 0 0 0
 gemma4 attention 64 0 128 4 64 0 1 0 198 0 0 0
+gemma4 attention 64 0 128 8 64 0 0 0 178 0 0 0
+gemma4 attention 64 0 128 8 64 0 1 0 177 0 0 0
 gemma4 attention 64 1 128 1 32 1 0 0 209 0 0 0
 gemma4 attention 64 1 128 1 32 1 1 0 193 0 0 0
 gemma4 attention 64 1 128 2 32 1 0 0 184 0 0 0
@@ -3032,6 +3034,8 @@ gemma4 attention 64 1 128 4 32 1 0 0 180 0 0 0
 gemma4 attention 64 1 128 4 32 1 1 0 182 0 0 0
 gemma4 attention 64 1 128 4 64 0 0 0 199 0 0 0
 gemma4 attention 64 1 128 4 64 0 1 0 195 0 0 0
+gemma4 attention 64 1 128 8 64 0 0 0 178 0 0 0
+gemma4 attention 64 1 128 8 64 0 1 0 174 0 0 0
 gemma4 attention 64 2 128 1 32 1 0 0 208 0 0 0
 gemma4 attention 64 2 128 1 32 1 1 0 193 0 0 0
 gemma4 attention 64 2 128 2 32 1 0 0 184 0 0 0
@@ -3044,6 +3048,8 @@ gemma4 attention 64 2 128 4 32 1 0 0 180 0 0 0
 gemma4 attention 64 2 128 4 32 1 1 0 182 0 0 0
 gemma4 attention 64 2 128 4 64 0 0 0 200 0 0 0
 gemma4 attention 64 2 128 4 64 0 1 0 196 0 0 0
+gemma4 attention 64 2 128 8 64 0 0 0 181 0 0 0
+gemma4 attention 64 2 128 8 64 0 1 0 175 0 0 0
 gemma4 attention 64 4 128 1 32 1 0 0 208 0 0 0
 gemma4 attention 64 4 128 1 32 1 1 0 193 0 0 0
 gemma4 attention 64 4 128 2 32 1 0 0 184 0 0 0
@@ -3056,6 +3062,8 @@ gemma4 attention 64 4 128 4 32 1 0 0 180 0 0 0
 gemma4 attention 64 4 128 4 32 1 1 0 182 0 0 0
 gemma4 attention 64 4 128 4 64 0 0 0 200 0 0 0
 gemma4 attention 64 4 128 4 64 0 1 0 196 0 0 0
+gemma4 attention 64 4 128 8 64 0 0 0 181 0 0 0
+gemma4 attention 64 4 128 8 64 0 1 0 175 0 0 0
 gemma4 attention 64 8 128 1 32 1 0 0 208 0 0 0
 gemma4 attention 64 8 128 1 32 1 1 0 193 0 0 0
 gemma4 attention 64 8 128 2 32 1 0 0 184 0 0 0
@@ -3068,6 +3076,8 @@ gemma4 attention 64 8 128 4 32 1 0 0 180 0 0 0
 gemma4 attention 64 8 128 4 32 1 1 0 182 0 0 0
 gemma4 attention 64 8 128 4 64 0 0 0 200 0 0 0
 gemma4 attention 64 8 128 4 64 0 1 0 196 0 0 0
+gemma4 attention 64 8 128 8 64 0 0 0 181 0 0 0
+gemma4 attention 64 8 128 8 64 0 1 0 175 0 0 0
 gemma4 attention 64 16 128 1 32 1 0 0 208 0 0 0
 gemma4 attention 64 16 128 1 32 1 1 0 193 0 0 0
 gemma4 attention 64 16 128 2 32 1 0 0 184 0 0 0
@@ -3080,6 +3090,8 @@ gemma4 attention 64 16 128 4 32 1 0 0 180 0 0 0
 gemma4 attention 64 16 128 4 32 1 1 0 182 0 0 0
 gemma4 attention 64 16 128 4 64 0 0 0 200 0 0 0
 gemma4 attention 64 16 128 4 64 0 1 0 196 0 0 0
+gemma4 attention 64 16 128 8 64 0 0 0 181 0 0 0
+gemma4 attention 64 16 128 8 64 0 1 0 175 0 0 0
 gemma4 attention 128 0 128 1 32 1 0 0 255 16 0 0
 gemma4 attention 128 0 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 0 128 2 32 1 0 0 254 0 0 0
@@ -3090,6 +3102,8 @@ gemma4 attention 128 0 128 4 16 0 1 0 214 0 0 0
 gemma4 attention 128 0 128 4 16 0 1 1 232 0 0 16
 gemma4 attention 128 0 128 4 32 1 0 0 251 0 0 0
 gemma4 attention 128 0 128 4 32 1 1 0 249 0 0 0
+gemma4 attention 128 0 128 8 32 0 0 0 217 0 0 0
+gemma4 attention 128 0 128 8 32 0 1 0 231 0 0 0
 gemma4 attention 128 1 128 1 32 1 0 0 255 8 0 0
 gemma4 attention 128 1 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 1 128 2 32 1 0 0 253 0 0 0
@@ -3100,6 +3114,8 @@ gemma4 attention 128 1 128 4 16 0 1 0 212 0 0 0
 gemma4 attention 128 1 128 4 16 0 1 1 230 0 0 16
 gemma4 attention 128 1 128 4 32 1 0 0 250 0 0 0
 gemma4 attention 128 1 128 4 32 1 1 0 248 0 0 0
+gemma4 attention 128 1 128 8 32 0 0 0 217 0 0 0
+gemma4 attention 128 1 128 8 32 0 1 0 228 0 0 0
 gemma4 attention 128 2 128 1 32 1 0 0 255 8 0 0
 gemma4 attention 128 2 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 2 128 2 32 1 0 0 253 0 0 0
@@ -3110,6 +3126,8 @@ gemma4 attention 128 2 128 4 16 0 1 0 214 0 0 0
 gemma4 attention 128 2 128 4 16 0 1 1 228 0 0 16
 gemma4 attention 128 2 128 4 32 1 0 0 250 0 0 0
 gemma4 attention 128 2 128 4 32 1 1 0 248 0 0 0
+gemma4 attention 128 2 128 8 32 0 0 0 214 0 0 0
+gemma4 attention 128 2 128 8 32 0 1 0 221 0 0 0
 gemma4 attention 128 4 128 1 32 1 0 0 255 8 0 0
 gemma4 attention 128 4 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 4 128 2 32 1 0 0 253 0 0 0
@@ -3120,6 +3138,8 @@ gemma4 attention 128 4 128 4 16 0 1 0 212 0 0 0
 gemma4 attention 128 4 128 4 16 0 1 1 228 0 0 16
 gemma4 attention 128 4 128 4 32 1 0 0 250 0 0 0
 gemma4 attention 128 4 128 4 32 1 1 0 248 0 0 0
+gemma4 attention 128 4 128 8 32 0 0 0 214 0 0 0
+gemma4 attention 128 4 128 8 32 0 1 0 220 0 0 0
 gemma4 attention 128 8 128 1 32 1 0 0 255 8 0 0
 gemma4 attention 128 8 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 8 128 2 32 1 0 0 253 0 0 0
@@ -3130,6 +3150,8 @@ gemma4 attention 128 8 128 4 16 0 1 0 212 0 0 0
 gemma4 attention 128 8 128 4 16 0 1 1 228 0 0 16
 gemma4 attention 128 8 128 4 32 1 0 0 250 0 0 0
 gemma4 attention 128 8 128 4 32 1 1 0 248 0 0 0
+gemma4 attention 128 8 128 8 32 0 0 0 214 0 0 0
+gemma4 attention 128 8 128 8 32 0 1 0 220 0 0 0
 gemma4 attention 128 16 128 1 32 1 0 0 255 8 0 0
 gemma4 attention 128 16 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 16 128 2 32 1 0 0 253 0 0 0
@@ -3140,6 +3162,8 @@ gemma4 attention 128 16 128 4 16 0 1 0 212 0 0 0
 gemma4 attention 128 16 128 4 16 0 1 1 228 0 0 16
 gemma4 attention 128 16 128 4 32 1 0 0 250 0 0 0
 gemma4 attention 128 16 128 4 32 1 1 0 248 0 0 0
+gemma4 attention 128 16 128 8 32 0 0 0 214 0 0 0
+gemma4 attention 128 16 128 8 32 0 1 0 220 0 0 0
 gemma4 attention 256 0 128 1 32 1 0 0 255 16 0 0
 gemma4 attention 256 0 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 256 0 128 2 32 0 0 0 255 0 0 0
@@ -6749,3 +6773,65 @@ vgemvr Q8G32 1 4 4 101 0 0 0 1 0 0 0 - 12 3328 0 0 0 0 0 0 0 0 0 0 0 158 232 0 2
 vgemvr Q8G32 2 1 4 73 0 0 0 2 0 0 0 - 9 1792 0 0 0 0 0 0 0 0 0 0 0 107 88 0 12 216 442 11 0 818 2028 77 0 0 0 40 4 40 22 0 2 0
 vgemvr Q8G32 2 2 4 89 0 0 0 2 0 0 0 - 10 2304 0 0 0 0 0 0 0 0 0 0 0 144 136 0 17 307 631 13 0 1249 3216 126 0 0 0 80 4 48 31 0 3 0
 vgemvr Q8G32 2 4 4 114 0 0 0 2 0 0 0 - 12 3328 0 0 0 0 0 0 0 0 0 0 0 177 232 0 27 448 1071 14 0 2125 5839 239 0 0 0 160 4 64 35 0 5 0
+family vmix
+# The two kernels of Qwen4's fused hyper-connection mix (src/ops/qwen4_hc/qwen4_hc.cu) that a
+# board without a BF16 MMA runs, sm_70 alone: down_kernel<Fmt, NT>, a CTA 20 rows by a slice of
+# 512 of K, and up_kernel<Fmt, NT>, a CTA 8 channels; fmt is hc::Fmt (0 Q8, 1 BF16, 2 Q4_K,
+# 3 Q5_K, 4 Q6_K), NT the columns of a pass. K is unrolled: what a CTA issues stands outside the
+# loops (outside_total); down's one loop is the sum over the slices by a row group's last CTA.
+# The columns: the key, the resources, the loop's counts and schedule as above, then the
+# pipe counts of the same iteration: I2F, I2FP, FFMA, FMUL, FADD, IMAD, BAR (sass_counts.py).
+# k_iter is the warp's MMA work per iteration over one m16n8 tile (m x n x k / 128).
+family_nvcc 12.8.93
+family_kernels 50
+family_columns family side fmt NT registers stack local shared loops k_iter mma mma_ones mma_shape ldg ldg_bytes ld ld_bytes ldgsts ldgsts_bytes lds lds_bytes sts sts_bytes local local_bytes shfl int fp uniform other total stall_sum sb_waits sb_waits_local outside_total outside_stall outside_waits outside_bar i2f i2fp ffma fmul fadd imad bar sb_waits_global sb_waits_shared
+vmix down 0 1 48 0 0 2260 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 86 7 0 6 108 243 9 0 1155 3318 202 5 1 0 4 0 0 39 0 3 1
+vmix down 0 2 51 0 0 4516 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 102 7 0 6 124 252 10 0 1444 3863 191 5 1 0 4 0 0 42 0 3 1
+vmix down 0 4 64 0 0 9028 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 103 7 0 6 125 263 10 0 1787 4382 210 5 1 0 4 0 0 43 0 3 1
+vmix down 0 8 90 0 0 18052 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 103 7 0 6 125 263 10 0 2466 5364 280 5 1 0 4 0 0 43 0 3 1
+vmix down 0 16 120 0 0 36100 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 103 7 0 6 125 260 10 0 3860 7554 400 5 1 0 4 0 0 43 0 3 1
+vmix down 1 1 48 0 0 2260 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 86 7 0 6 108 243 9 0 1042 3164 156 5 1 0 4 0 0 39 0 3 1
+vmix down 1 2 54 0 0 4516 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 102 7 0 6 124 263 11 0 1327 3619 162 5 1 0 4 0 0 42 0 3 1
+vmix down 1 4 68 0 0 9028 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 102 7 0 6 124 259 10 0 1677 4247 187 5 1 0 4 0 0 42 0 3 1
+vmix down 1 8 94 0 0 18052 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 102 7 0 6 124 261 10 0 2357 5275 246 5 1 0 4 0 0 42 0 3 1
+vmix down 1 16 126 0 0 36100 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 103 7 0 6 125 262 10 0 3737 7427 366 5 1 0 4 0 0 43 0 3 1
+vmix down 2 1 62 0 0 2260 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 86 7 0 6 108 239 12 0 1525 4111 228 5 1 0 4 0 0 39 0 3 1
+vmix down 2 2 62 0 0 4516 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 103 7 0 6 125 263 10 0 1722 4301 216 5 1 0 4 0 0 43 0 3 1
+vmix down 2 4 77 0 0 9028 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 102 7 0 6 124 261 10 0 2068 4914 234 5 1 0 4 0 0 42 0 3 1
+vmix down 2 8 109 0 0 18052 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 103 7 0 6 125 264 10 0 2749 5809 285 5 1 0 4 0 0 43 0 3 1
+vmix down 2 16 125 0 0 36100 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 103 7 0 6 125 264 10 0 4276 8652 440 5 1 0 4 0 0 43 0 3 1
+vmix down 3 1 68 0 0 2260 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 86 7 0 6 108 241 11 0 1736 4391 228 5 1 0 4 0 0 39 0 3 1
+vmix down 3 2 76 0 0 4516 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 102 7 0 6 124 259 10 0 1919 4584 206 5 1 0 4 0 0 42 0 3 1
+vmix down 3 4 80 0 0 9028 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 102 7 0 6 124 261 10 0 2271 5335 232 5 1 0 4 0 0 42 0 3 1
+vmix down 3 8 112 0 0 18052 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 103 7 0 6 125 262 10 0 2983 6404 295 5 1 0 4 0 0 43 0 3 1
+vmix down 3 16 128 0 0 36100 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 103 7 0 6 125 262 10 0 4577 9168 419 5 1 0 4 0 0 43 0 3 1
+vmix down 4 1 62 0 0 2260 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 86 7 0 6 108 239 11 0 1508 3749 222 5 1 0 4 0 0 39 0 3 1
+vmix down 4 2 69 0 0 4516 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 102 7 0 6 124 268 11 0 1798 4165 205 5 1 0 4 0 0 42 0 3 1
+vmix down 4 4 80 0 0 9028 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 102 7 0 6 124 261 10 0 2144 4744 241 5 1 0 4 0 0 42 0 3 1
+vmix down 4 8 107 0 0 18052 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 103 7 0 6 125 262 10 0 2823 5702 305 5 1 0 4 0 0 43 0 3 1
+vmix down 4 16 128 0 0 36100 1 0 0 0 - 4 512 0 0 0 0 4 512 0 0 0 0 1 103 7 0 6 125 263 10 0 4346 8512 431 5 1 0 4 0 0 43 0 3 1
+vmix up 0 1 51 0 0 1024 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 292 731 50 1 0 0 0 0 0 0 0 0 0
+vmix up 0 2 63 0 0 2048 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 360 937 43 1 0 0 0 0 0 0 0 0 0
+vmix up 0 4 63 0 0 4096 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 481 1065 64 1 0 0 0 0 0 0 0 0 0
+vmix up 0 8 96 0 0 8192 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 716 1518 71 1 0 0 0 0 0 0 0 0 0
+vmix up 0 16 127 0 0 16384 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1240 2346 125 1 0 0 0 0 0 0 0 0 0
+vmix up 1 1 40 0 0 1024 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 205 492 22 1 0 0 0 0 0 0 0 0 0
+vmix up 1 2 48 0 0 2048 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 273 608 28 1 0 0 0 0 0 0 0 0 0
+vmix up 1 4 64 0 0 4096 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 394 826 39 1 0 0 0 0 0 0 0 0 0
+vmix up 1 8 90 0 0 8192 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 627 1307 53 1 0 0 0 0 0 0 0 0 0
+vmix up 1 16 125 0 0 16384 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1152 2149 93 1 0 0 0 0 0 0 0 0 0
+vmix up 2 1 53 0 0 1024 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 487 955 62 1 0 0 0 0 0 0 0 0 0
+vmix up 2 2 64 0 0 2048 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 554 1028 63 1 0 0 0 0 0 0 0 0 0
+vmix up 2 4 80 0 0 4096 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 677 1275 76 1 0 0 0 0 0 0 0 0 0
+vmix up 2 8 127 0 0 8192 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 906 1596 96 1 0 0 0 0 0 0 0 0 0
+vmix up 2 16 226 0 0 16384 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1430 2474 111 1 0 0 0 0 0 0 0 0 0
+vmix up 3 1 62 0 0 1024 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 650 1193 57 1 0 0 0 0 0 0 0 0 0
+vmix up 3 2 64 0 0 2048 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 715 1272 62 1 0 0 0 0 0 0 0 0 0
+vmix up 3 4 80 0 0 4096 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 840 1528 67 1 0 0 0 0 0 0 0 0 0
+vmix up 3 8 120 0 0 8192 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1072 1971 88 1 0 0 0 0 0 0 0 0 0
+vmix up 3 16 234 0 0 16384 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1586 2786 117 1 0 0 0 0 0 0 0 0 0
+vmix up 4 1 56 0 0 1024 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 549 1113 63 1 0 0 0 0 0 0 0 0 0
+vmix up 4 2 64 0 0 2048 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 619 1242 70 1 0 0 0 0 0 0 0 0 0
+vmix up 4 4 64 0 0 4096 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 741 1435 83 1 0 0 0 0 0 0 0 0 0
+vmix up 4 8 96 0 0 8192 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 972 1945 89 1 0 0 0 0 0 0 0 0 0
+vmix up 4 16 128 0 0 16384 0 0 0 0 - 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1495 2784 145 1 0 0 0 0 0 0 0 0 0

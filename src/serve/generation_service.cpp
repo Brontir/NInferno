@@ -599,8 +599,10 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     if (profile.drafter_start > 0) {
         std::fprintf(stderr,
                      "speculation | expert offload: a start with the drafter serves %.2f of one "
-                     "without it, whose cache holds %.0f %% of the experts\n",
-                     profile.drafter_start, 100 * price.plain_fraction);
+                     "without it over the loads, %.3f at the requests asked for; that one's cache "
+                     "holds %.0f %% of the experts\n",
+                     profile.drafter_start, profile.drafter_start_asked,
+                     100 * price.plain_fraction);
     }
 }
 
@@ -740,7 +742,14 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     // The expert cache (--expert-offload auto) is sized the same way, after the table is placed.
     const HostTablePlacement asked_table        = engine_options.host_table;
     const ninferno::ExpertOffload asked_offload = engine_options.expert_offload;
-    const std::uint32_t asked_chunk             = engine_options.prefill_chunk;
+    std::uint32_t asked_chunk                   = engine_options.prefill_chunk;
+    // The axes the choice took for its drafter, and those of plain decode in its place (#2376).
+    const KvCacheStorage drafter_kv = engine_options.kv_cache;
+    const auto lay_out = [&, drafting = product::plain_axes_of(engine_options)](bool plain) {
+        if (!options_.plain_axes) { return; }
+        product::apply_plain_axes(engine_options, plain ? *options_.plain_axes : drafting);
+        asked_chunk = engine_options.prefill_chunk;
+    };
     const auto placed                           = [&](ninferno::EngineOptions& options) {
         options.host_table     = asked_table;
         options.host_table     = product::plan_host_table(options);
@@ -883,6 +892,37 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 product::candidate_storages_of(facts, engine_options, gpu.compute_capability));
         } catch (const std::exception&) { return {}; }
     }();
+    // Plans what `engine_options` say without building it: nullopt where nothing fits. `built`: a
+    // family without a plan to stop at built it instead, and it stands.
+    const auto planned_fit = [&](bool& built) -> std::optional<PoolFit> {
+        engine_.reset();
+        built = false;
+        try {
+            build(Gate::Probe);
+            built = true;
+            return pool_fit(engine_->memory_summary());
+        } catch (const ninferno::PlanDeclined&) {
+            return *gated;
+        } catch (const ninferno::CapacityError&) { return std::nullopt; }
+    };
+    // Plain decode in a drafter's place: on its own axes, as a --spec none start, and only where
+    // those do not fit at all on the drafter's (plan_with_speculation's order).
+    const bool two_plains       = product::plain_axes_differ(engine_options, options_.plain_axes);
+    bool plain_on_its_own       = true;
+    const auto plain_fit_of_two = [&](bool& built) {
+        plain_on_its_own = true;
+        lay_out(true);
+        const std::optional<PoolFit> own = planned_fit(built);
+        if (!two_plains || own) { return own; }
+        lay_out(false);
+        const std::optional<PoolFit> drafters = planned_fit(built);
+        plain_on_its_own                      = !drafters;
+        if (drafters) { return drafters; }
+        engine_.reset();
+        built = false;
+        lay_out(true);
+        return own;
+    };
     // What the pool rule weighed for the drafter served (set where it ran), for the start log.
     struct Weighed {
         PoolOutcome outcome;
@@ -954,6 +994,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                     return fit->pool;
                 },
                 [&](product::ServedSpeculation& served) -> std::optional<product::PoolSize> {
+                    lay_out(false);
                     const std::optional<PoolFit> fit = head(served);
                     engine_options.speculative       = head_settings->first;
                     head_served();
@@ -977,21 +1018,15 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 served_speculation_ = std::move(served);
                 bound_load(engine_options.speculative);
             }
-            std::optional<PoolFit> fit;
-            engine_.reset();
-            try {
-                build(Gate::Probe);
-                built = true; // a family without a plan to stop at: it stands built
-                fit   = pool_fit(engine_->memory_summary());
-            } catch (const ninferno::PlanDeclined&) {
-                fit = *gated;
-            } catch (const ninferno::CapacityError&) {}
+            const std::optional<PoolFit> fit =
+                which == PoolBuilt::Plain ? plain_fit_of_two(built) : planned_fit(built);
             if (which == PoolBuilt::Head) {
                 head_settings = {engine_options.speculative, *served_speculation_};
             }
             return fit;
         };
         steps.serve = [&](PoolBuilt which, bool build_it) {
+            lay_out(false);
             if (which == PoolBuilt::Drafter) {
                 served_speculation_        = w.drafted;
                 engine_options.speculative = w.speculative;
@@ -1001,6 +1036,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             } else {
                 engine_options.speculative = SpeculativeOptions{};
                 mark_fit_fallback(engine_options.speculative, "pool_plain");
+                lay_out(plain_on_its_own);
             }
             if (build_it) {
                 engine_.reset();
@@ -1044,6 +1080,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         const auto fits = [&](const product::ServedSpeculation& candidate,
                               product::FallbackStep step) {
             engine_.reset();
+            lay_out(false);
             auto served         = candidate;
             served.fit_fallback =
                 product::fit_refusal(refused_label, engine_options.max_context, first_refusal,
@@ -1077,8 +1114,10 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             mark_fit_fallback(engine_options.speculative, "plain");
             // When plain decode does not fit either, the refusal is plain decode's, and it says
             // that --spec auto was refused first.
+            bool stands = false;
+            if (two_plains) { (void)plain_fit_of_two(stands); }
             try {
-                engine_ = new_engine(Gate::None);
+                if (!stands) { engine_ = new_engine(Gate::None); }
             } catch (const ninferno::CapacityError& plain) {
                 throw ninferno::CapacityError(auto_then_plain_refusal(refused_label, plain.what()));
             }
@@ -1131,6 +1170,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             engine_.reset();
             engine_options.speculative = SpeculativeOptions{};
             mark_fit_fallback(engine_options.speculative, "pool_plain");
+            lay_out(plain_on_its_own);
             try {
                 engine_ = new_engine(Gate::None);
                 served_speculation_.reset();
@@ -1140,6 +1180,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 // its smaller pool serves rather than nothing.
                 served_speculation_        = weighed->drafted;
                 engine_options.speculative = weighed->speculative;
+                lay_out(false);
                 build(Gate::None);
             }
         } else if (pool.keep == product::PoolKeep::Plain) {
@@ -1203,6 +1244,12 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                        .fallback  = fell_back ? "fit_fallback" : "none",
         };
     } else if (!speculation_plain_reason_.empty()) {
+        if (engine_options.kv_cache != drafter_kv) {
+            speculation_plain_reason_ +=
+                "; its KV " + std::string(kv_cache_storage_name(engine_options.kv_cache)) +
+                ", as without a drafter, not the " +
+                std::string(kv_cache_storage_name(drafter_kv)) + " chosen beside one";
+        }
         startup_speculation_ = {.selection = "startup",
                                 .reason    = speculation_plain_reason_,
                                 .fallback  = "startup_plain"};

@@ -518,6 +518,39 @@ ProposalHead planned_proposal_head(const runtime::PlanModelFacts& model,
                             speculative.proposal_head);
 }
 
+void apply_plain_axes(EngineOptions& options, const PlainAxes& axes) {
+    if (axes.kv) {
+        options.kv_cache           = *axes.kv;
+        options.kv_cache_automatic = false;
+    }
+    if (axes.ring) { options.sliding_kv_cache = *axes.ring; }
+    if (axes.state) {
+        options.recurrent_state           = *axes.state;
+        options.recurrent_state_automatic = false;
+    }
+    if (axes.chunk) {
+        options.prefill_chunk               = *axes.chunk;
+        options.prefill_chunk_widens        = !axes.chunk_by_speed;
+        options.prefill_chunk_narrowed_from = axes.chunk_narrowed_from;
+    }
+}
+
+PlainAxes plain_axes_of(const EngineOptions& options) {
+    return {.kv                  = options.kv_cache,
+            .ring                = options.sliding_kv_cache,
+            .state               = options.recurrent_state,
+            .chunk               = options.prefill_chunk,
+            .chunk_by_speed      = !options.prefill_chunk_widens,
+            .chunk_narrowed_from = options.prefill_chunk_narrowed_from};
+}
+
+bool plain_axes_differ(const EngineOptions& options, const std::optional<PlainAxes>& axes) {
+    if (!axes) { return false; }
+    EngineOptions plain = options;
+    apply_plain_axes(plain, *axes);
+    return plain_axes_of(plain) != plain_axes_of(options);
+}
+
 PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                                          const runtime::PlanDeviceFacts& device,
                                          const EngineOptions& options,
@@ -540,8 +573,10 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                                                      std::filesystem::current_path());
         }
     }
-    const auto plan_of              = [&](const SpeculativeOptions& speculative) {
+    // `own`: on the axes plain decode has without a drafter.
+    const auto plan_of = [&](const SpeculativeOptions& speculative, bool own = false) {
         EngineOptions planned     = options;
+        if (own && ask.plain) { apply_plain_axes(planned, *ask.plain); }
         planned.speculative       = speculative;
         runtime::PlanModelFacts m = facts.model;
         planned.speculative.proposal_head = planned_proposal_head(m, speculative);
@@ -566,6 +601,14 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
             }
         }
         return runtime::dry_run_plan(m, device, planned);
+    };
+    // Plain decode in a drafter's place: on its own axes, as a --spec none start, and only where
+    // those do not fit at all on the drafter's (GenerationService's order).
+    const auto plan_of_plain = [&] {
+        runtime::DryRunPlan own = plan_of(SpeculativeOptions{}, true);
+        if (own.fits || !plain_axes_differ(options, ask.plain)) { return own; }
+        runtime::DryRunPlan drafters = plan_of(SpeculativeOptions{});
+        return drafters.fits ? drafters : own;
     };
     const auto step = [&](std::string name, const SpeculativeOptions& speculative,
                           const runtime::DryRunPlan& plan, std::string note = {}) {
@@ -717,7 +760,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
             if (!built) {
                 served.reset();
                 const SpeculativeOptions plain;
-                runtime::DryRunPlan p = plan_of(plain);
+                runtime::DryRunPlan p = plan_of_plain();
                 step("plain", plain, p, "nothing speculative fits: --spec auto decodes plainly");
                 serve(plain, std::move(p));
             }
@@ -730,7 +773,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
                 const PoolDecision pool = pool_rule(
                     *subject, per_request, with_drafter, concurrency,
                     [&] {
-                        plain_plan = plan_of(SpeculativeOptions{});
+                        plain_plan = plan_of_plain();
                         return pool_size_of(*plain_plan, options);
                     },
                     [&](const ServedSpeculation& head) -> std::optional<PoolSize> {

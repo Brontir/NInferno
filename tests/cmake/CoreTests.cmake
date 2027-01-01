@@ -117,6 +117,9 @@ ninferno_add_test(ninferno_filler_step_test LABELS host SOURCES "${CMAKE_CURRENT
 ninferno_add_test(ninferno_materialization_budget_test LABELS host SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_materialization_budget.cpp"
   LIBRARIES ninferno_core)
 
+ninferno_add_test(ninferno_host_cpu_wait_test LABELS host SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_host_cpu_wait.cpp"
+  LIBRARIES ninferno_core_host)
+
 ninferno_add_test(ninferno_host_cpu_quota_test LABELS host SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_host_cpu_quota.cpp"
   LIBRARIES ninferno_core)
 

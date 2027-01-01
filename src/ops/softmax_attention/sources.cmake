@@ -42,11 +42,18 @@ ninferno_target_sources(${codec_kernels} PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/tiled_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/prompt_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/launch.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/prompt_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/tiled_launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/prompt_launch.cu"
 )
 
+if(NINFERNO_BUILD_ARCH GREATER_EQUAL 75)
+  # Prompt tiles whose products are summed in FP16 (gemma4/fp16_prompt.h, kGemma4Fp16Full).
+  ninferno_target_sources(ninferno_ops PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/gemma4/fp16_prompt.cu"
+  )
+endif()
 if(NINFERNO_BUILD_ARCH GREATER_EQUAL 89)
   # The decode tiles that run beside the weight walk (gemma4/thin_decode.h, kGemma4ThinDecode).
   ninferno_target_sources(ninferno_ops PRIVATE

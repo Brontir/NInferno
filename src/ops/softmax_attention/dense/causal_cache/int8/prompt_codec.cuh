@@ -42,9 +42,10 @@ struct Int8PromptCodec {
     static constexpr int kStageBytes        = 2 * kTileBytes + 2 * kScaleBytes;
     static constexpr int kSweepStages       = 2;
     static constexpr CausalPromptCtas kCtas = kInt8PromptCtas;
+    static constexpr CausalPromptTurn kTurn = CausalPromptTurn::Parts;
+    static constexpr bool kRotatedValues    = false;
     // The parts that a sweep's state comes back in between two blocks.
     static constexpr int kStateParts     = 1;
-    static constexpr bool kQueriesCopied = false;
     static constexpr bool kInterleaved   = true;
     static constexpr bool kShiftsScales  = true;
     static_assert(kGroups == 4 && kKVCacheInt8Group == 64);

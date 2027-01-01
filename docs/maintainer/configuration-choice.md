@@ -344,6 +344,10 @@ else the MTP head where its pool does, or, where the facts do not price it, wher
 fifths of plain decode's contexts (DECISIONS 80), else plain decode. A drafter that leaves an
 automatic context below 8,192 tokens gives way wherever the head or plain decode holds that much,
 whatever its price (DECISIONS 353).
+Plain decode that serves in a drafter's place is the start `--spec none` makes: the KV codec, the sliding
+rings' one, the recurrent state and the prefill chunk the same choice takes without a drafter
+(`StartAxes::plain`, #2376), and the pool rule weighs it so. The ones chosen beside the drafter paid for its
+memory. Only the activations stay. Where that start does not fit at all, plain decode keeps the drafter's axes.
 The plan is drawn again at the
 choice's drafter (`product::plan_at_choice`), so the plan, the CLI and the server start the same
 configuration. The server thinks by default; each request runs its own thinking flag's

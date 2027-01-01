@@ -89,6 +89,24 @@ constexpr int kMaxRowGroups = 16;
 
 static_assert(kDownSteps * kThreads * 8 == kDownRows * kDownSlice, "whole lane-steps");
 
+// The CTAs of the two kernels an SM is to hold (__launch_bounds__), as many as their registers
+// allow without a spill: a launch of 208 or 256 CTAs then takes one wave of a board of 64 SMs or
+// more, or two, and not one or two more for a few registers. At one column they need no asking.
+template <Fmt F, int TB>
+constexpr int kDownResident = [] {
+    if (TB == 1) { return 1; }
+    if (TB == 2) { return F == Fmt::Q5K || F == Fmt::Q6K ? 3 : 4; }
+    if (TB == 4) { return F == Fmt::Q8 ? 4 : 3; }
+    return 2;
+}();
+template <Fmt F, int TB>
+constexpr int kUpResident = [] {
+    const bool unpacks = F == Fmt::Q4K || F == Fmt::Q5K;
+    if (TB == 1) { return 1; }
+    if (TB <= 4) { return unpacks && TB == 4 ? 3 : 4; }
+    return unpacks && TB == 16 ? 1 : 2;
+}();
+
 struct DownParams {
     WRef w;
     int n = 0, hidden = 0, tokens = 0;
@@ -141,8 +159,35 @@ constexpr int kOwner = N == 1    ? 5
                        : N == 16 ? 1
                                  : 0;
 
+// One halving: C values become C / 2, over lanes 16 N / C apart. A function of constants, not a
+// pass of a loop: an inner loop whose length the outer one changes is unrolled too late for the
+// values to leave local memory.
+template <int C, int O, int N>
+__device__ __forceinline__ void reduce_halves(float (&v)[N], int lane) {
+    if constexpr (C > 1) {
+        const bool upper = (lane & O) != 0;
+#pragma unroll
+        for (int i = 0; i < C / 2; ++i) {
+            const float low = v[i], high = v[i + C / 2];
+            v[i] = (upper ? high : low) + __shfl_xor_sync(0xffffffffU, upper ? low : high, O);
+        }
+        reduce_halves<C / 2, O / 2>(v, lane);
+    }
+}
+
 template <int N>
 __device__ __forceinline__ float reduce_scatter(float (&v)[N], int lane) {
+    reduce_halves<N, 16>(v, lane);
+#pragma unroll
+    for (int o = 16 / N; o > 0; o >>= 1) { v[0] += __shfl_xor_sync(0xffffffffU, v[0], o); }
+    return v[0];
+}
+
+// reduce_scatter by the loop, for the tensor-core kernel: its values leave local memory there but
+// at sixteen columns, and the recursion's code is 1 to 3 % slower on an RTX 4070 Ti at five to
+// eight.
+template <int N>
+__device__ __forceinline__ float reduce_scatter_loop(float (&v)[N], int lane) {
 #pragma unroll
     for (int c = N, o = 16; c > 1; c >>= 1, o >>= 1) {
         const bool upper = (lane & o) != 0;
@@ -195,7 +240,7 @@ __device__ __forceinline__ void stage_entry(const DownParams& p, int k, int stre
 }
 
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kThreads) down_kernel(DownParams call) {
+__global__ void __launch_bounds__(kThreads, kDownResident<F, TB>) down_kernel(DownParams call) {
     const DownParams p = call.pass<TB>(kDownRows);
     __shared__ __align__(16) float act[TB][kDownSlice];
     __shared__ float red[kDownRows][2][TB];
@@ -361,7 +406,7 @@ struct UpParams {
 // N = 4 TB values a lane ends up with (lane >> kOwner<NC>) + NC h, h < N / NC: the lanes' two upper
 // bits are the stream's, or with 16 columns the upper one and h.
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kThreads) up_kernel(UpParams call) {
+__global__ void __launch_bounds__(kThreads, kUpResident<F, TB>) up_kernel(UpParams call) {
     const UpParams p = call.pass<TB>();
     constexpr int N  = S * TB;
     constexpr int NC = N < 32 ? N : 32; // values a reduce_scatter chunk
@@ -782,7 +827,7 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
         stage_pair<F>(act, asum, t, tid, a);
     }
     {
-        const float v = reduce_scatter<TB>(ss, lane);
+        const float v = reduce_scatter_loop<TB>(ss, lane);
         if (stores<TB>(lane)) { warp_ss[warp][lane >> kOwner<TB>] = v; }
     }
     __syncthreads();
@@ -1281,6 +1326,146 @@ __global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks)
             if (lane < 16 && t < p.tokens) {
                 p.out[static_cast<long long>(t) * p.hidden + c] = __float2bfloat16(m * (1.0F / S));
             }
+        }
+    }
+}
+
+// Four adjacent values of an FP32 activation give the MMA lane two words of high BF16
+// and two of the rounded remainder. A single shared load gets both parts in their original
+// order. Exchange four-channel normalized residuals within the warp in token-pair order.
+__device__ __forceinline__ uint4 q8_activation_packet(float4 a) {
+    const auto hi0 = __floats2bfloat162_rn(a.x, a.y);
+    const auto hi1 = __floats2bfloat162_rn(a.z, a.w);
+    const float2 b = __bfloat1622float2(hi0);
+    const float2 c = __bfloat1622float2(hi1);
+    return make_uint4(*reinterpret_cast<const unsigned*>(&hi0),
+                      *reinterpret_cast<const unsigned*>(&hi1), bf16_pair(a.x - b.x, a.y - b.y),
+                      bf16_pair(a.z - c.x, a.w - c.y));
+}
+
+template <int NT, int kPacketWarps>
+__global__ void __launch_bounds__(32 * kPacketWarps, 1) up_q8_packet_kernel(UpParams p) {
+    constexpr int packets = L / 4, pitch = packets + 4;
+    constexpr int stride = 12; // Eight tokens, plus four to offset alternate streams by 16 banks.
+    static_assert(L == 256 && S == 4);
+    __shared__ uint4 sh[8 * NT][pitch];
+    __shared__ float4 co[NT][kPacketWarps][S][stride];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, q = lane & 3;
+    const int c0 = (int(blockIdx.x) * kPacketWarps + warp) * 4, c = c0 + (g & 3);
+    const int sa = g >> 2, sb = sa + 2, ra = sa * p.hidden + c, rb = sb * p.hidden + c;
+    // Exactly eight scales per row. All four lanes of a quad use the same vector.
+    const auto scales = [&](int row) {
+        return __ldg(reinterpret_cast<const uint4*>(p.w.scales + 16 * row));
+    };
+    const auto scaleA = scales(ra), scaleB = scales(rb);
+    const auto code = [&](int row, int i, int h) {
+        return __ldg(reinterpret_cast<const unsigned*>(p.w.codes) + row * (L / 4) + i * 8 + h * 4 +
+                     q);
+    };
+#if NINFERNO_HAS_PDL
+    // Immutable weight rows can arrive while Down runs: these matrices are bound in Device memory
+    // for the whole run (the expert offload moves the routed experts' banks alone). Keep the codes
+    // packed across the wait. All residual and activation reads follow it.
+    unsigned data[kUpChunks][2][2];
+#    pragma unroll
+    for (int i = 0; i < kUpChunks; ++i) {
+#    pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            data[i][h][0] = code(ra, i, h);
+            data[i][h][1] = code(rb, i, h);
+        }
+    }
+#endif
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int stream_id = lane >> 3, ix = lane & 7;
+    const int row = stream_id * p.hidden + c0;
+    float4 residual[NT];
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+        const int t  = min(8 * nt + 2 * (ix & 3) + (ix >> 2), p.tokens - 1);
+        residual[nt] = __ldcg(reinterpret_cast<const float4*>(p.res + (t * S) * p.hidden + row));
+    }
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+        const int t    = min(8 * nt + 2 * (ix & 3) + (ix >> 2), p.tokens - 1);
+        const float rs = __ldcg(p.rstd + t * S + stream_id);
+        const auto ga  = __ldg(reinterpret_cast<const float4*>(p.gamma + row));
+        const auto r   = residual[nt];
+        co[nt][warp][stream_id][ix] =
+            make_float4(r.x * rs * ga.x, r.y * rs * ga.y, r.z * rs * ga.z, r.w * rs * ga.w);
+    }
+    // A duplicated final column only fills otherwise unused MMA lanes.
+    constexpr int rounds = 8 * NT * packets / (kPacketWarps * 32);
+    float4 lo[rounds];
+    const int j = (warp & 1) * 32 + lane;
+#pragma unroll
+    for (int i = 0; i < rounds; ++i) {
+        const int t = min((warp >> 1) + i * (kPacketWarps / 2), p.tokens - 1);
+        lo[i]       = __ldcg(reinterpret_cast<const float4*>(p.lo) + t * packets + j);
+    }
+#pragma unroll
+    for (int i = 0; i < rounds; ++i) {
+        sh[(warp >> 1) + i * (kPacketWarps / 2)][j] = q8_activation_packet(lo[i]);
+    }
+    __syncthreads();
+
+    float acc[NT][4] = {};
+#pragma unroll
+    for (int i = 0; i < kUpChunks; ++i) {
+        const auto scale = [&](const uint4& v) {
+            return half_word(reinterpret_cast<const unsigned*>(&v)[i / 2] >> (16 * (i & 1)));
+        };
+        const float scA = scale(scaleA), scB = scale(scaleB);
+        unsigned frag[2][4];
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            // Interleave each byte with 0x43. The first mask gives 128 + (x & 127),
+            // the second 128 for a nonnegative byte and 256 for a negative one.
+            // Their BF16 difference is the exact signed integer, including -128.
+            const auto pair = [](unsigned x, int off) {
+                const unsigned v = __byte_perm(x, 0x43, off ? 0x4342 : 0x4140);
+                const unsigned a = v & 0xff7fff7fU;
+                const unsigned b = v & 0xff80ff80U;
+                unsigned z;
+                asm("fma.rn.bf16x2 %0, %1, %2, %3;" : "=r"(z) : "r"(b), "r"(0xbf80bf80U), "r"(a));
+                return z;
+            };
+#if NINFERNO_HAS_PDL
+            const auto a = data[i][h][0], b = data[i][h][1];
+#else
+            const auto a = code(ra, i, h), b = code(rb, i, h);
+#endif
+            frag[h][0] = pair(a, 0);
+            frag[h][1] = pair(b, 0);
+            frag[h][2] = pair(a, 1);
+            frag[h][3] = pair(b, 1);
+        }
+#pragma unroll
+        for (int nt = 0; nt < NT; ++nt) {
+            float dp[4] = {};
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const auto x  = sh[8 * nt + g][i * 8 + 4 * h + q];
+                const auto* a = frag[h];
+                mma_bf16_full_range(dp[0], dp[1], dp[2], dp[3], a[0], a[1], a[2], a[3], x.x, x.y);
+                mma_bf16_full_range(dp[0], dp[1], dp[2], dp[3], a[0], a[1], a[2], a[3], x.z, x.w);
+            }
+#pragma unroll
+            for (int t = 0; t < 4; ++t) acc[nt][t] = fmaf(t < 2 ? scA : scB, dp[t], acc[nt][t]);
+        }
+    }
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+#pragma unroll
+        for (int r = 0; r < 2; ++r) {
+            const auto* a = reinterpret_cast<const float*>(&co[nt][warp][sa][q + 4 * r]);
+            const auto* b = reinterpret_cast<const float*>(&co[nt][warp][sb][q + 4 * r]);
+            float m       = a[g & 3] * sigmoidf_(acc[nt][r]) + b[g & 3] * sigmoidf_(acc[nt][2 + r]);
+            m += __shfl_xor_sync(0xffffffffU, m, 16);
+            const int t = nt * 8 + 2 * q + r;
+            if (lane < 16 && t < p.tokens)
+                p.out[t * p.hidden + c] = __float2bfloat16(m * (1.0F / S));
         }
     }
 }
@@ -2230,6 +2415,35 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
                 if (fd == Fmt::Q8) { fn = down_mma_kernel<Fmt::Q8, 16, false, Mma>; }
             }
             launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream, d);
+            // On the serial path each warp owns four adjacent channels. The 16-byte scale
+            // and activation reads require contiguous groups and aligned input planes.
+            // Through four columns up_mma_kernel has a tile of four and stages half as much.
+            const auto aligned = [](const void* q) {
+                return reinterpret_cast<std::uintptr_t>(q) % 16 == 0;
+            };
+            const int sms         = device_class().sms;
+            const bool multi_wave = hidden / 32 > sms;
+            // A second packet stages eight columns even if only one is live. When the
+            // eight-warp grid already exceeds one CTA per SM, keep the old kernel
+            // until at least half the second packet is useful.
+            const bool filled = tokens <= 8 || tokens >= 12;
+            // With dependent launch use one packet and a grid that fits
+            // alongside Down. The larger block saves repeated input staging.
+            const bool early      = pdl::supported();
+            const bool use_packet = early ? !multi_wave && tokens <= 8 : !multi_wave || filled;
+            if (fu == Fmt::Q8 && use_packet && tokens > 4 && tokens <= 16 && hidden > 1024 &&
+                hidden % 32 == 0 && u.w.row_stride == L && u.w.blocks == kUpChunks &&
+                aligned(u.w.scales) && aligned(u.res) && aligned(u.lo) && aligned(u.gamma)) {
+                // Without early launch prefer the smaller block unless doubling fits the grid.
+                const bool four_warps = !early && (hidden / 16 <= sms || multi_wave);
+                const int warps       = four_warps ? 4 : 8;
+                const UpFn packet =
+                    four_warps
+                        ? (tokens <= 8 ? up_q8_packet_kernel<1, 4> : up_q8_packet_kernel<2, 4>)
+                        : (tokens <= 8 ? up_q8_packet_kernel<1, 8> : up_q8_packet_kernel<2, 8>);
+                launch_decode(packet, dim3(hidden / (4 * warps)), dim3(32 * warps), 0, stream, u);
+                return;
+            }
             launch_decode(up_mma_for<Mma>(fu, tb),
                           dim3((hidden + 4 * kUpWarps - 1) / (4 * kUpWarps)), dim3(32 * kUpWarps),
                           0, stream, u);

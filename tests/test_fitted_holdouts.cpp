@@ -125,7 +125,12 @@ std::optional<std::string> script_holdout(const std::string& script,
 
 // Why a Checked record's script does not reproduce the record's error; empty where it does.
 std::string reproduction_gap(const std::string& script, std::string_view error) {
-    const auto score = script_holdout(script);
+    // Several records may name one script: it runs once.
+    static std::map<std::string, std::optional<std::string>> scores;
+    const auto found  = scores.find(script);
+    const auto& score = found != scores.end()
+                            ? found->second
+                            : scores.emplace(script, script_holdout(script)).first->second;
     if (!score) return "`python " + script + " --holdout` failed or printed no `holdout: ` line";
     if (*score != error) {
         return "`python " + script + " --holdout` prints \"" + *score + "\", the record says \"" +
@@ -407,7 +412,7 @@ const std::vector<Spec>& specs() {
          {"fp8_split_tail", "launch_amortized_tokens"}}, // rules over their parameters
         // Kernels' own fitted launch constants: only the recorded keys are held to definitions.
         {fit::kWideShape, Mode::RecordedOnly, {}, 4},
-        {fit::kPromptSchedule, Mode::RecordedOnly, {}, 5},
+        {fit::kPromptSchedule, Mode::RecordedOnly, {}, 7},
         {fit::kRope, Mode::RecordedOnly, {}, 1},
         {fit::kRmsNorm, Mode::RecordedOnly, {}, 2},
         {fit::kMoePrefill, Mode::RecordedOnly, {}, 2},
@@ -425,7 +430,9 @@ const std::vector<Spec>& specs() {
         {fit::kBf16Vector, Mode::RecordedOnly, {}, 1},
         {fit::kQ8LinearAdd, Mode::RecordedOnly, {}, 2},
         {fit::kMoeInternal, Mode::RecordedOnly, {}, 11},
-        {fit::kQwen4HcCut, Mode::Definitions, {}},
+        // q8_tile compares CTA counts with folded and standalone register capacity.
+        // It does not use or fit the six timing coefficients below that rule.
+        {fit::kQwen4HcCut, Mode::Definitions, {"q8_tile"}},
         {fit::kVoltaForm, Mode::Definitions, {"kWarps"}},
         {fit::kQ4LinearSwiglu, Mode::RecordedOnly, {}, 1},
         // The plans' measured thresholds and per-chip band tables (#718). Deny by default where
