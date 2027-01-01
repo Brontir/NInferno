@@ -10055,3 +10055,17 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## Apply the logit soft cap to four adjacent values
+
+- **Use.** BF16 logits with a soft cap, including the Gemma 4 vocabulary
+  and batches of speculative columns. Keep the FP32 tanh and BF16 rounding.
+- **Prediction.** One straight pass over aligned groups removes the grid
+  stride and exposes independent multiplies and tanh calls. Budget 5 to
+  20 % on a vocabulary, less on cold data. Keep the pair and scalar tails.
+- **Measured.** Four elements by 128 threads preserves the existing CTA
+  span. Eight elements and two vector loads lost on some smaller shapes.
+  Across six GPUs and 21 lengths the four-element version reached 7.41 %
+  at the median of warm graphs and 0.84 % on cold single calls. At 65,536
+  elements and up the same medians were 17.29 and 6.25 %. Six cold cases
+  were slower, all below this size. No added cutoff for small inputs.

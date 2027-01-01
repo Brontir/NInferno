@@ -129,6 +129,10 @@ int main() {
     // Spread well past the cap, so most of the tensor is in saturation rather than in the
     // near-linear region where any monotone function would look right.
     failures += run_case("gemma4 vocab, saturating", 262'144, 30.0F, 300.0F, 0x2345U);
+    // A partial final block of complete four-value groups and a
+    // pair-only count immediately next to it.
+    failures += run_case("partial group grid", 262'148, 20.0F, 300.0F, 0x3214U, 0.19611614F);
+    failures += run_case("pair fallback", 262'146, 30.0F, 100.0F, 0x3215U);
     // An odd count exercises the scalar tail of the paired kernel.
     failures += run_case("odd tail", 262'145, 30.0F, 90.0F, 0x3456U);
     // A single element takes the scalar path outright.
