@@ -40,9 +40,9 @@ constexpr bool gemma4_taller_tile(int arch, int head_dim) {
 constexpr bool gemma4_tall_chain(int arch) { return arch >= 120; }
 
 // A CTA of 256 rows in the time of one of 128 over the same keys, gpt-oss's heads after 4,096 and
-// 24,576 tokens: RTX 40 1.50 to 1.65 (4070 Ti, 4090), RTX 50 1.66 to 1.71 (5070 Ti), RTX 2080 Ti
-// 1.70.
-constexpr double gemma4_taller_time(int arch) { return arch >= 120 ? 1.67 : arch >= 89 ? 1.6 : 1.7; }
+// 24,576 tokens, one-byte and BF16 rows: RTX 40 1.60 and 1.69 (4070 Ti, 4090), RTX 50 1.67 and 1.73
+// (5070 Ti), RTX 2080 Ti 1.70.
+constexpr double gemma4_taller_time(int arch) { return arch == 89 ? 1.64 : 1.7; }
 
 // The tiles of keys and values that a CTA keeps in shared memory at once (DECISIONS 440): with one,
 // its warps meet at four barriers a tile, or eight over one-byte rows, and stand in line for the
