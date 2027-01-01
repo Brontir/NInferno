@@ -312,10 +312,10 @@ __device__ __forceinline__ void mix_fetch(const MixStage& stage, const MixCall<S
 
 // The recurrence over the staged tokens, in recurrent.cuh's arithmetic. A token's output and the
 // next token's product read the same state, so one reduction gives both.
-template <bool Sides, class StateT, int Masks>
+template <bool Sides, class StateT, int Masks, class Stage = MixStage>
 struct MixRecurrence {
     const MixCall<StateT>& c;
-    const MixStage& stage;
+    const Stage& stage;
     const MixTile& t;
     const int lane, row; // its lane and its row of the output
 
@@ -332,8 +332,12 @@ struct MixRecurrence {
 
     __device__ __forceinline__ void publish(int token, float mine) const {
         if ((lane & 11) == 0) {
-            c.recurrent[((t.column + token) * c.heads.H_v + t.head) * kStateDim + row] =
-                __float2bfloat16(mine * stage.scalars(token)[3]);
+            const auto v = __float2bfloat16(mine * stage.scalars(token)[3]);
+            if constexpr (requires { stage.output(token); }) {
+                stage.output(token)[row] = v;
+            } else {
+                c.recurrent[((t.column + token) * c.heads.H_v + t.head) * kStateDim + row] = v;
+            }
         }
     }
 
@@ -558,5 +562,119 @@ __global__ void __launch_bounds__(mixer::kThreads, 8)
     gdn_mix_record_short_kernel(const __grid_constant__ MixCall<__half> c) {
     mix_record<Gate, false, __half, 0, true, true>(c);
 }
+
+#if NINFERNO_BUILD_ARCH >= 80
+// What a CTA with all 128 rows of a head stages of a token: its query, key and value, as MixStage,
+// and the readout `y`, which stays in shared memory until a warp normalizes it.
+struct MixHeadStage {
+    struct alignas(16) Token {
+        __nv_bfloat16 qk[2][kStateDim];
+        float f[4];
+        __nv_bfloat16 v[kStateDim], y[kStateDim];
+    };
+
+    Token* data;
+
+    __device__ __forceinline__ __nv_bfloat16* vector(int token, int kind) const {
+        return data[token].qk[kind];
+    }
+
+    __device__ __forceinline__ float* scalars(int token) const { return data[token].f; }
+
+    __device__ __forceinline__ __nv_bfloat16* values(int token) const { return data[token].v; }
+
+    __device__ __forceinline__ __nv_bfloat16* output(int token) const { return data[token].y; }
+};
+
+// A head's whole mix in one CTA (DECISIONS 422): a warp has four rows of the state. Of the first
+// 3 T warps each convolves one vector of a token: the query, the key or the value. Heads that share
+// a key each make it, and the first of them records it, so no CTA waits for another.
+template <RmsEpilogue Gate>
+__global__ void __launch_bounds__(1024)
+    gdn_mix_head_kernel(const __grid_constant__ MixCall<__half> c) {
+    constexpr int Pairs = kStateDim / 2;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int row = warp * kDvPerWarp, batch = blockIdx.x / c.heads.H_v;
+    const int head = blockIdx.x - batch * c.heads.H_v, qk = c.heads.qk_head(head);
+    const MixTile t{
+        batch, head, qk, 0, c.initial_slots[batch], c.valid(batch), std::int64_t(batch) * c.width};
+    extern __shared__ __align__(16) unsigned char storage[];
+    const MixHeadStage stage{reinterpret_cast<MixHeadStage::Token*>(storage)};
+    LaneState state;
+    if (t.valid > 0) {
+        load_lanes(state,
+                   c.states + (std::int64_t(t.slot) * c.heads.H_v + head) * kStateDim * kStateDim,
+                   row, lane);
+    }
+    pdl::wait_for_dependencies();
+    const int token = warp / 3, kind = warp % 3;
+    if (token < t.valid) {
+        const auto column = t.column + token;
+        const int vector  = kind < 2 ? kind * c.heads.H_qk + qk : 2 * c.heads.H_qk + head;
+        const uint2 bits =
+            mix_convolve<false, true>(c, batch, vector * kStateDim + 4 * lane, token, t.slot);
+        float* scalar = stage.scalars(token);
+        if (kind < 2) {
+            const Float4 v = floats_of(bits);
+            float squares  = 0.0f;
+#    pragma unroll
+            for (int k = 0; k < kQkPerLane; ++k) { squares += v.at[k] * v.at[k]; }
+            const float inverse = rsqrtf(warp_sum(squares) + kQkL2NormEps);
+            store_vec(stage.vector(token, kind) + lane_place(lane), bits);
+            if (lane == 0) { scalar[3 - kind] = kind == 0 ? inverse * c.scale : inverse; }
+            if (kind == 1 && head == qk * c.heads.group_size()) {
+                store_vec(c.key_record + (column * c.heads.H_qk + qk) * kStateDim + 4 * lane, bits);
+            }
+        } else {
+            const auto hv = column * c.heads.H_v + head;
+            store_vec(stage.values(token) + lane * 4, bits);
+            store_vec(c.value_record + hv * kStateDim + lane * 4, bits);
+            if (lane == 0) {
+                const RawGatePair gate = load_source_gate(c.g, c.beta, hv);
+                scalar[0]              = expf(gate.g);
+                scalar[1]              = gate.beta;
+                c.gate_record[hv]      = gate.bits;
+            }
+        }
+    }
+    __syncthreads();
+    if (t.valid > 0) {
+        MixRecurrence<false, __half, 0, MixHeadStage>{c, stage, t, lane,
+                                                      row + (lane >> 4) * 2 + ((lane >> 2) & 1)}
+            .run(state);
+    }
+    __syncthreads();
+    if (warp < c.width) {
+        int out_head = head;
+        if (c.groups > 0) {
+            const int per = c.heads.H_v / c.groups;
+            out_head      = (head % per) * c.groups + head / per;
+        }
+        const auto start = (t.column + warp) * c.heads.H_v;
+        float sums[1]{};
+        float2 xx[2], zz[2], weights[2];
+#    pragma unroll
+        for (int k = 0; k < 2; ++k) {
+            int at        = lane + k * 32;
+            unsigned bits = 0;
+            if (warp < t.valid) bits = load_vec<unsigned>(stage.output(warp) + 2 * at);
+            xx[k]      = bf16x2_bits_to_float2(bits);
+            zz[k]      = __bfloat1622float2(c.gate[(start + head) * Pairs + at]);
+            weights[k] = __bfloat1622float2(c.norm_weight[at]);
+            sums[0] += xx[k].x * xx[k].x + xx[k].y * xx[k].y;
+        }
+        warp_sum_all(sums);
+        const float inv = rsqrtf(sums[0] / float(kStateDim) + c.eps);
+#    pragma unroll
+        for (int k = 0; k < 2; ++k) {
+            const auto x = xx[k], z = zz[k];
+            c.out[(start + out_head) * Pairs + lane + 32 * k] =
+                __floats2bfloat162_rn(rmsnorm_epilogue<Gate>(x.x, inv, weights[k].x, z.x),
+                                      rmsnorm_epilogue<Gate>(x.y, inv, weights[k].y, z.y));
+        }
+    }
+}
+
+#endif
 
 } // namespace ninferno::ops::detail::gated_delta_net

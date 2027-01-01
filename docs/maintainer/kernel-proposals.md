@@ -63,6 +63,25 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Ordered PLE gate bounds on short calls
+
+- **Regime.** Qwen4 and Flash-Next use eight or ten 256-channel chunks per stream.
+  Below 4,096 total chunks each output CTA computes its tap factors, including
+  the serial sum of 32 or 40 value partials. The additional grid fence of
+  [#1833](https://github.com/Brontir/NInferno/pull/1833) remains for long calls.
+- **Mechanism.** Expose the two loop bounds to the compiler without writing
+  the argument. Its partials follow the original order. Check residency
+  with the chosen entry. Other widths still have the runtime bounds.
+- **Controls.** Mutating the parameter placed up to 200 bytes on the stack
+  on SM120a and lost badly. Read-only bounds in both the gate and the
+  coordinate arithmetic beat specializing just the gate on the SM120a screen.
+  Unconditional factor reuse adds a grid barrier to each short call.
+- **Result.** Across RTX 2080 Ti, 3090, 4090, 5070 Ti and 5080, reused inputs
+  gave 1.195× and rotating addresses beyond twice L2 gave 1.144×.
+  Five of 390 eligible cases lost time, all on the 4090, worst 0.971×.
+  The replay compared residual, normalized, history and partial buffers.
+  These are isolated cooperative launches with generated inputs.
+
 ### Resolve wide INT8 QSA bitmaps without serial bit enumeration
 
 - **Regime.** A live Qwen3.8-Flash-Next Q2_0 graph at width one and batch
@@ -9016,6 +9035,24 @@ restriction follows those misses and is separate from the frozen threshold.
   the fastest existing control with gains in the mix across boards.
   Report adverse widths and any unsupported paths.
 
+### Reserve the bounded head's row list in smaller blocks
+
+- **Regime.** The BF16 head marks a row when at least one upper
+  bound reaches a column's threshold. A block covered 2,048 rows
+  before its prefix scan. A short vocabulary has few such blocks.
+- **Prediction.** One float4 of errors, a uint2 of logits and
+  four warps cover 512 rows. Unroll the two column walks by four.
+  Expect 5–15% at the mark kernel and little change to the full head.
+  A warp reservation saved a barrier but needed more atomic operations.
+- **Check.** Generated scores, masks and domain tails. The retained set
+  and every overwritten logit agree. A separate four-kernel graph
+  compared complete final logits on fresh bounds. The reservation
+  order of blocks is unspecified and may change.
+- **Result.** Across 1,024 large cases on RTX 3090, 4080S, 5070 Ti
+  and 5080 the kernel gains 10.15% by geometric mean. 615 reached
+  5%, 62 lost time, minimum 0.921×. The complete head was within
+  noise, 1.00051× across 480 cases. No served improvement claimed.
+
 ### One warp prepares one complete activation slice for Q8 HC Down
 
 - **Regime.** The same fast short-call Combine with one 512-channel
@@ -9054,6 +9091,134 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+## A complete value head in one CTA for GDN verification
+
+- **Regime.** The short batched GDN verify after the projection. Every
+  FP16 state occupies 32 KiB a head. For every token the eight readers
+  of a head each fetch 512 bytes of BF16 query and key and 8 bytes of
+  factors, then the head writes and reads 256 bytes of output to norm.
+  That is 2.28 MiB of issued traffic at 32 heads, B4 T4, beside 4 MiB of
+  state. The repeated vectors can hit L2. Each reader waits on a global
+  counter, then contributes to a head counter.
+- **Counted change.** A complete head in one CTA. Keep the 32 warps'
+  four rows each and the same recurrence. Use three warps a token to
+  stage the convolution, store the readout in shared memory and norm it
+  a warp a token. One CTA writes each key record. Repeating the query
+  and key convolution per value head trades some work for local reuse.
+- **Prediction before timing.** 5–22% at B4–8 T3–4 where there are
+  enough heads. Expect little or a loss at B1. Test the generic, packed
+  and short kernels on the same inputs. Require identical bytes and
+  1.05× over the fastest old entry at target geometries on two boards.
+- **What failed.** At B8 on RTX 3090 four waves of complete heads lost
+  about a fifth to the earlier route. A mostly empty wave also lost on
+  RTX 4090 at 32 heads. Staging norm inputs earlier added about 0–3%
+  cold on useful grids and lost some warm results. Retain the late loads.
+- **Independent check.** Freeze FP16 state, no sides, SM80+, 2–8
+  columns and at least half but at most one wave of complete heads.
+  Predict 5–20% over production at T3–4 on these grids. Against the
+  fastest old kernel 298/333 reached 1.05× on cold chains and
+  294/333 on hot repeats. In 1 cold and 1 warm cases the new
+  kernel trailed production, with a minimum of 0.980×.
+  Each cell uses four reversed
+  timing pairs over generated inputs. Kernel-only measurements.
+
+## Keep the tie order in one integer when finding the pruned head's seeds
+
+- **Regime.** The BF16 output head with the Q6 bound (2228), one
+  block of 256 threads per column. On a head with 262144 rows each
+  thread scans 64 turn winners and compares against 256 thread
+  winners. A plain reading neither suppresses nor adjusts a token.
+- **Hypothesis.** A plain scan can walk int4 vectors without the
+  nested mask and history tests. A filtered scan can issue more
+  independent loads while checking earlier turns. Put the reverse
+  thread index below the place in the ranking key. This preserves
+  the signed order and the lowest-thread tie break with one compare.
+  The logit bounds and order of all products must stay unchanged.
+- **Controls.** Compare rank unrolling alone, the key, direct
+  scanning and deeper reads independently. Test equal logits and
+  absent rows, softcaps, penalties, domain tails and suppression.
+  Sixteen ahead hurt, and the dot-loop unroll lost to the simpler
+  version in the second screen. Retain the original product loop.
+- **Confirmation.** A fresh seed, 13 paired trials and five boards.
+  2233 of 2250 median ratios reached 1.05x, none below 1.00x.
+  Across 300 four-kernel graph cases with generated weights, all
+  logits and bars agreed. Two on RTX 3070 lost time (worst 0.987x).
+  The geometry and sampling options change the absolute saving.
+  Measure the service separately, especially for greedy calls.
+
+## Wide verification on a Q6 copy, fetch four K steps together
+
+- **Regime.** A complete sixteen-row turn, one rank and four token tiles.
+  The copy has a fixed grid. The exact BF16 rescore has a list of rows
+  and may revisit the same shared storage, so it keeps the original loop.
+- **Prediction.** Grouping loads and dropping the first scratch barrier
+  should save at least 5% on Ada and newer with T17–32. Do not change
+  K accumulation order. Leave shorter tiles and partial turns alone.
+- **Checks.** Before and after with the same seed scan. Full CUDA files,
+  generated BF16 matrices turned into actual Q6 planes. Compare all
+  logits, seed words, round state and bounds. Nine reversed timing pairs.
+- **Result.** Across twelve K values at all sixteen widths the copy gets
+  1.249× on RTX 4060 Ti, 1.420× on 4080S, 1.020× on 5070 Ti and
+  1.253× on 5080. 561/768 clear 5%. The 21 slower cases on 5070 Ti
+  reach 0.980×. The complete head with four K warps and one rank gets
+  1.094× across 320 cases, minimum 0.987×. No served claim.
+
+### Pop the winning list when choosing a drafter's eight tokens
+
+- **Regime.** Decision 359, BF16 draft_choices over 4,096-row tiles on SM80+.
+  Each MTP step and each DFlash block without a selector reports eight IDs per
+  column. Test both 90,112 mapped rows and 248,077 public rows at stride 248,320.
+- **Law.** A merge of descending lists uses eight shuffles per tree level,
+  five levels in a warp and three across warps. Repeat in the last CTA.
+  At either level extract eight maxima with REDUX. Live keys are distinct by
+  row or by tile and rank, so only one list advances. A zero winner ends the
+  live entries. Keep the same order and the original floating point path.
+- **Prediction.** 10–30 % on the kernel. Require at least 5 % on multiple boards
+  and byte agreement on choices, probabilities, records, counters and guards.
+- **Measured.** Four confirmation boards, six reversed pairs, direct and mapped
+  heads, MTP at one to eight requests and DFlash at 3, 5, 7 and 11 steps.
+  Freshly written logits gave 1.123×. All 48 fresh cases at eight requests
+  reached 1.05× with a minimum of 1.080×. Including warm and cold replay,
+  14 of 480 were slower, the lowest 0.959× on a cold single column. The pilot
+  reached as low as 0.913×. These are isolated kernel timings.
+
+### Exact activation quantization with one warp per superblock
+
+- Prediction before measurement, base e3e744887b7e. The 16-bit ring's
+  separate quantizer handles 32 BF16 per thread, then sends each pair
+  of blocks through a warp exchange before writing the two planes.
+  A warp per superblock gives one vector load per lane and a single
+  integer reduction for the maximum absolute BF16 bit pattern. A
+  non-finite value still sets the sentinel scale, and signed zeros
+  and small finite values must keep the original code bytes.
+- Compare the existing launch, the same launch with a tree for the
+  maximum, and warp packets of 64, 128 and 256 threads per CTA on
+  generated BF16 rows spanning the production codec layouts. Expect
+  1.15 to 1.6 times the quantizer throughput at 17 to 64 tokens and
+  K from 2048 to 5120, less at 128 to 256 tokens or wide K where
+  memory limits throughput. A full ring projection may barely move.
+  Require the same output bytes including signal writes and padding,
+  at least 1.05 times median kernel throughput and no broad regressions
+  on the production route before considering a change.
+- Measurements after rebasing to e7ff9926d2dc. The selected 256 threads
+  keep the existing grid and clear one missing word each. The 128-thread
+  prototype had higher medians on Blackwell but larger losses elsewhere.
+  For legal modeled layout, width and signal counts on RTX 3090, 4070 Ti,
+  4090 and 5080 with CUDA 12.8, the median paired kernel speedup was
+  17.15 % over stock, 16.12 % over the faster of stock and the tree per
+  turn. Of 1,907 cells, 1,787 cleared 5 % over stock and 8 lost at most
+  3.53 %. Native CUDA 13.4.59 on RTX 5080 and 5090 gave 14.28 % and
+  12.25 % respectively on 980 cells. All 26 losses there were for
+  33 to 48 tokens with signal clearing, at most 0.83 %.
+- The prediction overstated the benefit at 17 to 64 tokens and K from
+  2048 to 5120 (13.64 % and 5.04 %), and understated it at 128 or
+  more tokens (27.66 % and 19.22 % at the same K). No model or board
+  exceptions added. For the six Q4_K projections with layer 8 weights
+  from Qwen3.5 9B and Qwen3.6 27B and generated inputs, median gains
+  on the separate quantizer route were only 0.27 % and 0.05 % for the
+  full projection. All retained tests matched the original bytes. An
+  earlier screen without a transfer fence failed and was discarded.
 
 ## Inkling 2 prompt attention, bytes before products
 

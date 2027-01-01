@@ -39,8 +39,10 @@ constexpr int kBoundThreads = 256; // eight rows, a warp each
 constexpr int kGroup        = 64;  // values a scale
 constexpr int kBarThreads   = 256;
 constexpr int kBarWarps     = kBarThreads / 32;
-constexpr int kMarkThreads  = 256;
-constexpr int kVector       = 8; // BF16 values a 16-byte load
+// Four rows a thread: one vector of errors and one of a column's logits.
+constexpr int kMarkThreads = 128;
+constexpr int kMarkRows    = 4;
+constexpr int kVector      = 8; // BF16 values a 16-byte load
 
 __device__ __forceinline__ float bf16_low(unsigned pair) { return __uint_as_float(pair << 16); }
 
@@ -208,32 +210,53 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     const int* turns     = a.best + static_cast<std::int64_t>(column) * a.turns;
     int best             = INT_MIN;
     int row              = -1;
-    constexpr int kAhead = 4;
-    for (int first = 4 * tid; first < a.turns; first += kAhead * 4 * kBarThreads) {
-        int4 v[kAhead];
+    if (!adjusts && a.reading.suppressed_count == 0) {
+        // Every row may be taken: no look at a list keeps the loads apart. Four turns a vector, and
+        // of equal logits the first turn's stays.
+        for (int first = 4 * tid; first < a.turns; first += 4 * kBarThreads) {
+            const int4 v      = *reinterpret_cast<const int4*>(turns + first);
+            const int items[] = {v.x, v.y, v.z, v.w};
 #pragma unroll
-        for (int j = 0; j < kAhead; ++j) {
-            const int at = first + j * 4 * kBarThreads;
-            v[j]         = at < a.turns ? *reinterpret_cast<const int4*>(turns + at)
-                                        : make_int4(INT_MIN, INT_MIN, INT_MIN, INT_MIN);
-        }
-#pragma unroll
-        for (int j = 0; j < kAhead; ++j) {
-#pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                const int value = i == 0 ? v[j].x : i == 1 ? v[j].y : i == 2 ? v[j].z : v[j].w;
-                const int turn  = first + j * 4 * kBarThreads + i;
-                const int token = turn * 16 + (value & 0xffff);
-                if (value > best && token < a.reading.token_domain &&
-                    !suppressed(a.reading, token) &&
-                    (!adjusts || unadjusted(a, cfg, column, token))) {
-                    best = value;
+            for (int j = 0; j < 4; ++j) {
+                const int token = (first + j) * 16 + (items[j] & 15);
+                if (items[j] > best && token < a.reading.token_domain) {
+                    best = items[j];
                     row  = token;
                 }
             }
         }
+    } else {
+        constexpr int kAhead = 8;
+        for (int first = 4 * tid; first < a.turns; first += kAhead * 4 * kBarThreads) {
+            int4 v[kAhead];
+#pragma unroll
+            for (int j = 0; j < kAhead; ++j) {
+                const int at = first + j * 4 * kBarThreads;
+                v[j]         = at < a.turns ? *reinterpret_cast<const int4*>(turns + at)
+                                            : make_int4(INT_MIN, INT_MIN, INT_MIN, INT_MIN);
+            }
+#pragma unroll
+            for (int j = 0; j < kAhead; ++j) {
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    const int value = i == 0 ? v[j].x : i == 1 ? v[j].y : i == 2 ? v[j].z : v[j].w;
+                    const int turn  = first + j * 4 * kBarThreads + i;
+                    const int token = turn * 16 + (value & 0xffff);
+                    if (value > best && token < a.reading.token_domain &&
+                        !suppressed(a.reading, token) &&
+                        (!adjusts || unadjusted(a, cfg, column, token))) {
+                        best = value;
+                        row  = token;
+                    }
+                }
+            }
+        }
     }
-    order[tid] = best;
+    // One comparison ranks the threads' rows, the lower thread first among equals: ranked() leaves
+    // bits 4 to 15 free, so the place moves up and the thread, counted down, goes below it.
+    static_assert(kBarThreads == 256);
+    const int key = (best & ~0xffff) | ((best & 15) << 8) | (255 - tid);
+    order[tid]    = key;
 
     const auto* h =
         static_cast<const __nv_bfloat16*>(a.hidden) + static_cast<std::int64_t>(column) * a.k;
@@ -251,8 +274,8 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     norm = sqrtf(norm);
 
     int rank = 0;
-    for (int other = 0; other < kBarThreads; ++other)
-        rank += order[other] > best || (order[other] == best && other < tid);
+#pragma unroll 16
+    for (int other = 0; other < kBarThreads; ++other) rank += order[other] > key;
     __syncthreads();
     if (rank < cap) seeds[rank] = row; // -1: fewer than `cap` rows to take one from
     if (lane == 0) part[warp] = CUDART_INF_F;
@@ -297,43 +320,38 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
 
 // ---- the rows that reach a bar ----------------------------------------------------------------
 
-// Eight rows a thread, in every column. Lists the rows that reach a bar, whose logits
+// Four rows a thread, in every column. Lists the rows that reach a bar, whose logits
 // head_rows_kernel computes, and writes the lowest finite value over all.
 __global__ __launch_bounds__(kMarkThreads) void head_mark_kernel(PrunedHeadCall a) {
     __shared__ int before[kMarkThreads / 32 + 1];
     if (*a.count < 0) return;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
-    const int first = (static_cast<int>(blockIdx.x) * kMarkThreads + tid) * kVector;
+    const int first = (static_cast<int>(blockIdx.x) * kMarkThreads + tid) * kMarkRows;
     unsigned mask   = 0;
     if (first < a.rows) {
         auto* logits  = static_cast<__nv_bfloat16*>(a.logits) + first;
         const auto at = [&](int column) {
-            return reinterpret_cast<uint4*>(logits + static_cast<std::int64_t>(column) * a.rows);
+            return reinterpret_cast<uint2*>(logits + static_cast<std::int64_t>(column) * a.rows);
         };
-        float error[kVector];
-#pragma unroll
-        for (int i = 0; i < kVector; i += 4) {
-            const float4 e = *reinterpret_cast<const float4*>(a.errors + first + i);
-            error[i]       = e.x;
-            error[i + 1]   = e.y;
-            error[i + 2]   = e.z;
-            error[i + 3]   = e.w;
-        }
+        const float4 e               = *reinterpret_cast<const float4*>(a.errors + first);
+        const float error[kMarkRows] = {e.x, e.y, e.z, e.w};
+#pragma unroll 4
         for (int t = 0; t < a.columns; ++t) {
-            const uint4 v    = *at(t);
+            const uint2 v    = *at(t);
             const float norm = a.norms[t], bar = a.bars[t];
 #pragma unroll
-            for (int i = 0; i < kVector; ++i) {
-                const unsigned pair = word_of(v, i / 2);
+            for (int i = 0; i < kMarkRows; ++i) {
+                const unsigned pair = i < 2 ? v.x : v.y;
                 const float value   = (i & 1) == 0 ? bf16_low(pair) : bf16_high(pair);
                 const float top     = value + fabsf(value) * kCopyRoundoff + error[i] * norm;
                 if (!(top < bar)) mask |= 1U << i;
             }
         }
         // Not in the loop above: a load there would wait for the store before it.
-        for (int t = 0; t < a.columns; ++t) *at(t) = make_uint4(kLowest, kLowest, kLowest, kLowest);
+#pragma unroll 4
+        for (int t = 0; t < a.columns; ++t) *at(t) = make_uint2(kLowest, kLowest);
         const int inside = a.reading.token_domain - first;
-        if (inside < kVector) mask &= inside > 0 ? (1U << inside) - 1U : 0U;
+        if (inside < kMarkRows) mask &= inside > 0 ? (1U << inside) - 1U : 0U;
     }
     int own = __popc(mask), upto = own;
 #pragma unroll
@@ -364,7 +382,7 @@ __global__ __launch_bounds__(kMarkThreads) void head_mark_kernel(PrunedHeadCall 
 // So the bits are that route's, whatever tiles it has (tests/ops/test_pruned_head.cpp). A row
 // below zero is none. Warp 0 ends with the sums in `total`: rows `group` and `group` + 8, tokens
 // 2 quad and 2 quad + 1 of each tile.
-template <class Decoder, int WK, int NT>
+template <class Decoder, int WK, int NT, bool Whole = false>
 __device__ __forceinline__ void tile_sums(const generic::GemmArgs& args, const int (&row)[2],
                                           const __nv_bfloat16* const (&col)[NT], int ranks,
                                           float (*partial)[NT][4][32], float (&total)[NT][4]) {
@@ -373,11 +391,11 @@ __device__ __forceinline__ void tile_sums(const generic::GemmArgs& args, const i
     constexpr int kMmas = Decoder::kRun / 4;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, quad = lane & 3;
     const int steps = args.k / kStep;
-    Run ring[2][1][1][2];
+    Run ring[Whole ? 4 : 2][1][1][2];
     const auto fetch = [&](Run(&slot)[1][1][2], int step) {
 #pragma unroll
         for (int h = 0; h < 2; ++h)
-            slot[0][0][h] = row[h] < 0
+            slot[0][0][h] = (!Whole && row[h] < 0)
                                 ? Decoder::zero()
                                 : Decoder::load(args, row[h], step * kStep + quad * Decoder::kRun);
     };
@@ -388,17 +406,32 @@ __device__ __forceinline__ void tile_sums(const generic::GemmArgs& args, const i
         const auto compute     = [&](const Run(&slot)[1][1][2], int step) {
             generic::mma_step<Decoder, NT, kMmas, 1, 1>(acc, slot, col, step * kStep, quad, args.k);
         };
-        if (first < end) fetch(ring[0], first);
+        if constexpr (Whole) {
+            // Four token tiles give a step's MMAs enough to do, so four steps' loads go out
+            // together. The sums take the steps in the same order as below.
 #pragma unroll 1
-        for (int step = first; step < end; step += 2 * WK) {
-            if (step + WK < end) fetch(ring[1], step + WK);
-            compute(ring[0], step);
-            if (step + WK >= end) break;
-            if (step + 2 * WK < end) fetch(ring[0], step + 2 * WK);
-            compute(ring[1], step + WK);
+            for (int step = first; step < end; step += 4 * WK) {
+#pragma unroll
+                for (int i = 0; i < 4; ++i)
+                    if (step + i * WK < end) fetch(ring[i], step + i * WK);
+#pragma unroll
+                for (int i = 0; i < 4; ++i)
+                    if (step + i * WK < end) compute(ring[i], step + i * WK);
+            }
+        } else {
+            if (first < end) fetch(ring[0], first);
+#pragma unroll 1
+            for (int step = first; step < end; step += 2 * WK) {
+                if (step + WK < end) fetch(ring[1], step + WK);
+                compute(ring[0], step);
+                if (step + WK >= end) break;
+                if (step + 2 * WK < end) fetch(ring[0], step + 2 * WK);
+                compute(ring[1], step + WK);
+            }
         }
         if constexpr (WK > 1) {
-            __syncthreads(); // warp 0 has read the sums before these
+            // Whole has one rank and one turn: nothing was in `partial` before.
+            if constexpr (!Whole) { __syncthreads(); }
             if (warp > 0) {
 #pragma unroll
                 for (int n = 0; n < NT; ++n)
@@ -433,9 +466,12 @@ __device__ __forceinline__ int ranked(int row, float logit, int place) {
 // The copy's product with every row, or the head's with the rows kept (every row where they are too
 // many, and in a round that sits the bound out). The rows are dealt to the CTAs sixteen a turn: a
 // graph fixes the grid, not their count. WK * 32 threads, sixteen warps' worth of them an SM.
-template <class Decoder, int WK, int NT>
+template <class Decoder, int WK, int NT, bool Whole = false>
 __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadCall a, int ranks) {
     constexpr bool kCopy = !std::is_same_v<Decoder, generic::Bf16Decoder>;
+    // Whole: the copy's rows are whole turns, and launch_rows gives each a CTA. So a CTA has one
+    // turn, and no row is missing.
+    static_assert(!Whole || (kCopy && NT == 4 && WK == 4));
     __shared__ float partial[WK > 1 ? WK - 1 : 1][NT][4][32];
     if (kCopy && *a.rest > 0) return;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -444,10 +480,10 @@ __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadC
     // The copy took two fifths of the whole head's time, and a kept row, which lies alone, takes
     // half as much again as it does there: past three eighths of the rows nothing is won, and all
     // of them are quicker than most.
-    const int kept  = *a.count;
-    const bool wide = kept > a.rows / 8 * 3;
-    const bool all  = kCopy || kept < 0 || wide;
-    const int count = all ? a.rows : kept;
+    const int kept                   = *a.count;
+    const bool wide                  = kept > a.rows / 8 * 3;
+    const bool all                   = kCopy || kept < 0 || wide;
+    [[maybe_unused]] const int count = all ? a.rows : kept;
     if (!kCopy && kept >= 0 && blockIdx.x + blockIdx.y + threadIdx.x == 0) {
         if (wide) *a.rest = *a.pause;
         *a.pause = wide ? min(2 * *a.pause + 1, kRestRounds) : 0;
@@ -459,17 +495,20 @@ __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadC
         const int token = token0 + n * 8 + group;
         col[n]          = token < a.columns ? x + static_cast<std::int64_t>(token) * a.k : nullptr;
     }
-    for (int turn = blockIdx.x; turn * 16 < count; turn += gridDim.x) {
+    for (int turn = blockIdx.x; Whole || turn * 16 < count; turn += gridDim.x) {
         int row[2];
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
             const int at = turn * 16 + h * 8 + group;
-            row[h]       = at >= count ? -1 : all ? at : a.kept[at];
+            row[h]       = Whole ? at : at >= count ? -1 : all ? at : a.kept[at];
         }
         float total[NT][4];
-        tile_sums<Decoder, WK, NT>(kCopy ? a.copy : a.head, row, col, kCopy ? 1 : ranks, partial,
-                                   total);
-        if (warp > 0) continue;
+        tile_sums<Decoder, WK, NT, Whole>(kCopy ? a.copy : a.head, row, col, kCopy ? 1 : ranks,
+                                          partial, total);
+        if (warp > 0) {
+            if constexpr (Whole) { return; }
+            continue;
+        }
         if constexpr (kCopy) {
             // The best of the sixteen rows in each column, for head_bar_kernel.
 #pragma unroll
@@ -498,6 +537,7 @@ __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadC
                     __float2bfloat16_rn(total[n][e]);
             }
         }
+        if constexpr (Whole) { return; }
     }
 }
 
@@ -519,6 +559,14 @@ void launch_rows(const PrunedHeadCall& call, int ranks, int sm_count, cudaStream
     } else if (call.columns <= 16) {
         launch(head_rows_kernel<Decoder, WK, 2>, 2);
     } else {
+        if constexpr (kCopy && WK == 4) {
+            // NINFERNO-SPECIAL(arch:sm89): four steps ahead pay for their registers from Ada on
+            // (DECISIONS 428).
+            if (NINFERNO_BUILD_ARCH >= 89 && call.rows % 16 == 0) {
+                launch(head_rows_kernel<Decoder, WK, 4, true>, 4);
+                return;
+            }
+        }
         launch(head_rows_kernel<Decoder, WK, 4>, 4);
     }
 }
@@ -543,7 +591,7 @@ void pruned_head_launch(const PrunedHeadCall& call, SumOrder order, int sm_count
     }
     head_bar_kernel<<<static_cast<unsigned>(call.columns), kBarThreads, 0, stream>>>(call);
     CUDA_CHECK(cudaGetLastError());
-    head_mark_kernel<<<static_cast<unsigned>(div_up(call.rows, kMarkThreads * kVector)),
+    head_mark_kernel<<<static_cast<unsigned>(div_up(call.rows, kMarkThreads * kMarkRows)),
                        kMarkThreads, 0, stream>>>(call);
     CUDA_CHECK(cudaGetLastError());
     using Head = generic::Bf16Decoder;
