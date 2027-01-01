@@ -31,6 +31,9 @@
     X(GgmlIq2Xxs, wide::Iq2Xxs)                                                                    \
     X(GgmlIq1S, wide::Iq1S)                                                                        \
     X(GgmlIq1M, wide::Iq1M)                                                                        \
+    X(U4Zp, wide::U4Zp<128>)                                                                       \
+    X(U4ZpG64, wide::U4Zp<64>)                                                                     \
+    X(U4ZpG32, wide::U4Zp<32>)                                                                     \
     X(Nvfp4, wide::Nvfp4<false>)                                                                   \
     X(Bf16, wide::Bf16<false>)                                                                     \
     X(Fp8, wide::Fp8RowBf16)                                                                       \

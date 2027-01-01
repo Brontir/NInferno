@@ -1082,6 +1082,85 @@ struct Iq1M : Ternary<Iq1M> {
     }
 };
 
+// The published int4 weights of AWQ, GPTQ and compressed-tensors: 128 bytes of codes a superblock, two
+// consecutive values a byte (codes), a zero point (high, a byte under 128) and an FP16 scale (scales)
+// a group of Group values. A value is its group's scale times the code less the zero. A byte's
+// second value keeps its bits where they lie, sixteenfold, and has a scale and a zero of its own.
+template <int Group>
+struct U4Zp : NoTable {
+    static_assert(Group == 32 || Group == 64 || Group == 128);
+    static constexpr WideOrder kOrder = WideOrder::Straight;
+    static constexpr PlaneBytes kPlanes{128, 256 / Group, 512 / Group};
+    static constexpr int kGroups = Group == 32 ? 2 : 1; // of a lane
+
+    struct Head {
+        unsigned scale, zero; // of the lane's groups
+    };
+
+    struct Scales {
+        unsigned less[kGroups], scale[kGroups]; // of a byte's two values
+    };
+
+    using Run = uint2;
+
+    template <class Args>
+    __device__ __forceinline__ static Head head(const Args& a, int c, unsigned block) {
+        if constexpr (Group == 32) {
+            return {plane_load<unsigned>(a.scales, block, kPlanes.scales, 4 * c),
+                    plane_load<std::uint16_t>(a.high, block, kPlanes.high, 2 * c)};
+        } else {
+            const int g = Group == 64 ? c : c >> 1;
+            return {plane_load<std::uint16_t>(a.scales, block, kPlanes.scales, 2 * g),
+                    plane_load<std::uint8_t>(a.high, block, kPlanes.high, g)};
+        }
+    }
+
+    // A weight is at most its scale times 15 or the zero. The four lanes of a row hold its groups.
+    __device__ __forceinline__ static float largest(const Head& h) {
+        const float2 zero = two_bytes(h.zero, false);
+        float most        = fabsf(half_value(h.scale & 0xffffU)) * fmaxf(zero.x, 15.0F);
+        if constexpr (kGroups == 2) {
+            most = fmaxf(most, fabsf(half_value(h.scale >> 16)) * fmaxf(zero.y, 15.0F));
+        }
+        most = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, 1));
+        most = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, 2));
+        return 0.015625F * most;
+    }
+
+    __device__ __forceinline__ static Scales scales(int /*c*/, const Head& h, float by) {
+        const float2 zero = two_bytes(h.zero, false);
+        Scales out;
+#pragma unroll
+        for (int g = 0; g < kGroups; ++g) {
+            const float z = g == 0 ? zero.x : zero.y;
+            const float s = half_value((h.scale >> (16 * g)) & 0xffffU) * by;
+            out.less[g]   = two_halves(-1024.0F - z, -1024.0F - 16.0F * z);
+            out.scale[g]  = two_halves(s, 0.0625F * s);
+        }
+        return out;
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
+        return plane_load<uint2>(a.codes, block, 128, 32 * c + 8 * u);
+    }
+
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
+                                                   unsigned (&out)[2]) {
+        const int g      = kGroups == 2 ? u >> 1 : 0;
+        const unsigned w = step < 2 ? r.x : r.y;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            // 1024 and the byte's low four bits, 1024 and its high ones.
+            const unsigned two =
+                __byte_perm(w, 0x64646464U, 0x4040U + 0x101U * (2 * (step & 1) + i)) & 0xfff0ff0fU;
+            out[i] = bits_of(
+                __hmul2(__hadd2(half2_of(two), half2_of(s.less[g])), half2_of(s.scale[g])));
+        }
+    }
+};
+
 // NVFP4: 128 bytes of E2M1 codes a superblock, two consecutive values a byte (codes), an E4M3 scale
 // a 16 values (scales), a group's word of a lane's four runs where nvfp4_scale_offset has it, and a
 // divisor a row. Its scales lie by the row, so a superblock's number keeps the row apart
