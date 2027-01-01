@@ -2,8 +2,10 @@
 #include "artifact/fixture.h"
 #include "artifact/formats.h"
 #include "artifact/views.h"
+#include "core/arena.h"
 #include "core/debug_poison.h"
 #include "core/device.h"
+#include "core/weight_peak.h"
 #include "ninferno/types.h"
 
 #include <cuda_runtime.h>
@@ -529,6 +531,19 @@ void joined_rows(DeviceContext& device) {
                     parent.geometry.shape == expected.shape && is_complete_weight(all),
                 "joined rows are no complete parent with FP32 multipliers");
         require(native_weight(all).n == 12, "joined rows are no native weight");
+        if (weight_has_peak(parent.geometry)) {
+            // The bound of the joined codes reaches the matrix a kernel is handed.
+            DeviceArena again(sizeof(float));
+            launch_weight_reach(parent.data, 12, kColumns, static_cast<float*>(again.base()),
+                                nullptr);
+            CUDA_CHECK(cudaDeviceSynchronize());
+            const float* const bound = native_weight(all).peak;
+            float found = 0.0F, counted = 0.0F;
+            require(bound != nullptr, "a row-scaled FP8 matrix lost its bound");
+            CUDA_CHECK(cudaMemcpy(&found, bound, sizeof found, cudaMemcpyDeviceToHost));
+            CUDA_CHECK(cudaMemcpy(&counted, again.base(), sizeof counted, cudaMemcpyDeviceToHost));
+            require(found > 0.0F && found == counted, "the bound is not the joined rows' own");
+        }
         std::vector<std::byte> want(expected.bytes), got(expected.bytes);
         std::size_t at = 0;
         for (const auto& object : objects) {
