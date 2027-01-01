@@ -57,6 +57,8 @@ template <class Geo, int Arch>
 inline constexpr bool kGemma4Fp16Full = gemma4_fp16_sums(Arch, Geo::D, true);
 template <class Geo, int Arch>
 inline constexpr bool kGemma4Fp16Sliding = gemma4_fp16_sums(Arch, Geo::D, false);
+template <class Geo, int Keys, int Arch>
+inline constexpr int kGemma4PromptTiles = gemma4_prompt_tiles(Arch, Keys, Geo::D);
 
 template <class Geo, int WR, int Bc, bool Fp8, bool Chain = false>
 [[nodiscard]] Gemma4AttentionKernel gemma4_fp16_prompt_kernel();

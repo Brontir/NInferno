@@ -492,7 +492,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // More than one tile of keys and values in shared memory: while the warps work on one, each
     // thread writes its chunks of the next, which it asked for a tile earlier, so one barrier a
     // tile is left. Every warp folds its tiles in the same order, so the bytes are the same.
-    constexpr int Tiles = Sum16 ? detail::gemma4_prompt_tiles(kGemma4BuildArch, Bc, D) : 1;
+    constexpr int Tiles = Sum16 ? detail::kGemma4PromptTiles<Geo, Bc, kGemma4BuildArch> : 1;
     constexpr bool Ring = Tiles > 1;
     constexpr bool BytePrompt = Fp8 && Ring;
     // NINFERNO-SPECIAL(arch:sm100,sm110,sm120): ptxas folds the rescale into the tile add

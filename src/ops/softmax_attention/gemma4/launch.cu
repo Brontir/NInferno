@@ -401,7 +401,7 @@ void launch_attention(const Gemma4AttentionArgs& args, dim3 grid, cudaStream_t s
                     gemma4_fp16_prompt_kernel<Geo, WR, Bc, Fp8, Chain>();
                 static ::ninferno::PerDevice<bool> raised;
                 constexpr int Smem =
-                    Tile::SmemBytes * gemma4_prompt_tiles(kGemma4BuildArch, Bc, Geo::D);
+                    Tile::SmemBytes * kGemma4PromptTiles<Geo, Bc, kGemma4BuildArch>;
                 ::ninferno::allow_dynamic_smem(raised, sums, Smem);
                 sums<<<grid, Tile::Threads, Smem, stream>>>(args);
                 CUDA_CHECK(cudaGetLastError());
