@@ -1540,7 +1540,7 @@ double prefill_linears_seconds(const ModelFacts& model, const CardFacts& card,
         moe && std::all_of(model.linears.begin(), model.linears.end(), [&](const LinearShape& l) {
             return !l.expert || fp16_bank_cost(l, quant, gen, activations) != nullptr;
         });
-    TileKernel banks = TileKernel::Int8;
+    TileKernel banks = TileKernel::Int8; // with fp16 no price: each bank reads its own below
     switch (fp16 ? ExpertBanks::Int8 : moe ? quant.expert_banks : ExpertBanks::Int8) {
     case ExpertBanks::Int8: banks = TileKernel::Int8; break;
     case ExpertBanks::A16: banks = TileKernel::A16; break;

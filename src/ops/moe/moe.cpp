@@ -565,17 +565,17 @@ Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int
     Workspace w;
     const std::int32_t a    = tokens * c.top_k;
     const std::int32_t jobs = max_jobs(a, g.experts, p.job_columns);
-    w.logits       = arena.alloc(DType::FP32, {g.experts, tokens});
-    w.ids          = arena.alloc(DType::I32, {a});
-    w.weights      = arena.alloc(DType::FP32, {a});
-    w.packed_token = arena.alloc(DType::I32, {a});
-    w.slot_of      = arena.alloc(DType::I32, {a});
-    w.job_expert   = arena.alloc(DType::I32, {jobs});
-    w.job_begin    = arena.alloc(DType::I32, {jobs});
-    w.job_count    = arena.alloc(DType::I32, {jobs});
-    w.job_total    = arena.alloc(DType::I32, {1});
+    w.logits                = arena.alloc(DType::FP32, {g.experts, tokens});
+    w.ids                   = arena.alloc(DType::I32, {a});
+    w.weights               = arena.alloc(DType::FP32, {a});
+    w.packed_token          = arena.alloc(DType::I32, {a});
+    w.slot_of               = arena.alloc(DType::I32, {a});
+    w.job_expert            = arena.alloc(DType::I32, {jobs});
+    w.job_begin             = arena.alloc(DType::I32, {jobs});
+    w.job_count             = arena.alloc(DType::I32, {jobs});
+    w.job_total             = arena.alloc(DType::I32, {1});
     w.mid                   = arena.alloc(DType::BF16, {mid_row(g, p), a});
-    w.y            = arena.alloc(DType::BF16, {g.hidden, a});
+    w.y                     = arena.alloc(DType::BF16, {g.hidden, a});
     // Volta's HMMA stages read x through the f16 pre-pass, which writes the padding zeros itself,
     // and an R8 gate/up the router's quantized rows.
     if (g.input != g.hidden && !p.volta_hmma && !router_quantizes_x(p)) {
