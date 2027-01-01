@@ -572,6 +572,14 @@ __device__ __forceinline__ float sampling_penalized_logit(float raw, int v, cons
     return sampling_apply_penalties(raw, c, bias, stored, added);
 }
 
+// What the penalties and the bias add to the logit of a token that a drafter weighs, from the
+// counts as the last round left them. A banned token keeps nothing of its chance and stays a
+// number.
+__device__ __forceinline__ float draft_adjustment(float logit, int token, const SamplingConfig& c) {
+    constexpr float kRuledOut = -80.0F;
+    return max(sampling_penalized_logit(logit, token, c, {}) - logit, kRuledOut);
+}
+
 // Load both stripe tokens, their biases and their counts before consuming either. The draft
 // prefix belongs to the column, so one walk supplies both counts.
 __device__ __forceinline__ void
