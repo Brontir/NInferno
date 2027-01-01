@@ -66,7 +66,18 @@ struct WeightParent {
     WeightGeometry geometry;
     const std::byte* data      = nullptr;
     float weight_scale_divisor = 0.0F;
+    // BF16 on the device: where the largest magnitude of its values lies, on the device too
+    // (core/weight_peak.h). Null: not known.
+    const float* peak = nullptr;
 };
+
+// Whether an upload finds WeightParent::peak of an object: a BF16 matrix.
+[[nodiscard]] bool weight_has_peak(const WeightGeometry& geometry) noexcept;
+
+// A parent for a plan or a query, without bytes: addresses never read, distinct by `index`, and in
+// place of NVFP4's divisor and a BF16 matrix's peak ones that say they are there.
+[[nodiscard]] WeightParent described_weight_parent(WeightGeometry geometry,
+                                                   std::uintptr_t index = 0);
 
 struct WeightRegion {
     const WeightParent* parent = nullptr;

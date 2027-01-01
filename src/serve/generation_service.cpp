@@ -619,6 +619,8 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         gpu.activations  = options_.activations;
         gpu.stop_chains  = options_.speculative.stop_chains;
         gpu.thinks       = chats_think();
+        gpu.block_drafters =
+            product::plan_host_table(engine_options_of(options_)) != HostTablePlacement::Disk;
         auto subject =
             product::speculation_subject(options_.artifact_path, gpu, options_.spec_profile);
         if (options_.speculation_mode) {

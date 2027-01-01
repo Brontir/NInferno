@@ -583,21 +583,42 @@ void check_known() {
         {"rtx4090", QType::GGML_IQ1_S, big, LinearPolicy::AllowA8, 512, true, 0,
             "mmq-prefill-gate"},
         {"rtx2080ti", q6k, big, LinearPolicy::AllowA8, 24, true, 0, "mmq-prefill-gate"},
-        // the block-scaled FP8 tile of a prefill call on a board with the E4M3 MMA (#1265); A16Only
-        // keeps the register MMA
-        {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 0,
+        // block-scaled FP8 in a prefill call: the E4M3 tile on an RTX 50 (#1265), the wide one on
+        // an
+        // RTX 40 and where the policy has 16-bit activations alone
+        {"rtx5090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 0,
             "fp8-block-rule"},
+        {"rtx5090", QType::FP8_E4M3FN_B128_F32, big, a16, 512, true, 0, "wide-prefill-rule"},
+        // nor does the E4M3 tile take a K that ends inside its block
+        {"rtx5090",
+            QType::FP8_E4M3FN_B128_F32,
+            {4096, 2880},
+            LinearPolicy::AllowA8,
+            512,
+            true,
+            0,
+            "wide-prefill-rule"},
+        {"rtx5090",
+            QType::FP8_E4M3FN_ROW_F32,
+            {4096, 2880},
+            LinearPolicy::AllowA8,
+            512,
+            true,
+            0,
+            "wide-prefill-rule"},
+        {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 0,
+            "wide-prefill-rule"},
         // a route probe forcing quantized activations times that tile too, not the register MMA
         {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 5,
             "route-probe", "", "fp8b.128x128"},
         // and the tile of a weight with a multiplier a row: beside W4A4 matrices, where they run.
         // Alone it takes two rows an activation where the build has the kernels (below), else the
-        // table's band of 16-bit routes
+        // wide tile, as on an RTX 40
         {"rtx5090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA8, 4096, true, 0,
-         ops::detail::kNativeNvfp4 ? "fp8-pair-rule" : "route-table",
-         ops::detail::kNativeNvfp4 ? "ranker" : "measured"},
+         ops::detail::kNativeNvfp4 ? "fp8-pair-rule" : "wide-prefill-rule",
+         ops::detail::kNativeNvfp4 ? "ranker" : ""},
         {"rtx4090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA4, 4096, true, 0,
-            "rmma-rule"},
+            "wide-prefill-rule"},
     };
     // A round of several sequences: the ring answers ahead of the matrix kernel's rule for them.
     {

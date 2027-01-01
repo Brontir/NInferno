@@ -16,12 +16,14 @@ void launch_wide_prepare(WideOrder order, bool short_rows, const GemmArgs& a, in
     const auto kernel =
         short_rows
             ? (order == WideOrder::Nibbles ? wide::wide_prepare_kernel<WideOrder::Nibbles, true>
+               : order == WideOrder::Lines ? wide::wide_prepare_kernel<WideOrder::Lines, true>
                                            : wide::wide_prepare_kernel<WideOrder::Straight, true>)
         : order == WideOrder::Halves   ? wide::wide_prepare_kernel<WideOrder::Halves>
         : order == WideOrder::Quarters ? wide::wide_prepare_kernel<WideOrder::Quarters>
         : order == WideOrder::Eighths  ? wide::wide_prepare_kernel<WideOrder::Eighths>
         : order == WideOrder::Nibbles  ? wide::wide_prepare_kernel<WideOrder::Nibbles>
         : order == WideOrder::Pairs    ? wide::wide_prepare_kernel<WideOrder::Pairs>
+        : order == WideOrder::Lines    ? wide::wide_prepare_kernel<WideOrder::Lines>
                                        : wide::wide_prepare_kernel<WideOrder::Straight>;
     const int ctas    = wide_prepare_ctas(wide_unit_tokens(a.tokens, columns));
     const auto shared = static_cast<std::size_t>(wide::prepare_shared(a.k));

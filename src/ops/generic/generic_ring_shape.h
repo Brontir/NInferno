@@ -195,8 +195,9 @@ inline constexpr int kRingAnyK = 1 << 30;
 //     at 12 tokens, us, a pair and split rows: RTX 4070 Ti 113.2 and 124.1, RTX 5070 Ti 66.2 and
 //     67.5. Ampere's take pairs to 24 columns: after a launch twelve formats there are 1 to 25 %
 //     faster on an RTX 3090 than split rows that quantize their own, and on an RTX 3060 4 to 19,
-//     but IQ3_S (+2) and a Q5_K of 4096x4096 (+10). At 32 columns they are 7 to 54 % slower, the
-//     formats of groups of 16 aside (DECISIONS 452).
+//     but IQ3_S (+4). Not where an SM holds one CTA of pairs and two of split rows (Q5_K, Q8_0):
+//     Q5_K 12288x5120 took 18 % longer on an RTX 3060. With groups of 16 pairs win there too (Q6_K
+//     -8). At 32 columns they are 7 to 54 % slower, groups of 16 aside (DECISIONS 452).
 //   A tile that quantizes its activation itself saves the launch before it, 1 to 2 us, and costs
 //     its CTAs the quantization of what they multiply (ring_direct), for which Ampere's have no
 //     time from 9 tokens. 15360x3840 at 24, itself and after a launch: RTX 3090 71.3 and 59.2, RTX
@@ -205,11 +206,9 @@ inline constexpr int kRingAnyK = 1 << 30;
 //     a long K 128 rows. At 32, 64 rows and 128 with a quantization of their own: 8192x3840 RTX
 //     4090 24.9 and 27.4, RTX 4070 Ti SUPER 37.6 and 40.3, RTX 4060 Ti 72.4 and 73.7;
 //     5120x17408 71.3 and 71.0, 116.9 and 110.3, 241.2 and 229.1.
-inline constexpr RingExactForm kRingExactAmpere[] = {{16, kRingAnyK, 32, 2, true},
-                                                     {24, kRingAnyK, 32, 2, false},
-                                                     {32, kRingAnyK, 64, 1, false},
-                                                     {64, kRingAnyK, 128, 1, false},
-                                                     {96, kRingAnyK, 128, 1, false}};
+inline constexpr RingExactForm kRingExactAmpere[] = {
+    {16, kRingAnyK, 32, 2, true},  {24, kRingAnyK, 32, 2, false},  {24, kRingAnyK, 64, 1, true},
+    {32, kRingAnyK, 64, 1, false}, {64, kRingAnyK, 128, 1, false}, {96, kRingAnyK, 128, 1, false}};
 inline constexpr RingExactForm kRingExactAda[]    = {
     {16, kRingAnyK, 32, 2, true}, {32, kRingAnyK, 64, 2, true},  {48, kRingAnyK, 128, 1, true},
     {64, 12288, 64, 1, false},    {64, kRingAnyK, 128, 1, true}, {96, kRingAnyK, 128, 1, false}};
@@ -247,6 +246,12 @@ inline constexpr int kRingQuantizeInstructions = 255;
 // tile (ring_hides_quantizer) and the same of a 16-bit one (ring_direct).
 inline constexpr double kRingDirectShare = 0.9;
 
+// The shared memory of an SM on the boards of an architecture the tile is compiled for, the
+// architecture table's (generic_ring.cpp holds the two equal): what a kernel's CTAs share.
+[[nodiscard]] constexpr int ring_sm_bytes(int arch) noexcept {
+    return (arch == 80 || arch == 87 ? 164 : arch >= 90 && arch < 120 ? 228 : 100) * 1024;
+}
+
 // The bytes of weight a clock the DRAM brings an SM on the boards a 16-bit tile's form is chosen
 // for (RingBoard::bytes_a_clock): RTX 3090 6.7 and 3060 7.2, RTX 4070 Ti SUPER 3.9, the most of its
 // architecture's, RTX 5090 4.4 and 5070 Ti 5.2.
@@ -264,7 +269,8 @@ inline constexpr double kRingDirectShare = 0.9;
 // A 16-bit tile is compiled to one of the two, where its form may quantize (RingExactForm) by the
 // same share of its architecture's boards: each thread has a block more for every eight columns.
 // The launch before it against the tile alone, the same rows, calls of 1 to 16 tokens of twelve
-// formats on five boards (DECISIONS 452), by that share: to 0.9 -5 to +12 %, past it -33 to +7.
+// formats on five boards (DECISIONS 452), by that share: to 0.9 -5 to +12 %, past it -34 to +7,
+// and NVFP4's short calls of an RTX 3090 (9 us) +13.
 // Eight columns on Blackwell always do: past 0.9 the launch costs them 2 to 21 %.
 [[nodiscard]] constexpr bool ring_direct(const RingCodec& codec, const RingTile& tile,
                                          int arch = kRingBuildArch) noexcept {
@@ -375,7 +381,12 @@ inline constexpr int kRingSplitLight        = 1140;
     if (schedule == kRingExact) {
         const RingExactForm* form = ring_exact_forms(arch);
         while (form->columns < columns || form->k < k) ++form;
-        const RingTile tile{columns, form->rows, form->superblocks, 2};
+        RingTile tile{columns, form->rows, form->superblocks, 2};
+        // Ampere's pairs of 24 columns that leave no room for a second CTA (RingExactForm).
+        if (arch < 89 && columns == 24 && codec.work.group == 32 &&
+            2 * ring_shared_bytes(codec, tile, arch) > ring_sm_bytes(arch)) {
+            tile = RingTile{columns, form[1].rows, form[1].superblocks, 2};
+        }
         return ring_shared_bytes(codec, tile, arch) <= kRingBlockBytes
                    ? tile
                    : RingTile{columns, 64, 1, 2};
@@ -419,12 +430,6 @@ int ring_dram_banks(int bus_bits, double gbps) = delete;
 static_assert(ring_dram_banks(384, 16) == 384 && ring_dram_banks(512, 8) == 1024 &&
               ring_dram_banks(192, 16) == 192 && ring_dram_banks(0, 16) == 0 &&
               ring_dram_banks(192, 0) == 0);
-
-// The shared memory of an SM on the boards of an architecture the tile is compiled for, the
-// architecture table's (generic_ring.cpp holds the two equal): what a kernel's CTAs share.
-[[nodiscard]] constexpr int ring_sm_bytes(int arch) noexcept {
-    return (arch == 80 || arch == 87 ? 164 : arch >= 90 && arch < 120 ? 228 : 100) * 1024;
-}
 
 // The work of a call is a row of units, `steps` of them a tile's K, cut evenly over the CTAs: no
 // last wave and no idle SM, whatever the matrix. The CTAs take the shares from the last to the
@@ -552,7 +557,7 @@ inline constexpr double kRingHeavyInstructions = 0.3;
 // 3090 the format's.
 //
 // Past six bytes the 16-bit tiles run as many warps as leave a thread the registers its columns
-// ask for: sixteen, of 128 each, to 16 columns, twelve to 32, eight from 40. With 128 a wider tile
+// ask for: sixteen, of 128 each, to 16 columns and eight past them. With 128 a wider tile
 // reads up to 13 values a unit back from its frame, which are not in L1 beside its stages: five of
 // them made a SwiGLU call of Q2_K at 20 tokens 31 % longer (RTX 3090). The calls whose tile an SM
 // has room for four of (24 columns) or two of (from 40), formats of one to four bits, 4096x3840
@@ -562,10 +567,15 @@ inline constexpr double kRingHeavyInstructions = 0.3;
 //   40          7         -18.8   -2.7                -11.9   +6.8
 //   48          4         -20.1  -11.6                -14.2   -3.9
 //   56          1         -23.6  -17.3                -12.7   -7.3
+// And of 32 columns, 64 rows of one superblock, an SM has room for three in seven formats of one
+// to three bits. Two are faster (DECISIONS 452), 17408x5120, 5120x17408 and 4096x4096, percent:
+//   formats                     RTX 3090         RTX 3060
+//   IQ1_S, IQ2_XXS              -1 to -12         +3 to -29
+//   Q2_K, IQ3_XXS, Q3_K         -5 to -18         -1 to -33
 [[nodiscard]] constexpr int ring_fed_warps(const RingCodec& codec, const RingWork& work,
                                            const RingTile& tile, double bytes_a_clock) noexcept {
     if (bytes_a_clock <= 0.0 || bytes_a_clock > kRingRichBytes) {
-        return tile.planes == 1 || tile.columns <= 16 ? 16 : tile.columns <= 32 ? 12 : 8;
+        return tile.planes == 1 || tile.columns <= 16 ? 16 : 8;
     }
     return ring_instructions_a_byte(codec, work, tile) > kRingHeavyInstructions ? 8 : 12;
 }
@@ -714,7 +724,8 @@ inline constexpr int kRingSpareColumns = kRingBuildArch < 89 ? 16 : kRingBuildAr
 //     runs three (ring_fed_warps).
 //   RTX 3090: Gemma's rounds are best with two (three +1.0 to +1.7 %) and Qwen's of 1 and 6
 //     tokens with three (two +0.3 to +1.7 %); the 16-bit tile of 12 tokens, 24 columns, is best
-//     with two in both (three +3.2 and +2.7 %). The law runs three.
+//     with two in both (three +3.2 and +2.7 %). The law runs three, and past 16 columns two
+//     (ring_fed_warps).
 //
 // Split rows (kRingSplit, on Ampere's boards of 100 KiB) run one, though an SM has room for two of
 // the light formats: the eight warps of one issue on every clock of an SM's partitions, and a
