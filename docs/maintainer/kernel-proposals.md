@@ -10084,3 +10084,18 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Prediction.** From the W4A4 tile at double the width: 40 to 48 % less a call from 1,024 tokens on, and 15 %
   more tokens a second of a Glimmer prompt.
 - **Measured.** MEAS455 Decision 455.
+
+## The stored INT8 values in the prompt attention's product
+
+- **Seen.** 36 % of a 37,000-token prompt of Qwen3.5 9B NVFP4 on an RTX 5070 Ti is the prompt attention, and
+  its value product widens every INT8 code to FP16.
+- **Idea.** The value scale belongs to the key: put it in the weight, and multiply u8 weights, in steps of the
+  row's largest in a tile, by the s8 codes.
+- **Prediction.** Half the tensor time of the value product and no decoding: 10 to 20 % of a call.
+- **Measured.** A call after 8,192 keys and more +7 to +11 % on an RTX 5070 Ti and +12 to +20 % on RTX 40.
+- **Dropped.** Eight bits of a weight are too few. On 391,536 tokens of Qwen3.5 9B NVFP4 the divergence from
+  `exact` rises from 0.00147 to 0.00176 and its median by 22 %, where `fast` may lose a tenth. Carrying each
+  key's rounding to the next would cost about half of the gain. And a prompt of up to 24,000 tokens on an RTX
+  4060 Ti read no faster: there the attention is a small part of it.
+- **Dropped beside it.** Skipping tiles whose keys weigh nothing: 0.02 % of a warp's tiles are below 2^-12 of
+  the row's largest. Two warps of a scheduler half a tile apart: 3 to 4 % slower.
