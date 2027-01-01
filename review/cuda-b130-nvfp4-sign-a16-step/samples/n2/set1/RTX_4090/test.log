@@ -1,0 +1,20 @@
+Traceback (most recent call last):
+  File "<kit>/fetch_public.py", line 55, in <module>
+    blob=dst.read_bytes() if dst.exists() else load(man)
+  File "<kit>/fetch_public.py", line 48, in load
+    return b''.join(pool.map(piece,range(0,w['bytes'],chunk)))
+  File "/usr/lib/python3.10/concurrent/futures/_base.py", line 621, in result_iterator
+    yield _result_or_cancel(fs.pop())
+  File "/usr/lib/python3.10/concurrent/futures/_base.py", line 319, in _result_or_cancel
+    return fut.result(timeout)
+  File "/usr/lib/python3.10/concurrent/futures/_base.py", line 458, in result
+    return self.__get_result()
+  File "/usr/lib/python3.10/concurrent/futures/_base.py", line 403, in __get_result
+    raise self._exception
+  File "/usr/lib/python3.10/concurrent/futures/thread.py", line 58, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "<kit>/fetch_public.py", line 46, in piece
+    return get(man['url'],man['shard_bytes'],w['start']+o,min(w['bytes']-o,chunk))
+  File "<kit>/fetch_public.py", line 36, in get
+    raise RuntimeError("range fetch failed") from None
+RuntimeError: range fetch failed
