@@ -163,6 +163,10 @@ std::optional<MoeStagePrice> price_moe_stage(const MoeStageShape& shape, MoeStag
                 act_rows * (x_cols * kBf16BytesPerValue + shape.cols * kBf16BytesPerValue);
         }
     }
+    // The FP16 tile multiplies a copy of its activation, of a gate/up as of a down stage.
+    if (kind == MoeStageKernel::Fp16) {
+        out.widen_bytes = act_rows * (x_cols * kBf16BytesPerValue + shape.cols * kF16BytesPerValue);
+    }
     out.bytes = (shape.bank_bytes + shape.bias_bytes) * touched / shape.experts +
                 act_rows * act_read + assignments * shape.out_rows * kBf16BytesPerValue +
                 out.quantize_bytes + out.widen_bytes;
@@ -192,6 +196,7 @@ std::optional<MoeStagePrice> price_moe_stage(const MoeStageShape& shape, MoeStag
         if (rate <= 0) return std::nullopt; // no int8 tensor cores on this generation
         break;
     case MoeStageKernel::RegisterMma:
+    case MoeStageKernel::Fp16: // the same MMAs; what FP16 sums save has no term here
     case MoeStageKernel::VoltaHmma: {
         const auto bf16 = bf16_mma_rate(board, out.compute_note);
         if (!bf16) return std::nullopt;
@@ -276,6 +281,8 @@ const char* moe_kernel_name(MoeStageKernel kind) {
         return "r8";
     case MoeStageKernel::W4a8:
         return "w4a8";
+    case MoeStageKernel::Fp16:
+        return "fp16";
     case MoeStageKernel::RegisterMma:
         return "rmma";
     case MoeStageKernel::VoltaHmma:
@@ -354,6 +361,9 @@ std::vector<MoeCandidate> moe_candidates(const MoeWeights& weights, const MoeCon
                                               "stages stay off the tier";
             return false;
         }
+        case MoeStageKernel::Fp16:
+            why = "a prompt's calls alone take it, and there it is the choice";
+            return false;
         case MoeStageKernel::VoltaHmma:
             // The production predicate (select_plan's Volta authority): the build's features, both
             // banks, the fragment layout rule, K and the geometry, from kMoeVoltaHmmaMinTokens.
@@ -378,8 +388,9 @@ std::vector<MoeCandidate> moe_candidates(const MoeWeights& weights, const MoeCon
         if (price->compute_priced) c.seconds = price->seconds;
     };
     const auto selected_price = priced(selected);
-    for (const MoeStageKernel kind : {MoeStageKernel::R8, MoeStageKernel::W4a8,
-                                      MoeStageKernel::RegisterMma, MoeStageKernel::VoltaHmma}) {
+    for (const MoeStageKernel kind :
+         {MoeStageKernel::R8, MoeStageKernel::W4a8, MoeStageKernel::Fp16,
+          MoeStageKernel::RegisterMma, MoeStageKernel::VoltaHmma}) {
         MoeCandidate c;
         c.kernel = kind;
         if (kind == selected) {
