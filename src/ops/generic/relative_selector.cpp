@@ -42,7 +42,10 @@ bool candidate_speed_width(Route route, const Problem& p, const Weight& w, int t
                    ? mmq_call(w, p.policy, p.n, tokens)
                    : p.n % ggml_mmq::kRowMultiple == 0 && mmq_admits(w, p.policy);
     case Family::RingMma:
-        return ring_dispatched(route.schedule, p, tokens);
+        // Past a pass the rule alone gives it a call (ring_round_whole): no race of the fit holds
+        // the tile there.
+        return tokens <= ring_pass_tokens(route.schedule) &&
+               ring_dispatched(route.schedule, p, tokens);
     case Family::W4a8Mma:
     case Family::W4a4Mma:
     case Family::StagedMma:

@@ -4133,7 +4133,15 @@ int check_mx8_wide(const Case& base, std::uint32_t seed) {
     const ops::ScopedPrefillRoutes profile(true);
     int failures = 0;
     for (const std::int32_t t : {17, 70, 257, 1030}) {
-        const auto x = random_bf16(static_cast<std::size_t>(t) * c.hidden, seed + 31, -1.0, 1.0);
+        auto x = random_bf16(static_cast<std::size_t>(t) * c.hidden, seed + 31, -1.0, 1.0);
+        if (t == 17) {
+            // Alternate which lane owns a block's largest magnitude. The last
+            // block of a half-step bank can sit next to a padding block.
+            for (std::size_t i = 0; i < x.size(); i += 32) {
+                const std::size_t begin = i + ((i / 32) & 1) * 16;
+                std::fill_n(x.begin() + begin, 16, 0);
+            }
+        }
         const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
         set(false);
         const Run narrow = run_op(c, l, x, 0, t, residual);
@@ -4737,6 +4745,16 @@ int main(int argc, char** argv) {
                 {
                     const ops::ScopedInvariantRoutes invariant(true);
                     failures += check_iq3_block(c, 759U);
+                    if (gate == QType::GGML_IQ3_XXS && k == 2304) {
+                        // Both experts get all eight slots at T=8. The helper warps
+                        // own just Up, at an offset of one instead of F rows.
+                        Case strided = c;
+                        strided.label += " interleaved";
+                        strided.experts               = 2;
+                        strided.expert_bias           = true;
+                        strided.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+                        failures += check_iq3_block(strided, 9217U);
+                    }
                 }
                 // The relocation fixture fills all twelve device-cache slots.
                 c.experts = 64;
@@ -5187,6 +5205,13 @@ int main(int argc, char** argv) {
                 iq4xs.inter       = 512;
                 iq4xs.expert_bias = true;
                 failures += check_single_subtile_down(iq4xs, 797U);
+                // Exercise direct A8 Down at every admitted job width with and without
+                // the four complete K tiles. The A16 and relocated checks run separately.
+                failures += check_w4a8(iq4xs, 821U, {17, 40, 65});
+                Case six_tiles  = iq4xs;
+                six_tiles.label = "IQ4_XS down K=768";
+                six_tiles.inter = 768;
+                failures += check_w4a8(six_tiles, 823U, {17, 65});
                 failures += check_relocation(iq4xs, 809U, {1, 3, 4, 16},
                                              "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
                 Case iq    = q;

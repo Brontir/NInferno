@@ -515,7 +515,9 @@ int check_down_pairs(const Case& c, std::uint32_t seed) {
     l.published.expert_policy = l.frag.expert_policy = ops::LinearPolicy::AllowA8;
     const auto x = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 9);
     int failures = 0;
-    for (const int t : {31, 32, 33, 63, 64, 65, 129}) {
+    // Q4_K can skip a 16-slot band in either warp. Cross both boundaries.
+    for (const int t : {15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 129}) {
+        if (c.down != QType::GGML_Q4_K && (t <= 17 || (t >= 47 && t <= 49))) continue;
         auto p         = dmoe::select_plan(l.published, l.config, t, true);
         p.w4a8_gate_up = p.w4a8_down = true;
         p.volta_hmma                 = false;
@@ -643,6 +645,9 @@ int main() {
                                           QType::GGML_Q4_0, q, 4, 4, 512, k, A::SwiGlu},
                                          seed += 100);
         }
+        failures += check_down_pairs({"Q4_K fragment Down K=768", QType::GGML_Q4_0,
+                                      QType::GGML_Q4_K, 4, 4, 512, 768, A::SwiGlu},
+                                     seed + 2);
         failures += check_linear_refuses(seed + 1);
     } catch (const std::exception& e) {
         std::cerr << "moe frag test: unexpected exception: " << e.what() << '\n';

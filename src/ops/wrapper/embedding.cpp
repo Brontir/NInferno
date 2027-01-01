@@ -431,4 +431,45 @@ bool try_embedding_with_hidden(const Tensor& ids, const Weight& table, const Ten
     return true;
 }
 
+bool try_embedding_norm_concat(const Tensor& ids, const Weight& table, const Tensor& wa,
+                               const Tensor& hidden, const Tensor& wb, float eps, Tensor& out,
+                               cudaStream_t stream) {
+    const int d = hidden.ne[0], t = ids.ne[0];
+    const bool dense = table.qtype == QType::BF16;
+    const bool q6    = table.qtype == QType::Q6_G64_FP16;
+    if (!(dense || q6 || table.qtype == QType::Q8_G32_FP16) || d <= 2048 || d > 3072 || d % 128 ||
+        t < 1 || t > 16 || !std::isfinite(eps) || eps <= 0 || !table.qdata ||
+        !aligned_to(table.qdata, dense ? 8
+                                 : q6  ? 2
+                                       : 4))
+        return false;
+    const auto plane = [](const Tensor& x, DType type, int rows, int cols) {
+        return x.dtype == type && x.ne[0] == rows && x.ne[1] == cols && x.ne[2] == 1 &&
+               x.ne[3] == 1 && x.data && x.is_contiguous() && aligned_to(x.data, 4);
+    };
+    if (!plane(ids, DType::I32, t, 1) || !plane(hidden, DType::BF16, d, t) ||
+        !plane(wa, DType::BF16, d, 1) || !plane(wb, DType::BF16, d, 1) ||
+        !plane(out, DType::BF16, 2 * d, t) || overlaps(ids, out) || overlaps(hidden, out) ||
+        overlaps(wa, out) || overlaps(wb, out))
+        return false;
+    if (dense)
+        require_dense_metadata(table, hidden);
+    else if (q6)
+        require_q6_metadata(table, hidden);
+    else
+        require_q8_metadata(table, hidden);
+    const auto values = std::size_t(table.shape[0]) * d;
+    const auto writes = [&](const void* ptr, std::size_t bytes) {
+        return overlaps(ptr, bytes, out.data, out.bytes());
+    };
+    if (writes(table.qdata, dense ? 2 * values
+                            : q6  ? values / 2
+                                  : values) ||
+        (q6 && writes(table.qhigh, values / 4)) ||
+        (!dense && writes(table.scales, 2 * values / (q6 ? 64 : 32))))
+        return false;
+    detail::embed_norm_concat_launch(ids, table, wa, hidden, wb, eps, out, stream);
+    return true;
+}
+
 } // namespace ninferno::ops

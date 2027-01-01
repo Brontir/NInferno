@@ -3339,18 +3339,21 @@ std::vector<std::uint16_t> shaped_request_output(const Geometry& geometry, KvCac
 // (ShapedCall::row_keys). The BF16 bits.
 std::vector<std::uint16_t> shaped_cached_output(const Geometry& geometry, KvCacheStorage storage,
                                                 int context, int width, ShapedCaches& caches,
-                                                int row_keys = 0) {
+                                                int row_keys = 0, bool shift_q = false) {
     const int visible    = shaped_cache_keys(context);
     const int table_keys = std::max(visible, row_keys);
     const ops::CausalAttentionExecutionEnvelope envelope{1U, std::uint32_t(table_keys)};
     DeviceCache cache(caches.rows(1).front(), MappingPattern::Identity, table_keys);
-    const auto q_bits = to_bf16_bits(shaped_columns(geometry, 0, width, 1).q);
+    auto q_bits     = to_bf16_bits(shaped_columns(geometry, 0, width, 1).q);
+    const auto size = q_bits.size();
+    if (shift_q) q_bits.insert(q_bits.begin(), 0x7fc1U);
     std::vector<std::int32_t> positions(width);
     for (int j = 0; j < width; ++j) positions[j] = context + j;
-    GuardedDeviceBuffer dq(q_bits.size() * 2), dp(positions.size() * 4), dout(q_bits.size() * 2);
+    GuardedDeviceBuffer dq(q_bits.size() * 2), dp(positions.size() * 4), dout(size * 2);
     dq.copy_from_host(q_bits.data(), q_bits.size() * 2);
     dp.copy_from_host(positions.data(), positions.size() * 4);
-    Tensor tq(dq.data(), DType::BF16, {kHeadDim, geometry.q_heads, width});
+    Tensor tq(static_cast<std::uint16_t*>(dq.data()) + int(shift_q), DType::BF16,
+              {kHeadDim, geometry.q_heads, width});
     Tensor tp(dp.data(), DType::I32, {width});
     Tensor tout(dout.data(), DType::BF16, {kHeadDim, geometry.q_heads, width});
     const auto capacity = ops::causal_softmax_attention_workspace_capacity_bytes(
@@ -3362,7 +3365,7 @@ std::vector<std::uint16_t> shaped_cached_output(const Geometry& geometry, KvCach
                                          cache.view(), envelope, workspace, tout,
                                   device.execution_view());
     cuda_synchronize(device.stream);
-    return copy_from_guarded<std::uint16_t>(dout, q_bits.size());
+    return copy_from_guarded<std::uint16_t>(dout, size);
 }
 
 // The first columns of `wide` that `narrow` holds must match it bit for bit.
@@ -3467,6 +3470,13 @@ int run_prefill_shape_cases(KvCacheStorage storage) {
             };
             const auto wide   = output({.width = 1024, .valid = 1024});
             const auto cached = shaped_cached_output(geometry, storage, context, 1024, caches);
+            if (storage == KvCacheStorage::Int8Group64) {
+                // Seventeen tokens leave an incomplete row group. A contiguous BF16
+                // query need not start on the 16-byte boundary used by packet loads.
+                failures += verify_shape_prefix(
+                    name + "cached displaced Q",
+                    shaped_cached_output(geometry, storage, context, 17, caches, 0, true), cached);
+            }
             for (const int width : {1, 3, 8, 16, 17, 64, 130, 256, 300, 512}) {
                 const std::string call = "W=" + std::to_string(width) + " vs W=1024";
                 failures += verify_shape_prefix(name + call,
