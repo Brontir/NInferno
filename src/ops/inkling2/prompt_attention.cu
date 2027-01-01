@@ -138,7 +138,7 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
     for (int e = 0; e < 2; ++e) {
         position[e]           = has[e] ? positions[(first + row[e]) / G] : origin;
         const std::int64_t at = has[e] ? head_row(row[e]) : 0;
-        m[e] = has[e] ? __bfloat162float(p.sink[at]) : 0.0F, z[e] = 1.0F;
+        m[e] = has[e] ? __bfloat162float(p.sink[at]) * kLog2E : 0.0F, z[e] = 1.0F;
         if (has[e]) {
             const auto* source = reinterpret_cast<const unsigned*>(p.r + at * kRel);
             r[e] = source[t], r[2 + e] = source[4 + t];
@@ -170,7 +170,7 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
     const int end = last + 1;
     load(tile.k, p.k, key0);
     load(tile.v, p.v, key0);
-    const float scale = rsqrtf(static_cast<float>(kDim));
+    const float scale = rsqrtf(static_cast<float>(kDim)) * kLog2E; // logits of base two
     for (; key0 < end; key0 += kKeys) {
         const bool more = key0 + kKeys < end;
         cp_wait<1>();
@@ -204,7 +204,9 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
             cp_commit();
         }
 
-        // The scale, the bias by distance and the mask.
+        // The scale, the bias by distance and the mask, which a tile that every row sees whole
+        // needs not.
+        const bool seen = key0 + kKeys - 1 <= nearest && (p.window == 0 || key0 > last - p.window);
 #pragma unroll
         for (int half = 0; half < kKeys / kStripKeys; ++half) {
             const int key     = key0 + half * kStripKeys;
@@ -233,6 +235,14 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
                 }
                 __syncwarp();
             }
+            if (seen && !biased) {
+#pragma unroll
+                for (int j = 0; j < kStripKeys / 8; ++j) {
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) { s[half * (kStripKeys / 8) + j][i] *= scale; }
+                }
+                continue;
+            }
 #pragma unroll
             for (int j = 0; j < kStripKeys / 8; ++j) {
 #pragma unroll
@@ -241,7 +251,7 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
                     const int distance = position[e] - (key + j * 8 + 2 * t + (i & 1));
                     float& x           = s[half * (kStripKeys / 8) + j][i];
                     x *= scale;
-                    if (biased) { x += strip[quad + 8 * e][distance - nearer]; }
+                    if (biased) { x += strip[quad + 8 * e][distance - nearer] * kLog2E; }
                     if (distance < 0 || (p.window != 0 && distance >= p.window) || !has[e]) {
                         x = -INFINITY;
                     }
@@ -260,12 +270,13 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
             }
             most             = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, 1));
             most             = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, 2));
-            const float fade = expf(m[e] - most);
+            const float fade = exp2_approx_ftz(m[e] - most);
             float sum        = 0.0F;
 #pragma unroll
             for (int j = 0; j < kKeys / 8; ++j) {
                 const __half2 pair =
-                    __floats2half2_rn(expf(s[j][2 * e] - most), expf(s[j][2 * e + 1] - most));
+                    __floats2half2_rn(exp2_approx_ftz(s[j][2 * e] - most),
+                                      exp2_approx_ftz(s[j][2 * e + 1] - most));
                 share[j][e] = *reinterpret_cast<const unsigned*>(&pair);
                 // The sum of what multiplies the values, so that a lone key's share stays one.
                 const float2 rounded = halves(share[j][e]);
