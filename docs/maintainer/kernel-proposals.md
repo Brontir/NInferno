@@ -10443,3 +10443,18 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   Reordering the initial scan lost on Blackwell. Keep the existing scan.
   On the complete four-kernel graph the greedy median changed by only 0.12 %.
   Comparing the bars, norms, seed ids and final logits found no changed bits.
+
+## Scalar trigram windows for the Qwen4 PLE gather
+
+- **Use.** Qwen4 and Flash-Next gather 16 rows per column from three-token
+  contexts or histories, dimensions 128 and 160. Explicit row gathers, staged
+  files and FP32 output stay separate.
+- **Prediction.** Avoid two dynamic loop bounds and replace an unsigned 64-bit
+  remainder per warp by the high product and one correction. Expect 5 to 18 %
+  for device tables at 256 to 4096 columns and less through mapped host memory.
+  Passing reciprocals adds 16 divisions at graph construction, outside CUDA events.
+- **Measured.** Mutating kernel arguments slowed the first trial. A fixed template
+  with the three token products in registers gave a 39.1 % median gain on device
+  across six boards, 742 of 792 cells above 5 %. Mapped IQ4_NL reached 4.34 %
+  median, with a noisy 0.875× tree case on a 5080. All measured BF16 bytes agreed.
+  The address probe covered 98,304 indices per device including a unit divisor.
