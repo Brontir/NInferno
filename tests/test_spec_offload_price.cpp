@@ -288,21 +288,6 @@ int main() {
                        first_over_loads({{0.2, -0.02}, {0.1, 0.0}, {0.15, 0.005}}) == 2,
                    "over the loads, of those that hold the asked one");
         }
-        // The choice over a server's loads (DECISIONS 352): the asked one weighs half, and who
-        // loses over 1 % there is out whatever it wins below.
-        {
-            const auto loads = server_loads(8);
-            expect(loads == std::vector<std::uint32_t>{1, 2, 4, 8} &&
-                       load_weight(loads, 3) == 0.5 &&
-                       std::abs(load_weight(loads, 0) - 1.0 / 6.0) < 1e-15 &&
-                       load_weight(server_loads(1), 0) == 1.0,
-                   "the loads of eight requests and their weights");
-            expect(first_over_loads({{0.05, -0.06}, {0.0, 0.0}}) == 1 &&
-                       first_over_loads({{0.05, -0.009}, {0.0, 0.0}}, 1) == 0 &&
-                       first_over_loads({{0.0, 0.0}, {0.0, 0.0}}, 1) == 1 &&
-                       first_over_loads({{0.2, -0.02}, {0.1, 0.0}, {0.15, 0.005}}) == 2,
-                   "over the loads, of those that hold the asked one");
-        }
         // A depth weighed over the served requests (SelectOptions::load_mean, #1570): mtp:2 gains
         // 1.016 at one request, under the 3 % plain decode needs, and 1.2x that on average over
         // one to eight requests: chosen, at its one-request speed.
