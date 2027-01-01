@@ -1931,6 +1931,58 @@ __global__ void __launch_bounds__(kNormThreads)
     }
 }
 
+// A prompt tile reuses each FP32 weight across four tokens and each BF16 input
+// across two rows. Each dot keeps the lane stride, FFMA order, warp tree and
+// ascending sum over warps of inject_rows_kernel.
+__global__ void __launch_bounds__(kNormThreads)
+    inject_tokens_kernel(const float* w, const __nv_bfloat16* xn, int K, float* inject,
+                         int tokens) {
+    constexpr int Rows = 2, Tokens = 4, Outputs = Rows * Tokens;
+    __shared__ float part[Outputs][kNormThreads / 32];
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int tid = threadIdx.x, row = blockIdx.x * Rows, first = blockIdx.y * Tokens;
+    const auto* weight = w + static_cast<long long>(row) * K;
+    const __nv_bfloat16* x[Tokens];
+#pragma unroll
+    for (int i = 0; i < Tokens; ++i) {
+        // Pad a final partial tile with its first column. Only real columns store.
+        const int t = first + i < tokens ? first + i : first;
+        x[i]        = xn + static_cast<long long>(t) * K;
+    }
+    float acc[Outputs] = {};
+    for (int k = tid; k < K; k += kNormThreads) {
+        float v[Tokens];
+#pragma unroll
+        for (int i = 0; i < Tokens; ++i) { v[i] = __bfloat162float(x[i][k]); }
+#pragma unroll
+        for (int j = 0; j < Rows; ++j) {
+            const float a = weight[static_cast<long long>(j) * K + k];
+#pragma unroll
+            for (int i = 0; i < Tokens; ++i) {
+                const int y = i * Rows + j;
+                acc[y]      = fmaf(a, v[i], acc[y]);
+            }
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < Outputs; ++i) {
+        acc[i] = warp_sum(acc[i]);
+        if ((tid & 31) == 0) { part[i][tid >> 5] = acc[i]; }
+    }
+    __syncthreads();
+    if (tid < Outputs && first + tid / Rows < tokens) {
+        float sum = 0.0F;
+#pragma unroll
+        for (int i = 0; i < kNormThreads / 32; ++i) { sum += part[tid][i]; }
+        inject[(first + tid / Rows) * S + row + tid % Rows] = sum * (1.0F / S);
+    }
+}
+
+// One CTA per two tokens on average. Keep at least a wave of blocks, and
+// amortize the eight accumulators' reductions over at least 16 FMAs each.
+bool tile_inject(int K, int tokens, int sms) { return K >= 16 * kNormThreads && tokens >= 2 * sms; }
+
 // mixed[c, t] = 1/4 sum_s R'[sH + c, t] rstd[s, t] gamma[sH + c] sigmoid(gate[sH + c, t]).
 __global__ void gate_mix_kernel(const float* res, const float* rstd, const float* gamma,
                                 const __nv_bfloat16* gate, int hidden, __nv_bfloat16* out) {
@@ -2692,10 +2744,17 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
                               tokens, static_cast<__nv_bfloat16*>(lo.data),
                               inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr));
     if (weights.inject.data != nullptr) {
-        CUDA_CHECK(pdl::launch_dependent(
-            {dim3(S, tokens), dim3(kNormThreads), 0, stream}, inject_rows_kernel,
-            static_cast<const float*>(weights.inject.data),
-            static_cast<const __nv_bfloat16*>(xn.data), K, static_cast<float*>(out.inject.data)));
+        auto* w      = static_cast<const float*>(weights.inject.data);
+        auto* x      = static_cast<const __nv_bfloat16*>(xn.data);
+        auto* inject = static_cast<float*>(out.inject.data);
+        if (tile_inject(K, tokens, device_class().sms)) {
+            CUDA_CHECK(pdl::launch_dependent(
+                {dim3(S / 2, 1 + (tokens - 1) / 4), dim3(kNormThreads), 0, stream},
+                inject_tokens_kernel, w, x, K, inject, tokens));
+        } else {
+            CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
+                                             inject_rows_kernel, w, x, K, inject));
+        }
     }
     linear(lo, weights.up, gate, policy, workspace, stream);
     CUDA_CHECK(pdl::launch_dependent({dim3((hidden + 255) / 256, tokens), dim3(128), 0, stream},

@@ -4,6 +4,7 @@
 // (H 2048, 4 streams, rank 256, 4 inject rows); the formats are those unsloth's quantizations ship.
 #include "core/arena.h"
 #include "core/device.h"
+#include "core/device_class.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/qwen4_hc.h"
 #include "ops/direct_bf16_weight.h"
@@ -258,6 +259,45 @@ struct Pair {
 // `form`: the Op's own choice for the width (Prompt: under a prompt's routes), or one form forced
 // (each runs at every width).
 enum class Form { Auto, Prompt, Fused, Unfused };
+
+// Rank-320 weights with separate injection rows. The whole prompt has a three-column
+// tail. The halves have the same entry normalization but use one dot per CTA.
+// Compare injection bits only: the up and down projections have their own width cuts.
+int tiled_inject_case(const Pair& w, std::uint32_t seed) {
+    const int sms = device_class().sms, T = 4 * ((sms + 1) / 2) + 3;
+    const auto in         = make_inputs(Qwen4HcEntry::Combine, T, rms(w.down.dense), seed);
+    DeviceBuffer residual = to_device_f32(in.residual), block = to_device_bf16(in.block);
+    DeviceBuffer base = to_device_f32(in.inject), gamma = to_device_f32(in.gamma),
+                 apart = to_device_f32(w.apart);
+    const ops::Qwen4HcMixWeights weights{Tensor(gamma.p, DType::FP32, {K}), w.down.weight,
+                                         w.up.weight, Tensor(apart.p, DType::FP32, {K, S})};
+    constexpr auto policy = ops::LinearPolicy::A16Only;
+    const auto run        = [&](std::initializer_list<int> calls) {
+        DeviceBuffer inject(std::size_t(S) * T * 4);
+        int first = 0;
+        for (int t : calls) {
+            const auto part = [&](const DeviceBuffer& d, DType type, int rows) {
+                return Tensor(static_cast<char*>(d.p) + dtype_size(type) * rows * first, type,
+                                     {rows, t});
+            };
+            const ops::Qwen4HcEntryInputs entry{
+                Qwen4HcEntry::Combine, part(residual, DType::FP32, K), part(block, DType::BF16, H),
+                part(base, DType::FP32, S)};
+            DeviceBuffer updated(std::size_t(K) * t * 4), mixed(std::size_t(H) * t * 2);
+            ops::Qwen4HcMixOutputs out{Tensor(updated.p, DType::FP32, {K, t}),
+                                       Tensor(mixed.p, DType::BF16, {H, t}),
+                                       part(inject, DType::FP32, S)};
+            DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(H, weights, policy, t));
+            ops::qwen4_hc_mix(entry, weights, kEps, policy, out, arena, nullptr);
+            cuda_synchronize();
+            first += t;
+        }
+        return from_device<std::uint32_t>(inject, std::size_t(S) * T);
+    };
+    if (run({T}) == run({T / 2, T - T / 2})) { return 0; }
+    std::cerr << "FAIL: qwen4_hc_mix: splitting the prompt changed separate injection bits\n";
+    return 1;
+}
 
 int mix_case(const Pair& w, Qwen4HcEntry kind, int tokens, std::uint32_t seed,
              bool ticket_page = true, Form form = Form::Auto) {
@@ -780,6 +820,7 @@ int main() {
         for (int t : {1, 4, 17}) {
             failures += mix_case(flash, Qwen4HcEntry::Combine, t, 9000 + t);
         }
+        failures += tiled_inject_case(flash, 9101);
         failures += mix_case(flash, Qwen4HcEntry::Plain, 3, 9100);
         failures += mix_case(flash, Qwen4HcEntry::Init, 2, 9200);
         const Pair head{make_weight(QType::Q8_G32_FP16, R, K, seed + 2),
