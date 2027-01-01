@@ -93,6 +93,25 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and slot permutations, byte equality throughout. The R8
   fused epilogue keeps its previous code.
 
+### Send Inkling 2 filtered K and V directly to the prompt cache
+
+- **Where.** At D128 and Dr16, a prompt above 128 total columns puts
+  prepared K and V back in the frame and rereads them in a cache copy.
+  Without the observer the next consumer reads only the cache.
+- **Prediction before timing on 0d77e5400.** Pair each query with its
+  relative row and clip both in one warp. Normalize filtered K and V in
+  dedicated warps and write each BF16 result just once. Expect over 10%
+  above 128 columns through 4096 versus both current launches and a
+  forced extension of the short in-place append.
+- **Results.** Pairing alone with in-place append lost up to 11.58%
+  in the screen. The direct version measured 15.824 to 11.264 us
+  on Inkling 2 Mini shapes with two public pairs of clip tables and
+  generated activations. Median speedup +37.63% over dispatch,
+  +25.49% against the faster control per pair across 6 GPUs.
+  236 of 240 cells reached 5%. The 10% forecast missed some short
+  prompts. Keep the existing observer boundary and short path.
+  This times preparation and append only.
+
 ### Let the Inkling 2 prompt warps walk bias, scores and values without meeting
 
 Before measuring at 67c01e161 (#2493 and #2510). A CTA on a wide

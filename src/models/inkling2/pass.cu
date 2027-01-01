@@ -312,10 +312,10 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         Tensor q3(q.data, DType::BF16, {D, Hq, n}), k3(k.data, DType::BF16, {D, Hkv, n});
         Tensor v3(vv.data, DType::BF16, {D, Hkv, n}), r3(r.data, DType::BF16, {Dr, Hq, n});
         const ops::Gemma4KvLayer& kv = bound.kv[static_cast<std::size_t>(v.slot)];
-        // Fold the short BF16 column append into the warp that prepared the row.
-        // Preserve the observer boundary before a separate append.
-        const bool append = !observe && D == 128 && Dr == 16 && Hkv >= 2 && Hkv <= 16 && n <= 128 &&
-                            kv.k.dtype == DType::BF16;
+        // Only the observer sees the prepared K/V columns in the frame.
+        // Keep the short call's in-place prepare and the filter fusion.
+        const bool append =
+            !observe && D == 128 && Dr == 16 && Hkv >= 2 && Hkv <= 16 && kv.k.dtype == DType::BF16;
         const ops::Inkling2PrepareParams prep{
             c_.qk_clip,         c_.rel_clip, c_.rms_norm_eps,        c_.log_scale_alpha,
             c_.log_scale_floor, full,        append ? &kv : nullptr, T};
@@ -336,8 +336,13 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                 ops::inkling2_conv_pair(k_rows, L.key_conv, kt, ks, v_rows, L.value_conv, vt, vs,
                                         Hkv, s);
             }
-            ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
-                                            positions, prep, s);
+            if (append && n > 128) {
+                ops::inkling2_prepare_to_cache(q3, k3, v3, r3, L.query_clip, L.relative_clip,
+                                               positions, prep, s);
+            } else {
+                ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
+                                                positions, prep, s);
+            }
         }
         see("Qcur-0", q);
         see("Kcur-0", k);
