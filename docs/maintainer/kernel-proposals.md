@@ -8765,3 +8765,27 @@ gained 0.89% on that board. The other three losses were on RTX 4090,
 at most 0.086 us in the median. All six orders agreed bytewise on each
 board. The ordinary prefill profile reaches this tile. The
 invariant profile bypasses it. No model throughput was measured.
+
+### Share rotated append and score columns in grouped K8V4
+
+- **Regime.** D256 fast grouped K8V4 append, one to eight tokens. In the
+  same CTA the previous fused path encodes the planes in series, writes V
+  with half a warp and then uses one score warp per 16 rows. Before native
+  FP8 each score step widens six registers for two FP16 MMAs. Its work
+  can dominate six warps widening values.
+- **Counted change.** Give K and V a warp each and share the standalone
+  row code. On SM8x before SM89, give one or two row tiles eight warps
+  each, leave at least six to widen V and split the score columns into
+  two or four whole stripes. Pass raw FP32 dots to the original owner.
+  Keep every dot, score scale, statistics fold, PV order and merge.
+- **Before timing.** Expect 1.05–1.18× on SM86 at 129–2048 keys for
+  append alone, and 1.08–1.23× for paired scores at T3–4 over 8–64K.
+  Hold out other keys, head counts and batches. Require at least 1.05×
+  on T3–4 at 8K+ over stock on two SM86 devices and matching outputs,
+  cache and partial bytes. All forecasts are in the replay sources.
+- **Measured.** The new E2M1 read table alone missed the gate. The
+  score trial lost at T3–4 on Ada. Native FP8 keeps the prior schedule.
+  On SM86 calls using score stripes, 260/262 reached 1.05×, 0 were slower, minimum 1.046×.
+  Other shapes receive just the append change.
+  The lowest median was 0.965× on RTX 4090 H16/KV2 T4 B8 at 421 keys (9.472→9.813 µs).
+  These are grouped kernel measurements on generated operands.
