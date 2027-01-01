@@ -9772,6 +9772,23 @@ invariant profile bypasses it. No model throughput was measured.
 - On our boards (decision 407): +3.5 % with one chat and +3.1 % with two, `exact`, Qwen4 35B
   UD-IQ2_M on an RTX 3090. Kept on RTX 30 and 40.
 
+## Decode a pair of E2M1 residuals at a time in the two-row expert quantizer
+
+- **Regime.** The activation stage of decision 421, both projections of an NVFP4
+  expert on the four-bit tensor cores. The pilot covers K2304 and K1152 of Inkling 2
+  and K2688 of Nemotron.
+- **Law.** Six trials of sixteen subtractions apiece. Each scalar lookup costs a
+  permute, a conversion and a sign adjustment. Decode a byte with the existing paired
+  conversion and widen to two floats for the same two residual FMAs. The scale,
+  error accumulation and earlier winner on a tie stay in FP32 or their original format.
+- **Prediction.** 12 to 30 % higher throughput on RTX 5070 Ti and 5080. Register
+  pressure and the conversion pipe could limit it. Separately share the maximum
+  between either scale of a trial.
+- **Measured.** 168/168 calls at least 5 % faster across RTX 5060 Ti, 5070 Ti and
+  5080, 1.261 times the throughput by geometric mean. At K2304 and 4096 rows,
+  46.57 to 34.43 us on the 5080. Sharing just the maximum was flat. These times
+  are for the quantizer alone. The code, scale and row factor buffers match by byte.
+
 ## NVFP4 experts of a prompt on the FP4 cores, the activation in two rows
 
 - Gap-map regime and counted law. Experts that the publisher marked W4A16 (Inkling 2 Mini, Nemotron 3.5
