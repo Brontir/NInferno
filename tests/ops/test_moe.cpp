@@ -499,9 +499,10 @@ struct A8Stages {
     bool fp4 = false; // both as two NVFP4 rows (fp4_banks)
 };
 
-// Whether the build runs the case's W4A8 stages on its FP4 MMA (moe.cpp a4x2_banks).
-bool fp4_banks(const Case& c) {
-    return ops::detail::kNativeNvfp4 && c.gate_up == QType::NVFP4 && c.down == QType::NVFP4 &&
+// Whether the build runs the case's W4A8 stages on its FP4 MMA (moe.cpp a4x2_plan): not the jobs of
+// the narrowest tile, which stay on int8.
+bool fp4_banks(const Case& c, int columns = ops::detail::moe::kJobColumns) {
+    return columns != 16 && ops::detail::kNativeNvfp4 && c.gate_up == QType::NVFP4 && c.down == QType::NVFP4 &&
            !c.up && c.input_pad == 0 && c.hidden % 128 == 0 && c.inter % 128 == 0;
 }
 
@@ -516,7 +517,7 @@ A8Stages a8_stages(const Case& c, const ops::detail::moe::MoePlan& p) {
         return {p.w4a8_gate_up, p.w4a8_down,
                 g_mx8 && p.w4a8_gate_up && p.w4a8_down && c.gate_up == QType::MXFP4 &&
                     c.down == QType::MXFP4,
-                fp4_banks(c)};
+                fp4_banks(c, p.job_columns)};
     }
     return {p.gate_up_r8 >= 0, p.down_r8 >= 0};
 }
@@ -1300,6 +1301,15 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
                             c.label + " W4A8 T=" + std::to_string(wide));
     for (const int columns : {16, 32, moe::kJobColumns}) {
         if (!moe::w4a8_tile_admitted(l.weights, columns)) continue;
+        // The narrowest tile of NVFP4 banks has arithmetic of its own (int8 beside the FP4 MMA).
+        A8Stages on_tile = a8;
+        on_tile.fp4      = fp4_banks(c, columns);
+        std::optional<Run> own;
+        if (on_tile.fp4 != a8.fp4) {
+            const auto p = forced(wide, columns);
+            own          = run_op(c, l, x, 0, wide, residual, &p);
+        }
+        const Run& whole = own ? *own : wide_run;
         for (const std::int32_t t : widths) {
             if (t == wide && columns == moe::kJobColumns) continue;
             const std::int32_t offset = wide - t;
@@ -1308,9 +1318,9 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
             const std::string label   = c.label + " W4A8 T=" + std::to_string(t) + "+" +
                                       std::to_string(offset) + " on tiles of " +
                                       std::to_string(columns);
-            failures += compare_run(c, l, x, residual, offset, t, run, a8, label);
+            failures += compare_run(c, l, x, residual, offset, t, run, on_tile, label);
             if (std::memcmp(run.out.data(),
-                            wide_run.out.data() + static_cast<std::size_t>(offset) * c.hidden,
+                            whole.out.data() + static_cast<std::size_t>(offset) * c.hidden,
                             run.out.size() * 2) != 0) {
                 std::cerr << label << ": bytes differ from the T=" << wide << " call\n";
                 ++failures;

@@ -782,8 +782,13 @@ bool mx8_banks(const MoeWeights& w) {
            generic::codec_of(w.down) == generic::WeightCodec::Mxfp4;
 }
 
+// The narrowest job and its tile (wide_columns).
+constexpr int kMoeNarrowColumns = 16;
+
 // NVFP4 expert banks take the FP4 block-scaled MMA with the activation in two NVFP4 rows instead of
 // the int8 W4A8 where the build has it (launch_moe_a4x2): K steps of 128, jobs of up to 128 slots.
+// Experts of few slots stay on the int8 tile of 16 (a4x2_plan): a prompt of 64 tokens is 2 to 5 %
+// slower on a tile of 128, one of 1,024 takes 20 to 46 % longer on int8 (decision 421).
 bool a4x2_banks(const MoeWeights& w) {
     const auto whole = [](const Weight& b) {
         return generic::codec_of(b) == generic::WeightCodec::Nvfp4 && b.k % 128 == 0;
@@ -792,11 +797,17 @@ bool a4x2_banks(const MoeWeights& w) {
            w.gate_up.k == w.router.k;
 }
 
+bool a4x2_plan(const MoeWeights& w, const MoePlan& p) {
+    return p.w4a8() && p.job_columns != kMoeNarrowColumns && a4x2_banks(w);
+}
+
 } // namespace
 
 bool w4a8_tile_admitted(const MoeWeights& w, int columns) {
-    const bool whole =
-        mx8_banks(w) || a4x2_banks(w) || w.gate_up_experts != nullptr || w.down_experts != nullptr;
+    // Relocated experts and the block-scaled MMA of MXFP4 banks know the tile of 64 slots alone,
+    // the FP4 MMA its own of 128 for any job of more than the narrowest tile's slots.
+    const bool whole = mx8_banks(w) || (a4x2_banks(w) && columns != kMoeNarrowColumns) ||
+                       w.gate_up_experts != nullptr || w.down_experts != nullptr;
     return moe_w4a8_tile(columns) && (columns == kJobColumns || !whole);
 }
 
@@ -812,7 +823,7 @@ double bank_bytes(const Weight& bank) {
 // The slots of a wide call's jobs, and the columns of its tiles, by the slots an expert has on
 // average.
 int wide_columns(double slots) {
-    return slots <= kMoeNarrowTileSlots ? 16 : slots <= kMoeMiddleTileSlots ? 32 : kJobColumns;
+    return slots <= kMoeNarrowTileSlots ? kMoeNarrowColumns : slots <= kMoeMiddleTileSlots ? 32 : kJobColumns;
 }
 
 int w4a8_columns(const MoeWeights& w, double slots) {
@@ -1160,7 +1171,7 @@ MoeStageRoutes stage_routes(const MoeWeights& weights, const MoePlan& plan) {
             // Two plain MXFP4 banks on an sm_120a build run the block-scaled MMA with MXFP8
             // activations (launch_moe_w4a8_mx) in the tier's place.
             s.kernel = MoeStageKernel::W4a8;
-            s.name   = a4x2_banks(weights) ? "w4a8.a4x2" : mx8_banks(weights) ? "w4a8.mx8" : "w4a8";
+            s.name   = a4x2_plan(weights, plan) ? "w4a8.a4x2" : mx8_banks(weights) ? "w4a8.mx8" : "w4a8";
         } else if (r8_schedule >= 0) {
             s.kernel   = MoeStageKernel::R8;
             s.schedule = r8_schedule;
@@ -1805,7 +1816,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     const std::int32_t a = t * c.top_k;
     // The list of jobs is the shorter the more slots a CTA has; the workspace holds the longer one.
     const int job_columns =
-        p.w4a8_gate_up && p.w4a8_down && a4x2_banks(w) ? kMoeA4x2Slots : p.job_columns;
+        p.w4a8_gate_up && p.w4a8_down && a4x2_plan(w, p) ? kMoeA4x2Slots : p.job_columns;
     const std::int32_t jobs = max_jobs(a, g.experts, job_columns);
 
     // The shared expert, through the generic projection path: x and its own buffers only, and
@@ -2037,7 +2048,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.w4a8_columns = p.job_columns;
             args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
             set_sm_memory(args, bank);
-            if (a4x2_banks(w)) {
+            if (a4x2_plan(w, p)) {
                 launch_moe_a4x2_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
                 launch_moe_a4x2(first, args, xq.view(), jobs, stream);
             } else if (mx) {
@@ -2102,7 +2113,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.w4a8_columns = p.job_columns;
             args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
             set_sm_memory(args, w.down);
-            if (a4x2_banks(w)) {
+            if (a4x2_plan(w, p)) {
                 launch_moe_a4x2_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
                 launch_moe_a4x2(Stage::Down, args, mq.view(), jobs, stream);
             } else if (mx8_banks(w)) {
