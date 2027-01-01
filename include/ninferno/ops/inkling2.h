@@ -131,6 +131,13 @@ void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& ga
  */
 void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStream_t stream);
 
+// Project the three independent A16 message pairs on one grid only if all three
+// BF16 Store calls select the same supported register MMA schedule. On refusal
+// the caller still owns the three ordinary projections.
+[[nodiscard]] bool try_inkling2_control_down(const Tensor (&pair)[3],
+                                             const Weight* const (&down)[3], Tensor (&out)[3],
+                                             DeviceArena& work, cudaStream_t stream);
+
 // Combine two A16 gain/forget projections only when they cover one BF16
 // weight parent and use the same register MMA schedule. Returns false when
 // the caller should issue the two ordinary projections instead.
