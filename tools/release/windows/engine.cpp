@@ -30,6 +30,7 @@ constexpr const char* kReleaseKey =
     "WoCKgTm4fpmwOM4ASQ+0Av3ASV+RPHQH1rTaXBSHyWCPZokZg==";
 constexpr const wchar_t* kUninstallKey  = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\NInferno";
 constexpr const char* kRootfs           = "ninferno-wsl-rootfs.tar.gz";
+constexpr const char* kLinuxArchive     = "ninferno-linux-x86_64.tar.gz";
 constexpr const wchar_t* kSettingsKey   = L"Software\\NInferno";
 constexpr const wchar_t* kLinuxPath     = L"PATH=/usr/lib/wsl/lib:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -378,9 +379,8 @@ void install_engine(const Manifest& manifest, const Gpu& gpu, const Report& repo
         }
         DeleteFileW(rootfs.c_str());
     }
-    const std::string archive_name = "ninferno-linux-x86_64-sm" + gpu.arch + ".tar.gz";
-    const std::wstring installer   = fetch_asset(manifest, "install.sh", report, cancelled);
-    const std::wstring archive     = fetch_asset(manifest, archive_name, report, cancelled);
+    const std::wstring installer = fetch_asset(manifest, "install.sh", report, cancelled);
+    const std::wstring archive   = fetch_asset(manifest, kLinuxArchive, report, cancelled);
     report(fmt(word(Word::Installing), {widen(manifest.version)}), -1);
     std::string out;
     const std::wstring command = std::wstring(L"env ") + kLinuxPath + L" NINFERNO_ARCHIVE=" +

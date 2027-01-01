@@ -2,6 +2,7 @@
 #include "ops/softmax_attention/dense/causal_cache/k8v4/operands.h"
 #include "ops/kv_cache/fp8_e4m3_row_codec.cuh"
 #include "ops/kv_cache/nvfp4_group16_codec.cuh"
+#include "ops/kv_cache/k8v4_row.cuh"
 #include "ops/softmax_attention/dense/causal_cache/k8v4/schedule.cuh"
 #include "ops/softmax_attention/common/causal_partition.h"
 #include "ops/softmax_attention/common/causal_row_keys.cuh"
@@ -40,7 +41,13 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
     constexpr int ConsumerWarpsPerTile = Wc / RowTiles;
     constexpr int PVNtPerWarp          = D / (ConsumerWarpsPerTile * 8);
     constexpr int PVKs                 = Bc / 16;
-    constexpr int ProducerThreads      = RowTiles * 32;
+    // With eight warps per row tile, split the score columns across
+    // whole warps. Keep each dot and the running softmax in the same order.
+    constexpr int QkWorkers       = Schedule::kScoreWarps;
+    constexpr int ScoreTiles      = QKNt / QkWorkers;
+    constexpr int ProducerThreads = QkWorkers * RowTiles * 32;
+    static_assert(QKNt % QkWorkers == 0 && ProducerThreads < Threads);
+    static_assert(QkWorkers == 1 || !ParallelQueries);
     constexpr int VLoaderThreads       = Threads - ProducerThreads;
     constexpr float Log2E              = kLog2E;
     constexpr unsigned FullMask        = 0xffffffffU;
@@ -141,57 +148,18 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
     const int key_blocks = key_end > first_tile ? div_up(key_end - first_tile, Bc) : 0;
 
     if constexpr (CacheInput::writes_cache) {
-        // One warp owns the complete D256 K row and then the complete V row. These are the
-        // same FP8-K and group-16 NVFP4-V operations as standalone K8V4 append.
+        // Each token gets a warp pair for its two planes. Its value warp
+        // uses one D256 row until the CTA can reuse this area for query scales.
+        static_assert(Wc % 2 == 0 && TokenTile * sizeof(float) <= Bc * sizeof(__half));
         float* append_scratch = reinterpret_cast<float*>(arena + 3 * Bc * D / 2);
-        for (int token = warp; token < valid_tokens; token += Wc) {
+        for (int token = warp / 2; token < valid_tokens; token += Wc / 2) {
             const int position = positions[token];
             if (position < split_start || position >= split_end) continue;
             const int physical_page = block_table[position >> kPagedKVPageShift];
             const int page_offset   = position & kPagedKVPageMask;
-            float values[8];
-            float local_absmax = 0.0F;
-#pragma unroll
-            for (int r = 0; r < 8; ++r) {
-                const int d = lane + 32 * r;
-                values[r] =
-                    __bfloat162float(input.k[kv_cache_fp8_src_index<Geometry>(kv_head, d, token)]);
-            }
-            normalized_hadamard_d256_inplace(values, lane);
-#pragma unroll
-            for (float value : values) local_absmax = fmaxf(local_absmax, fabsf(value));
-            const auto k_quant = kv_cache_fp8_quant_params(warp_max(local_absmax, FullMask));
-#pragma unroll
-            for (int r = 0; r < 8; ++r) {
-                const int d = lane + 32 * r;
-                cache_k[kv_cache_fp8_code_index<Geometry>(physical_page, kv_head, d, page_offset)] =
-                    kv_cache_fp8_quant_code(values[r], k_quant.inverse_scale);
-            }
-            if (lane == 0) {
-                cache_k_scale[kv_cache_fp8_scale_index<Geometry>(physical_page, kv_head,
-                                                                 page_offset)] = k_quant.scale;
-            }
-
-#pragma unroll
-            for (int r = 0; r < 8; ++r) {
-                const int d = lane + 32 * r;
-                values[r]   = __bfloat162float(
-                    input.v[kv_cache_nvfp4_src_index<Geometry>(kv_head, d, token)]);
-            }
-            normalized_hadamard_d256_inplace(values, lane);
-#pragma unroll
-            for (int r = 0; r < 8; ++r) append_scratch[warp * D + lane + 32 * r] = values[r];
-            __syncwarp();
-            if (lane < kKVCacheNvfp4Groups) {
-                const auto quantized = kv_cache_nvfp4_quantize_group16(append_scratch + warp * D +
-                                                                       lane * kKVCacheNvfp4Group);
-                const std::int64_t code_offset = kv_cache_nvfp4_code_index<Geometry>(
-                    physical_page, kv_head, lane * kKVCacheNvfp4Group, page_offset);
-                store_vec(cache_v + code_offset,
-                          make_uint2(quantized.codes_lo, quantized.codes_hi));
-                cache_v_scale[kv_cache_nvfp4_scale_index<Geometry>(physical_page, kv_head, lane,
-                                                                   page_offset)] = quantized.scale;
-            }
+            kv_cache_append_full_k8v4_row<Geometry, true>(
+                input.k, input.v, cache_k, cache_v, cache_k_scale, cache_v_scale, token, kv_head,
+                physical_page, page_offset, lane, append_scratch + token * D, warp & 1);
         }
         __syncthreads();
     }
@@ -398,13 +366,14 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
                 }
             }
         }
-        if (warp < RowTiles) {
-            if (warp < live_row_tiles) {
-                const int row_base = warp * 16;
-                __half* p_sw       = &p_s[row_base * PStride];
-                float score[QKNt][4];
+        if (warp < RowTiles * QkWorkers) {
+            const int producer = QkWorkers == 1 ? warp : warp % RowTiles;
+            const int row_base = producer * 16;
+            float score[QKNt][4];
+            if (QkWorkers > 1 || warp < live_row_tiles) {
+                const int first_nt = QkWorkers == 1 ? 0 : (warp / RowTiles) * ScoreTiles;
 #pragma unroll
-                for (int nt = 0; nt < QKNt; ++nt) {
+                for (int nt = 0; nt < ScoreTiles; ++nt) {
                     score[nt][0] = score[nt][1] = score[nt][2] = score[nt][3] = 0.0F;
                 }
 #pragma unroll
@@ -415,8 +384,8 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
                                 smem_addr(&q_b16[(row_base + a_rowoff) * DB16 +
                                                  causal_swizzle(row_base + a_rowoff, acol)]));
 #pragma unroll
-                    for (int nt = 0; nt < QKNt; ++nt) {
-                        const int brow = nt * 8 + b_rin;
+                    for (int nt = 0; nt < ScoreTiles; ++nt) {
+                        const int brow = (first_nt + nt) * 8 + b_rin;
                         const int bcol = kk * 16 + b_koff;
                         unsigned bf[2];
                         ldmatrix_x2(bf[0], bf[1],
@@ -425,6 +394,33 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocks) __global__
                                      af[1], af[2], af[3], bf[0], bf[1]);
                     }
                 }
+            }
+            if constexpr (QkWorkers > 1) {
+                // A helper publishes complete dots for its stripe. All producers
+                // meet here, and all warps meet before PV reuses the CTA.
+                __shared__ float4 tail[RowTiles][QKNt - ScoreTiles][32];
+                if (warp >= RowTiles) {
+                    const int first = (warp / RowTiles - 1) * ScoreTiles;
+#pragma unroll
+                    for (int j = 0; j < ScoreTiles; ++j) {
+                        tail[producer][first + j][lane] =
+                            make_float4(score[j][0], score[j][1], score[j][2], score[j][3]);
+                    }
+                }
+                asm volatile("bar.sync 1, %0;" ::"r"(ProducerThreads) : "memory");
+                if (warp < RowTiles) {
+#pragma unroll
+                    for (int j = 0; j < QKNt - ScoreTiles; ++j) {
+                        const auto dots          = tail[producer][j][lane];
+                        score[ScoreTiles + j][0] = dots.x;
+                        score[ScoreTiles + j][1] = dots.y;
+                        score[ScoreTiles + j][2] = dots.z;
+                        score[ScoreTiles + j][3] = dots.w;
+                    }
+                }
+            }
+            if (warp < live_row_tiles) {
+                __half* p_sw = &p_s[row_base * PStride];
 #pragma unroll
                 for (int nt = 0; nt < QKNt; ++nt) {
                     const int keya = nt * 8 + 2 * lid;
