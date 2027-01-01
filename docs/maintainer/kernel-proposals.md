@@ -63,6 +63,25 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Ordered PLE gate bounds on short calls
+
+- **Regime.** Qwen4 and Flash-Next use eight or ten 256-channel chunks per stream.
+  Below 4,096 total chunks each output CTA computes its tap factors, including
+  the serial sum of 32 or 40 value partials. The additional grid fence of
+  [#1833](https://github.com/Brontir/NInferno/pull/1833) remains for long calls.
+- **Mechanism.** Expose the two loop bounds to the compiler without writing
+  the argument. Its partials follow the original order. Check residency
+  with the chosen entry. Other widths still have the runtime bounds.
+- **Controls.** Mutating the parameter placed up to 200 bytes on the stack
+  on SM120a and lost badly. Read-only bounds in both the gate and the
+  coordinate arithmetic beat specializing just the gate on the SM120a screen.
+  Unconditional factor reuse adds a grid barrier to each short call.
+- **Result.** Across RTX 2080 Ti, 3090, 4090, 5070 Ti and 5080, reused inputs
+  gave 1.195× and rotating addresses beyond twice L2 gave 1.144×.
+  Five of 390 eligible cases lost time, all on the 4090, worst 0.971×.
+  The replay compared residual, normalized, history and partial buffers.
+  These are isolated cooperative launches with generated inputs.
+
 ### Resolve wide INT8 QSA bitmaps without serial bit enumeration
 
 - **Regime.** A live Qwen3.8-Flash-Next Q2_0 graph at width one and batch
