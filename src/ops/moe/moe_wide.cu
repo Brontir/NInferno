@@ -493,18 +493,18 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     store_rows<S>(a, sum, kept, token_scales, col0, count, output_row);
 }
 
-// Whether the short jobs of a bank in the format take narrow_tile. Of Q5_K the registers do not
-// hold two superblocks, and the spilled words made it 54 % longer than wide_tile (RTX 3060, 144
-// tokens). NVFP4 spends its time on the decode, which a job has to do whole: served, its prompts of
-// 40 to 430 tokens were 1 to 5 % slower (RTX 3090 and 4090).
+// Whether narrow_tile asks for a superblock of the format at once and not run by run. The runs of
+// these two share sectors, and between two of them L1 has lost the line: IQ2_S took 481 us run by
+// run and 371 at once (RTX 4070 Ti SUPER, 135 tokens). The loads of the others at once hold up the
+// reads of shared memory and the products: 1,152 and 1,018 us in NVFP4 (RTX 3060).
 template <class C>
-inline constexpr bool kNarrow = !std::is_same_v<C, wide::Q45K<5>> && !C::kRowNumbers;
+inline constexpr bool kAtOnce = std::is_same_v<C, Iq2SFrag> || std::is_same_v<C, Iq2SPublished> ||
+                                std::is_same_v<C, wide::Iq2Xs>;
 
-// wide_tile for a job of one or two eights. A superblock's products are so few that its weights are
-// late if a run asks for the next one's, and the lines that two runs share have left L1 by then: a
-// whole superblock is on its way while the one before it is multiplied. The sums of the superblocks
-// before stay in registers. One CTA fills an SM here too: with several, the superblocks on their
-// way want more lines than L1 has.
+// wide_tile for a job of one or two eights. A run's products are so few that the next one's weights
+// are late if the run asks for them: here it asks for the same run of the next superblock. The sums
+// of the superblocks before stay in registers. One CTA fills an SM here too: with several, the
+// superblocks on their way want more lines than L1 has.
 template <class C, Stage S, int Eights>
 __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::GemmArgs& w,
                                             int first_row, const std::uint8_t* values,
@@ -546,37 +546,45 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
         typename C::Run run[kSixteens][2][4];
     };
 
-    const auto ask = [&](int s, Superblock& of) {
-#pragma unroll
-        for (int f = 0; f < kSixteens; ++f) {
-#pragma unroll
-            for (int i = 0; i < 2; ++i) {
-                unsigned block = static_cast<unsigned>(weight_row(f, i)) * row_blocks +
-                                 static_cast<unsigned>(s) * (C::kShort ? 4U : 1U);
-                if constexpr (C::kShort) {
-                    if (s + 1 == superblocks) block |= C::kTail;
-                }
-                of.head[f][i] = head_of<C>(w, c, block, unit[f][i]);
-                typename C::Run run{};
-#pragma unroll
-                for (int u = 0; u < 4; ++u) of.run[f][i][u] = run = C::run(w, c, block, u, run);
-            }
+    const auto block_of = [&](int s, int f, int i) {
+        unsigned block = static_cast<unsigned>(weight_row(f, i)) * row_blocks +
+                         static_cast<unsigned>(s) * (C::kShort ? 4U : 1U);
+        if constexpr (C::kShort) {
+            if (s + 1 == superblocks) block |= C::kTail;
         }
+        return block;
+    };
+    const auto ask_head = [&](int s, Superblock& of, int f, int i) {
+        of.head[f][i] = head_of<C>(w, c, block_of(s, f, i), unit[f][i]);
+    };
+    const auto ask_run = [&](int s, Superblock& of, int u, int f, int i) {
+        of.run[f][i][u] =
+            C::run(w, c, block_of(s, f, i), u, u > 0 ? of.run[f][i][u - 1] : typename C::Run{});
     };
     uint4 x[4][Eights]; // of the pairs of steps of two runs
     const auto ask_x = [&](int s, int pair, int n) {
         x[pair & 3][n] = *reinterpret_cast<const uint4*>(
             values + c * 16 + static_cast<std::size_t>(at[n] + s * kPairs + pair) * kPairBytes);
     };
+    const auto ask = [&](int s, Superblock& of) {
+#pragma unroll
+        for (int k = 0; k < 4; ++k) ask_head(s, of, k / 2, k % 2);
+#pragma unroll
+        for (int k = 0; k < 16; ++k) ask_run(s, of, k / 4, k % 4 / 2, k % 2);
+    };
     Superblock now, next;
     ask(0, now);
 #pragma unroll
     for (int j = 0; j < 2 * Eights; ++j) ask_x(0, j % 2, j / 2);
-    if (superblocks > 1) ask(1, next);
     wide::Sums<Eights> sum, before;
 #pragma unroll 1
     for (int s = 0;; ++s) {
         const bool last = s + 1 == superblocks;
+        // Past the last superblock nobody uses what is asked for: it comes from this one.
+        const int onward = last ? s : s + 1;
+        if constexpr (kAtOnce<C>) {
+            if (!last) ask(s + 1, next);
+        }
         typename C::Scales scales[kSixteens][2];
 #pragma unroll
         for (int f = 0; f < kSixteens; ++f) {
@@ -608,11 +616,17 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
                         wide::multiply(sum.at[f][n], words,
                                        (step & 1) == 0 ? make_uint2(v.x, v.y)
                                                        : make_uint2(v.z, v.w));
-                        // The pairs of the run after this one, one between two products.
-                        const int of = (step * kSixteens + f) * Eights + n - 4;
+                        // Between two products a read: this run of the next superblock, and the
+                        // pairs of the run after this one.
+                        const int k = (step * kSixteens + f) * Eights + n, of = k - 4;
                         if (of >= 0 && of < 2 * Eights) {
-                            ask_x(s + (u == 3 && !last ? 1 : 0), 2 * ((u + 1) & 3) + of % 2,
-                                  of / 2);
+                            ask_x(u == 3 ? onward : s, 2 * ((u + 1) & 3) + of % 2, of / 2);
+                        }
+                        if constexpr (kAtOnce<C>) continue;
+                        if (k < 4) ask_run(onward, next, u, k / 2, k % 2);
+                        if (u == 0 && k >= 8 * Eights - 2) {
+                            ask_head(onward, next, k & 1, 0);
+                            ask_head(onward, next, k & 1, 1);
                         }
                     }
                 }
@@ -622,7 +636,6 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
         if (last) break;
         before = sum;
         now    = next;
-        if (s + 2 < superblocks) ask(s + 2, next);
     }
     store_rows<S>(a, sum, reinterpret_cast<uint4*>(wide::wide_smem + kKeptAt<C>) + threadIdx.x,
                   token_scales, col0, count, output_row);
@@ -710,10 +723,11 @@ void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* 
     };
     // At most 64 slots an expert on average, by max_jobs. In a call of more the branch to
     // narrow_tile gains nothing and makes the other jobs up to 4 % longer.
-    if constexpr (kNarrow<C>) {
-        if (jobs <= 2 * a.table_experts) return with.template operator()<true>();
+    if (jobs <= 2 * a.table_experts) {
+        with.template operator()<true>();
+    } else {
+        with.template operator()<false>();
     }
-    with.template operator()<false>();
 }
 
 } // namespace
