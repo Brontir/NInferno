@@ -253,6 +253,9 @@ NOT_DECIDING = {
     "src/ops/generic/generic_wide_nvfp4.cu", "src/ops/generic/generic_wide_u4.cu",
     "src/ops/generic/generic_wide_launch.cuh",
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
+    # Short Q8 emits a selected sixteen-warp Store. Its occupancy check only
+    # declines that emission and never changes the generic launch_answer.
+    "src/ops/linear/q8/q8_short.cu",
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
     # consumers of a route or a board fact (found by the reverse check): they ask the selector,
     # route_pins or machine_facts and act on the answer; the golden is made in the listed files

@@ -3,6 +3,7 @@
 
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/linear_q8_short.h"
 #include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/residual_add.h"
@@ -28,6 +29,9 @@ void check(cudaError_t status, const char* what) {
 
 void project(const Tensor& x, const Projection& p, Tensor& out, DeviceArena& work, cudaStream_t s) {
     auto scope = work.scope();
+    if (p.weight.qtype == QType::Q8_G32_FP16 &&
+        ops::try_linear_q8_short(x, p.weight, out, p.policy, work, s))
+        return;
     ops::linear(x, p.weight, out, p.policy, work, s);
 }
 

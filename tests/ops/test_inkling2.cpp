@@ -4,9 +4,12 @@
 #include "core/device_class.h"
 #include "ninferno/ops/inkling2.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/linear_q8_short.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/sigmoid_mul.h"
+#include "ops/generic/route_authorities.h"
+#include "ops/linear/linear_registry.h"
 #include "ops/op_tester.h"
 
 #include <algorithm>
@@ -595,6 +598,70 @@ int control_expand_case(int n, int t) {
     return failures;
 }
 
+int q8_short_case(int n, int t) {
+    namespace g           = ops::detail::generic;
+    constexpr int k       = 2304;
+    constexpr auto policy = ops::LinearPolicy::AllowA8;
+    const int codes       = n * k;
+    auto values           = to_device_bf16(bf16_values(k * t, 316u, -2, 2));
+    std::vector<std::uint8_t> words(codes + codes / 16);
+    for (int i = 0; i < codes; ++i) words[i] = static_cast<std::uint8_t>(i + i / k);
+    for (int i = codes; i < static_cast<int>(words.size()); i += 2)
+        words[i + 1] = 0x20; // binary16 1/128
+    auto matrix = to_device(words);
+    Weight w{};
+    w.qtype  = QType::Q8_G32_FP16;
+    w.layout = QuantLayout::RowSplit;
+    w.qdata = w.payload = matrix.p;
+    w.scales            = static_cast<std::uint8_t*>(matrix.p) + codes;
+    w.payload_bytes     = words.size();
+    w.n = w.shape[0] = w.padded_shape[0] = n;
+    w.k = w.shape[1] = w.padded_shape[1] = k;
+    w.ndim                               = 2;
+    w.group = w.group_size = 32;
+    w.scale_dtype          = DType::FP16;
+    w.scale_ne[0]          = k / 32;
+    w.scale_ne[1]          = n;
+    w.scale_nb[0]          = 2;
+    w.scale_nb[1]          = k / 16;
+    w.scale_nb[2] = w.scale_nb[3] = n * k / 16;
+    DeviceBuffer result(2 * n * t), ref(2 * n * t);
+    Tensor x(values.p, DType::BF16, {k, t}), y(result.p, DType::BF16, {n, t}),
+        expected(ref.p, DType::BF16, {n, t});
+    DeviceArena work(4U << 20);
+    DeviceContext device;
+    const auto run = [&](Tensor& output) {
+        return ops::try_linear_q8_short(x, w, output, policy, work, device.stream);
+    };
+    if (t > 8 || !device_class().features.mma_bf16_native) return run(y) ? 1 : 0;
+    Tensor alias(x.data, DType::BF16, {n, t});
+    if (run(alias)) return 1;
+    --w.payload_bytes;
+    if (run(y)) return 1;
+    ++w.payload_bytes;
+    w.padded_shape[1] += 32;
+    if (run(y)) return 1;
+    w.padded_shape[1] -= 32;
+    {
+        const ops::ScopedInvariantRoutes invariant;
+        if (run(y)) return 1; // WK8 or a different family
+    }
+    const auto choice = ops::detail::linear_decision(w, policy, t);
+    const auto plan =
+        g::launch_answer({w.qtype, choice.policy, n, k, g::Epilogue::Store}, w, false,
+                         {.ldx = k, .tokens = t, .rows = n, .workspace_free = work.capacity()});
+    const bool eligible = n / 16 <= device_class().sms &&
+                          plan.executed.family == g::Family::RegisterMma &&
+                          g::rmma_schedule_info(plan.executed.schedule).warps_k == 16;
+    ops::linear(x, w, expected, policy, work, device.stream);
+    const bool ran = run(y);
+    cuda_synchronize(device.stream);
+    if (ran != eligible) return 1;
+    if (!ran) return 0;
+    return verify_exact("q8_short", from_device<std::uint16_t>(ref, n * t),
+                        from_device<std::uint16_t>(result, n * t));
+}
+
 int projection_pair_case(int t) {
     constexpr int n = 2304, k = 64;
     auto values       = to_device_bf16(bf16_values(k * t, 91u, -2, 2));
@@ -1119,6 +1186,8 @@ int main() {
     failures += controller_down_case(2080, 48, 5);
     for (int t : {1, 3, 16, 64}) failures += projection_pair_case(t);
     for (int t : {1, 3, 4, 8, 9}) failures += control_expand_case(2304, t);
+    for (int t : {1, 3, 4, 8, 9})
+        for (int n : {384, 1024}) failures += q8_short_case(n, t);
     failures += control_norm_case(2304, 7, 3);
     failures += control_norm_case(2048, 5, 3);
     failures += control_norm_case(4096, 2, 3);

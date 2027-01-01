@@ -11251,3 +11251,14 @@ increase the spills.
   pressure, against the faster of the current unshifted and
   zero-bias general kernels. All 4116 cases gained over 5 %.
   Keep both the ragged merge and the multiply-add with +0.
+
+## Short Q8 stores under a 16-way register split
+
+- **Seen.** Inkling 2 Mini projects a 2,304-wide activation to 384 relative or 1,024 K/V rows.
+  These full rows do not require segment selection. Each lane already holds four FP32 partials.
+- **Idea.** Split each signed byte before permutation, transfer four partials together and preserve
+  the planned warp order. Use this only for at most one 16-row CTA per SM and the same store plan.
+- **Prediction.** 5–12% on short calls. Test against both latency templates and the other split.
+- **Measured.** The 144 admitted cells on five boards averaged 1.297x geometrically against the
+  fastest existing control. The K/V/relative graphs averaged 1.108x including fallback calls.
+  On the RTX 5060 Ti this graph measured 0.968x at one address and 1.017x at 24 addresses.
