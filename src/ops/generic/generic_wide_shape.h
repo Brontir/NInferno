@@ -25,6 +25,14 @@
 namespace ninferno::ops::detail::generic {
 
 inline constexpr int kWideStageK = 256; // K of a superblock
+// A row may end inside a superblock, at a whole quarter of it, where a codec's blocks have scales
+// of their own (wide::ShortRows): the rest is zeros.
+inline constexpr int kWideQuarterK = kWideStageK / 4;
+
+// The superblocks of a row, the last of which it may not fill.
+[[nodiscard]] NINFERNO_WIDE_HD constexpr int wide_superblocks(int k) noexcept {
+    return (k + kWideStageK - 1) / kWideStageK;
+}
 
 // A CTA's eight warps take 32 of the rows each and all of the tokens. Their registers fill an SM.
 // They read one activation: two CTAs of four would hide each other's pauses, but ask the L2 for it

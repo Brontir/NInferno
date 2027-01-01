@@ -9737,6 +9737,17 @@ invariant profile bypasses it. No model throughput was measured.
   1,024, +21 at 256. RTX 5070 Ti: -5, -6, -9; level at 1,024, +18 at 256.
 - **Decision.** Kept from 192 slots an expert: [433](decisions/433.md).
 
+## The wide prompt tile on rows that end inside a superblock
+
+- Gap-map regime and counted law. Q8_0 and Q4_0 matrices with a K of 2,880 (gpt-oss) or 2,688 (Nemotron)
+  stay on the int8 tile of 64 by 64: each weight is read from L2 for 64 tokens and not 96 or 256 rows' worth
+  of activation at once.
+- Composition. The wide tile as it is, a superblock's number in quarters, the quarters past a row's end with
+  scales of zero and their codes read from a quarter the row has.
+- Predicted: the time of a neighbour of the same size with whole superblocks (2,880 by 4,096).
+- **Measured,** RTX 5070 Ti, 5,120 by 2,880: -27 % at 128 tokens, -19 at 1,024, -14 at 2,048.
+- **Decision.** Kept: [436](decisions/436.md).
+
 ### Mixed IQ2 experts on the eight-slot exact tile
 
 **Regime.** Decision 313 splits mixed experts into two A16 launches. At K2048, T1–32,
