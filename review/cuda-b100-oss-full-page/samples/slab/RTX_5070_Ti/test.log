@@ -1,0 +1,30 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5070 Ti, 620.73.04, P5, 1350 MHz, 25.20, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+T=79 prior=121 mode=1 bytes=647168 arms=7 equal
+T=79 prior=121 mode=33 bytes=647168 arms=7 equal
+T=779 prior=3123 mode=5 bytes=6381568 arms=7 equal
+T=779 prior=3123 mode=37 bytes=6381568 arms=7 equal
+T=77 prior=4095 mode=9 bytes=630784 arms=7 equal
+T=77 prior=4095 mode=41 bytes=630784 arms=7 equal
+T=131 prior=987 mode=0 bytes=1073152 arms=7 equal
+T=131 prior=987 mode=32 bytes=1073152 arms=7 equal
+T=1024 prior=8192 mode=1 bytes=8388608 arms=7 equal
+T=1024 prior=8192 mode=33 bytes=8388608 arms=7 equal
+T=2048 prior=8209 mode=0 bytes=16777216 arms=7 equal
+T=2048 prior=8209 mode=32 bytes=16777216 arms=7 equal
+T=4096 prior=16384 mode=1 bytes=33554432 arms=7 equal
+T=4096 prior=16384 mode=33 bytes=33554432 arms=7 equal
+T=4096 prior=28672 mode=1 bytes=33554432 arms=7 equal
+T=4096 prior=28672 mode=33 bytes=33554432 arms=7 equal
+all calls equal

@@ -1,0 +1,17 @@
+T=79 prior=121 mode=1 bytes=647168 arms=4 equal
+T=79 prior=121 mode=33 bytes=647168 arms=4 equal
+T=779 prior=3123 mode=5 bytes=6381568 arms=4 equal
+T=779 prior=3123 mode=37 bytes=6381568 arms=4 equal
+T=77 prior=4095 mode=9 bytes=630784 arms=4 equal
+T=77 prior=4095 mode=41 bytes=630784 arms=4 equal
+T=131 prior=987 mode=0 bytes=1073152 arms=4 equal
+T=131 prior=987 mode=32 bytes=1073152 arms=4 equal
+T=1024 prior=8192 mode=1 bytes=8388608 arms=4 equal
+T=1024 prior=8192 mode=33 bytes=8388608 arms=4 equal
+T=2048 prior=8209 mode=0 bytes=16777216 arms=4 equal
+T=2048 prior=8209 mode=32 bytes=16777216 arms=4 equal
+T=4096 prior=16384 mode=1 bytes=33554432 arms=4 equal
+T=4096 prior=16384 mode=33 bytes=33554432 arms=4 equal
+T=4096 prior=28672 mode=1 bytes=33554432 arms=4 equal
+T=4096 prior=28672 mode=33 bytes=33554432 arms=4 equal
+all calls equal

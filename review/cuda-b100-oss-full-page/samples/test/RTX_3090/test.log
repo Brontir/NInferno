@@ -1,0 +1,8 @@
+T=79 prior=121 mode=1 bytes=647168 arms=4 equal
+T=779 prior=3123 mode=3 bytes=6381568 arms=4 equal
+T=1024 prior=4096 mode=1 bytes=8388608 arms=4 equal
+T=2048 prior=8192 mode=1 bytes=16777216 arms=4 equal
+T=4096 prior=0 mode=1 bytes=33554432 arms=4 equal
+T=4096 prior=16384 mode=1 bytes=33554432 arms=4 equal
+T=4096 prior=28672 mode=1 bytes=33554432 arms=4 equal
+all paired calls equal

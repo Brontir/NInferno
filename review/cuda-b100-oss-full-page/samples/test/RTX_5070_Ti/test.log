@@ -1,0 +1,16 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5070 Ti, 620.73.04, P5, 1350 MHz, 26.34, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+T=79 prior=121 mode=1 bytes=647168 arms=7 equal
+T=779 prior=3123 mode=3 bytes=6381568 arms=7 equal
+T=1024 prior=4096 mode=1 bytes=8388608 arms=7 equal
+T=2048 prior=8192 mode=1 bytes=16777216 arms=7 equal
+T=4096 prior=0 mode=1 bytes=33554432 arms=7 equal
+T=4096 prior=16384 mode=1 bytes=33554432 arms=7 equal
+T=4096 prior=28672 mode=1 bytes=33554432 arms=7 equal
+all paired calls equal
