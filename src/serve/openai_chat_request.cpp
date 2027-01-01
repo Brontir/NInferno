@@ -4,6 +4,7 @@
 #include "serve/request_validation.h"
 
 #include <algorithm>
+#include <limits>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -983,7 +984,135 @@ void parse_output_limit(const Json& body, const RequestLimits& limits, OpenAICha
     }
 }
 
+// The prompt of a Completions request: a text, token ids, or a list that holds one of either.
+RawPrompt parse_raw_prompt(const Json& body) {
+    if (!body.contains("prompt") || body.at("prompt").is_null()) {
+        bad_request("missing required field: prompt", "prompt");
+    }
+    const Json* prompt = &body.at("prompt");
+    if (prompt->is_array() && !prompt->empty() &&
+        (prompt->front().is_string() || prompt->front().is_array())) {
+        if (prompt->size() != 1) {
+            bad_request("prompt holds " + std::to_string(prompt->size()) +
+                            " prompts; NInferno completes one a request",
+                        "prompt", "prompt_batch_not_supported");
+        }
+        prompt = &prompt->front();
+    }
+    RawPrompt out;
+    if (prompt->is_string()) {
+        out.text = prompt->get<std::string>();
+        return out;
+    }
+    if (!prompt->is_array()) {
+        bad_request("prompt must be a string or an array of token ids", "prompt");
+    }
+    out.tokens.reserve(prompt->size());
+    for (const Json& token : *prompt) {
+        if (!token.is_number_integer() || token.get<std::int64_t>() < 0 ||
+            token.get<std::int64_t>() > std::numeric_limits<ninferno::TokenId>::max()) {
+            bad_request("prompt must be a string or an array of token ids", "prompt");
+        }
+        out.tokens.push_back(token.get<ninferno::TokenId>());
+    }
+    return out;
+}
+
+// What a raw prompt cannot be given: the refusal says what to send instead.
+void refuse_completion_options(const Json& body) {
+    if (body.contains("suffix") && !body.at("suffix").is_null() && body.at("suffix") != "") {
+        bad_request("suffix asks the server for a model's fill-in-the-middle markup, which "
+                    "NInferno does not write; put the model's own markers and the text after the "
+                    "gap into prompt",
+                    "suffix", "suffix_not_supported");
+    }
+    if (optional_bool(body, "echo", false)) {
+        bad_request("echo=true is not supported: the answer holds the new text alone", "echo",
+                    "echo_not_supported");
+    }
+    if (optional_int(body, "best_of").value_or(1) != 1) {
+        bad_request("best_of requests multiple completions, while NInferno produces one completion "
+                    "per request; only best_of=1 is supported",
+                    "best_of", "best_of_not_supported");
+    }
+}
+
+// The limit where a Completions request names none, as OpenAI documents it.
+constexpr int kDefaultCompletionTokens = 16;
+
 } // namespace
+
+OpenAIChatRequest parse_completion_request(const Json& body, const RequestLimits& limits) {
+    require_object(body, "request body must be a JSON object");
+    refuse_completion_options(body);
+    OpenAIChatRequest output;
+    output.text_completion = true;
+    if (!body.contains("model") || !body.at("model").is_string() ||
+        body.at("model").get<std::string>().empty()) {
+        bad_request("missing required field: model", "model");
+    }
+    output.model                        = body.at("model").get<std::string>();
+    output.generation.raw_prompt        = parse_raw_prompt(body);
+    output.generation.output_constraint = parse_output_constraint(body, limits);
+    parse_stop(body, output.generation);
+    parse_sampling(body, output.generation);
+    if (const std::optional<int> alternatives = optional_int(body, "logprobs")) {
+        if (*alternatives < 0 ||
+            *alternatives > static_cast<int>(ninferno::kMaximumLogprobAlternatives)) {
+            bad_request("logprobs must be in [0,20]", "logprobs");
+        }
+        output.generation.sampling.logprobs = static_cast<std::uint32_t>(*alternatives);
+    }
+    parse_stream_options(body, output);
+    parse_response_observations(body, output);
+    parse_output_limit(body, limits, output);
+    const auto named = [&](const char* key) {
+        return body.contains(key) && !body.at(key).is_null();
+    };
+    if (!named("max_tokens") && !named("max_completion_tokens") && !named("n_predict")) {
+        output.generation.max_tokens =
+            std::min(limits.default_max_tokens, kDefaultCompletionTokens);
+    }
+    output.generation.draft_tokens             = parse_ninferno_extension(body).draft_tokens;
+    static constexpr std::string_view kKnown[] = {"best_of",
+                                                  "echo",
+                                                  "frequency_penalty",
+                                                  "grammar",
+                                                  "guided_choice",
+                                                  "guided_decoding_backend",
+                                                  "guided_grammar",
+                                                  "guided_json",
+                                                  "guided_regex",
+                                                  "guided_whitespace_pattern",
+                                                  "ignore_eos",
+                                                  "logit_bias",
+                                                  "logprobs",
+                                                  "max_completion_tokens",
+                                                  "max_tokens",
+                                                  "min_p",
+                                                  "model",
+                                                  "n",
+                                                  "n_predict",
+                                                  "ninferno",
+                                                  "presence_penalty",
+                                                  "prompt",
+                                                  "repetition_penalty",
+                                                  "response_format",
+                                                  "return_progress",
+                                                  "seed",
+                                                  "stop",
+                                                  "stream",
+                                                  "stream_options",
+                                                  "structured_outputs",
+                                                  "suffix",
+                                                  "temperature",
+                                                  "timings_per_token",
+                                                  "top_k",
+                                                  "top_p",
+                                                  "user"};
+    note_unknown_fields(body, kKnown, output.generation);
+    return output;
+}
 
 OpenAIChatRequest parse_chat_completion_request(const Json& body, const RequestLimits& limits,
                                                 bool auto_system_shared_prefix) {

@@ -1357,34 +1357,42 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
     prepared.lifetime = acquire_request_lifetime(deadline_policy);
 
     try {
-        const auto acquisition_started = Clock::now();
-        std::size_t remaining_media_bytes =
-            std::min(options_.max_request_bytes, ninferno::kMaximumPromptMediaBytes);
-        ninferno::PromptInput input =
-            to_prompt_input(request, semantics, [&](const ContentPart& part) {
-                return acquire_media(part, prepared.lifetime->deadline, is_cancelled,
-                                     remaining_media_bytes, options_);
-            });
-        prepared.discard_tool_calls = input.options.tool_calls_discarded;
-        std::vector<PromptCacheMarker> protocol_markers = std::move(input.context_cache.markers);
-        const bool protocol_allows_engine_automatic =
-            input.context_cache.allow_engine_automatic_shared_prefixes;
-        input.context_cache = std::move(context_cache);
-        input.context_cache.markers.insert(input.context_cache.markers.end(),
-                                           std::make_move_iterator(protocol_markers.begin()),
-                                           std::make_move_iterator(protocol_markers.end()));
-        input.context_cache.allow_engine_automatic_shared_prefixes =
-            input.context_cache.allow_engine_automatic_shared_prefixes &&
-            protocol_allows_engine_automatic;
-        if (cache_participation == CacheParticipation::ReadWrite) { add_turn_anchor(input); }
-        prepared.acquisition_seconds =
-            std::chrono::duration<double>(Clock::now() - acquisition_started).count();
-        check_preparation_control(prepared.lifetime->deadline, is_cancelled);
         const PreparationControl control{
             .deadline     = prepared.lifetime->deadline,
             .cancellation = CancellationView(is_cancelled),
         };
-        ninferno::PreparedPrompt prompt = engine_->prepare(std::move(input), control);
+        const auto chat_prompt = [&] {
+            const auto acquisition_started = Clock::now();
+            std::size_t remaining_media_bytes =
+                std::min(options_.max_request_bytes, ninferno::kMaximumPromptMediaBytes);
+            ninferno::PromptInput input =
+                to_prompt_input(request, semantics, [&](const ContentPart& part) {
+                    return acquire_media(part, prepared.lifetime->deadline, is_cancelled,
+                                         remaining_media_bytes, options_);
+                });
+            prepared.discard_tool_calls = input.options.tool_calls_discarded;
+            std::vector<PromptCacheMarker> protocol_markers =
+                std::move(input.context_cache.markers);
+            const bool protocol_allows_engine_automatic =
+                input.context_cache.allow_engine_automatic_shared_prefixes;
+            input.context_cache = std::move(context_cache);
+            input.context_cache.markers.insert(input.context_cache.markers.end(),
+                                               std::make_move_iterator(protocol_markers.begin()),
+                                               std::make_move_iterator(protocol_markers.end()));
+            input.context_cache.allow_engine_automatic_shared_prefixes =
+                input.context_cache.allow_engine_automatic_shared_prefixes &&
+                protocol_allows_engine_automatic;
+            if (cache_participation == CacheParticipation::ReadWrite) { add_turn_anchor(input); }
+            prepared.acquisition_seconds =
+                std::chrono::duration<double>(Clock::now() - acquisition_started).count();
+            check_preparation_control(prepared.lifetime->deadline, is_cancelled);
+            return engine_->prepare(std::move(input), control);
+        };
+        ninferno::PreparedPrompt prompt =
+            request.raw_prompt
+                ? prepare_raw_prompt(*request.raw_prompt,
+                                     cache_participation == CacheParticipation::ReadWrite)
+                : chat_prompt();
         check_preparation_control(prepared.lifetime->deadline, is_cancelled);
         if (request.output_constraint) {
             request_options.constraint.compiled = compile_output_constraint(
@@ -1474,6 +1482,28 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
         throw_invalid_input(exception, "invalid_prompt");
     }
     return prepared;
+}
+
+ninferno::PreparedPrompt GenerationService::prepare_raw_prompt(const RawPrompt& raw,
+                                                               bool reuses_prefixes) const {
+    std::vector<ninferno::TokenId> tokens = raw.tokens;
+    if (!raw.text.empty()) { tokens = engine_->tokenize_text(raw.text); }
+    // A text starts as a document does for this model (Gemma 4's <bos>); token ids are taken as
+    // they are.
+    if (raw.tokens.empty()) {
+        if (const std::optional<ninferno::TokenId> start = engine_->document_start_token();
+            start && (tokens.empty() || tokens.front() != *start)) {
+            tokens.insert(tokens.begin(), *start);
+        }
+    }
+    if (tokens.empty()) { bad_request("prompt is empty", "prompt", "invalid_prompt"); }
+    const std::uint32_t parts_at =
+        reuses_prefixes ? raw_prompts_.parts_at(tokens) : ninferno::kPartsNowhere;
+    try {
+        return engine_->prepare_tokens(std::move(tokens), reuses_prefixes, parts_at);
+    } catch (const std::out_of_range& exception) {
+        bad_request(exception.what(), "prompt", "invalid_prompt");
+    }
 }
 
 void GenerationService::check_draft_depth(std::uint32_t depth) const {

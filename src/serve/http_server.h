@@ -138,7 +138,9 @@ private:
     // The /health answer (status code and JSON body), also given to a connection the worker pool
     // refused (answer_overloaded_connection).
     [[nodiscard]] HealthReply health_reply() const;
-    void handle_chat_completions(const httplib::Request& req, httplib::Response& res);
+    // POST /v1/chat/completions, and with `text_completion` POST /v1/completions.
+    void handle_chat_completions(const httplib::Request& req, httplib::Response& res,
+                                 bool text_completion);
     void handle_messages(const httplib::Request& req, httplib::Response& res);
     void handle_count_tokens(const httplib::Request& req, httplib::Response& res);
     void handle_responses(const httplib::Request& req, httplib::Response& res);
