@@ -102,9 +102,11 @@ public:
                                          const PreparationControl& control = {}) const;
     [[nodiscard]] std::uint32_t count_tokens(PromptInput input,
                                              const PreparationControl& control = {}) const;
-    // Whether a request on this prompt may be preempted and resumed: a text prompt (a media one
-    // would keep its encoded payloads alive for the whole answer).
-    [[nodiscard]] static bool resumable(const PreparedPrompt& prompt);
+    // Whether a request on this prompt may be preempted and resumed. Such a request keeps the
+    // prepared pixels of its images and videos for its whole answer (12 KiB a token of Qwen's), so
+    // the prompts of all lanes together leave room for the largest one yet to be prepared
+    // (media_live_bytes): by default a prompt may keep 208 MiB, eighteen megapixels.
+    [[nodiscard]] bool resumable(const PreparedPrompt& prompt) const;
     // A copy of a prepared prompt, kept by a request that may be preempted and resumed.
     [[nodiscard]] static PreparedPrompt copy(const PreparedPrompt& prompt);
     // The prompt followed by the tokens the model generated for it, as text: a request preempted
