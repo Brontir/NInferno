@@ -50,7 +50,6 @@ struct Shared {
 
     Bf b[kChunk * kState];   // [i][n]
     Bf c[kChunk * kState];   // [j][n]
-    Bf b_t[kState * kChunk]; // [n][i]
     Bf x[kRows * kChunk];    // [p][i]
     float step[kChunk], time[kChunk];
 };
@@ -197,8 +196,6 @@ __global__ __launch_bounds__(kThreads, 2) void chunked_scan_kernel(ChunkedScanAr
             const int token = u * (kThreads / 64) + (t >> 6), n = (t & 63) * 2;
             *reinterpret_cast<unsigned*>(s.b + wide(token, n)) = next_b[u];
             *reinterpret_cast<unsigned*>(s.c + wide(token, n)) = next_c[u];
-            s.b_t[narrow(n, token)]     = __ushort_as_bfloat16(next_b[u] & 0xffffU);
-            s.b_t[narrow(n + 1, token)] = __ushort_as_bfloat16(next_b[u] >> 16);
         }
 #pragma unroll
         for (int u = 0; u < kStagedX; ++u) {
@@ -291,7 +288,10 @@ __global__ __launch_bounds__(kThreads, 2) void chunked_scan_kernel(ChunkedScanAr
 #pragma unroll
             for (int i = 0; i < kTiles; ++i) {
                 unsigned b[2];
-                load_b(s.b_t, narrow, entry + i * 8, k, lane, b);
+                // B already serves B . C in token-major order. Load its 8x8 tiles
+                // transposed here for x B, with one row address per token.
+                const int token = k + (lane & 15);
+                ldmatrix_x2_t(b[0], b[1], smem_addr(s.b + wide(token, entry + i * 8)));
                 multiply(state[i], high, b);
                 multiply(state[i], low, b);
             }

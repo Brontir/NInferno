@@ -10042,3 +10042,23 @@ On our boards (decision 430): kept on RTX 30. Gemma 4 26B UD-IQ3_XXS in `fast` o
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## Read the Mamba2 prompt scan's B in both directions from one plane
+
+- **Regime.** Decision 443, BF16 tensor-core scan, N128 P64. The
+  23 Mamba layers of Nemotron 3.5 Lightning 30B use H64 G8.
+- **Law.** The state update needs B transposed. Writing an 8 KiB
+  transposed copy takes 16 shared stores per thread. For a fixed token
+  the even rows have a stride of 32 bank words. The swizzle selects
+  just four banks for 32 addresses. The odd rows have the same cost.
+  Read the original B with ldmatrix.x2.trans instead.
+- **Prediction.** 12–30 % faster at 256–4096 tokens. Require 5 % on
+  two cards and exact Y and state bytes. A separate X layout may add
+  0–10 %.
+- **Measured.** RTX 3090, RTX 4070 Ti, RTX 4080S, RTX 5070 Ti, RTX 5080, long rows at H64 G8 B1,
+  geometric means of paired speedups 1.185× cold,
+  1.207× warm. Across 180 cases including other shapes,
+  1 fell below parity with a 0.974× minimum. Reserving the old
+  shared allocation in the pilot gave 1.201× against 1.201×
+  with the smaller one. The gain is from the removed stores. These
+  are kernel measurements.
