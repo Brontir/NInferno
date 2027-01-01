@@ -247,7 +247,7 @@ NOT_DECIDING = {
     "src/ops/generic/generic_wide_call.cuh", "src/ops/generic/generic_wide_codebook.cu",
     "src/ops/generic/generic_wide_codecs.cuh",
     "src/ops/generic/generic_wide_ggml32.cu", "src/ops/generic/generic_wide_kquant.cu",
-    "src/ops/generic/generic_wide_nvfp4.cu",
+    "src/ops/generic/generic_wide_nvfp4.cu", "src/ops/generic/generic_wide_u4.cu",
     "src/ops/generic/generic_wide_launch.cuh",
     # the per-format dispatcher consumes a route; the generic selector (listed) makes the golden choice
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
