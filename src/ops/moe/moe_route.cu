@@ -76,16 +76,83 @@ constexpr std::size_t wide_shared_bytes(int tokens) {
 
 static_assert(wide_shared_bytes(kPlanWarps) <= kStaticSharedBytesPerBlock);
 
-template <int Warps, bool SigmoidWindow = false>
-__global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs s, PlanArgs p) {
+// Distribute a row across a power of two warps. Only the maximum reduction
+// crosses warps. The selecting warp still sums the original sixteen values per
+// lane and uses the same butterfly, including the final ordered renormalization.
+template <int PerRow>
+__device__ __forceinline__ void stage_softmax(const SelectArgs& s, int tid, int* peaks,
+                                              unsigned* scores) {
+    static_assert(PerRow > 0 && (PerRow & (PerRow - 1)) == 0);
+    constexpr int stride = 32 * PerRow;
+    constexpr int items  = kWideExperts / stride;
+    const int token = tid / stride, slot = tid % stride;
+    float values[items];
+    float peak = -CUDART_INF_F;
+#pragma unroll
+    for (int j = 0; j < items; ++j) {
+        const int e = slot + j * stride;
+        const float u =
+            token < s.tokens && e < s.experts ? s.logits[token * s.experts + e] : -CUDART_INF_F;
+        values[j] = u;
+        peak      = fmaxf(peak, u);
+    }
+#pragma unroll
+    for (int o = 16; o; o >>= 1) peak = fmaxf(peak, __shfl_xor_sync(0xffffffffU, peak, o));
+    if ((tid & 31) == 0) peaks[tid / 32] = __float_as_int(peak);
+    __syncthreads();
+    peak = __int_as_float(peaks[token * PerRow + tid % PerRow]);
+#pragma unroll
+    for (int o = PerRow / 2; o; o >>= 1) peak = fmaxf(peak, __shfl_xor_sync(0xffffffffU, peak, o));
+    if (token < s.tokens) {
+#pragma unroll
+        for (int j = 0; j < items; ++j) {
+            scores[token * kWideExperts + slot + stride * j] =
+                __float_as_uint(expf(values[j] - peak));
+        }
+    }
+}
+
+template <int Warps, bool SigmoidWindow = false, int ScoreWarps = 0, typename... Projected>
+__global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs s, PlanArgs p,
+                                                                      Projected... projected) {
     static_assert(Warps >= kPlanShortWarps);
+    constexpr bool Prepared = ScoreWarps != 0;
+    static_assert(sizeof...(Projected) == 1 ? SigmoidWindow : !(Prepared && SigmoidWindow));
+    static_assert(!Prepared || ScoreWarps <= Warps);
     extern __shared__ __align__(16) int plan_smem[];
     const int tid  = static_cast<int>(threadIdx.x);
     const int warp = tid >> 5, lane = tid & 31;
+    auto* scores = reinterpret_cast<unsigned*>(plan_smem + kWidePlanWords);
+    if constexpr (sizeof...(Projected) != 0) {
+        pdl::wait_for_dependencies();
+        s.sigmoid = 1;
+    }
+    if constexpr (Prepared && !SigmoidWindow) {
+        s.sigmoid = 0;
+        stage_softmax<ScoreWarps>(s, tid, plan_smem, scores);
+        __syncthreads();
+    } else if constexpr (Prepared) {
+        // For up to four scores per lane, share the sigmoid work across the CTA.
+        // Each warp later selects from its own row in the existing scratch.
+        const auto* input = (projected, ...);
+        for (int i = tid; i < s.tokens * kWideExperts; i += Warps * 32) {
+            const int token = i / kWideExperts, e = i % kWideExperts;
+            if (e < s.experts) {
+                const float v = __bfloat162float(input[token * s.experts + e]);
+                scores[i]     = __float_as_uint(1.0F / (1.0F + expf(-v)));
+            }
+        }
+        __syncthreads();
+    }
     if (warp < s.tokens) {
-        auto* scores = reinterpret_cast<unsigned*>(plan_smem + kWidePlanWords);
-        select_token_lanes<16, false, true, SigmoidWindow>(s, warp, lane, plan_smem,
-                                                           scores + warp * kWideExperts);
+        if constexpr (sizeof...(Projected) != 0) {
+            select_token_lanes<16, false, true, true, Prepared>(ProjectedRow{s, (projected, ...)},
+                                                                warp, lane, plan_smem,
+                                                                scores + warp * kWideExperts);
+        } else {
+            select_token_lanes<16, false, true, SigmoidWindow, Prepared>(
+                s, warp, lane, plan_smem, scores + warp * kWideExperts);
+        }
     }
     __syncthreads();
     auto* workspace = reinterpret_cast<unsigned*>(plan_smem + kPlanShortWarps * 32);
@@ -200,42 +267,51 @@ __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a)
     *reinterpret_cast<uint4*>(out + h) = packed;
 }
 
-// For a single token, the expert-major Y row indices permute exactly [0,K).
-// Issue all K reads independently of slot_of, then visit the pairs in rank
-// order to preserve each FP32 sum. Each lane owns its column for the entire
-// kernel. No other lane reads it, including in the partial final CTA.
-template <int K>
-__global__ __launch_bounds__(kCombineThreads) void combine_single_kernel(CombineArgs a) {
+// The slot map permutes all T*K physical expert rows. At T1 each lane stages
+// its own column and may exit on a partial strip. At T2-4 each warp stages K
+// independent rows for the CTA, then reads any of the T*K rows for one token
+// in rank order. Only full 64-feature strips take this exchange.
+template <int K, bool Multi>
+__global__ __launch_bounds__(Multi ? 128
+                                   : kCombineThreads) void combine_strip_kernel(CombineArgs a) {
     pdl::wait_for_dependencies();
     if (threadIdx.x == 0) pdl::trigger_dependents();
-    constexpr int stride = kCombineThreads;
-    const int tid        = static_cast<int>(threadIdx.x);
+    constexpr int stride = Multi ? 32 : kCombineThreads;
+    const int thread     = static_cast<int>(threadIdx.x);
+    const int tid        = Multi ? thread % stride : thread;
+    const int token      = Multi ? thread / stride : 0;
     const int h          = (static_cast<int>(blockIdx.x) * stride + tid) * 2;
-    if (h >= a.hidden) return;
-    const auto* y = static_cast<const __nv_bfloat16*>(a.y);
-    auto* out     = static_cast<__nv_bfloat16*>(a.out) + h;
+    if constexpr (!Multi) {
+        if (h >= a.hidden) return;
+    }
+    const int offset = token * a.hidden + h;
+    const auto* y    = static_cast<const __nv_bfloat16*>(a.y);
+    auto* out        = static_cast<__nv_bfloat16*>(a.out) + offset;
     __nv_bfloat162 shared{}, residual{};
     if (a.shared != nullptr) {
-        const auto* x = static_cast<const __nv_bfloat16*>(a.shared) + h;
+        const auto* x = static_cast<const __nv_bfloat16*>(a.shared) + offset;
         shared        = *reinterpret_cast<const __nv_bfloat162*>(x);
     }
     if (a.add_residual) residual = *reinterpret_cast<const __nv_bfloat162*>(out);
-    const float logit = a.shared_gate != nullptr
-                            ? __bfloat162float(*static_cast<const __nv_bfloat16*>(a.shared_gate))
-                            : 0.0F;
+    const float logit =
+        a.shared_gate != nullptr
+            ? __bfloat162float(static_cast<const __nv_bfloat16*>(a.shared_gate)[token])
+            : 0.0F;
     int slot[K];
     float weight[K];
 #pragma unroll
     for (int i = 0; i < K; ++i) {
-        slot[i]   = a.slot_of[i];
-        weight[i] = a.weights[i];
+        slot[i]   = a.slot_of[token * K + i];
+        weight[i] = a.weights[token * K + i];
     }
     extern __shared__ __nv_bfloat162 pairs[];
 #pragma unroll
     for (int i = 0; i < K; ++i) {
-        pairs[stride * i + tid] = *reinterpret_cast<const __nv_bfloat162*>(y + i * a.hidden + h);
+        pairs[stride * (token * K + i) + tid] =
+            *reinterpret_cast<const __nv_bfloat162*>(y + (token * K + i) * a.hidden + h);
     }
     const float gate = a.shared_gate != nullptr ? 1.0F / (1.0F + expf(-logit)) : 1.0F;
+    if constexpr (Multi) __syncthreads();
     float lo = 0.0F, hi = 0.0F;
 #pragma unroll
     for (int i = 0; i < K; ++i) {
@@ -256,31 +332,45 @@ __global__ __launch_bounds__(kCombineThreads) void combine_single_kernel(Combine
     *reinterpret_cast<__nv_bfloat162*>(out) = __floats2bfloat162_rn(lo, hi);
 }
 
-void launch_combine_single(const CombineArgs& args, cudaStream_t stream) {
+template <bool Multi>
+void launch_combine_strip(const CombineArgs& args, cudaStream_t stream) {
     static const auto kernels =
-        std::array{combine_single_kernel<9>,  combine_single_kernel<10>, combine_single_kernel<11>,
-                   combine_single_kernel<12>, combine_single_kernel<13>, combine_single_kernel<14>,
-                   combine_single_kernel<15>, combine_single_kernel<16>};
+        std::array{combine_strip_kernel<9, Multi>,  combine_strip_kernel<10, Multi>,
+                   combine_strip_kernel<11, Multi>, combine_strip_kernel<12, Multi>,
+                   combine_strip_kernel<13, Multi>, combine_strip_kernel<14, Multi>,
+                   combine_strip_kernel<15, Multi>, combine_strip_kernel<16, Multi>};
     const auto kernel      = kernels[args.top_k - 9];
-    const unsigned blocks  = (args.hidden / 2 + kCombineThreads - 1) / kCombineThreads;
-    const std::size_t smem = sizeof(__nv_bfloat162) * kCombineThreads * args.top_k;
+    constexpr int stride   = Multi ? 32 : kCombineThreads;
+    const unsigned threads = Multi ? 32 * args.tokens : kCombineThreads;
+    const unsigned blocks  = (args.hidden / 2 + stride - 1) / stride;
+    const std::size_t smem = sizeof(__nv_bfloat162) * threads * args.top_k;
     if (args.pdl != 0) {
-        CUDA_CHECK(pdl::launch_dependent({dim3(blocks), dim3(kCombineThreads), smem, stream},
-                                         kernel, args));
+        CUDA_CHECK(
+            pdl::launch_dependent({dim3(blocks), dim3(threads), smem, stream}, kernel, args));
         return;
     }
-    kernel<<<blocks, kCombineThreads, smem, stream>>>(args);
+    kernel<<<blocks, threads, smem, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
 }
 
 template <int K>
 void launch_combine_k(const CombineArgs& args, cudaStream_t stream) {
     if constexpr (K == 0) {
-        // Beyond one token, the staging footprint grows with all assignments.
-        // Bound offsets for the single token's 32-bit physical row addresses.
-        if (args.tokens == 1 && args.top_k > 8 && args.top_k <= 16 &&
-            args.hidden <= std::numeric_limits<int>::max() / 16) {
-            return launch_combine_single(args, stream);
+        if (args.top_k > 8 && args.top_k <= 16) {
+            // Bound every physical row address.
+            constexpr int limit = std::numeric_limits<int>::max() / 16;
+            if (args.tokens == 1 && args.hidden <= limit) {
+                return launch_combine_strip<false>(args, stream);
+            }
+            // On longer strips a direct gather can hide the slot read. Limit
+            // the exchange to 64 KiB of expert outputs per token, including
+            // the boundary. This also keeps T*K*H within signed int.
+            constexpr int max_pairs = 64 * 1024 / sizeof(__nv_bfloat162);
+            const auto pairs        = static_cast<std::int64_t>(args.hidden / 2) * args.top_k;
+            if (args.tokens >= 2 && args.tokens <= 4 && args.hidden % 64 == 0 &&
+                pairs <= max_pairs) {
+                return launch_combine_strip<true>(args, stream);
+            }
         }
     }
     const dim3 grid(
@@ -401,6 +491,25 @@ void launch_plan(const PlanArgs& args, cudaStream_t stream) {
     CUDA_CHECK(cudaGetLastError());
 }
 
+bool try_projected_plan(const SelectArgs& select, const PlanArgs& plan, const void* input,
+                        cudaStream_t stream, bool pdl) {
+    if (!select.sigmoid || select.tokens > kPlanWarps || select.experts <= 256 ||
+        select.experts > kWideExperts || plan.assignments > kPlanShortWarps * 32) {
+        return false;
+    }
+    using Row              = const __nv_bfloat16*;
+    constexpr int per_lane = 4;
+    const bool share       = select.tokens * kWideExperts <= per_lane * kPlanWarps * 32;
+    const bool narrow      = !share && select.tokens <= kSelectWarps;
+    const auto kernel      = share    ? select_plan_wide_kernel<kPlanWarps, true, kPlanWarps, Row>
+                             : narrow ? select_plan_wide_kernel<kSelectWarps, true, 0, Row>
+                                      : select_plan_wide_kernel<kPlanWarps, true, 0, Row>;
+    const unsigned threads = 32 * (narrow ? kSelectWarps : kPlanWarps);
+    CUDA_CHECK(pdl::launch({dim3(1), dim3(threads), wide_shared_bytes(select.tokens), stream}, pdl,
+                           true, kernel, select, plan, static_cast<Row>(input)));
+    return true;
+}
+
 void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStream_t stream,
                         bool pdl) {
     if (select.tokens > kPlanWarps) {
@@ -419,7 +528,23 @@ void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStre
     }
     if (select.experts > 256 && select.experts <= kWideExperts &&
         plan.assignments <= kPlanShortWarps * 32) {
-        const bool small  = select.tokens <= kSelectWarps;
+        const bool small = select.tokens <= kSelectWarps;
+#ifdef NINFERNO_BUILD_ARCH_SPECIFIC
+        // A full SM12x build reduces register use with staged scores (75 to 64).
+        // SM86/89 instead used 120 to 122 registers, with losses above four tokens.
+        if (!select.sigmoid && small) {
+            // Use the largest power of two warps that fits per token.
+            const auto kernel =
+                select.tokens <= 1   ? select_plan_wide_kernel<kSelectWarps, false, 8>
+                : select.tokens <= 2 ? select_plan_wide_kernel<kSelectWarps, false, 4>
+                : select.tokens <= 4 ? select_plan_wide_kernel<kSelectWarps, false, 2>
+                                     : select_plan_wide_kernel<kSelectWarps, false, 1>;
+            CUDA_CHECK(pdl::launch(
+                {dim3(1), dim3(kSelectWarps * 32), wide_shared_bytes(select.tokens), stream}, false,
+                true, kernel, select, plan));
+            return;
+        }
+#endif
         const auto kernel = select.sigmoid ? (small ? select_plan_wide_kernel<kSelectWarps, true>
                                                     : select_plan_wide_kernel<kPlanWarps, true>)
                                            : (small ? select_plan_wide_kernel<kSelectWarps>

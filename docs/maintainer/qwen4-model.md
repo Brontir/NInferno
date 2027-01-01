@@ -13,6 +13,8 @@ Vision tower is not converted.
 ## Architecture
 
 Per token the residual is `hc` = 4 streams of `hidden` values, FP32 (`hc x hidden`).
+A prompt of `--activations fast` keeps it in FP16 from the first combine behind the PLE, where the
+mixers run in int8 (`ops::qwen4_hc_half_residual`).
 
 **Hyper-connection mixer** (`build_hc_mix`), before each of the 82 sublayers (attention or GDN,
 then MoE, per block; the MTP block's two too) and before the head:

@@ -55,6 +55,22 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
                         std::int32_t tokens, const Inkling2MixOutputs& out, const Tensor& scratch,
                         cudaStream_t stream);
 
+/// Independent loop messages and attention inputs, each with the depth-mix
+/// contract. All output planes must be disjoint from one another and from
+/// both sets of inputs. Both sets of inputs must already be available.
+struct Inkling2MixRequest {
+    Inkling2MixStates states;
+    Tensor query;
+    Inkling2MixOutputs out;
+};
+
+/// A short pair shares launch grids and uses two independent scratch regions.
+/// Returns false without launch when either request needs the general route.
+[[nodiscard]] bool try_inkling2_depth_pair(const Inkling2MixRequest& messages,
+                                           const Inkling2MixRequest& attention, std::int32_t hidden,
+                                           std::int32_t tokens, DeviceArena& work,
+                                           cudaStream_t stream);
+
 /**
  * Op: short causal convolution with its state and a residual (graph::convolve).
  *
@@ -131,12 +147,30 @@ void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& ga
  */
 void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStream_t stream);
 
+// Project the three independent A16 message pairs on one grid only if all three
+// BF16 Store calls select the same supported register MMA schedule. On refusal
+// the caller still owns the three ordinary projections.
+[[nodiscard]] bool try_inkling2_control_down(const Tensor (&pair)[3],
+                                             const Weight* const (&down)[3], Tensor (&out)[3],
+                                             DeviceArena& work, cudaStream_t stream);
+
 // Combine two A16 gain/forget projections only when they cover one BF16
 // weight parent and use the same register MMA schedule. Returns false when
 // the caller should issue the two ordinary projections instead.
 [[nodiscard]] bool try_inkling2_control_pair(const Tensor& x, const Weight& a, const Weight& b,
                                              const Weight& pair, Tensor& gain, Tensor& forget,
                                              DeviceArena& work, cudaStream_t stream);
+
+// Three independently packed BF16 pairs with all low-rank inputs ready.
+// On refusal the original per-controller pair calls remain available.
+struct Inkling2ControlExpansion {
+    Tensor x;
+    const Weight *gain, *forget, *packed;
+    Tensor gain_out, forget_out;
+};
+
+[[nodiscard]] bool try_inkling2_control_expand(Inkling2ControlExpansion (&calls)[3],
+                                               DeviceArena& work, cudaStream_t stream);
 
 // A rounded controller update followed by an ordinary weighted RMSNorm.
 // Each output must be fresh. Returns false without launching if the geometry,
@@ -171,11 +205,25 @@ void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tens
 struct Inkling2PrepareParams {
     float qk_clip = 0, rel_clip = 0, eps = 0, alpha = 0, floor = 1;
     bool full = false;
+    // At D128/Dr16, also append the prepared K/V columns to disjoint BF16
+    // planes. The positions and columns are flattened from [row_tokens, B].
+    // Same slots, binding, stored counts and caller obligations as gemma4_kv_append.
+    const Gemma4KvLayer* append = nullptr;
+    std::int32_t row_tokens     = 0;
 };
 
 void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
                                 const Tensor& rel_clip, const Tensor& positions,
                                 const Inkling2PrepareParams& params, cudaStream_t stream);
+
+// Static pair followed by attention preparation. Q/K/V/R have the shapes
+// above with T*B columns each and distinct storage. The weights and states
+// follow inkling2_conv_pair. A false result leaves all planes untouched.
+[[nodiscard]] bool try_inkling2_conv_prepare(
+    Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip, const Tensor& rel_clip,
+    const Tensor& positions, const Inkling2PrepareParams& params, std::int32_t tokens,
+    const Tensor& key_weight, const Tensor& value_weight, const Inkling2ConvState& key_state,
+    const Inkling2ConvState& value_state, cudaStream_t stream);
 
 /**
  * Op: causal attention with a learned relative-position bias and a per-query sink.
@@ -203,8 +251,11 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
 [[nodiscard]] std::size_t
 inkling2_attention_scratch_bytes(std::int32_t q_heads, std::int32_t kv_heads, std::int32_t columns);
 
+// An optional separate contiguous BF16 gate with the shape of out applies
+// sigmoid_mul to the rounded context. Omit it to inspect the context itself.
 void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, const Tensor& bias,
                         const Gemma4KvLayer& cache, const Tensor& positions, std::int32_t extent,
-                        const Tensor& scratch, Tensor& out, cudaStream_t stream);
+                        const Tensor& scratch, Tensor& out, cudaStream_t stream,
+                        const Tensor& gate = {});
 
 } // namespace ninferno::ops

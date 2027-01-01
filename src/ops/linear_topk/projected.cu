@@ -18,6 +18,52 @@ namespace {
 inline constexpr int kProducerThreads = 256;
 inline constexpr int kProducerItems   = kLinearTopKProjectedRows / kProducerThreads;
 
+__device__ __forceinline__ void order_pair(unsigned& a, unsigned& b, bool ascending) {
+    unsigned x = min(a, b), y = max(a, b);
+    a = ascending ? x : y;
+    b = ascending ? y : x;
+}
+
+__device__ __forceinline__ void finish_four(unsigned* v, bool ascending) {
+    order_pair(v[0], v[2], ascending);
+    order_pair(v[1], v[3], ascending);
+    order_pair(v[0], v[1], ascending);
+    order_pair(v[2], v[3], ascending);
+}
+
+template <int Step>
+__device__ __forceinline__ void exchange_columns(unsigned& a, unsigned& b) {
+    const bool high = (threadIdx.x & Step) != 0;
+    const auto peer = __shfl_xor_sync(0xffffffffU, high ? a : b, Step);
+    if (high)
+        a = peer;
+    else
+        b = peer;
+}
+
+// A list starts in four lanes separated by four, rank = (lane & 12) + register.
+// One local four-sort followed by bitonic merges of eight and sixteen.
+__device__ __forceinline__ void sort_projected_lists(unsigned* v) {
+    const int tid = threadIdx.x;
+    order_pair(v[0], v[1], false);
+    order_pair(v[2], v[3], true);
+    finish_four(v, tid & 4);
+#pragma unroll
+    for (int i = 0; i < 4; i++) v[i] = top16::compare<4, false>(v[i], tid & 8);
+    finish_four(v, tid & 8);
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+        v[i] = top16::compare<8, false>(v[i], tid & 1);
+        v[i] = top16::compare<4, false>(v[i], tid & 1);
+    }
+    finish_four(v, tid & 1);
+    // Exchange the two register bits with the low lane bits. Rank now
+    // equals the half-warp lane, list number is the register.
+    exchange_columns<1>(v[0], v[1]);
+    exchange_columns<1>(v[2], v[3]);
+    exchange_columns<2>(v[0], v[2]);
+    exchange_columns<2>(v[1], v[3]);
+}
 __global__ __launch_bounds__(kProducerThreads) void linear_topk_projected_kernel(
     const __nv_bfloat16* __restrict__ logits, std::int32_t rows, std::int32_t valid_rows,
     std::uint64_t* __restrict__ partial_keys, std::int32_t producer_groups) {
@@ -40,10 +86,8 @@ __global__ __launch_bounds__(kProducerThreads) void linear_topk_projected_kernel
                          (0xffffU - offset)
                                : 0U;
     }
-    const auto a   = top16::sort(v[0]);
-    const auto b   = top16::sort<true>(v[1]);
-    const auto c   = top16::sort(v[2]);
-    const auto d   = top16::sort<true>(v[3]);
+    sort_projected_lists(v);
+    const auto a = v[0], b = v[1], c = v[2], d = v[3];
     const auto u   = top16::finish(max(a, b));
     const auto w   = top16::finish<true>(max(c, d));
     const auto key = top16::reduce<kProducerThreads / 16>(top16::finish(max(u, w)), scratch);

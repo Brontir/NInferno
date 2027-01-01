@@ -58,7 +58,7 @@ void launch_short(const Tensor& x, const Tensor& weight, const Tensor& state_in,
                                                             release);
 }
 
-template <class Output>
+template <class Output, bool Full = false>
 bool launch_prefill_stripes(const Tensor& x, const Tensor& weight, const Tensor& state_in,
                             Tensor& state_out, Output out, cudaStream_t stream) {
     constexpr int block = 128;
@@ -66,7 +66,7 @@ bool launch_prefill_stripes(const Tensor& x, const Tensor& weight, const Tensor&
     const int tokens    = x.ne[1];
     if (tokens < 4 || tokens > 4 * kMaxGridYZ) return false;
     const dim3 grid(div_up(pairs, block), div_up(tokens, 4));
-    causal_conv1d_stripe_kernel<<<grid, block, 0, stream>>>(
+    causal_conv1d_stripe_kernel<Output, Full><<<grid, block, 0, stream>>>(
         static_cast<const __nv_bfloat162*>(x.data), static_cast<const __nv_bfloat162*>(weight.data),
         static_cast<const __nv_bfloat162*>(state_in.data),
         static_cast<__nv_bfloat162*>(state_out.data), out, pairs, tokens);
@@ -164,7 +164,13 @@ void causal_conv1d_prefill_split_launch(const Tensor& x, const Tensor& weight,
         reinterpret_cast<__nv_bfloat162*>(out0.data), reinterpret_cast<__nv_bfloat162*>(out1.data),
         reinterpret_cast<__nv_bfloat162*>(out2.data), out0.ne[0] / 2, out1.ne[0] / 2,
         out2.ne[0] / 2};
-    if (launch_prefill_stripes(x, weight, conv_state_in, conv_state_out, out_map, stream)) return;
+    if (T % 4 == 0) {
+        if (launch_prefill_stripes<CausalConvSplitOutputRuntime<__nv_bfloat162>, true>(
+                x, weight, conv_state_in, conv_state_out, out_map, stream))
+            return;
+    } else if (launch_prefill_stripes(x, weight, conv_state_in, conv_state_out, out_map, stream)) {
+        return;
+    }
     causal_conv1d_prefill_pairs_kernel<<<prefill_output_grid_for(C / 2, T, kPairBlock), kPairBlock,
                                          0, stream>>>(
         static_cast<const __nv_bfloat16*>(x.data), static_cast<const __nv_bfloat16*>(weight.data),

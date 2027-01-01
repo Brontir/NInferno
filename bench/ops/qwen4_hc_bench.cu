@@ -4,7 +4,8 @@
 // and replayed. Prints the chain's time a replay, its time a mix, and the DRAM bound of the weight
 // bytes at the probe's read rate; `--linear` also times the two projections through linear() (the
 // unfused form's GEMMs) on the same chain; `--exact` captures in the invariant profile with BF16
-// activations (--activations exact); `--prefill` takes the routes of a prompt's calls.
+// activations (--activations exact); `--prefill` takes the routes of a prompt's calls, and `--half`
+// with it keeps the residual in FP16.
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/device_class.h"
@@ -90,6 +91,7 @@ int main(int argc, char** argv) {
     bool with_linear = false;
     bool exact       = false;
     bool prefill     = false;
+    bool half        = false;
     std::string form = "auto";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -113,13 +115,15 @@ int main(int argc, char** argv) {
             exact = true;
         else if (a == "--prefill")
             prefill = true;
+        else if (a == "--half")
+            half = true;
         else if (a == "--form")
             form = next();
         else {
             std::printf(
                 "usage: ninferno_qwen4_hc_bench [--tokens 1,2,4,8] [--mixes 83] "
                 "[--down q8|q4k|q5k|q6k|bf16] [--up ...] [--samples N] [--linear] [--exact] "
-                "[--prefill] "
+                "[--prefill] [--half] "
                 "[--form fused|int8|unfused]\n");
             return a == "--help" ? 0 : 2;
         }
@@ -142,13 +146,15 @@ int main(int argc, char** argv) {
     gamma.copy_from_host(gamma_h.data(), gamma_h.size() * 4);
     // Each mix reads a residual last touched an L2 and more ago, as a model's does (its sublayer
     // runs between two mixes), and writes another: `pairs` of them in turn.
-    const auto pairs_of = [&](int t) {
-        const std::size_t bytes = std::size_t(K) * t * 4;
+    const DType kept         = half ? DType::FP16 : DType::FP32;
+    const std::size_t a_wide = dtype_size(kept);
+    const auto pairs_of      = [&](int t) {
+        const std::size_t bytes = std::size_t(K) * t * a_wide;
         return static_cast<int>(std::min<std::size_t>(mixes, 1 + device_class().l2_bytes / bytes));
     };
     std::size_t residual_bytes = 0;
     for (int t : tokens)
-        residual_bytes = std::max(residual_bytes, std::size_t(K) * t * 4 * 2 * pairs_of(t));
+        residual_bytes = std::max(residual_bytes, std::size_t(K) * t * a_wide * 2 * pairs_of(t));
     DeviceBuffer res(residual_bytes), block(std::size_t(H) * max_t * 2);
     DeviceBuffer inj[2] = {DeviceBuffer(std::size_t(S) * max_t * 4),
                            DeviceBuffer(std::size_t(S) * max_t * 4)};
@@ -178,11 +184,12 @@ int main(int argc, char** argv) {
         cudaGraph_t graph;
         check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), "capture");
         for (int m = 0; m < mixes; ++m) {
-            float* pair = static_cast<float*>(res.p) + std::size_t(K) * t * 2 * (m % pairs_of(t));
-            ops::Qwen4HcEntryInputs e{ops::Qwen4HcEntry::Combine, Tensor(pair, DType::FP32, {K, t}),
+            const std::size_t one = std::size_t(K) * t * a_wide;
+            char* pair            = static_cast<char*>(res.p) + one * 2 * (m % pairs_of(t));
+            ops::Qwen4HcEntryInputs e{ops::Qwen4HcEntry::Combine, Tensor(pair, kept, {K, t}),
                                       Tensor(block.p, DType::BF16, {H, t}),
                                       Tensor(inj[m & 1].p, DType::FP32, {S, t})};
-            ops::Qwen4HcMixOutputs o{Tensor(pair + std::size_t(K) * t, DType::FP32, {K, t}),
+            ops::Qwen4HcMixOutputs o{Tensor(pair + one, kept, {K, t}),
                                      Tensor(mixed.p, DType::BF16, {H, t}),
                                      Tensor(inj[(m + 1) & 1].p, DType::FP32, {S, t})};
             ops::Qwen4HcMixWeights w{Tensor(gamma.p, DType::FP32, {K}), downs[m].weight,

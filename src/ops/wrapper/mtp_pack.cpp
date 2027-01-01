@@ -29,6 +29,21 @@ void require_shape(const Tensor& t, std::int32_t n0, std::int32_t n1, const char
 
 } // namespace
 
+bool try_mtp_residual_norm(Tensor& x, const Tensor& branch, const Tensor& weight, float eps,
+                           Tensor& out, cudaStream_t stream) {
+    const int d = x.ne[0], t = x.ne[1];
+    if (t < 1 || t > 1024 || !(eps > 0) || !std::isfinite(eps)) return false;
+    const auto valid = [d](const Tensor& a, int cols, int alignment) {
+        return a.dtype == DType::BF16 && a.ne[0] == d && a.ne[1] == cols && a.ne[2] == 1 &&
+               a.ne[3] == 1 && a.data && aligned_to(a.data, alignment) && a.is_contiguous();
+    };
+    if (!valid(x, t, 16) || !valid(branch, t, 16) || !valid(weight, 1, 4) || !valid(out, t, 4) ||
+        overlaps(x, branch) || overlaps(x, weight) || overlaps(x, out) || overlaps(out, branch) ||
+        overlaps(out, weight))
+        return false;
+    return detail::mtp_residual_norm_launch(x, branch, weight, eps, out, stream);
+}
+
 bool try_mtp_norm_pack(const Tensor& embedding, const Tensor& hidden, const Tensor& e_gain,
                        const Tensor& h_gain, float eps, Tensor& out, cudaStream_t stream) {
     const int d = embedding.ne[0], t = embedding.ne[1];
