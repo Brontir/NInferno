@@ -245,7 +245,7 @@ class SingleElementExprEliminator : public GrammarMutator {
    * token masks are known at compile time; a choice would be a rule that every longer token leaves.
    */
   std::optional<int32_t> MergeCharacters(const std::vector<int32_t>& choice_ids) {
-    constexpr int32_t kLast = 0x10FFFF;
+    static constexpr int32_t kLast = 0x10FFFF;
     using Ranges = std::vector<std::pair<int32_t, int32_t>>;
     // Sorted, without overlap or contact.
     const auto normal = [](Ranges ranges) {
