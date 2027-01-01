@@ -2999,6 +2999,31 @@ K padding. Reject occupancy regressions. Use actual expert banks.
   favors regrouping to 64 slots on all four. Keep job selection unchanged. The 64-slot variant
   spills four bytes in each direction on CUDA 13.4.59. These are isolated operator timings.
 
+## Paired Q4_K scales and live rows in a grouped Down warp
+
+The Qwen4 35B-A3B UD-IQ3_XXS tensor table has eight trunk Q4_K Down
+banks. At K512 the direct fragment-order 64-slot CTA visits four
+K tiles. A lane owns two adjacent rows, each needing a scale and a
+minimum. A warp owns two groups of 16 slots. Even a one-slot job
+decodes the whole weight tile and originally multiplied all 64 slots.
+
+Try extracting both K32 headers at once, storing the adjacent rows'
+factors for a single float4 read and skipping only warp-private MMAs
+for unused slot groups. Keep every cooperative copy, store and barrier
+and use the existing 64-slot paired-store guard. The two-change trial
+without the paired factors reached 1.0462x vs the best of the
+installed widths. Predict 1 to 3 percent more with paired factors,
+then rerun with a fresh seed and a rotating order of controls.
+
+On 4 boards and 76 placements with Qwen4 layer 16 weights,
+the interleaved check gave 1.0632x vs the production dispatch and
+1.0594x vs the strongest installed 16, 32 or 64-slot control.
+49 reached 1.05x vs that control, minimum 1.0162x.
+On synthetic K256 to K1536, 2 of 32 missed parity vs another
+width. Minimum 1.0515x vs the selected width.
+All 1128 full-output comparisons matched. Generated inputs and
+job assignments. Isolated kernel times only.
+
 ## Store both rows of an aligned W4A8 Down lane together
 
 The first IQ4_NL permutation screen gained 2.8% on a 5080,

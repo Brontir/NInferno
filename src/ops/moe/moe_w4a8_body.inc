@@ -63,6 +63,38 @@ const int warp_n                 = warp - warp_m * S::kWarpsN;
 
 // The dense classic tile's schedule choices (w4a8_classic_flavor) for the same tile shape.
 constexpr int kDecodeStep = (Flavor & generic::kW4a8DecodeMid) ? 1 : 3;
+constexpr bool kLiveSlots = kMoeLiveSlots<C>;
+static_assert(!kLiveSlots || (St == Stage::Down && S::kMmaM == 2 && !kRelocated));
+const auto multiply = [&](const auto& cur, const auto& decode_next) {
+    constexpr bool kScale4 = (Flavor & generic::kW4a8Scales4) != 0;
+    if constexpr (kLiveSlots) {
+        // Keep all cooperative loads, decode/store work and barriers. Only this warp's
+        // products are private. Its last 16 slots (or both bands) may have no consumer.
+        const int live = count - warp_m * S::kWarpM;
+        if (live <= 0) {
+            decode_next(kDecodeStep);
+            return;
+        }
+        if (live <= 16) {
+            struct FirstBand : S {
+                enum { kMmaM = 1 };
+            };
+            float first[1][S::kMmaN][4];
+#pragma unroll
+            for (int n = 0; n < S::kMmaN; ++n)
+#pragma unroll
+                for (int e = 0; e < 4; ++e) first[0][n][e] = acc[0][n][e];
+            generic::w4a8_mma_tile<C, FirstBand, kScale4>(
+                first, cur, warp_m, warp_n, lane, [](int) {}, decode_next);
+#pragma unroll
+            for (int n = 0; n < S::kMmaN; ++n)
+#pragma unroll
+                for (int e = 0; e < 4; ++e) acc[0][n][e] = first[0][n][e];
+            return;
+        }
+    }
+    generic::w4a8_mma_tile<C, S, kScale4>(acc, cur, warp_m, warp_n, lane, [](int) {}, decode_next);
+};
 if constexpr (!Ahead) {
     constexpr int kUnroll = kFour ? 4 : 1;
 #pragma unroll(kUnroll)
@@ -91,8 +123,7 @@ if constexpr (!Ahead) {
             generic::w4a8_mma_tile_mx<S>(acc, cur, warp_m, warp_n, lane, [](int) {}, decode_next);
 #endif
         } else {
-            generic::w4a8_mma_tile<C, S, (Flavor & generic::kW4a8Scales4) != 0>(
-                acc, cur, warp_m, warp_n, lane, [](int) {}, decode_next);
+            multiply(cur, decode_next);
         }
         __syncthreads();
     }
@@ -124,13 +155,11 @@ if constexpr (!Ahead) {
         cp_commit();
         cp_wait<1>();
         __syncthreads();
-        generic::w4a8_mma_tile<C, S, (Flavor & generic::kW4a8Scales4) != 0>(
-            acc, cur, warp_m, warp_n, lane, [](int) {},
-            [&](int kk) {
-                if (kk != kDecodeStep || !more) return;
-                if constexpr (kHeld) x.store(tid, next);
-                held.store(a, next, tid);
-            });
+        multiply(cur, [&](int kk) {
+            if (kk != kDecodeStep || !more) return;
+            if constexpr (kHeld) x.store(tid, next);
+            held.store(a, next, tid);
+        });
         __syncthreads();
     };
 #pragma unroll 1

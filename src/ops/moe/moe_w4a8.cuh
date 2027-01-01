@@ -138,7 +138,7 @@ struct MoeW4a8Weights {
                 *reinterpret_cast<uint4*>(row + 16 * generic::w4a8_chunk(n, 2 * j))     = lo;
                 *reinterpret_cast<uint4*>(row + 16 * generic::w4a8_chunk(n, 2 * j + 1)) = hi;
                 if constexpr (requires { C::scale_row(n, j); }) {
-                    static_assert(generic::w4a8_halves<C>() && !C::kMin);
+                    static_assert(generic::w4a8_halves<C>() != C::kMin);
                     const int where = C::scale_row(n, j) * 2 + (n & 1);
                     reinterpret_cast<float2*>(buf.b_scale)[where] = make_float2(scale, min);
                 } else {
@@ -308,6 +308,9 @@ struct MoeW4a8HeldActivation {
 template <class C>
 inline constexpr bool kMoePairDown = requires { C::kPairDown; };
 
+template <class C>
+inline constexpr bool kMoeLiveSlots = requires { C::kLiveSlots; };
+
 // Grid: x = row blocks (kBlockN tile rows: kBlockN / 2 local rows of a gated stage), y = the job.
 //
 // Ahead: the weights stream two K tiles ahead in registers (two register sets, the loop unrolled
@@ -399,6 +402,44 @@ inline bool moe_w4a8_can_pair_down(Stage stage, const GemmArgs& a) {
            reinterpret_cast<std::uintptr_t>(a.out_bf16) % alignof(__nv_bfloat162) == 0;
 }
 
+// A paired Down load of fragment Q4_K owns two consecutive K32 blocks. Gather their
+// six-bit scale and minimum fields once, after issuing the independent weight loads.
+struct MoeQ4KFragDown : W4a8Q4KFrag {
+    static constexpr bool kLiveSlots = true;
+
+    // A lane consumes the factors of two adjacent output rows. Present the
+    // pair as one float4, as in Iq2PairedScales, with a minimum per row.
+    __device__ __forceinline__ static int scale_row(int n, int j) {
+        return (n >> 3) * 16 + (j << 2) + (((n >> 1) & 3) ^ (j & 2));
+    }
+
+    struct Held {
+        uint4 qa, qb;
+        unsigned d, meta;
+    };
+
+    __device__ static __forceinline__ Held ready(const generic::GemmArgs&, const Raw& r) {
+        const auto h = r.head;
+        unsigned s = h.y, m = h.z;
+        if (r.j >= 4) {
+            s = ((s >> 2) & 0x30303030U) | (h.w & 0x0f0f0f0fU);
+            m = ((m >> 2) & 0x30303030U) | ((h.w >> 4) & 0x0f0f0f0fU);
+        }
+        const unsigned shift = (r.j & 2U) * 8;
+        const unsigned meta  = ((s >> shift) & 0x3f3fU) | (((m >> shift) & 0x3f3fU) << 16);
+        return {r.qa, r.qb, h.x, meta};
+    }
+
+    __device__ static __forceinline__ void decode(const Held& r, int sp, uint4& lo, uint4& hi,
+                                                  float& scale, float& min) {
+        lo    = nib(r.qa, sp * 4);
+        hi    = nib(r.qb, sp * 4);
+        scale = generic::half_bits(r.d) * static_cast<float>((r.meta >> (sp * 8)) & 63U);
+        min =
+            -(generic::half_bits(r.d >> 16) * static_cast<float>((r.meta >> (sp * 8 + 16)) & 63U));
+    }
+};
+
 template <class C, Stage St>
 void moe_w4a8_launch_stage(const GemmArgs& args, const MoeW4a8Activation& act, dim3 grid,
                            cudaStream_t stream) {
@@ -421,8 +462,9 @@ void moe_w4a8_launch_stage(const GemmArgs& args, const MoeW4a8Activation& act, d
                    std::is_same_v<C, generic::W4a8Q45K<4>> ||
                    std::is_same_v<C, generic::W4a8Iq4Xs>)) {
         if (moe_w4a8_can_pair_down(St, args)) {
-            return moe_w4a8_launch_tile<MoeW4a8PairStore<C>, St, kJobColumns>(args, act, grid,
-                                                                              stream);
+            using Down = std::conditional_t<std::is_same_v<C, W4a8Q4KFrag>, MoeQ4KFragDown, C>;
+            return moe_w4a8_launch_tile<MoeW4a8PairStore<Down>, St, kJobColumns>(args, act, grid,
+                                                                                 stream);
         }
     }
     moe_w4a8_launch_tile<C, St, kJobColumns>(args, act, grid, stream);
