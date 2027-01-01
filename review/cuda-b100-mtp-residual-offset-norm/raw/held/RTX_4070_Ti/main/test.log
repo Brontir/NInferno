@@ -1,0 +1,83 @@
+bench.cu(16): warning #177-D: variable "lim" was declared but never referenced
+   constexpr int N=10, block=D==4096?512:256, passes=D/(2*block), lim=D==5120?10:6;
+                                                                  ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops18offset_held_kernelILi5120ELb1ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops18offset_held_kernelILi5120ELb1ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 12.591 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops18offset_held_kernelILi5120ELb1ELb1ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops18offset_held_kernelILi5120ELb1ELb1ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 51 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 10.596 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops18offset_held_kernelILi5120ELb1ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops18offset_held_kernelILi5120ELb1ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 12.302 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops18offset_held_kernelILi5120ELb1ELb0ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops18offset_held_kernelILi5120ELb1ELb0ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 11.911 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops18offset_held_kernelILi5120ELb0ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops18offset_held_kernelILi5120ELb0ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 11.982 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops18offset_held_kernelILi5120ELb0ELb1ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops18offset_held_kernelILi5120ELb0ELb1ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 11.569 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops18offset_held_kernelILi5120ELb0ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops18offset_held_kernelILi5120ELb0ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 55 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 12.086 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops18offset_held_kernelILi5120ELb0ELb0ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops18offset_held_kernelILi5120ELb0ELb0ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 13.241 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi10ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi10ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 15.602 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi256ELi10ELb1ELi5120ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi256ELi10ELb1ELi5120ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 13.300 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27rmsnorm_offset_short_kernelILi5120EEEvPK14__nv_bfloat162S4_PS2_f' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops27rmsnorm_offset_short_kernelILi5120EEEvPK14__nv_bfloat162S4_PS2_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 51 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 9.261 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops26residual_add_bf16x2_kernelEPK13__nv_bfloat16PS1_l' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops26residual_add_bf16x2_kernelEPK13__nv_bfloat16PS1_l
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 5.468 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops26residual_add_bf16x8_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_l' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops26residual_add_bf16x8_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_l
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 2.887 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25residual_add_short_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_i' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops25residual_add_short_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 1.752 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops26residual_add_scalar_kernelEPK13__nv_bfloat16PS1_l' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops26residual_add_scalar_kernelEPK13__nv_bfloat16PS1_l
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 1.856 ms
+OK 5120 elements 360 exact residual and normalized comparisons

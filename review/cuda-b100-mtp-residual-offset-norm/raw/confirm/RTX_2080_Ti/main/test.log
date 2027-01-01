@@ -1,0 +1,101 @@
+bench.cu(16): warning #177-D: variable "passes" was declared but never referenced
+   constexpr int N=2, block=D==4096?512:256, passes=D/(2*block), lim=D==5120?10:6;
+                                             ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+bench.cu(16): warning #177-D: variable "lim" was declared but never referenced
+   constexpr int N=2, block=D==4096?512:256, passes=D/(2*block), lim=D==5120?10:6;
+                                                                 ^
+
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24mtp_residual_norm_kernelILi5120EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops24mtp_residual_norm_kernelILi5120EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 53 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 47.477 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi256ELi10ELb1ELi5120ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi256ELi10ELb1ELi5120ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 1 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 30.307 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27rmsnorm_offset_short_kernelILi5120EEEvPK14__nv_bfloat162S4_PS2_f' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops27rmsnorm_offset_short_kernelILi5120EEEvPK14__nv_bfloat162S4_PS2_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 26.365 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24mtp_residual_norm_kernelILi4096EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops24mtp_residual_norm_kernelILi4096EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 18.758 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi512ELi8ELb1ELi0ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi512ELi8ELb1ELi0ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 42 registers, used 1 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 28.439 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24mtp_residual_norm_kernelILi3072EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops24mtp_residual_norm_kernelILi3072EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 27.877 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24mtp_residual_norm_kernelILi2560EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops24mtp_residual_norm_kernelILi2560EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 24.401 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24mtp_residual_norm_kernelILi2048EEEvP14__nv_bfloat162PKS2_S5_S3_f' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops24mtp_residual_norm_kernelILi2048EEEvP14__nv_bfloat162PKS2_S5_S3_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 22.845 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi256ELi6ELb1ELi0ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi256ELi6ELb1ELi0ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 24.269 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops17mtp_split_vectorsEPK5uint4PS1_S4_S4_S4_ii' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops17mtp_split_vectorsEPK5uint4PS1_S4_S4_S4_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 3.414 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops16mtp_pack_vectorsEPK5uint4S3_PS1_i' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops16mtp_pack_vectorsEPK5uint4S3_PS1_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 2.202 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24mtp_split_attn_in_kernelEPK13__nv_bfloat16PS1_S4_S4_S4_iii' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops24mtp_split_attn_in_kernelEPK13__nv_bfloat16PS1_S4_S4_S4_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 6.429 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24mtp_pack_fc_input_kernelEPK13__nv_bfloat16S3_PS1_i' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops24mtp_pack_fc_input_kernelEPK13__nv_bfloat16S3_PS1_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 1.949 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops26residual_add_bf16x2_kernelEPK13__nv_bfloat16PS1_l' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops26residual_add_bf16x2_kernelEPK13__nv_bfloat16PS1_l
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 17.063 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops26residual_add_bf16x8_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_l' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops26residual_add_bf16x8_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_l
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 8.592 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25residual_add_short_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_i' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops25residual_add_short_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 6.638 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops26residual_add_scalar_kernelEPK13__nv_bfloat16PS1_l' for 'sm_75'
+ptxas info    : Function properties for _ZN8ninferno3ops26residual_add_scalar_kernelEPK13__nv_bfloat16PS1_l
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 3.251 ms
+OK 2048 elements 144 exact residual and normalized comparisons
+OK 2560 elements 144 exact residual and normalized comparisons
+OK 3072 elements 144 exact residual and normalized comparisons
+OK 4096 elements 144 exact residual and normalized comparisons
+OK 5120 elements 144 exact residual and normalized comparisons

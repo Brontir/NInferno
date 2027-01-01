@@ -1,0 +1,12 @@
+# Two-output Qwen MTP offset norm
+
+Run python -B verify.py > regenerated.csv here. Compare with cells.csv. Every row reports one non-baseline arm vs arm 0 at the same width, length and cache treatment. The verifier checks seeds, complete grids, paired sample counts, positive finite event times and correctness logs. MAD is the median absolute deviation of paired ratios. For each trial we average the shuffled forward and reverse times of each arm before taking the ratio. Median times use those per-arm averages. They need not give the same ratio.
+
+Use bounded for the patch. Unpack a kits archive in an empty directory on Linux. Run bash run.sh ARCH REPETITIONS SEED > run.csv. ARCH is 75, 86, 89 or 120a. CUDA 12.8 was used for the first three and 13.4 for 120a. All inputs are generated. Only the original kernels and proposed kernel plus dependencies are included. Bounded uses -rdc=false for all targets like the operator archive. The earlier series used -rdc=true through Ada, false on 120a.
+
+- pilot 7 73568. Stock then dynamic width with shared or repeated last inverse, then fixed width with shared or repeated inverse. Early residual stores.
+- held 7 73597. D5120. Stock, initial fixed version, then arm = 2 + 4*early + 2*retain_float_pair + shuffle. Compare the placement of the store, live ranges and final reduction separately.
+- confirm 11 73618. Stock vs unconditional fixed kernel including long calls. Use this to see why dispatch stops at a wave.
+- bounded 11 73671. Stock vs proposed for T <= SM count, stock vs stock otherwise. active = 1 or 0 records this choice. Earlier series use -1. The baseline uses the offset shortcut at D5120 up to one wave, the 512-thread path at D4096, and the 256-thread paths elsewhere. The benchmark models eligible, aligned inputs and the launch attributes. Wrapper validation and allocation are outside the timing.
+
+Warm graphs apply 24 calls through T32 and eight after that. Cold calls run once after a 192 MiB scrub outside the events. Cache pressure is a control and may expose event quantization, especially on very small graphs. The checker compares both entire outputs, guards, tails, multiple epsilons, cancellation and arbitrary bit patterns. The operator test in the PR additionally checks the real route, bypasses and the wave boundary. These are isolated kernel results, without a model load, serving or a change to speculation policy.

@@ -1,0 +1,139 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5060 Ti, 595.91.07, P0, 2850 MHz, 40, 180.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi10ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi10ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 21.203 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi10ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi10ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 21.980 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi10ELb1ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi10ELb1ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 27.324 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi10ELb0ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi10ELb0ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 28.838 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi256ELi10ELb1ELi5120ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi256ELi10ELb1ELi5120ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 19.290 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27rmsnorm_offset_short_kernelILi5120EEEvPK14__nv_bfloat162S4_PS2_f' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops27rmsnorm_offset_short_kernelILi5120EEEvPK14__nv_bfloat162S4_PS2_f
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 17.885 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi512ELi4ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi512ELi4ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 1 barriers, 64 bytes smem
+ptxas info    : Compile time = 6.642 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi512ELi4ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi512ELi4ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 68 bytes smem
+ptxas info    : Compile time = 8.382 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi512ELi6ELb1ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi512ELi6ELb1ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 64 bytes smem
+ptxas info    : Compile time = 18.651 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi512ELi6ELb0ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi512ELi6ELb0ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 68 bytes smem
+ptxas info    : Compile time = 20.762 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi512ELi8ELb1ELi0ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi512ELi8ELb1ELi0ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers, 68 bytes smem
+ptxas info    : Compile time = 21.744 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi6ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi6ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 14.903 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi6ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi6ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 16.554 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi5ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi5ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 13.756 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi5ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi5ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 15.507 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi4ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi4ELb1ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 6.579 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi4ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi4ELb0ELb1EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 8.246 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi6ELb1ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi6ELb1ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 18.620 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops13offset_updateILi256ELi6ELb0ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops13offset_updateILi256ELi6ELb0ELb0EEEvP14__nv_bfloat162PKS2_S5_S3_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 19.985 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi256ELi6ELb1ELi0ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE0ELi256ELi6ELb1ELi0ELb0ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 18.156 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops26residual_add_bf16x2_kernelEPK13__nv_bfloat16PS1_l' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops26residual_add_bf16x2_kernelEPK13__nv_bfloat16PS1_l
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers
+ptxas info    : Compile time = 7.476 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops26residual_add_bf16x8_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_l' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops26residual_add_bf16x8_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_l
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 29 registers, used 0 barriers
+ptxas info    : Compile time = 13.794 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25residual_add_short_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_i' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops25residual_add_short_kernelEPKNS0_12Bf16PairPackILi4EEEPS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers
+ptxas info    : Compile time = 1.912 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops26residual_add_scalar_kernelEPK13__nv_bfloat16PS1_l' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops26residual_add_scalar_kernelEPK13__nv_bfloat16PS1_l
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers
+ptxas info    : Compile time = 10.049 ms
+OK 2048 elements 180 exact residual and normalized comparisons
+OK 2560 elements 180 exact residual and normalized comparisons
+OK 3072 elements 180 exact residual and normalized comparisons
+OK 4096 elements 180 exact residual and normalized comparisons
+OK 5120 elements 180 exact residual and normalized comparisons
