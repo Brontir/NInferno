@@ -327,6 +327,7 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     out.input_table_bytes = static_cast<double>(s.input_table_bytes);
     out.layers            = static_cast<std::uint32_t>(s.num_hidden_layers);
     out.revisit_share     = s.revisit_share;
+    out.prompt_params        = s.prompt_params;
     out.head_params       = static_cast<double>(s.vocab_size) * static_cast<double>(s.hidden_size);
     out.decode_graph         = s.decode_graph;
     out.added_weight_kernels = s.added_weight_kernels;

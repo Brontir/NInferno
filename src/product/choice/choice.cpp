@@ -500,6 +500,21 @@ double attention_eta(std::string_view generation, bool& transferred) noexcept {
     return kPrefillAttentionEta[0].eta;
 }
 
+// What a prompt's tokens run of the model's linears and of its attention, all but the last one
+// (ModelFacts::prompt_params): less than 1 for Gemma 4 E2B and E4B, 15 and 24 of whose 35 and 42
+// layers have keys of their own.
+double prompt_linears_share(const ModelFacts& model) noexcept {
+    return model.prompt_params > 0 && model.prompt_params < model.active_params
+               ? model.prompt_params / model.active_params
+               : 1;
+}
+
+double prompt_attention_share(const ModelFacts& model) noexcept {
+    const double own    = model.full_layers + model.sliding_layers;
+    const double attend = model.full_attending_layers + model.sliding_attending_layers;
+    return own > 0 && attend > own ? own / attend : 1;
+}
+
 // The seconds a prompt of n tokens spends in attention over itself: a token at position t attends
 // over t positions on the full layers and min(t, window) on the sliding ones, 2 flops each per
 // width, at the BF16 tensor rate.
@@ -2083,7 +2098,8 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
     bool prefill_transferred = false;
     const std::uint32_t filled = prompt > 0 ? std::min(candidate.chunk, prompt) : candidate.chunk;
     out.prefill = linear_prefill(model, card, prefill_quant(quant, candidate.activations), route,
-                                 filled, prefill_transferred, candidate.activations, rates);
+                                 filled, prefill_transferred, candidate.activations, rates) /
+                  prompt_linears_share(model);
     if (prompt > 0 && out.prefill > 0) {
         // Exact activations run every route invariant (ScopedInvariantRoutes): attention on the grouped
         // kernels at every width, never the prompt kernel.
@@ -2092,7 +2108,7 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
                                        : tiled_attention(model, card, candidate.kv, prompt,
                                                          candidate.chunk, prefill_transferred, rates);
         const double attention = tiled > 0 ? tiled : attention_seconds(model, card, prompt, prefill_transferred);
-        out.prefill = prompt / (prompt / out.prefill + attention +
+        out.prefill = prompt / (prompt / out.prefill + attention * prompt_attention_share(model) +
                                 tail_calls_seconds(model, card, quant, candidate, prompt,
                                                    prefill_transferred, rates));
     }
@@ -2307,19 +2323,21 @@ double single_request_seconds(const ModelFacts& model, const CardFacts& card,
         candidate.activations == ActivationMode::Exact
             ? 0
             : tiled_attention(model, card, candidate.kv, prompt, chunk, transferred, rates);
-    double prefill_seconds =
-        tiled > 0 ? tiled : attention_seconds(model, card, prompt, transferred);
-    prefill_seconds +=
-        tail_calls_seconds(model, card, quant, candidate, prompt, transferred, rates);
+    double linears          = 0;
     const QuantOption banks = prefill_quant(quant, candidate.activations);
     if (whole > 0) {
-        prefill_seconds += whole / linear_prefill(model, card, banks, route, chunk, transferred,
-                                                  candidate.activations, rates);
+        linears += whole / linear_prefill(model, card, banks, route, chunk, transferred,
+                                          candidate.activations, rates);
     }
     if (rest > 0) {
-        prefill_seconds += rest / linear_prefill(model, card, banks, route, rest, transferred,
-                                                 candidate.activations, rates);
+        linears += rest / linear_prefill(model, card, banks, route, rest, transferred,
+                                         candidate.activations, rates);
     }
+    const double prefill_seconds =
+        linears * prompt_linears_share(model) +
+        (tiled > 0 ? tiled : attention_seconds(model, card, prompt, transferred)) *
+            prompt_attention_share(model) +
+        tail_calls_seconds(model, card, quant, candidate, prompt, transferred, rates);
     if (basis != nullptr && transferred) { *basis = widest(*basis, SpeedBasis::Transferred); }
     return prefill_seconds + task.answer / speed.decode_per_stream;
 }

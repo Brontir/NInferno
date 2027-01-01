@@ -72,6 +72,11 @@ struct PlanTargetShape {
     // three times: 1.0. A token then runs its layers' kernels, reads their weights and computes
     // over them that much more than once a layer; the output head once. 0: every layer once.
     double revisit_share = 0;
+    // What a prompt's tokens run, all but the last, where the layers at the end read an earlier
+    // layer's keys and values (Gemma 4 E2B and E4B): the layers with their own, and the output head
+    // as in active_params. A token that nobody reads has nothing left to do behind them
+    // (models/gemma4/target.cu last_owner). 0: active_params.
+    double prompt_params = 0;
     // A token's attention over the context: heads x (key + value) summed over the full layers
     // (they attend over every earlier token) and over the sliding ones (over at most the window).
     double full_attention_width = 0, sliding_attention_width = 0;
