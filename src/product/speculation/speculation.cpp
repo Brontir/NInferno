@@ -216,8 +216,13 @@ void measured_or_unpriced(spec::ResolvedSpeculation& resolved, const std::string
 // an older engine: 2:3,5:1 at C8 249 tok/s against the priced 2:3,5:2,9:0's 301). true when the
 // class table stood.
 bool price_or_measured(spec::ResolvedSpeculation& resolved, const spec::RoundFacts& facts,
-                       const spec::CardRates& card, const spec::ProposalRows* rows) {
+                       const spec::CardRates& card, const spec::ProposalRows* rows,
+                       std::uint32_t streams, const spec::EngineSupport& support) {
     spec::price_load(resolved.profile, facts, card, rows);
+    if (resolved.profile.load_basis == "facts" &&
+        spec::depths_over_loads(resolved.profile, streams, support)) {
+        resolved.profile.load = spec::facts_load(spec::runnable_of(resolved.profile, facts));
+    }
     // Over the choices the facts can run (price_load's), not one it dropped (Opus on #1327).
     if (spec::prices_two_streams(spec::runnable_of(resolved.profile, facts)) ||
         !resolved.class_load_measured) {
@@ -252,7 +257,8 @@ std::string matrices_note(const spec::RoundFacts& facts, const spec::CardRates& 
 // known one-request gain, measured_or_unpriced. `whose` names the facts in the note.
 void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::RoundFacts>& facts,
                const std::string& why, const spec::CardRates& card, const spec::ProposalRows* rows,
-               const std::string& whose) {
+               const std::string& whose, std::uint32_t streams,
+               const spec::EngineSupport& support) {
     // Every choice it runs (overall, thinking, non-thinking): a profile whose default decodes
     // plainly may draft in thinking (Codex on #1319); facts_load prices each.
     const std::set<spec::Mode> modes = spec::drafting_modes(resolved.profile);
@@ -274,12 +280,12 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
     const auto gained = [](const spec::Choice& c) {
         return c.config.enabled() && c.tok_s > 0 && c.plain_tok_s > 0;
     };
-    const spec::ServedChoices runs = spec::engine_runs(resolved.profile);
+    spec::ServedChoices runs = spec::engine_runs(resolved.profile);
     if (!gained(runs.overall) && !gained(runs.thinking) && !gained(runs.non_thinking)) {
         return measured_or_unpriced(resolved, "no measured one-request gain of its choices");
     }
     try {
-        if (price_or_measured(resolved, *facts, card, rows)) { return; }
+        if (price_or_measured(resolved, *facts, card, rows, streams, support)) { return; }
         if (resolved.profile.load_basis == "none") {
             return measured_or_unpriced(resolved,
                                         "no choice it runs has its drafter's round facts");
@@ -287,6 +293,7 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
     } catch (const std::exception& e) {
         return measured_or_unpriced(resolved, std::string("pricing: ") + e.what());
     }
+    runs = spec::engine_runs(resolved.profile); // whose depths the loads may have moved
     // The numbers behind it: the one-request gain and R_1 / R_C at its depth of the first choice
     // the Engine runs that the facts priced (the default, else the thinking or other one).
     const spec::Choice* first = &runs.overall;
@@ -345,10 +352,13 @@ void price_resolved_load(const std::filesystem::path& artifact, const spec::GpuK
     }
     const spec::CardRates card = spec::card_rates(gpu);
     // The artifact's own head rows, an empty set where it has none (the full head).
-    price_one(resolved, facts, why, card, &rows, "the artifact's round facts");
+    const spec::EngineSupport support = engine_support(artifact);
+    price_one(resolved, facts, why, card, &rows, "the artifact's round facts", gpu.streams,
+              support);
     resolved.facts = facts;
     for (auto& other : resolved.other_kinds) {
-        price_one(other, facts, why, card, &rows, "the artifact's round facts");
+        price_one(other, facts, why, card, &rows, "the artifact's round facts", gpu.streams,
+                  support);
         // A mode's own resolution replaces the primary one (subject_of_mode): it carries the
         // facts the offload's price reads too.
         other.facts = facts;
@@ -681,9 +691,10 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
                                  "start prices it from the artifact's facts";
     const std::string whose = "the registry pair's round facts; the artifact's own once converted";
     const spec::ProposalRows* rows = resolved.planned_rows ? &*resolved.planned_rows : nullptr;
-    price_one(resolved, resolved.planned_facts, why, card, rows, whose);
+    price_one(resolved, resolved.planned_facts, why, card, rows, whose, gpu.streams,
+              subject.support);
     for (auto& other : resolved.other_kinds) {
-        price_one(other, other.planned_facts, why, card, rows, whose);
+        price_one(other, other.planned_facts, why, card, rows, whose, gpu.streams, subject.support);
     }
 }
 

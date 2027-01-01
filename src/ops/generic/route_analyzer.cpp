@@ -718,8 +718,7 @@ double price_rmma_queue(const Card& c, const Settings& s, const KernelFacts& r, 
     // Of one weight row: a load's part, half a trip's (all of it in BF16, whose lanes load 16 B).
     const double loads = q == QType::BF16 ? 1.0 : 2.0;
     const double piece = kiter / loads * (pitch / sets / k);
-    const double chain =
-        std::max(0.0, sched(r, &StaticSchedule::stall_sum) / clk - tensor - port);
+    const double chain = std::max(0.0, sched(r, &StaticSchedule::stall_sum) / clk - tensor - port);
     const double waits = loads_in_line(c, q, *r.loop->stream);
     const double out   = (sched(r, &StaticSchedule::outside_stall) +
                         c.shfl * sched(r, &StaticSchedule::outside_waits)) /

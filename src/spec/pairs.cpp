@@ -7,6 +7,7 @@
 #include "core/quant_label.h"
 #include "spec/engine_support.h"
 #include "spec/registry.h"
+#include "spec/server_loads.h"
 #include "spec/thinking_share.h"
 
 #include <algorithm>
@@ -954,6 +955,78 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     profile.stopped_price    = std::move(runnable.stopped_price);
     profile.plain_step_scale = std::move(runnable.plain_step_scale);
     profile.load_basis       = "facts";
+}
+
+bool depths_over_loads(Profile& p, std::uint32_t streams, const EngineSupport& support) {
+    const std::vector<std::uint32_t> loads = server_loads(streams);
+    if (loads.size() < 2 || p.joint_scale.empty()) { return false; }
+    const auto choose = [&](Choice& c, std::optional<bool> sections) {
+        struct Depth {
+            SpecConfig config;
+            double one                                   = 0; // its gain at one request
+            const std::map<std::int32_t, double>* scales = nullptr;
+        };
+        std::map<std::int32_t, Depth> depths;
+        for (const Measurement& m : p.measurements) {
+            SpecConfig config = c.config;
+            config.k          = m.config.k;
+            if (!(m.config == config) || depths.contains(config.k) || !support.runs(config)) {
+                continue;
+            }
+            const auto scales = p.joint_scale.find(config.label());
+            const auto gain   = measured_gain(p, config, sections);
+            if (scales == p.joint_scale.end() || !gain) { continue; }
+            depths.emplace(config.k, Depth{config, *gain, &scales->second});
+        }
+        if (depths.size() < 2 || !depths.contains(c.config.k)) { return false; }
+        // ln of a depth's speed over plain decode's; at a load the best depth up to it, or plain.
+        std::vector<const Depth*> order;
+        std::vector<OverLoads> speeds;
+        std::vector<double> best(loads.size(), 0.0);
+        std::size_t stands = 0;
+        for (const auto& [k, depth] : depths) {
+            if (k == c.config.k) { stands = order.size(); }
+            OverLoads speed;
+            for (std::size_t i = 0; i < loads.size(); ++i) {
+                double here = std::log(depth.one);
+                if (loads[i] > 1) {
+                    const auto scale = depth.scales->find(static_cast<std::int32_t>(loads[i]));
+                    if (scale != depth.scales->end() && scale->second > 0) {
+                        best[i] = std::max(best[i], here + std::log(scale->second));
+                    }
+                    here = best[i];
+                }
+                speed.mean += load_weight(loads, i) * here;
+                speed.asked = here;
+            }
+            order.push_back(&depth);
+            speeds.push_back(speed);
+        }
+        const std::size_t first = first_over_loads(speeds, stands, std::log(kDepthTie));
+        if (first == stands) { return false; }
+        const auto measured = measured_choice(p, order[first]->config);
+        if (!measured) { return false; }
+        c.config                 = order[first]->config;
+        c.tok_s                  = c.plain_tok_s * order[first]->one;
+        c.tokens_per_round       = measured->tokens_per_round;
+        c.acceptance             = measured->acceptance;
+        c.floor_tokens_per_round = measured->floor_tokens_per_round;
+        return true;
+    };
+    bool changed   = false;
+    const auto all = [&](Choice& overall, Choice& thinking, Choice& non_thinking) {
+        for (const auto& [c, sections] :
+             {std::pair<Choice*, std::optional<bool>>{&overall, std::nullopt},
+              std::pair<Choice*, std::optional<bool>>{&thinking, true},
+              std::pair<Choice*, std::optional<bool>>{&non_thinking, false}}) {
+            if (c->config.enabled() && support.runs(c->config)) {
+                changed = choose(*c, sections) || changed;
+            }
+        }
+    };
+    all(p.overall, p.thinking, p.non_thinking);
+    if (p.served) { all(p.served->overall, p.served->thinking, p.served->non_thinking); }
+    return changed;
 }
 
 Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
