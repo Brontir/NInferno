@@ -865,8 +865,8 @@ int tall_resident(bool fp8) {
         ::ninferno::allow_dynamic_smem(raised, kernel, Smem);
         static ::ninferno::PerDevice<int> held;
         return held.get([&](int) {
-            return kernel_resident_ctas_per_sm(reinterpret_cast<const void*>(kernel),
-                                               Tile::Threads, Smem);
+            return kernel_resident_ctas_per_sm(reinterpret_cast<const void*>(kernel), Tile::Threads,
+                                               Smem);
         });
     };
     return (fp8 ? of.template operator()<true>() : of.template operator()<false>()) *
