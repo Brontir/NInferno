@@ -156,7 +156,7 @@ int main() {
 
     // A context that neither holds: the refusal is the whole model's, with its numbers, and names
     // no offload.
-    sv::ServeOptions beyond     = asked(moe, "RTX 2060");
+    sv::ServeOptions beyond     = asked(moe, "RTX 3050 6GB");
     beyond.expert_offload_given = false;
     beyond.max_context          = 262144;
     beyond.kv_cache             = ninferno::KvCacheStorage::BFloat16;
