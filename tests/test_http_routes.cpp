@@ -204,6 +204,9 @@ int main() {
     offloaded.expert_cache_pcie_experts = 60;
     offloaded.expert_cache_cpu_experts  = 8;
     offloaded.expert_cache_prefill_pcie_experts = 900;
+    offloaded.expert_cache_drafter_staged_calls = 10;
+    offloaded.expert_cache_drafter_call_experts = 80;
+    offloaded.expert_cache_drafter_pcie_experts = 24;
     offloaded.weight_walk_gave_up               = 3;
     const std::string offload_metrics =
         ninferno::serve::make_prometheus_metrics(offloaded, 0, ninferno::ModelMetadata{});
@@ -221,6 +224,12 @@ int main() {
                       std::string::npos &&
                   offload_metrics.find(
                       "\nninferno_expert_cache_cpu_experts_total{phase=\"decode\"} 8\n") !=
+                      std::string::npos &&
+                  offload_metrics.find("\nninferno_expert_cache_drafter_calls_total 10\n") !=
+                      std::string::npos &&
+                  offload_metrics.find("\nninferno_expert_cache_drafter_call_experts_total 80\n") !=
+                      std::string::npos &&
+                  offload_metrics.find("\nninferno_expert_cache_drafter_pcie_experts_total 24\n") !=
                       std::string::npos,
               "/metrics must carry the expert cache's slots and counters with --expert-offload");
     failures += check(
