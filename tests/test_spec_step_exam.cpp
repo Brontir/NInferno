@@ -81,10 +81,9 @@ void expect(bool ok, const std::string& what) {
 constexpr double kRefitGain    = 0.1;                    // three times it of the level
 constexpr double kMissRefitGain = 0.3;                    // of the misses' error in a step's price
 constexpr double kHoldoutDrift = 0.5;                    // of the score its record states
-// Of each board's cells. 11.5 is for the RTX 2080 Ti, priced 11.4 % too low: the price has its
-// matrices 8 % too low at one request and 14 % at four (#2500), and a recurrent layer's control
-// counted twice had hidden a part of it. With #2500 the limit goes back to 11.0 or lower.
-constexpr double kBoardWithin = 5.7, kBoardLevel = 11.5;
+// Of each board's cells: the RTX 2080 Ti is the furthest off, 3.3 % within a group and 7.6 in its
+// level, and an RTX 4090 2.0 and 2.1.
+constexpr double kBoardWithin = 5.7, kBoardLevel = 8.5;
 
 struct Allowed {
     const char* source;
@@ -96,10 +95,10 @@ struct Allowed {
 // 4070 Ti SUPER, three MTP drafts taken for five of DFlash2 (#2573, DECISIONS 452). The next
 // loses 4.1.
 constexpr Allowed kAllowed[] = {
-    {"tune", 2.7, 5.6, 23.0, 0.45, 3.3},
-    {"registry", 2.9, 5.2, 24.0, 0.6, 4.6},
-    {"steady exact", 3.2, 5.2, 25.0, 0.8, 4.6},
-    {"steady", 4.1, 6.7, 27.0, 0.3, 4.8},
+    {"tune", 2.4, 4.8, 16.0, 0.3, 3.3},
+    {"registry", 2.7, 5.0, 16.0, 0.4, 3.3},
+    {"steady exact", 3.2, 4.3, 18.0, 0.6, 4.6},
+    {"steady", 2.6, 5.0, 21.0, 0.3, 3.3},
 };
 constexpr double kUntimed = 20; // of a source's choices, those that ran nowhere there
 // Of the choices where a depth's tokens are derived. Three of the five are Qwen3.5-9B's on an RTX
