@@ -1,0 +1,75 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5070 Ti, 620.73.04, P1, 1312 MHz, 29.22, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 33833 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v916head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v916head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 27.824 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v816head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v816head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 35 registers, used 0 barriers
+ptxas info    : Compile time = 12.470 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v716head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v716head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 18.967 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v616head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v616head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 16.560 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v516head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v516head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 20.435 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v416head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v416head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 23.506 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v316head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v316head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 22.397 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v216head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v216head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 24.568 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v116head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v116head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 12.504 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v016head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail40_GLOBAL__N__19eeb53b_8_bench_cu_a14e4fae2v016head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 14.794 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 17.634 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 0 barriers
+ptxas info    : Compile time = 12.543 ms
+ptxas info    : Compiling entry function '_Z4fillPtiiiji' for 'sm_120a'
+ptxas info    : Function properties for _Z4fillPtiiiji
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 11 registers, used 0 barriers
+ptxas info    : Compile time = 7.959 ms
+OK 112 mark cells, kept sets + overwritten logits

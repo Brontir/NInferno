@@ -1,0 +1,27 @@
+ptxas info    : 33818 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_33__6da4bc78_8_bench_cu_2fd3a875_526__ZN8ninferno3ops6detail44_GLOBAL__N__6da4bc78_8_bench_cu_2fd3a875_5263old16head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__6da4bc78_8_bench_cu_2fd3a875_526__ZN8ninferno3ops6detail44_GLOBAL__N__6da4bc78_8_bench_cu_2fd3a875_5263old16head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 36 bytes smem, 944 bytes cmem[0]
+ptxas info    : Compile time = 14.561 ms
+ptxas info    : Compiling entry function '__nv_static_33__6da4bc78_8_bench_cu_2fd3a875_526__ZN8ninferno3ops6detail44_GLOBAL__N__6da4bc78_8_bench_cu_2fd3a875_52616head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__6da4bc78_8_bench_cu_2fd3a875_526__ZN8ninferno3ops6detail44_GLOBAL__N__6da4bc78_8_bench_cu_2fd3a875_52616head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 20 bytes smem, 944 bytes cmem[0]
+ptxas info    : Compile time = 13.774 ms
+ptxas info    : Compiling entry function '__nv_static_33__6da4bc78_8_bench_cu_2fd3a875_526__ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__6da4bc78_8_bench_cu_2fd3a875_526__ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 3.362 ms
+ptxas info    : Compiling entry function '__nv_static_33__6da4bc78_8_bench_cu_2fd3a875_526__ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff' for 'sm_89'
+ptxas info    : Function properties for __nv_static_33__6da4bc78_8_bench_cu_2fd3a875_526__ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 1.989 ms
+ptxas info    : Compiling entry function '_Z4fillPtiiiji' for 'sm_89'
+ptxas info    : Function properties for _Z4fillPtiiiji
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 0 barriers, 380 bytes cmem[0]
+ptxas info    : Compile time = 6.223 ms
+OK 288 mark cells, kept sets + overwritten logits

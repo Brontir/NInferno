@@ -1,0 +1,57 @@
+bar.cuh(431): warning #177-D: variable "before" was declared but never referenced
+      __attribute__((shared)) int before[kMarkThreads / 32 + 1];
+                                  ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+bar.cuh(433): warning #177-D: variable "warp" was declared but never referenced
+      const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+                                                    ^
+
+ptxas info    : 33818 bytes gmem, 144 bytes cmem[4]
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options6ballot16head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options6ballot16head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 944 bytes cmem[0]
+ptxas info    : Compile time = 12.523 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options4quad16head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options4quad16head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 36 bytes smem, 944 bytes cmem[0]
+ptxas info    : Compile time = 10.024 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options4pair16head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options4pair16head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 36 bytes smem, 944 bytes cmem[0]
+ptxas info    : Compile time = 8.230 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options5eight16head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options5eight16head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 36 bytes smem, 944 bytes cmem[0]
+ptxas info    : Compile time = 11.877 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options4four16head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options4four16head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 36 bytes smem, 944 bytes cmem[0]
+ptxas info    : Compile time = 10.075 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options3two16head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options3two16head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 36 bytes smem, 944 bytes cmem[0]
+ptxas info    : Compile time = 10.053 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options4base16head_mark_kernelENS1_14PrunedHeadCallE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__442e5625_8_bench_cu_options4base16head_mark_kernelENS1_14PrunedHeadCallE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 36 bytes smem, 944 bytes cmem[0]
+ptxas info    : Compile time = 8.875 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 2.303 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 1.412 ms
+OK 108 mark checks x 7 arms
