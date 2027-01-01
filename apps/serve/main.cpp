@@ -490,42 +490,67 @@ int run(int argc, char** argv) {
         // The axes the user left to the engine (--kv-dtype auto, no --activations, no
         // --state-dtype): the configuration choice for this artifact on this GPU
         // (product/choice/choice.h through serve/plan_offline.h).
-        if (const auto axes = ninferno::serve::choose_served_axes(
-                options, [&](const std::string& line) { logger->info("choice | {}", line); })) {
-            if (!axes->offload_why.empty()) {
-                options.expert_offload = ninferno::ExpertOffload::Auto;
-            }
-            if (axes->kv) { options.kv_cache = axes->kv; }
-            if (axes->activations) { options.activations = *axes->activations; }
-            if (axes->state) { options.recurrent_state = axes->state; }
-            if (axes->ring) { options.sliding_kv_cache = *axes->ring; }
-            if (axes->chunk) { // the widest; not explicit (product::apply_start_axes)
-                options.prefill_chunk = *axes->chunk;
-                // Decided by the choice: no wider automatic rung (#1483).
-                options.prefill_chunk_by_choice     = axes->chunk_by_speed;
-                options.prefill_chunk_narrowed_from = axes->chunk_narrowed_from;
-            }
-            // The drafter the choice weighed for --spec auto: plain decode, or the profile chosen
-            // again for its mode.
-            if (axes->drafter && options.speculation_from_profile) {
-                if (*axes->drafter == ninferno::spec::Mode::None) {
-                    options.speculation_from_profile    = false;
-                    options.speculation_plain_by_choice = true;
-                    logger->info("choice | speculation: plain decode, the configuration choice's");
-                } else {
-                    options.speculation_mode = axes->drafter;
-                    options.plain_axes       = axes->plain;
+        const auto choose_axes = [&] {
+            if (const auto axes = ninferno::serve::choose_served_axes(
+                    options, [&](const std::string& line) { logger->info("choice | {}", line); })) {
+                if (!axes->offload_why.empty()) {
+                    options.expert_offload = ninferno::ExpertOffload::Auto;
+                }
+                if (axes->kv) { options.kv_cache = axes->kv; }
+                if (axes->activations) { options.activations = *axes->activations; }
+                if (axes->state) { options.recurrent_state = axes->state; }
+                if (axes->ring) { options.sliding_kv_cache = *axes->ring; }
+                if (axes->chunk) { // the widest; not explicit (product::apply_start_axes)
+                    options.prefill_chunk = *axes->chunk;
+                    // Decided by the choice: no wider automatic rung (#1483).
+                    options.prefill_chunk_by_choice     = axes->chunk_by_speed;
+                    options.prefill_chunk_narrowed_from = axes->chunk_narrowed_from;
+                }
+                // The drafter the choice weighed for --spec auto: plain decode, or the profile
+                // chosen again for its mode.
+                if (axes->drafter && options.speculation_from_profile) {
+                    if (*axes->drafter == ninferno::spec::Mode::None) {
+                        options.speculation_from_profile    = false;
+                        options.speculation_plain_by_choice = true;
+                        logger->info(
+                            "choice | speculation: plain decode, the configuration choice's");
+                    } else {
+                        options.speculation_mode = axes->drafter;
+                        options.plain_axes       = axes->plain;
+                    }
                 }
             }
-        }
+        };
+        ninferno::serve::ServeOptions asked = options;
+        asked.model_source                  = asked.artifact_path; // what offload_advice reads
+        choose_axes();
+        // After the engine refused the whole model (serve::offload_instead).
+        const auto take_offload_instead = [&] {
+            if (options.expert_offload != ninferno::ExpertOffload::Off) { return false; }
+            const std::string holds = ninferno::serve::offload_instead(asked);
+            if (holds.empty()) { return false; }
+            logger->info("choice | the whole model does not fit: {} (--expert-offload off refuses "
+                         "instead)",
+                         holds);
+            options = asked;
+            choose_axes();
+            return true;
+        };
         // --plan: the plan ladder and the rung the free memory picks now, on stdout; nothing is
         // bound or served.
         if (options.plan_only) {
             ninferno::serve::ServePlan plan;
-            try {
+            const auto planned = [&] {
                 plan = ninferno::serve::GenerationService::plan(options);
-            } catch (const ninferno::CapacityError& refused) { throw advised(refused); }
-            const bool fits = plan.plan.rung != 0 || (plan.plain && plan.plain->rung != 0);
+                return plan.plan.rung != 0 || (plan.plain && plan.plain->rung != 0);
+            };
+            bool fits = false;
+            try {
+                fits = planned() || (take_offload_instead() && planned());
+            } catch (const ninferno::CapacityError& refused) {
+                if (!take_offload_instead()) { throw advised(refused); }
+                fits = planned();
+            }
             if (!fits) {
                 if (std::string advice = offload_advice(); !advice.empty()) {
                     plan.plan.advice.push_back(std::move(advice));
@@ -547,7 +572,10 @@ int run(int argc, char** argv) {
         std::optional<ninferno::serve::GenerationService> started;
         try {
             started.emplace(options, startup_log.observer());
-        } catch (const ninferno::CapacityError& refused) { throw advised(refused); }
+        } catch (const ninferno::CapacityError& refused) {
+            if (!take_offload_instead()) { throw advised(refused); }
+            started.emplace(options, startup_log.observer());
+        }
         ninferno::serve::GenerationService& service = *started;
         directories.reset();
         startup_log.engine_ready(service.load_summary());

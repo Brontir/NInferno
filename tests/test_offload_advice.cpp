@@ -157,6 +157,21 @@ int main() {
               by_itself(dense, "RTX 4060 Ti 16GB").offload_why.empty(),
           "a model that fits with room, and a dense one, stay as they are");
 
+    // Where the engine refuses a whole model that the rule had kept: the offload, unless the flag
+    // was given or there are no experts.
+    sv::ServeOptions kept     = asked(moe, "RTX 4060 Ti 16GB");
+    kept.expert_offload_given = false;
+    check(sv::offload_instead(kept) == advice &&
+              kept.expert_offload == ninferno::ExpertOffload::Auto &&
+              sv::offload_instead(kept).empty(),
+          "a refused start takes the offload, once");
+    sv::ServeOptions off = asked(moe, "RTX 4060 Ti 16GB"), flat = asked(dense, "RTX 4060 Ti 16GB");
+    flat.expert_offload_given = false;
+    check(sv::offload_instead(off).empty() && off.expert_offload == ninferno::ExpertOffload::Off &&
+              sv::offload_instead(flat).empty() &&
+              flat.expert_offload == ninferno::ExpertOffload::Off,
+          "--expert-offload off and a dense model keep their refusal");
+
     // A context that neither holds: the refusal is the whole model's, with its numbers, and names
     // no offload.
     sv::ServeOptions beyond     = asked(moe, "RTX 3050 6GB");
