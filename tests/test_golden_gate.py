@@ -275,6 +275,9 @@ NOT_DECIDING = {
     "src/ops/inkling2/control_pair.cpp",
     # The GDN emitter also consumes both selected Store routes. No selector calls it.
     "src/ops/gdn_gating_proj/gdn_control_pair.cu",
+    # The Inkling sink emits the BF16 Store schedule that launch_answer returned.
+    # It consumes the selected geometry. No selector calls this emitter.
+    "src/ops/inkling2/sink.cu",
     # Gemma 4 PLE only consumes the gate projection's existing launch_answer. It fuses the
     # epilogue for the returned RegisterMma schedule and cannot change the selector's answer.
     # Gemma 4 emits a prepared q8_1 only for a GGML Vec answer. The ordinary GeGLU run
