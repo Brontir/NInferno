@@ -493,6 +493,8 @@ int main(int argc, char** argv) {
                 gpu.activations            = engine_options.activations;
                 gpu.stop_chains            = engine_options.speculative.stop_chains;
                 gpu.thinks = ninferno::product::chats_think(cli.artifact_path, cli.enable_thinking);
+                gpu.block_drafters = ninferno::product::plan_host_table(engine_options) !=
+                                     ninferno::HostTablePlacement::Disk;
                 subject = ninferno::product::speculation_subject(cli.artifact_path, gpu,
                                                                  cli.spec_profile);
                 if (chosen_drafter) {

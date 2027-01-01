@@ -28,6 +28,9 @@ GemmArgs weight_args(const Weight& w) {
     a.high   = static_cast<const std::uint8_t*>(w.qhigh);
     a.scales = static_cast<const std::uint8_t*>(w.scales);
     switch (w.qtype) {
+    case QType::BF16:
+        a.scales = reinterpret_cast<const std::uint8_t*>(w.peak); // wide::Bf16
+        break;
     case QType::Q4_G64_FP16:
     case QType::Q5_G64_FP16:
     case QType::Q6_G64_FP16:

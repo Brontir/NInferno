@@ -364,8 +364,10 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "the RTX 4090 without PDL, the RTX 5070 Ti on a build with pdl::supported() false",
          "one prompt per card; Ampere takes Ada's int8 row; the rows' `cards` count the cards "
          "whose "
-         "census reads them (one for most): a one-card row prices only its boards' estimate",
-         "DECISIONS 66")},
+         "census reads them (one for most): a one-card row prices only its boards' estimate; the "
+         "Fp16 rows: Inkling 2 Mini and Qwen3.6-35B-A3B, UD-Q4_K_M, calls of 1,024 tokens on the "
+         "RTX 3090 and on the RTX 4090 and 4070 Ti SUPER, none left out",
+         "DECISIONS 66, 447")},
     {kChoice, "kWideTileCost",
      Holdout::none(
          "the clocks: whole prompts of 3, 7 and 22 thousand tokens of Q4_K files on eight boards "
@@ -639,17 +641,26 @@ inline constexpr Holdout h_moe_sides = Holdout::checked(
 // type, the rest in common.
 inline constexpr Holdout h_offload_misses = Holdout::checked(
     "the decode calls of servers with their experts offloaded, one to eight requests, no draft to "
-    "three, 17 to 90 % of the experts held (tests/fixtures/round_cost/expert_misses.json)",
+    "three, 14 to 75 % of the experts held (tests/fixtures/round_cost/expert_misses.json)",
     "each start of a server in turn left out of the fit",
-    "the price of a step by the misses counted / by the law's, rms over the starts' cells", "9.5 %",
+    "the price of a step by the misses counted / by the law's, rms over the starts' cells", "5.9 %",
     "tests/test_spec_step_exam.cpp");
+
+// What the experts of side drafts miss, against a request's first row.
+inline constexpr Holdout h_offload_sides = Holdout::checked(
+    "verify calls of one request with one and three side drafts beside fixed chains of three, "
+    "Gemma 4 26B UD-Q4_K_XL at 22, 36 and 58 % of its experts held "
+    "(tests/fixtures/round_cost/expert_side_misses.json)",
+    "each cache size in turn left out of the fit",
+    "misses of the experts the side drafts add, counted / the law's, rms over the calls' means",
+    "35.9 %", "tests/test_spec_step_exam.cpp");
 
 // What a copy round's rows miss of the experts they add: a share and a power for each model type.
 inline constexpr Holdout h_offload_copies = Holdout::checked(
     "copy rounds of servers with their experts offloaded, one and two requests, three models at "
     "21 to 72 % of the experts held (tests/fixtures/round_cost/expert_copies.json)",
     "each cache size of a model in turn left out of the fit",
-    "misses counted / the law's, rms over the cells, small shares weighed less", "24.8 %",
+    "misses counted / the law's, rms over the cells, small shares weighed less", "14.8 %",
     "tests/test_spec_step_exam.cpp");
 
 inline constexpr FittedHoldout kSpecHoldouts[] = {
@@ -662,9 +673,9 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kMoeSpread, "kMoeRowPower", h_moe_spread},
     {kMoeSpread, "kMoeSideRow", h_moe_sides},
     {kOffloadPrice, "kOffloadMisses", h_offload_misses},
-    {kOffloadPrice, "kOffloadMissStreams", h_offload_misses},
     {kOffloadPrice, "kOffloadMissAdded", h_offload_misses},
-    {kOffloadPrice, "kOffloadMissAddedPower", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissAddedGrowth", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissSide", h_offload_sides},
 };
 
 inline constexpr FittedHoldout kWaveHoldouts[] = {

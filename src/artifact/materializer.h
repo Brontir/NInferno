@@ -156,6 +156,7 @@ private:
     };
 
     std::unique_ptr<DeviceArena> arena_;
+    std::unique_ptr<DeviceArena> peaks_; // WeightParent::peak of the BF16 matrices
     std::unique_ptr<RemoteRange> remote_range_;
     std::vector<RemotePiece> remote_pieces_; // by artifact offset
     std::vector<std::filesystem::path> remote_files_;
