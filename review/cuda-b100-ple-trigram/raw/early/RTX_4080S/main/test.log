@@ -1,0 +1,26 @@
+main.cu(351): warning #68-D: integer conversion resulted in a change of sign
+   for(int j=0;j<n*3;++j)toks[j]=j%37==0?h.eos:j%53==0?-1:rng()%151600;
+                                                       ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+main.cu(351): warning #68-D: integer conversion resulted in a change of sign
+   for(int j=0;j<n*3;++j)toks[j]=j%37==0?h.eos:j%53==0?-1:rng()%151600;
+                                                       ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+PASS 128 4 0 1
+PASS 128 32 0 1
+PASS 128 32 1 1
+PASS 128 256 0 0
+PASS 128 1024 0 0
+PASS 128 1024 1 0
+PASS 128 4096 0 0
+PASS 160 4 0 1
+PASS 160 32 0 1
+PASS 160 32 1 1
+PASS 160 256 0 0
+PASS 160 1024 0 0
+PASS 160 1024 1 0
+PASS 160 4096 0 0

@@ -1,0 +1,34 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5070 Ti, 620.73.04, P1, 2880 MHz, 40.90, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+main.cu(351): warning #68-D: integer conversion resulted in a change of sign
+   for(int j=0;j<n*3;++j)toks[j]=j%37==0?h.eos:j%53==0?-1:rng()%151600;
+                                                       ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+main.cu(351): warning #68-D: integer conversion resulted in a change of sign
+   for(int j=0;j<n*3;++j)toks[j]=j%37==0?h.eos:j%53==0?-1:rng()%151600;
+                                                       ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+PASS 128 4 0 1
+PASS 128 32 0 1
+PASS 128 32 1 1
+PASS 128 256 0 0
+PASS 128 1024 0 0
+PASS 128 1024 1 0
+PASS 128 4096 0 0
+PASS 160 4 0 1
+PASS 160 32 0 1
+PASS 160 32 1 1
+PASS 160 256 0 0
+PASS 160 1024 0 0
+PASS 160 1024 1 0
+PASS 160 4096 0 0
