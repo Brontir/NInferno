@@ -1,5 +1,6 @@
 #include "core/weight.h"
 #include "ninferno/ops/embedding.h"
+#include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
 #include "core/device.h"
 #include "core/decode_graph.h"
@@ -198,14 +199,14 @@ struct Q6Row {
 
 class Q6Table {
 public:
-    Q6Table()
-        : groups_(kQ6D / kQ6Group),
-          low_plane_bytes_(static_cast<std::size_t>(kVocab) * groups_ * 32),
+    explicit Q6Table(int d = kQ6D, int vocab = kVocab, const std::vector<std::int32_t>& ids = {})
+        : d_(d), vocab_(vocab), groups_(d_ / kQ6Group),
+          low_plane_bytes_(static_cast<std::size_t>(vocab_) * groups_ * 32),
           high_offset_(align_up(low_plane_bytes_, 256)),
-          high_plane_bytes_(static_cast<std::size_t>(kVocab) * groups_ * 16),
+          high_plane_bytes_(static_cast<std::size_t>(vocab_) * groups_ * 16),
           scale_offset_(high_offset_ + align_up(high_plane_bytes_, 256)),
-          payload_(scale_offset_ + static_cast<std::size_t>(kVocab) * groups_ * 2) {
-        for (const std::int32_t row : repeated_ids(8)) {
+          payload_(scale_offset_ + static_cast<std::size_t>(vocab_) * groups_ * 2) {
+        for (const std::int32_t row : ids.empty() ? repeated_ids(8) : ids) {
             if (find(row) == nullptr) add_row(row);
         }
     }
@@ -225,21 +226,21 @@ public:
         result.group_size       = kQ6Group;
         result.group            = kQ6Group;
         result.ndim             = 2;
-        result.shape[0]         = kVocab;
-        result.shape[1]         = kQ6D;
-        result.padded_shape[0]  = kVocab;
-        result.padded_shape[1]  = kQ6D;
-        result.n                = kVocab;
-        result.k                = kQ6D;
+        result.shape[0]         = vocab_;
+        result.shape[1]         = d_;
+        result.padded_shape[0]  = vocab_;
+        result.padded_shape[1]  = d_;
+        result.n                = vocab_;
+        result.k                = d_;
         return result;
     }
 
     std::vector<double> oracle(const std::vector<std::int32_t>& ids) const {
-        std::vector<double> result(static_cast<std::size_t>(kQ6D) * ids.size());
+        std::vector<double> result(static_cast<std::size_t>(d_) * ids.size());
         for (std::size_t t = 0; t < ids.size(); ++t) {
             const Q6Row* row = find(ids[t]);
             if (row == nullptr) throw std::out_of_range("Q6 oracle row was not materialized");
-            for (std::int32_t d = 0; d < kQ6D; ++d) {
+            for (std::int32_t d = 0; d < d_; ++d) {
                 const std::int32_t group = d / kQ6Group;
                 const std::int32_t lane  = d % kQ6Group;
                 const std::uint32_t low =
@@ -255,7 +256,7 @@ public:
                                                         : static_cast<int>(encoded);
                 const double scale =
                     static_cast<double>(f16_to_f32(load_u16_le(row->scales, group * 2)));
-                result[t * static_cast<std::size_t>(kQ6D) + d] = static_cast<double>(code) * scale;
+                result[t * static_cast<std::size_t>(d_) + d] = static_cast<double>(code) * scale;
             }
         }
         return result;
@@ -318,7 +319,7 @@ private:
         rows_.push_back(std::move(row));
     }
 
-    std::int32_t groups_;
+    std::int32_t d_, vocab_, groups_;
     std::size_t low_plane_bytes_;
     std::size_t high_offset_;
     std::size_t high_plane_bytes_;
@@ -809,6 +810,65 @@ int test_fp8() {
     return failures;
 }
 
+int check_embed_join(const Weight& table, int d, int t) {
+    constexpr float eps = 1.e-6F;
+    std::vector<std::int32_t> ids(t);
+    for (int i = 0; i < t; ++i) ids[i] = i % 3 == 0 ? 6 : i % 3;
+    auto di = to_device(ids);
+    std::vector<float> in(d * t), a(d), b(d);
+    fill_uniform(in, 151, -1.5F, 1.5F);
+    fill_uniform(a, 153, -1.0F, 1.0F);
+    fill_uniform(b, 157, -1.0F, 1.0F);
+    auto dx = to_device_bf16(in), da = to_device_bf16(a), db = to_device_bf16(b);
+    Tensor input(di.p, DType::I32, {t});
+    Tensor hidden(dx.p, DType::BF16, {d, t});
+    Tensor wa(da.p, DType::BF16, {d}), wb(db.p, DType::BF16, {d});
+    GuardedDeviceBuffer tmp(2 * d * t), got(4 * d * t), expected(4 * d * t);
+    Tensor e(tmp.data(), DType::BF16, {d, t});
+    Tensor out(got.data(), DType::BF16, {2 * d, t});
+    Tensor ref(expected.data(), DType::BF16, {2 * d, t});
+    const auto run = [&](const Tensor& x, float epsilon) {
+        return ops::try_embedding_norm_concat(input, table, wa, x, wb, epsilon, out, nullptr);
+    };
+    got.fill(0xd7);
+    Tensor alias(out.data, DType::BF16, {d, t});
+    if (run(alias, eps) || run(hidden, 0.0F)) return 1;
+    const bool joined = run(hidden, eps);
+    if (joined != (d > 2048 && d <= 3072 && t <= 16)) return 1;
+    if (!joined) return got.verify_guards("declined embedding join");
+    ops::embedding(input, table, e, nullptr);
+    if (!ops::try_rmsnorm_concat(e, wa, hidden, wb, eps, ref, nullptr)) return 1;
+    cuda_synchronize();
+    return verify_exact("embedding + norm concat",
+                        from_device<std::uint16_t>(expected.data(), 2 * d * t),
+                        from_device<std::uint16_t>(got.data(), 2 * d * t)) +
+           got.verify_guards("embedding join");
+}
+
+int test_embed_join() {
+    int failures = 0;
+    for (int d : {2048, 2176, 2688, 3072, 3200}) {
+        Q8Table q8(d, 7, {1, 2, 6});
+        Q6Table q6(d, 7, {1, 2, 6});
+        std::vector<float> weights(7 * d);
+        fill_uniform(weights, 159, -1.0F, 1.0F);
+        auto data = to_device_bf16(weights);
+        Weight dense{};
+        dense.qtype    = QType::BF16;
+        dense.layout   = QuantLayout::Contiguous;
+        dense.qdata    = data.p;
+        dense.ndim     = 2;
+        dense.shape[0] = 7;
+        dense.shape[1] = d;
+        for (int t : {1, 3, 16, 17}) {
+            failures += check_embed_join(dense, d, t);
+            failures += check_embed_join(q8.weight(), d, t);
+            failures += check_embed_join(q6.weight(), d, t);
+        }
+    }
+    return failures;
+}
+
 int test_dense() {
     std::vector<std::uint16_t> table(static_cast<std::size_t>(kDenseRows) * kDenseD);
     for (std::int32_t row = 0; row < kDenseRows; ++row) {
@@ -901,6 +961,7 @@ int main() {
     int failures = 0;
     try {
         failures += test_dense();
+        failures += test_embed_join();
         failures += test_q6();
         failures += test_q8();
         failures += test_q8_gemma4();
