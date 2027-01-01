@@ -329,8 +329,9 @@ void check_readers(const DeviceClass& device, const generic::Problem& problem, c
     } catch (const std::exception& error) { describe_threw(where, a.route, true, error); }
     // Without workspace a W4A4, W4A8, I8 or ring selection runs an A16 route instead
     // (workspace_free_route): the heuristic's, under the invariant profile the one of its own
-    // order of additions, the FP8 tile's the walk's with its tables. The description names that route, and the evidence is the evidence of the
-    // walk that gave it, never the selection's of another route.
+    // order of additions, the FP8 tile's the walk's with its tables. The description names that
+    // route, and the evidence is the evidence of the walk that gave it, never the selection's of
+    // another route.
     ++g_describe_attempts;
     try {
         const auto d =
