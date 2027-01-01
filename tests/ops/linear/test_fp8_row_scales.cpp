@@ -305,9 +305,9 @@ int check(const Case& c) {
                 c, full, run(c, f32.weight, one_value, tokens, ops::LinearPolicy::AllowA8), tokens,
                 false);
             if (exact.wrong == 0) continue;
-            std::cerr << c.name << " [" << c.n << "," << c.k << "] T=" << tokens << " as on "
-                      << sms << " SMs: " << exact.wrong << " outputs are not the nearest, "
-                      << exact.first << '\n';
+            std::cerr << c.name << " [" << c.n << "," << c.k << "] T=" << tokens << " as on " << sms
+                      << " SMs: " << exact.wrong << " outputs are not the nearest, " << exact.first
+                      << '\n';
             ++failures;
         }
     }
