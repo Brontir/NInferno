@@ -155,6 +155,7 @@ std::map<std::string, double> depth_factors(const Profile& p, const OffloadPrice
     constexpr double kOut = 1e-6; // a speed no candidate is taken at
     const std::vector<std::uint32_t> loads =
         server_loads(static_cast<std::uint32_t>(std::clamp(price.streams, 1, kPricedStreams)));
+    if (loads.size() == 1) { return {}; }
     std::map<std::string, std::pair<double, OverLoads>> gains; // at one request; over the loads
     std::map<Mode, double> asked;                              // the best a drafter does there
     for (const auto& [label, by_streams] : p.joint_scale) {

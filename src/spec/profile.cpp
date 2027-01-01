@@ -368,8 +368,9 @@ void select(Profile& profile, const SelectOptions& options) {
                 }
             }
             if (chosen == nullptr) { return best; }
-            if (!whole.chains.empty()) {
-                // Its drafter won; from here on a depth costs what its whole chains do.
+            if (!whole.chains.empty() && options.load_mean.empty()) {
+                // Its drafter won; from here on a depth costs what its whole chains do. Not where
+                // load_mean has what two requests and more draft.
                 const SpecConfig drafter = chosen->config;
                 for (Candidate& c : candidates) {
                     const bool pays = c.cost <= plain_cost / gain;
