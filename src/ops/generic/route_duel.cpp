@@ -100,8 +100,7 @@ constexpr double kOwnGain = 0.05;
 // The ring tile's likewise, to eight tokens, where its price lies within this of the cheapest other
 // route's. The scores are those of the races a fit was grown on, and the tile has changed since on
 // some boards and formats: RTX 3060, Gemma 4 12B NVFP4 at one request, three matrices of 8 tokens
-// whose tile scored last were 5 to 13 % shorter on it and had no duel (DECISIONS 484). In a duel
-// that is held the tile always stands: a route more takes a start one or two milliseconds.
+// whose tile scored last were 5 to 13 % shorter on it and had no duel (DECISIONS 484).
 constexpr double kTileNear = 0.10;
 // Calls of one width whose duels would save less than this share of its rounds together keep their
 // routes. A share of the rounds of all widths fell on few of them: where three and four sequences
@@ -299,6 +298,9 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     if (const auto taken = std::ranges::find(ranked, menu.routes[0], &RelativeCandidate::route);
         taken != ranked.end())
         menu.lag = taken->score - first;
+    // The tile stands in every duel, not only where its price is near: of a small matrix the prices
+    // say too little. A drafter's [1024,8192] at one token on an RTX 3060 has the tile 30 % over
+    // the register MMA, whose price is 28 % too low, and takes 19 % less on it (DECISIONS 484).
     if (ask.tokens <= kRingContestedTokens) {
         const auto tile = ring_of(problem, weight, ask.tokens);
         if (tile && !followed(tile) && *tile != menu.routes[0]) {
