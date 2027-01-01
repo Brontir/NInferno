@@ -1,6 +1,7 @@
 #pragma once
 
-// OpenAI Chat Completions wire adapter. Parsing produces one protocol envelope plus an executable
+// OpenAI Chat Completions wire adapter, and that of the older Completions endpoint, which differs
+// by its prompt and by the shape of a choice. Parsing produces one protocol envelope plus an executable
 // GenerationRequest; response builders consume protocol-neutral GenerationOutcome values.
 
 #include "serve/request.h"
@@ -8,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -29,11 +31,15 @@ struct OpenAIChatRequest {
     // together with return_progress, on prompt-progress chunks.
     bool timings_per_token = false;
     bool return_progress   = false;
+    bool text_completion   = false; // POST /v1/completions
 };
 
 OpenAIChatRequest parse_chat_completion_request(const RequestJson& body,
                                                 const RequestLimits& limits,
                                                 bool auto_system_shared_prefix = true);
+
+// POST /v1/completions: a raw prompt, no template, no tools, nothing read into the answer.
+OpenAIChatRequest parse_completion_request(const RequestJson& body, const RequestLimits& limits);
 
 struct OpenAIChatResponseIdentity {
     std::string id;
@@ -41,9 +47,11 @@ struct OpenAIChatResponseIdentity {
     std::int64_t created = 0;
     // The request's custom tools: their calls are answered as {"type": "custom", "custom": {...}}.
     std::vector<std::string> custom_tools;
+    bool text_completion = false; // the answer's choices carry a text, not a message
 };
 
-OpenAIChatResponseIdentity make_openai_chat_response_identity(std::string model);
+OpenAIChatResponseIdentity make_openai_chat_response_identity(std::string model,
+                                                              bool text_completion = false);
 std::string make_chat_completion_response(const OpenAIChatResponseIdentity& identity,
                                           const GenerationOutcome& outcome);
 
@@ -80,6 +88,7 @@ private:
     StreamedCall call_;
     std::optional<ninferno::GenerationTimingObservation> live_timing_;
     nlohmann::json pending_logprobs_ = nlohmann::json::array();
+    std::size_t logprob_offset_             = 0; // characters of the text before those
     std::uint32_t prompt_tokens_            = 0;
     std::uint32_t cached_tokens_            = 0;
     std::uint32_t last_progress_tokens_     = 0;

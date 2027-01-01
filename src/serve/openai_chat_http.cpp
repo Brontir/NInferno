@@ -25,12 +25,17 @@ std::string sse_error_event(const ApiError& error) {
 
 } // namespace
 
-void HttpServer::handle_chat_completions(const httplib::Request& req, httplib::Response& res) {
+void HttpServer::handle_chat_completions(const httplib::Request& req, httplib::Response& res,
+                                         bool text_completion) {
+    const char* const protocol =
+        text_completion ? "openai_completions" : "openai_chat_completions";
     OpenAIChatRequest request;
     try {
         const RequestLimits limits = request_limits();
-        request = parse_chat_completion_request(parse_json_body(req, limits), limits,
-                                                options_.auto_system_shared_prefix);
+        const RequestJson body     = parse_json_body(req, limits);
+        request = text_completion ? parse_completion_request(body, limits)
+                                  : parse_chat_completion_request(
+                                        body, limits, options_.auto_system_shared_prefix);
     } catch (const ApiException& exception) {
         refuse(req, res, exception.error());
         return;
@@ -55,22 +60,22 @@ void HttpServer::handle_chat_completions(const httplib::Request& req, httplib::R
                                      request_cache_hints(req, res, &kept_turn));
     } catch (const ApiException& exception) {
         record_request_rejected(make_request_rejection_log_context(
-            req_id, "openai_chat_completions", request.generation, metadata, exception.error()));
+            req_id, protocol, request.generation, metadata, exception.error()));
         write_openai_error(res, exception.error());
         return;
     } catch (const std::exception& exception) {
         ApiError error = internal_error(exception.what());
         record_request_rejected(make_request_rejection_log_context(
-            req_id, "openai_chat_completions", request.generation, metadata, error));
+            req_id, protocol, request.generation, metadata, error));
         write_openai_error(res, error);
         return;
     }
 
-    OpenAIChatResponseIdentity identity = make_openai_chat_response_identity(request.model);
+    OpenAIChatResponseIdentity identity = make_openai_chat_response_identity(request.model, text_completion);
     for (const ToolDefinition& tool : request.generation.tools) {
         if (tool.custom) { identity.custom_tools.push_back(tool.name); }
     }
-    auto lifecycle = begin_request(make_request_log_context(req_id, "openai_chat_completions",
+    auto lifecycle = begin_request(make_request_log_context(req_id, protocol,
                                                             request.generation, metadata, prepared),
                                    res);
     lifecycle->hold(std::move(kept_turn));

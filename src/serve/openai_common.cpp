@@ -457,6 +457,8 @@ std::int64_t unix_time_now() {
 
 std::string new_openai_chat_completion_id() { return random_identifier("chatcmpl-"); }
 
+std::string new_openai_completion_id() { return random_identifier("cmpl-"); }
+
 std::string new_openai_chat_tool_call_id() { return random_identifier("call_"); }
 
 std::string new_openai_request_id() { return responses_identifier("req"); }

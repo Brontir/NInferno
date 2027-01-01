@@ -1974,9 +1974,120 @@ int test_message_count_limit() {
     return failures;
 }
 
+// POST /v1/completions: the prompt as written, the fields it shares with Chat, its own answer.
+int test_text_completions() {
+    int failures           = 0;
+    const auto parse_text  = [](Json body) {
+        body["model"] = "m";
+        return parse_completion_request(body, limits());
+    };
+    const auto refused = [&](Json body, std::string_view param) {
+        const ApiError error = api_error([&] { (void)parse_text(std::move(body)); });
+        return error.status == 400 && error.param == param;
+    };
+    const Json text{{"prompt", "def add(a, b):"}};
+    const OpenAIChatRequest plain = parse_text(text);
+    failures += check(plain.text_completion && plain.generation.messages.empty() &&
+                          plain.generation.raw_prompt->text == "def add(a, b):" &&
+                          plain.generation.raw_prompt->tokens.empty() &&
+                          plain.generation.notes.empty(),
+                      "a text prompt is kept as written");
+    failures += check(plain.generation.max_tokens == 16 && !plain.output_tokens_explicit,
+                      "sixteen tokens where the request names no limit");
+    const Json one = Json::array({"one"});
+    failures += check(parse_text(Json{{"prompt", one}}).generation.raw_prompt->text == "one",
+                      "a list of one text");
+    for (const Json& ids : {Json::array({5, 7}), Json::array({Json::array({5, 7})})}) {
+        const RawPrompt raw = *parse_text(Json{{"prompt", ids}}).generation.raw_prompt;
+        failures += check(raw.text.empty() && raw.tokens == std::vector<ninferno::TokenId>{5, 7},
+                          "token ids, alone or in a list of one");
+    }
+    failures += check(refused(Json::object(), "prompt") &&
+                          refused(Json{{"prompt", Json::array({"a", "b"})}}, "prompt") &&
+                          refused(Json{{"prompt", Json::array({1, -2})}}, "prompt") &&
+                          refused(Json{{"prompt", 3}}, "prompt"),
+                      "no prompt, two prompts, a bad id and a number are refused");
+    for (const auto& [key, value] : {std::pair<const char*, Json>{"suffix", "return"},
+                                     {"echo", true},
+                                     {"best_of", 2},
+                                     {"n", 2},
+                                     {"logprobs", 21}}) {
+        Json body = text;
+        body[key] = value;
+        failures += check(refused(body, key), std::string("refused: ") + key);
+    }
+    Json full           = text;
+    full["max_tokens"]  = 64;
+    full["logprobs"]    = 2;
+    full["stop"]        = "\n\n";
+    full["temperature"] = 0;
+    full["suffix"]      = nullptr;
+    full["best_of"]     = 1;
+    full["stream"]      = true;
+    const OpenAIChatRequest asked = parse_text(full);
+    failures += check(asked.stream && asked.generation.max_tokens == 64 &&
+                          asked.generation.sampling.logprobs == 2U &&
+                          asked.generation.stop_strings == std::vector<std::string>{"\n\n"},
+                      "the fields shared with Chat");
+    const ServeOptions server;
+    const auto penalty = [&](const GenerationRequest& request) {
+        return to_request_options(request, server, resolve_prompt_semantics(request, server), true)
+            .execution.sampling.presence_penalty;
+    };
+    Json penalized                = text;
+    penalized["presence_penalty"] = 0.5;
+    failures += check(penalty(plain.generation) == 0.0F &&
+                          penalty(parse_text(penalized).generation) == 0.5F &&
+                          !penalty(parse(base_request()).generation),
+                      "a model card's presence penalty is for chats alone");
+
+    const OpenAIChatResponseIdentity shape = make_openai_chat_response_identity("m", true);
+    GenerationOutcome outcome;
+    outcome.text              = "h\u00e9y";
+    outcome.completion_tokens = 2;
+    outcome.finish_reason     = ninferno::FinishReason::StopToken;
+    outcome.logprobs          = std::vector<ServedLogprob>{
+        {.bytes = "h\u00e9", .logprob = -0.5F, .top = {{.bytes = "h\u00e9", .logprob = -0.5F}}},
+        {.bytes = "y", .logprob = -1.0F, .top = {{.bytes = "z", .logprob = -0.25F}}}};
+    const Json whole  = Json::parse(make_chat_completion_response(shape, outcome));
+    const Json choice = whole["choices"][0];
+    failures += check(whole["object"] == "text_completion" &&
+                          whole["id"].get<std::string>().starts_with("cmpl-") &&
+                          choice["text"] == "h\u00e9y" && !choice.contains("message") &&
+                          choice["finish_reason"] == "stop" &&
+                          whole["usage"]["completion_tokens"] == 2,
+                      "the answer is a text");
+    failures += check(choice["logprobs"]["tokens"] == Json::array({"h\u00e9", "y"}) &&
+                          choice["logprobs"]["token_logprobs"] == Json::array({-0.5, -1.0}) &&
+                          choice["logprobs"]["text_offset"] == Json::array({0, 2}) &&
+                          choice["logprobs"]["top_logprobs"][1]["z"] == -0.25,
+                      "log probabilities as four lists, places in characters");
+
+    OpenAIChatStream stream(shape, true);
+    (void)stream.start();
+    stream.note_logprobs({outcome.logprobs->begin(), outcome.logprobs->begin() + 1});
+    const Json first = parse_sse(stream.content_delta("h\u00e9"));
+    stream.note_logprobs({outcome.logprobs->begin() + 1, outcome.logprobs->end()});
+    const std::vector<std::string> events = stream.finish(outcome);
+    const Json rest                       = parse_sse(events[0]);
+    const Json last                       = parse_sse(events[1]);
+    failures += check(first["object"] == "text_completion" &&
+                          first["choices"][0]["text"] == "h\u00e9" &&
+                          !first["choices"][0].contains("delta") &&
+                          rest["choices"][0]["text"] == "y" &&
+                          rest["choices"][0]["logprobs"]["text_offset"] == Json::array({2}) &&
+                          last["choices"][0]["text"] == "" &&
+                          last["choices"][0]["finish_reason"] == "stop" &&
+                          parse_sse(events[2])["choices"].empty() &&
+                          events.back() == "data: [DONE]\n\n",
+                      "the stream carries texts, and its places go on");
+    return failures;
+}
+
 int main() {
     int failures = 0;
     failures += test_message_count_limit();
+    failures += test_text_completions();
     failures += test_request_envelope_and_sampling();
     failures += test_standard_field_policy();
     failures += test_auto_system_shared_prefix();

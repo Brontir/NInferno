@@ -536,6 +536,10 @@ ninferno::RequestOptions to_request_options(const GenerationRequest& request,
         request.thinking_budget ? request.thinking_budget : server.default_thinking_budget;
     options.execution.thinking.answer_room = server.answer_room;
     options.execution.sampling             = resolve_sampling_overrides(request.sampling, server);
+    // A model card's presence penalty is for chats: a completion repeats the names of its prompt.
+    if (request.raw_prompt && !options.execution.sampling.presence_penalty) {
+        options.execution.sampling.presence_penalty = 0.0F;
+    }
     options.output.raw                     = false;
     options.output.preserve_special_tokens = request.uses_tools() || request.has_tool_history();
     options.output.tool_name_max_length = static_cast<std::uint32_t>(request.tool_name_max_length);
