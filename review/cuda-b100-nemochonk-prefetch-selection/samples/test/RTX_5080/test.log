@@ -1,0 +1,101 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.91.07, P8, 180 MHz, 34, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+T=3 E=1 k=1 mode=0 arms=6 equal
+T=3 E=1 k=1 mode=-1 arms=6 equal
+T=3 E=1 k=1 mode=-2 arms=6 equal
+T=3 E=1 k=1 mode=-3 arms=6 equal
+T=3 E=1 k=1 mode=-4 arms=6 equal
+T=3 E=1 k=1 mode=-5 arms=6 equal
+T=3 E=3 k=3 mode=0 arms=6 equal
+T=3 E=3 k=3 mode=-1 arms=6 equal
+T=3 E=3 k=3 mode=-2 arms=6 equal
+T=3 E=3 k=3 mode=-3 arms=6 equal
+T=3 E=3 k=3 mode=-4 arms=6 equal
+T=3 E=3 k=3 mode=-5 arms=6 equal
+T=3 E=31 k=16 mode=0 arms=6 equal
+T=3 E=31 k=16 mode=-1 arms=6 equal
+T=3 E=31 k=16 mode=-2 arms=6 equal
+T=3 E=31 k=16 mode=-3 arms=6 equal
+T=3 E=31 k=16 mode=-4 arms=6 equal
+T=3 E=31 k=16 mode=-5 arms=6 equal
+T=3 E=32 k=16 mode=0 arms=6 equal
+T=3 E=32 k=16 mode=-1 arms=6 equal
+T=3 E=32 k=16 mode=-2 arms=6 equal
+T=3 E=32 k=16 mode=-3 arms=6 equal
+T=3 E=32 k=16 mode=-4 arms=6 equal
+T=3 E=32 k=16 mode=-5 arms=6 equal
+T=3 E=33 k=16 mode=0 arms=6 equal
+T=3 E=33 k=16 mode=-1 arms=6 equal
+T=3 E=33 k=16 mode=-2 arms=6 equal
+T=3 E=33 k=16 mode=-3 arms=6 equal
+T=3 E=33 k=16 mode=-4 arms=6 equal
+T=3 E=33 k=16 mode=-5 arms=6 equal
+T=3 E=191 k=16 mode=0 arms=6 equal
+T=3 E=191 k=16 mode=-1 arms=6 equal
+T=3 E=191 k=16 mode=-2 arms=6 equal
+T=3 E=191 k=16 mode=-3 arms=6 equal
+T=3 E=191 k=16 mode=-4 arms=6 equal
+T=3 E=191 k=16 mode=-5 arms=6 equal
+T=3 E=256 k=16 mode=0 arms=6 equal
+T=3 E=256 k=16 mode=-1 arms=6 equal
+T=3 E=256 k=16 mode=-2 arms=6 equal
+T=3 E=256 k=16 mode=-3 arms=6 equal
+T=3 E=256 k=16 mode=-4 arms=6 equal
+T=3 E=256 k=16 mode=-5 arms=6 equal
+T=3 E=257 k=16 mode=0 arms=6 equal
+T=3 E=257 k=16 mode=-1 arms=6 equal
+T=3 E=257 k=16 mode=-2 arms=6 equal
+T=3 E=257 k=16 mode=-3 arms=6 equal
+T=3 E=257 k=16 mode=-4 arms=6 equal
+T=3 E=257 k=16 mode=-5 arms=6 equal
+T=3 E=479 k=16 mode=0 arms=6 equal
+T=3 E=479 k=16 mode=-1 arms=6 equal
+T=3 E=479 k=16 mode=-2 arms=6 equal
+T=3 E=479 k=16 mode=-3 arms=6 equal
+T=3 E=479 k=16 mode=-4 arms=6 equal
+T=3 E=479 k=16 mode=-5 arms=6 equal
+T=3 E=511 k=16 mode=0 arms=6 equal
+T=3 E=511 k=16 mode=-1 arms=6 equal
+T=3 E=511 k=16 mode=-2 arms=6 equal
+T=3 E=511 k=16 mode=-3 arms=6 equal
+T=3 E=511 k=16 mode=-4 arms=6 equal
+T=3 E=511 k=16 mode=-5 arms=6 equal
+T=3 E=512 k=16 mode=0 arms=6 equal
+T=3 E=512 k=16 mode=-1 arms=6 equal
+T=3 E=512 k=16 mode=-2 arms=6 equal
+T=3 E=512 k=16 mode=-3 arms=6 equal
+T=3 E=512 k=16 mode=-4 arms=6 equal
+T=3 E=512 k=16 mode=-5 arms=6 equal
+T=1 E=512 k=6 mode=4 arms=6 equal
+T=2 E=512 k=6 mode=4 arms=6 equal
+T=4 E=512 k=6 mode=4 arms=6 equal
+T=8 E=512 k=6 mode=4 arms=6 equal
+T=16 E=512 k=6 mode=4 arms=6 equal
+T=32 E=512 k=6 mode=4 arms=6 equal
+T=64 E=512 k=6 mode=4 arms=6 equal
+T=1 E=512 k=1 mode=4 arms=6 equal
+T=64 E=512 k=1 mode=4 arms=6 equal
+T=1 E=512 k=10 mode=4 arms=6 equal
+T=64 E=512 k=10 mode=4 arms=6 equal
+T=1 E=512 k=16 mode=4 arms=6 equal
+T=64 E=512 k=16 mode=4 arms=6 equal
+T=1 E=128 k=6 mode=4 arms=6 equal
+T=64 E=128 k=6 mode=4 arms=6 equal
+T=1 E=256 k=6 mode=4 arms=6 equal
+T=64 E=256 k=6 mode=4 arms=6 equal
+T=1 E=384 k=6 mode=4 arms=6 equal
+T=64 E=384 k=6 mode=4 arms=6 equal
+T=1 E=511 k=6 mode=4 arms=6 equal
+T=64 E=511 k=6 mode=4 arms=6 equal
+all fields equal
