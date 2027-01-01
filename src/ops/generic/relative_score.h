@@ -59,8 +59,16 @@ relative_inputs(const DeviceClass& d, const Problem& problem, int tokens, Route 
 [[nodiscard]] std::string_view relative_fit_status();
 // Whether the active fit's races timed this build's kernels. A fit whose kernels changed since
 // keeps ranking: its order is that of the earlier kernels, as a measured table's would be, and
-// every route it can name is still admitted by this build. The start says a refit is due.
+// every route it can name is still admitted by this build.
 [[nodiscard]] bool relative_fit_raced();
+
+// The ring tile's sources. The ranking orders the tile, and no race records which one it timed.
+[[nodiscard]] std::string_view relative_ring_digest();
+
+// Whether relative_fit_aged.txt lists this build: its kernels where they are not those of the
+// races, and its ring tile always. A line there is a reviewed statement that the change reorders
+// nothing the fit ranks.
+[[nodiscard]] bool relative_fit_reviewed();
 
 // Lower is better, only within one call. An absent score defers to the other authorities:
 // no active fit, a call outside the fit's scope, or one the inputs cannot describe.
