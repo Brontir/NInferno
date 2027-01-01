@@ -740,7 +740,7 @@ ChainPlan tall_chain_plan(std::int32_t group, std::int32_t kv_heads, std::int32_
 // CTAs of one kernel have equal work once the keys are long, and one an SM keeps its tensor cores
 // busy: a plain launch takes as many rounds as its fullest SM has CTAs, a chained one the mean.
 // RTX 5090 (170 SMs), gpt-oss after 24,576 tokens, us: 512 tokens, 256 CTAs of 128 rows or 128 of
-// 256, 1,235 and 1,066; 768, 384 and 192, 1,825 and 2,151.
+// 256, 1,047 and 892; 768, 384 and 192, 1,579 and 1,805, and 1,198 in spans.
 template <class Geo>
 TallCall tall_call(std::int32_t group, std::int32_t kv_heads, std::int32_t window,
                    std::int32_t tokens, bool can_chain) {
@@ -759,8 +759,9 @@ TallCall tall_call(std::int32_t group, std::int32_t kv_heads, std::int32_t windo
     const double time = gemma4_taller_time(kGemma4BuildArch);
     const double low  = std::ceil(rounds(kGemma4TallWarpRows));
     const double tall = taller ? time * std::ceil(rounds(kGemma4TallerWarpRows)) : low;
-    // In spans a CTA's work takes 1.03 to 1.14 times as long: an SM has one at a time, whose
-    // prologue hides behind no other's products.
+    // In spans a CTA's work takes 1.03 to 1.14 times as long on an RTX 5070 Ti and 1.19 to 1.28 on
+    // a 5090: an SM has one at a time, whose prologue hides behind no other's products. From 1.05
+    // to 1.1 the choice is the fastest or within 4 % of it on both.
     if (can_chain && 1.09 * std::max(1.0, rounds(kTallChainWR<Geo>)) *
                              (kTallChainWR<Geo> > kGemma4TallWarpRows ? time : 1.0) <
                          std::min(low, tall)) {
