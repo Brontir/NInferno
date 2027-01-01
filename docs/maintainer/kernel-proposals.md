@@ -10620,6 +10620,20 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** At 2,048 and 4,096 tokens 25 to 41 % less a call in NVFP4, 31 % in Q4_K's gate and up
   and 8 to 14 % in its Down. Prompts of Inkling 2 Mini and Qwen3.6 11 to 21 % faster. Decision 447.
 
+## The same tile for experts of one to three bits, and int4 on RTX 50 (470)
+
+- **Seen.** In the files for 12 and 16 GB the gate and up in IQ2_S takes 24 to 33 % of a long prompt,
+  the Down in IQ3_S 11 % (RTX 4070 Ti SUPER). They run the 16-bit register MMA with FP32 sums, or int8.
+- **Idea.** The grouped tile of 447 reads the dense tile's codecs as they are, a codebook in the CTA's
+  shared memory. Banks in fragment order get a reader of their own, with the same values of K a step
+  for the published order.
+- **Prediction.** 20 % less for IQ2_S at 4,096 tokens, 10 % more at 32.
+- **Traps.** The codebook of IQ2_S and the sums take 62 KB, over the 48 a kernel has unasked. Q6_K and
+  Q8_0 win at 4,096 tokens or are level, and lose up to 70 % at 32. An early load of the next
+  superblock helps IQ3_S of 104 bytes on sm_89 and hurts the smaller ones.
+- **Measured.** IQ2_S 43 to 46 % less at 4,096 tokens and 8 to 25 % less at 32. Prompts of Gemma 4,
+  Qwen3.6 and Inkling 2 from 1,000 tokens on 11 to 30 % faster. Decision 470.
+
 ## Three columns of the vector kernel bounded to 72 registers on Volta (454)
 
 - **Seen.** `ggml_vec`, the runtime-K plain instance, sm_70: 35.6 us a kernel at three columns and 30.0
