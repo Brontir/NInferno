@@ -989,6 +989,31 @@ void violation_contract(const ConstraintCompiler& compiler) {
     check(faulted.violated() && !faulted.stats().violation.empty(), "device fault is reported");
 }
 
+// A round's masks that take too long end the request: every row admits stop tokens alone, at once
+// and ever after, and the answer says that the constraint is at fault.
+void mask_time_contract(const ConstraintCompiler& compiler) {
+    OutputConstraintSpec spec;
+    spec.kind       = OutputConstraintKind::Regex;
+    spec.definition = "([a-z]+|,| ){2,40}";
+    RequestConstraint request(compiler.compile(spec), false);
+    std::vector<std::uint32_t> rows(3 * request.mask_words());
+    const TokenId drafts[] = {'a', 'b'};
+    request.fill_round(drafts, rows.data(), request.mask_words());
+    check(!request.violated() && allowed(rows.data(), 'z') && !allowed(rows.data(), 'A'),
+          "masks within the limit");
+    request.limit_round_masks(std::chrono::nanoseconds(0));
+    for (int round = 0; round < 2; ++round) {
+        request.fill_round(drafts, rows.data(), request.mask_words());
+        check(request.violated() && request.stats().too_slow,
+              "masks past the limit end the request");
+        for (TokenId token = 0; token < static_cast<TokenId>(kDomain); ++token) {
+            check(allowed(rows.data(), token) == (token == kImEnd),
+                  "a request past the limit admits only stop, token " + std::to_string(token));
+        }
+        request.commit(drafts);
+    }
+}
+
 // A step's mask time is declared, never measured. A client's EBNF grammar, as a grammar or as a
 // format of its structural tag, declares free-grammar rows (runtime::MaskRowClass::FreeGrammar)
 // outside a reasoning section; every other constraint, the Engine's own tool-call markup among
@@ -1783,6 +1808,54 @@ void deep_definitions_contract() {
 #endif
 }
 
+// A choice of single characters and classes is one class (MergeCharacters of the bundled xgrammar):
+// it admits what its alternatives do, counted or not, in the mask as in the matcher.
+void character_choices_contract(const ConstraintCompiler& compiler) {
+    struct Case {
+        std::string regex;
+        std::vector<std::string> admitted, refused;
+    };
+
+    const std::vector<Case> cases = {
+        {"(.|\\n){2,4}", {"ab", "a\nb", "\n\n\n\n", "\u0436\n\u20ac"}, {"a", "abcde", ""}},
+        {"(a|b|[0-9]|-){1,3}", {"a", "b7-", "000"}, {"c", "a a", "abab"}},
+        {"([^a-y]|x){2}", {"zx", "x!", "\u0436x"}, {"ay", "zb", "z"}},
+        {"([^a]|a|b)+", {"a", "ba\n", "\u0436"}, {""}},
+        {"x(\u0436|\u044f|\u20ac){1,2}y",
+         {"x\u0436y", "x\u20ac\u044fy"},
+         {"xy", "x\u0431y", "xay"}},
+        {"(ab|c){2}", {"abc", "cc", "abab"}, {"ac", "b", "c"}}};
+    for (const Case& one : cases) {
+        OutputConstraintSpec spec;
+        spec.kind           = OutputConstraintKind::Regex;
+        spec.definition     = one.regex;
+        const auto compiled = compiler.compile(spec);
+        std::vector<std::uint32_t> row(vocabulary_view(*compiled).mask_words);
+        const auto walk = [&](const std::string& text) {
+            ConstraintMatcher matcher(compiled);
+            for (std::size_t at = 0; at <= text.size(); ++at) {
+                matcher.fill_mask(row.data());
+                for (TokenId token = 0; token <= kCloseThenText; ++token) {
+                    if (token == kImEnd || token == kToolCall) { continue; }
+                    const bool accepted = matcher.accept_token(token);
+                    if (accepted) { matcher.rollback(1); }
+                    check(allowed(row.data(), token) == accepted,
+                          "character choices: " + one.regex + ", token " + std::to_string(token) +
+                              " at byte " + std::to_string(at));
+                }
+                if (at < text.size() && !matcher.accept_bytes(text.substr(at, 1))) { return false; }
+            }
+            return matcher.completed();
+        };
+        for (const std::string& text : one.admitted) {
+            check(walk(text), "character choices: " + one.regex + " admits " + text);
+        }
+        for (const std::string& text : one.refused) {
+            check(!walk(text), "character choices: " + one.regex + " refuses " + text);
+        }
+    }
+}
+
 // A round's drafts with what the grammar dictates in them (RequestConstraint::dictate).
 void dictated_drafts_contract() {
     GrammarVocabulary words = vocabulary();
@@ -1941,6 +2014,7 @@ int main() {
     answer_schema_contract(compiler);
     key_order_contract(compiler);
     speculative_rows_contract(compiler);
+    character_choices_contract(compiler);
     dictated_drafts_contract();
     kept_masks_contract();
     reasoning_gate_contract(compiler);
@@ -1948,6 +2022,7 @@ int main() {
     answer_header_contract();
     reads_answer_header_contract();
     violation_contract(compiler);
+    mask_time_contract(compiler);
     mask_row_class_contract(compiler);
     visible_special_contract(compiler);
     std::cout << (failures == 0 ? "OK" : "FAIL") << " structured output (" << failures

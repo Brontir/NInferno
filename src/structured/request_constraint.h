@@ -3,6 +3,7 @@
 #include "ninferno/types.h"
 #include "structured/constraint.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -107,9 +108,18 @@ public:
     // the grammar rejects, or after an accepted stop token, are not consumable by acceptance and
     // repeat the last valid row. The matcher is restored before returning. On an internal failure
     // the constraint is marked violated and every row admits only stop tokens, which ends the
-    // request. A non-null progress counter is advanced after every row computed.
+    // request. So does a round whose masks take longer than kRoundMasksLimit: the engine thread
+    // computes them, so every other request waits meanwhile. A non-null progress counter is
+    // advanced after every row computed.
     void fill_round(std::span<const TokenId> drafts, std::uint32_t* masks, std::size_t stride_words,
                     std::uint32_t* progress = nullptr) noexcept;
+
+    // The samplers' own wait for a silent host (ops::kTokenMaskReleaseWaitNs): a constraint this
+    // slow answers at a word or two a second, and its first slow round is the last.
+    static constexpr std::chrono::milliseconds kRoundMasksLimit{1500};
+
+    // Another limit, for a test.
+    void limit_round_masks(std::chrono::nanoseconds limit) noexcept { round_masks_limit_ = limit; }
 
     // Whether dictate() may add to the next round's drafts: in the constrained text, with a
     // tokenizer, and not for a client's free grammar, whose time has no bound.
@@ -202,6 +212,8 @@ private:
     // The grammar spells the answer header and the reasoning open marker (reads_answer_header).
     bool reads_header_ = false;
     bool violated_ = false;
+    bool too_slow_                              = false;
+    std::chrono::nanoseconds round_masks_limit_ = kRoundMasksLimit;
     std::string violation_;
     // The end of the constrained text committed so far, for joint().
     std::string written_;
