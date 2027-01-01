@@ -1392,12 +1392,12 @@ int test_written_call() {
 // The same of the syntaxes that write the arguments as one object: JSON with any escapes and
 // blanks, Gemma 4's own values, now and then a byte lost or too many.
 int test_written_object() {
-    using Format            = fi::ToolCallFormat;
+    using Format            = ninferno::chat::ToolCallFormat;
     int failures            = 0;
     const std::string tool  = R"({"type":"function","function":{"name":"write","parameters":)"
                               R"({"type":"object","properties":{}}}})";
     const auto contract_for = [&](Format format) {
-        return fi::build_tool_call_output_contract(std::span<const std::string>(&tool, 1), true,
+        return ninferno::chat::build_tool_call_output_contract(std::span<const std::string>(&tool, 1), true,
                                                    format);
     };
     const auto framed = [](Format format, const std::string& object) -> std::string {
