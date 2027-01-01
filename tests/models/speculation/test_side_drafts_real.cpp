@@ -11,7 +11,7 @@
 //
 //   - Alone, with no more columns than the chain's length, with two more (behind MTP the 8 one tile
 //     of the verify kernels holds) and with all a row may have (16): the text, the counters, rounds
-//     that went on from a side draft, fewer rounds in all.
+//     that went on from a side draft, fewer rounds in all; the log probabilities of every token.
 //   - The same engine again: every output budget around the round's width, up to near-ties too (a
 //     round short of room verifies other columns), a stop token at every place of a stretch of the
 //     text, a context that ends inside a round.
@@ -179,6 +179,20 @@ void check_counters(const ninferno::GenerationResult& result, std::uint32_t side
               " accepted, " + std::to_string(s.mended_rounds) + " mended)");
 }
 
+// A greedy token is the best of the column that drew it, a side draft's too: log probabilities read
+// from another column would name another token.
+void check_own_best(const ninferno::GenerationResult& result, const std::string& label) {
+    std::size_t own = 0;
+    for (const ninferno::GeneratedLogprob& entry : result.logprobs) {
+        own += entry.top.size() == 1 && entry.top[0].token == entry.token &&
+               entry.top[0].logprob == entry.logprob;
+    }
+    check(own == result.generated_token_ids.size() && own == result.logprobs.size(),
+          label + ": " + std::to_string(own) + " of " +
+              std::to_string(result.generated_token_ids.size()) +
+              " tokens are the best of their log probabilities");
+}
+
 constexpr const char* kPrompts[] = {
     "Write a short story about a lighthouse keeper who finds a letter in a bottle.",
     "Explain step by step how to compute the determinant of a 3x3 matrix, with one worked example.",
@@ -235,9 +249,12 @@ void alone(const Subject& subject, std::uint32_t sides, const std::vector<Refere
     for (std::size_t i = 0; i < references.size(); ++i) {
         const Reference& reference = references[i];
         const std::string label    = name + ", prompt " + std::to_string(i);
+        ninferno::RequestOptions request  = greedy(kOutputs);
+        request.execution.sampling.logprobs = 1;
         const ninferno::GenerationResult result =
-            engine.generate(engine.prepare_tokens(reference.prompt), greedy(kOutputs));
+            engine.generate(engine.prepare_tokens(reference.prompt), std::move(request));
         check_counters(result, sides, label);
+        check_own_best(result, label);
         compare_near(reference.prompt, reference.tokens, tokens_of(result), label);
         rounds += result.speculative.rounds;
         chains += reference.rounds;
