@@ -92,6 +92,66 @@ __device__ __forceinline__ void logprob_stripes(const __nv_bfloat16* x, int begi
     }
 }
 
+// Each thread visits ids in increasing order. Keep the first maximum
+// even when all live values map to minus infinity. Inactive stripes have
+// first_id >= token_domain and cannot lower the initial bound.
+__device__ __noinline__ void logprob_single(const __nv_bfloat16* x, int token_domain,
+                                            const int* sampled, TokenLogprobs* out, int row,
+                                            float* warp_m, float* warp_s, int& best) {
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    int first_id   = threadIdx.x;
+    float m        = -CUDART_INF_F;
+    float s        = 0.0f;
+    if (threadIdx.x == 0) best = token_domain;
+    logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
+        if (live) {
+            const float value = logprob_value(raw);
+            if (value > m) {
+                s        = s * expf(m - value) + 1.0f;
+                m        = value;
+                first_id = v;
+            } else if (value > -CUDART_INF_F) {
+                s += expf(value - m);
+            }
+        }
+    });
+    const float local_max = m;
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, offset),
+                      __shfl_down_sync(0xffffffffu, s, offset));
+    }
+    if (lane == 0) {
+        warp_m[warp] = m;
+        warp_s[warp] = s;
+    }
+    __syncthreads();
+    if (warp == 0) {
+        m = warp_m[lane];
+        s = warp_s[lane];
+        for (int offset = 16; offset > 0; offset >>= 1) {
+            logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, offset),
+                          __shfl_down_sync(0xffffffffu, s, offset));
+        }
+        if (lane == 0) {
+            const float total = m + logf(s);
+            const int token   = sampled[row];
+            out[row].sampled  = token >= 0 && token < token_domain ? logprob_value(x[token]) - total
+                                                                   : -CUDART_INF_F;
+            warp_m[0]         = total;
+            warp_s[0]         = m;
+        }
+    }
+    __syncthreads();
+    if (local_max == warp_s[0]) atomicMin(&best, first_id);
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        out[row].count     = 1;
+        out[row].ids[0]    = best;
+        out[row].values[0] = logprob_value(x[best]) - warp_m[0];
+    }
+}
+
 __launch_bounds__(kLogprobBlock) __global__
     void token_logprobs_kernel(const __nv_bfloat16* logits, std::int32_t physical_rows,
                                std::int32_t token_domain, const std::int32_t* sampled,
@@ -116,6 +176,10 @@ __launch_bounds__(kLogprobBlock) __global__
     __shared__ int picked_count;
     __shared__ unsigned long long picked[kMaximumTopLogprobs];
 
+    if (top == 1) {
+        logprob_single(x, token_domain, sampled, out, row, warp_m, warp_s, picked_count);
+        return;
+    }
     if (top > 0) {
         for (int i = static_cast<int>(threadIdx.x); i < kLogprobBins; i += kLogprobBlock) {
             hist[i] = 0;
