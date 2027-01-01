@@ -10878,3 +10878,17 @@ increase the spills.
   1.05× vs shipping. The lowest margin against the best separate
   control was 1.036×. All partials and output bytes match. These
   are isolated pairs. The new route covers one to nine full chunks.
+
+## Keep the MTP residual through the offset norm
+
+- **Use.** The Qwen MTP post-attention residual and unit-offset norm
+  must return two distinct BF16 matrices. One block per row keeps the
+  rounded sum, the existing reduction tree and the gain order.
+- **Prediction.** Save one launch and the read of the rounded matrix.
+  Expect 18 to 45 % on short rows. Register pressure can reverse it
+  at 5,120. Separate operations may win when the grid spans many waves.
+- **Measurements.** The first immediate-store version lost at 5,120.
+  Deferring both writes until after the reduction turned it around.
+  With up to one block per SM the seven-board rerun gave a median
+  +58.6 % warm and +25 % cold, including a cold -6.9 % at T1, D5120.
+  Keep the original launches above this limit. No change to Qwen4 HC.
