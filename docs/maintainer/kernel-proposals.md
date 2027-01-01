@@ -11761,3 +11761,16 @@ increase the spills.
 - **Measured.** Across seven boards, all 336 direct cases cleared 5% against the quickest
   control with a 1.309x geometric mean. Including RMS the mean was 1.177x. Including input
   normalization and Down as well it was 1.054x, with 106/168 clearing 5%.
+
+### Publish eight warp partials once in the Inkling 2 controller input norm
+
+A pair of 2,304-wide inputs uses exactly nine 256-lane strides. There are
+24 FFN pair calls and up to 24 Q/K/V joint calls in a repeated pass.
+The reduction owns a fresh shared array. Keep the original addition order
+but synchronize only after publication. Limit the specialization to T1–8.
+
+Predicted over 5% on both input paths. Across eight boards, all 192 direct
+cases cleared 5% at 1.183× overall. The loop bound alone gave 1.084× and
+a constant width gave 1.112×. Including Q/K/V Down on block 9 weights,
+the 128 cases averaged 1.043×. All normalized rows and projected bytes agreed
+with the prior kernels. Whole-model speed was not measured.

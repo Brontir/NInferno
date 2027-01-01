@@ -1285,11 +1285,15 @@ int main() {
     }
     failures += conv_pair_case(33, true, 520);
     for (bool common : {false, true}) {
-        failures += message_pairs_case(2304, 7, common);
+        for (const int t : {1, 4, 7, 8, 9}) failures += message_pairs_case(2304, t, common);
+        failures += message_pairs_case(2302, 4, common);
+        failures += message_pairs_case(2306, 4, common);
         failures += message_pairs_case(1536, 13, common);
         failures += message_pairs_case(512, 1, common);
     }
     failures += control_case(2304, 3, 71u);
+    failures += control_case(2304, 8, 195u);
+    failures += control_case(2304, 9, 196u);
     for (int t = 1; t <= 8; ++t) {
         failures += conv_prepare_case(t, 24, 8, 16);
         failures += prepare_append_case(t, false);
