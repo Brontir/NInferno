@@ -47,15 +47,17 @@ inline constexpr std::int32_t kRingMinTokens = 2;
 // the ranking; past it the tile takes the formats of the rule and no others.
 inline constexpr std::int32_t kRingContestedTokens = 8;
 
-// The launch of `tokens` tokens (a pass at most) into `rows` output rows on the current device.
-// SwiGLU's gate and up rows are both the grid's, interleaved in eights, so one lane holds the two
-// factors of an output.
+// The next launch of a call with `tokens` tokens to go into `rows` output rows on the current
+// device: all of them where a pass takes them. SwiGLU's gate and up rows are both the grid's,
+// interleaved in eights, so one lane holds the two factors of an output.
 struct RingLaunch {
     RingCodec codec;
     RingTile tile;
     RingGrid grid;
     // The bytes of 256 values of a weight row in the format's planes: codes, high, scales.
     std::array<std::int32_t, 3> plane_bytes{};
+    // The passes of the call in it, each on grid.ctas / passes shares (ring_passes_together).
+    int passes = 1;
     // Whether the tile quantizes its activation itself, a launch fewer: where it can (ring_direct)
     // and the board's memory leaves the tile the time (ring_hides_quantizer).
     bool direct = false;
@@ -81,19 +83,14 @@ struct RingLaunch {
 [[nodiscard]] RingCodec ring_codec(WeightCodec codec);
 
 // The planes a launch takes from the workspace (ring::Activation), in bytes and in the order it
-// allocates them, each 256-aligned; no group sums for a codec without mins. A tile that quantizes
-// its activation itself takes none, its parts being the arena's signals.
+// allocates them, each 256-aligned; no group sums for a codec without mins. Those of its passes one
+// after another in each plane but the parts, which are the CTAs'. A tile that quantizes its
+// activation itself takes none, its parts being the arena's signals.
 struct RingPlanes {
     std::size_t codes = 0, scales = 0, sums = 0, parts = 0;
 };
 
-// Of `passes` passes, one after another in each plane but the parts: a tile of several leaves them
-// missing again, so the next pass has them.
-[[nodiscard]] RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k, int passes = 1);
-// The passes of its tile one launch quantizes on the current device, of a call with `tokens` to go
-// (ring_batch_passes).
-[[nodiscard]] int ring_launch_passes(const RingLaunch& launch, std::int32_t k, int schedule,
-                                     std::int32_t tokens);
+[[nodiscard]] RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k);
 // Their bytes for a call of any width.
 [[nodiscard]] std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k,
                                                std::int32_t rows, Epilogue epilogue,

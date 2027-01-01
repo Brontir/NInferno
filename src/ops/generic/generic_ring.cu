@@ -34,10 +34,9 @@ void launch_ring_quantizer(const GemmArgs& a, const RingLaunch& l,
 void launch_ring(int schedule, WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
                  WorkspaceArena* workspace, cudaStream_t stream) {
     for (int first = 0, tokens = 0; first < args.tokens; first += tokens) {
-        const int left = args.tokens - first, pass_tokens = ring_next_pass(schedule, left);
-        const RingLaunch launch =
-            ring_launch(schedule, codec, args.k, args.rows, epilogue, pass_tokens);
-        tokens              = pass_tokens * ring_launch_passes(launch, args.k, schedule, left);
+        const int left          = args.tokens - first;
+        const RingLaunch launch = ring_launch(schedule, codec, args.k, args.rows, epilogue, left);
+        tokens                  = launch.passes * ring_next_pass(schedule, left);
         const GemmArgs pass = token_slice(args, first, tokens);
         switch (codec) {
 #define NINFERNO_RING_CASE(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES, GROUP, DECODE)               \
