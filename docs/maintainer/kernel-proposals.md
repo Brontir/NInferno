@@ -9083,3 +9083,17 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+## gpt-oss's prompt attention on 256 rows a CTA, and calls that fill every round of the board
+
+- Gap-map regime and counted law. The full layers of gpt-oss take 43 % of a 24K prompt on an RTX 5070 Ti.
+  A CTA reads each key row from L2 for 128 rows. A call takes ceil(CTAs / SMs) rounds: an RTX 5090 with
+  170 SMs pays 4 rounds of 128 rows for the 3.01 that 1,024 tokens fill.
+- Composition. The tile of decision 376 with twice the warp rows; on RTX 50 the chained launch of Gemma's
+  512-wide layers (a CTA takes the next span of keys of any block of rows), at 256 rows for heads of 64 and
+  at 128 for heads of 128; the launch picks by rounds.
+- Predicted: -13 % by 256 rows where the rounds are whole; -25 to -34 % on the RTX 5090 with spans.
+- **Measured,** gpt-oss after 24,576 tokens: -15 to -17 % on an RTX 2080 Ti, 4060 Ti, 4070 Ti SUPER and 4090,
+  -7 to -12 % on a 5070 Ti; on the 5090 -12 to -21 % with spans at 768 to 2,048 tokens. Heads of 128 on 256
+  rows: 2.1 to 4 times as slow (registers), refuted. Spans on the 5070 Ti: -3 to +7 %, not taken.
+- **Decision.** Kept: [434](decisions/434.md).
