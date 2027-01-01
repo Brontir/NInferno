@@ -298,16 +298,17 @@ int main() {
             dense.drafters["mtp"] = assistant;
             // The law's gains of two and three drafts: 1.447 and 1.439 at one request, 1.12 and
             // 1.11 at four, 1.12 and 1.16 at eight.
-            const auto depth = [&](std::int32_t streams) {
+            const auto depth = [&](std::int32_t streams, double held = 0.5, double three = 0.95,
+                                   double rise = 0.12) {
                 Profile p         = profile_of();
                 p.round_price_one = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
                 for (std::int32_t c = 2; c <= 8; ++c) {
                     p.joint_scale["mtp:1"][c] = 1.0;
                     p.joint_scale["mtp:2"][c] = 1.0 + 0.03 * (c - 2);
-                    p.joint_scale["mtp:3"][c] = 0.95 + 0.12 * (c - 2);
+                    p.joint_scale["mtp:3"][c] = three + rise * (c - 2);
                     p.plain_step_scale[c]     = 0.75 * c;
                 }
-                OffloadPrice at{0.5, 25e9};
+                OffloadPrice at{held, 25e9};
                 at.misses  = offload_misses("gemma4_text");
                 at.streams = streams;
                 (void)price_expert_offload(p, dense, card, at);
@@ -317,6 +318,13 @@ int main() {
             expect(one == 2 && eight == 3,
                    "a server for one and one for eight choose depths of their own; got " +
                        std::to_string(one) + " and " + std::to_string(eight));
+            // Two drafts lead by 3.5 % at one request and by 5.5 % at two, and lose 1.4 % to three
+            // at four: a server for four takes three, whatever two win below (DECISIONS 352).
+            const int four = depth(4, 0.35, 1.0, 0.4), alone = depth(1, 0.35, 1.0, 0.4);
+            expect(four == 3 && alone == 2,
+                   "a depth that loses over 1 % at the requests asked for is out; got " +
+                       std::to_string(four) + " for four and " + std::to_string(alone) +
+                       " for one");
         }
         // The choice over a server's loads (DECISIONS 352): the asked one weighs half, and who
         // loses over 1 % there is out whatever it wins below.
