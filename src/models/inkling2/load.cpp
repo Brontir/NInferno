@@ -66,18 +66,19 @@ std::uint64_t Model::host_to_device_bytes() const noexcept {
 }
 
 std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceContext& device,
-                                   const ExpertOffloadLoad& offload) {
+                                   ActivationProfile profile, const ExpertOffloadLoad& offload) {
     const artifact::Reader reader(path);
-    return build(reader, &device, offload);
+    return build(reader, &device, profile, offload);
 }
 
-std::unique_ptr<Model> Model::describe(const artifact::Directory& directory) {
+std::unique_ptr<Model> Model::describe(const artifact::Directory& directory,
+                                       ActivationProfile profile) {
     const auto reader = artifact::Reader::detached(directory);
-    return build(reader, nullptr, {});
+    return build(reader, nullptr, profile, {});
 }
 
 std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContext* device,
-                                    const ExpertOffloadLoad& offload) {
+                                    ActivationProfile profile, const ExpertOffloadLoad& offload) {
     const auto& text = loading::open_text_component(reader, "inkling2");
     auto model       = std::unique_ptr<Model>(new Model());
     model->config_   = parse_config(text);
@@ -156,7 +157,8 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
     }
 
     model->backing_ = device != nullptr ? demands.materialize(*device) : demands.describe();
-    const Prepare prepare(demands, *model->backing_, /*recorded*/ false);
+    const bool recorded = profile == ActivationProfile::Artifact;
+    const Prepare prepare(demands, *model->backing_, recorded);
     auto& w                  = model->weights_;
     w.token_embedding.weight = native_weight(prepare.view(embedding));
     w.embedding_norm         = table(prepare, embed_norm);
@@ -212,6 +214,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         m.gate_up          = gate_up->weight;
         m.down             = down->weight;
         m.expert_policy    = loading::expert_policy(*gate_up, *down);
+        if (recorded) { model->prompt_experts_ = loading::prompt_experts(m, "inkling2_text"); }
         m.offloaded        = offload.mapped;
         ops::MoeConfig& mc = layer.moe_config;
         mc.top_k           = c.experts_per_tok;
