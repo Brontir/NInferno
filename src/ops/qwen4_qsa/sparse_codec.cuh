@@ -96,13 +96,13 @@ struct Fp8Codec {
     };
 
     __device__ __forceinline__ void issue_raw(Raw& raw, const int* block_s, const int* page_s,
-                                              int kvh, int tid, int threads) const {
+                                              int kvh, int tid, int threads, int last_rank) const {
         for (int c = tid; c < kCodecTileKeys * (kCodecHeadDim / 16); c += threads) {
             const int key = c >> 4, d = (c & 15) * 16, blk = key >> 2;
             const int j = block_s[blk];
             // A block's keys are consecutive rows of one page: two scales a 4-byte copy.
             const bool scales = (c & 15) == 0 && (key & 1) == 0;
-            if (j < 0) {
+            if (j < 0 || j * 4 + (key & 3) > last_rank) {
                 raw.k[c] = make_uint4(0, 0, 0, 0);
                 raw.v[c] = make_uint4(0, 0, 0, 0);
                 if (scales) {
@@ -115,6 +115,16 @@ struct Fp8Codec {
             cp_async<16>(&raw.k[c], keys + page_offset(kCodecHeadDim, page_s[blk], kvh, o, d));
             cp_async<16>(&raw.v[c], values + page_offset(kCodecHeadDim, page_s[blk], kvh, o, d));
             if (scales) {
+                // A 4-byte copy takes two scales. If only one row is live,
+                // read just that scale and zero its inactive neighbor.
+                if (j * 4 + (key & 3) == last_rank) {
+                    const auto off           = page_offset(1, page_s[blk], kvh, o, 0);
+                    raw.key_scale[key]       = key_scales[off];
+                    raw.value_scale[key]     = value_scales[off];
+                    raw.key_scale[key + 1]   = __float2half(0.0F);
+                    raw.value_scale[key + 1] = __float2half(0.0F);
+                    continue;
+                }
                 cp_async<4>(&raw.key_scale[key],
                             key_scales + page_offset(1, page_s[blk], kvh, o, 0));
                 cp_async<4>(&raw.value_scale[key],
@@ -181,11 +191,11 @@ struct Int8Codec {
     };
 
     __device__ __forceinline__ void issue_raw(Raw& raw, const int* block_s, const int* page_s,
-                                              int kvh, int tid, int threads) const {
+                                              int kvh, int tid, int threads, int last_rank) const {
         for (int c = tid; c < kCodecTileKeys * (kCodecHeadDim / 16); c += threads) {
             const int key = c >> 4, d = (c & 15) * 16, blk = key >> 2;
             const int j = block_s[blk];
-            if (j < 0) {
+            if (j < 0 || j * 4 + (key & 3) > last_rank) {
                 raw.k[c] = make_uint4(0, 0, 0, 0);
                 raw.v[c] = make_uint4(0, 0, 0, 0);
                 if ((c & 15) == 0) raw.key_scale[key] = raw.value_scale[key] = make_uint2(0, 0);
