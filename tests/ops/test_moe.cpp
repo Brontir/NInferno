@@ -3772,13 +3772,13 @@ int check_expert_filter() {
         ops::inkling2_conv(tmp.view({h, t, 1}), weight, {}, 1, st, out, nullptr, &residual);
         const auto read = [](const DeviceBuffer& d) {
             std::vector<std::uint16_t> result(d.bytes / 2);
-            check(cudaMemcpy(result.data(), d.p, d.bytes, cudaMemcpyDeviceToHost), "filter");
+            d.copy_to_host(result.data(), d.bytes);
             return result;
         };
         const auto expected = read(dz), state = read(ring);
         ring.copy_from_host(history.data(), ring.bytes);
-        check(cudaMemset(dy.p, 0xff, dy.bytes), "poison temporary");
-        check(cudaMemset(dz.p, 0xff, dz.bytes), "poison output");
+        dy.fill(0xff);
+        dz.fill(0xff);
         DeviceArena work(std::max<std::size_t>(reference.capacity, 256));
         ops::inkling2_moe_conv(input, l.weights, c.config, tmp, work, weight, st, residual, out,
                                nullptr);
