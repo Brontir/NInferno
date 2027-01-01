@@ -3,8 +3,10 @@
 #include "core/device.h"
 
 #include "ops/generic/generic_gemm.h"
+#include "ops/linear/fp8/fp8_policy.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
+#include "ops/workspace_query.h"
 
 #include <cuda_runtime.h>
 
@@ -155,7 +157,12 @@ int run_shape(QType qtype, std::int32_t n, std::int32_t k, std::int32_t first_a8
         const std::string label = "FP8 linear_add [" + std::to_string(n) + "," + std::to_string(k) +
                                   "] " + (a8 ? "A8" : "A16") +
                                   " T=" + std::to_string(invocation.tokens);
-        if (workspace.used() != 0 || workspace.peak_used() != capacity) {
+        // Without kernels of its own the shape is the generic path's, whose query covers a prompt's
+        // tile too.
+        const bool covers_tile = !ops::detail::fp8_shape_kernels(qtype) &&
+                                 test::query_covers_prefill_tiles(qtype, invocation.tokens);
+        if (workspace.used() != 0 ||
+            !test::workspace_query_holds(workspace.peak_used(), capacity, covers_tile)) {
             std::cerr << label << ": workspace query/execution high-water mismatch\n";
             ++failures;
         }
@@ -223,7 +230,10 @@ int run_shape(QType qtype, std::int32_t n, std::int32_t k, std::int32_t first_a8
         : ninferno::test::fp8_mma_available()
             ? a16_interval == 0 && pre_boundary == 0 && hot_interval == exact_48 &&
                   through_1024 == exact_1024 && exact_1024 > exact_48
-            // Without the E4M3 mma.sync AllowA8 takes the A16 route: no workspace anywhere.
+        // Without the E4M3 mma.sync AllowA8 takes the A16 route: the wide tile's planes in a prompt's
+        // calls, or no workspace anywhere.
+        : exact_1024 != 0
+            ? a16_interval >= exact_1024 && through_1024 >= exact_1024 && hot_interval >= exact_48
             : a16_interval == 0 && pre_boundary == 0 && hot_interval == 0 && exact_1024 == 0;
     if (!contract) {
         std::cerr << "FP8 linear_add [" << n << ',' << k
