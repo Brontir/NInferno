@@ -3162,7 +3162,9 @@ void map_clip_gemma4_unified(Mapper& m) {
         spec.parts = {m.part(tensor)};
         spec.cols  = width;
         spec.chunk = 1;
-        for (std::uint64_t o = 0; o < tensor.elements() / width; ++o) { spec.rows.emplace_back(0, o); }
+        for (std::uint64_t o = 0; o < tensor.elements() / width; ++o) {
+            spec.rows.emplace_back(0, o);
+        }
         for (std::uint64_t at = 0; at < side * side; ++at) {
             for (std::uint64_t c = 0; c < 3; ++c) { spec.chunk_of.push_back(c * side * side + at); }
         }
