@@ -45,7 +45,7 @@ void sample_batch_launch(const Tensor& logits, Tensor& out, std::int32_t token_d
         scratch);
     CUDA_CHECK(cudaGetLastError());
     const dim3 group_grid(static_cast<unsigned int>(groups), static_cast<unsigned int>(batch));
-    sampling_group_finalize_sample_kernel<<<group_grid, kSamplerGroupBlock, 0, stream>>>(
+    sampling_group_finalize_sample_kernel<<<group_grid, kSampleMergeThreads, 0, stream>>>(
         static_cast<std::int32_t*>(out.data), configs, positions, purpose, token_domain,
         partial_blocks, groups, scratch);
     CUDA_CHECK(cudaGetLastError());

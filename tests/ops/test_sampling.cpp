@@ -727,7 +727,9 @@ int uneven_groups_contract() {
     config.top_p       = 0.91f;
     config.seed        = 644811;
     int failures       = 0;
-    for (const int cap : {31, 32, 33, 63}) {
+    for (const int cap : {2, 31, 32, 33, 50, 63, 64}) {
+        config.min_p      = cap == 50 ? 0.4f : 0.0f;
+        config.top_p      = cap == 64 ? 1.0f : 0.91f;
         config.top_k      = cap;
         const auto oracle = distribution_oracle(column, vocab, config);
         const auto result =
