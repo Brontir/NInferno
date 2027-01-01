@@ -654,11 +654,29 @@ __global__ void control_kernel(const __nv_bfloat16* cur, const __nv_bfloat16* ms
 // Keep each lane's strided values in registers through the reduction. Both the
 // per-lane and the block sum use the same order as the streaming path.
 constexpr int kNormThreads = 256;
+constexpr int kFullPairItems = 9;
+
+// Full controller rows have a private set of eight warp sums. Nothing
+// reads it before the reduction, so only the publication needs a barrier.
+// Keep the original accumulation order even when copying the row.
+template <int Items>
+__device__ __forceinline__ float norm_pair_sum(float v, float* scratch) {
+    if constexpr (Items != kFullPairItems) return block_sum(v, scratch);
+    v = warp_sum(v);
+    if ((threadIdx.x & 31) == 0) scratch[threadIdx.x / 32] = v;
+    __syncthreads();
+    float total = 0;
+#pragma unroll
+    for (int w = 0; w < kNormThreads / 32; ++w) total += scratch[w];
+    return total;
+}
 
 template <int kNormItems>
 __global__ void norm_pair_resident_kernel(const __nv_bfloat16* a, const __nv_bfloat16* b,
-                                          __nv_bfloat16* out, int hidden) {
-    __shared__ float scratch[kNormThreads / 32];
+                                          __nv_bfloat16* out, int width) {
+    constexpr bool full = kNormItems == kFullPairItems;
+    const int hidden    = full ? kNormItems * kNormThreads : width;
+    __shared__ __align__(kNormItems == kFullPairItems ? 16 : 4) float scratch[kNormThreads / 32];
     const std::int64_t t = blockIdx.y;
     const int half       = blockIdx.x;
     const auto* x        = (half ? b : a) + t * hidden;
@@ -670,7 +688,7 @@ __global__ void norm_pair_resident_kernel(const __nv_bfloat16* a, const __nv_bfl
         values[i]   = h < hidden ? bf(x, h) : 0.0F;
         sq += values[i] * values[i];
     }
-    const float inv = rsqrtf(block_sum(sq, scratch) / hidden + 1e-6F);
+    const float inv = rsqrtf(norm_pair_sum<kNormItems>(sq, scratch) / hidden + 1e-6F);
 #pragma unroll
     for (int i = 0; i < kNormItems; ++i) {
         const int h = threadIdx.x + i * kNormThreads;
@@ -730,9 +748,10 @@ struct ControllerPairs {
 };
 
 template <int Items, bool Common>
-__global__ void controller_pairs_kernel(ControllerPairs p, int hidden) {
-    constexpr int threads = 256;
-    __shared__ float scratch[threads / 32];
+__global__ void controller_pairs_kernel(ControllerPairs p, int width) {
+    constexpr int threads = kNormThreads;
+    const int hidden      = Items == kFullPairItems ? Items * threads : width;
+    __shared__ __align__(Items == kFullPairItems ? 16 : 4) float scratch[threads / 32];
     const std::int64_t t = blockIdx.x;
     const int plane      = blockIdx.y;
     const bool message   = Common ? plane != 0 : plane % 2 != 0;
@@ -749,7 +768,7 @@ __global__ void controller_pairs_kernel(ControllerPairs p, int hidden) {
         values[j]   = h < hidden ? bf(x, h) : 0.0F;
         sum += values[j] * values[j];
     }
-    const float inv = rsqrtf(block_sum(sum, scratch) / hidden + 1e-6F);
+    const float inv = rsqrtf(norm_pair_sum<Items>(sum, scratch) / hidden + 1e-6F);
 #pragma unroll
     for (int j = 0; j < Items; ++j) {
         const int h = threadIdx.x + j * threads;
@@ -1754,6 +1773,9 @@ void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStrea
         const dim3 grid(2, a.ne[1]);
         if (a.ne[0] <= kNormThreads * 8) {
             norm_pair_resident_kernel<8><<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
+        } else if (a.ne[0] == kNormThreads * kFullPairItems && a.ne[1] <= 8) {
+            norm_pair_resident_kernel<kFullPairItems>
+                <<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
         } else {
             norm_pair_resident_kernel<16><<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
         }
@@ -1836,10 +1858,14 @@ void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tens
         p.out[i] = static_cast<__nv_bfloat16*>(out[i].data);
     }
     const bool common = p.cur[0] == p.cur[1] && p.cur[0] == p.cur[2];
-    const auto kernel =
+    auto kernel =
         h <= 2048
             ? (common ? controller_pairs_kernel<8, true> : controller_pairs_kernel<8, false>)
             : (common ? controller_pairs_kernel<16, true> : controller_pairs_kernel<16, false>);
+    if (h == kNormThreads * kFullPairItems && t <= 8) {
+        kernel = common ? controller_pairs_kernel<kFullPairItems, true>
+                        : controller_pairs_kernel<kFullPairItems, false>;
+    }
     kernel<<<dim3(t, common ? 4 : 6), 256, 0, stream>>>(p, h);
     CUDA_CHECK(cudaGetLastError());
 }

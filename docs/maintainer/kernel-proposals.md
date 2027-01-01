@@ -11985,3 +11985,16 @@ existing split join, 1.056× on SM86/89 and 1.172× on SM120a. The slowest
 cell was 1.001×. The previous conditional shuffle yielded only 1.026× on
 SM120a. Output and FP32 split records agreed byte for byte across eight
 boards. These numbers concern the isolated attention call.
+
+### Publish eight warp partials once in the Inkling 2 controller input norm
+
+A pair of 2,304-wide inputs uses exactly nine 256-lane strides. There are
+24 FFN pair calls and up to 24 Q/K/V joint calls in a repeated pass.
+The reduction owns a fresh shared array. Keep the original addition order
+but synchronize only after publication. Limit the specialization to T1–8.
+
+Predicted over 5% on both input paths. Across eight boards, all 192 direct
+cases cleared 5% at 1.183× overall. The loop bound alone gave 1.084× and
+a constant width gave 1.112×. Including Q/K/V Down on block 9 weights,
+the 128 cases averaged 1.043×. All normalized rows and projected bytes agreed
+with the prior kernels. Whole-model speed was not measured.
