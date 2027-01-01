@@ -1055,7 +1055,10 @@ void inkling2_step_is_the_census(const art::Directory& directory) {
                   << "\n";
         check(split == 0 || (split == 1 && !build_features().mma_tensor),
               "Inkling 2's head is a projection and a softcap");
-        check(step.kernel_nodes() - split + kRoundKernels == census,
+        // Volta's experts run int8 through both matrices of a round, and the second one adds the
+        // experts' outputs up itself: a kernel a visit fewer.
+        const double fused = build_features().mma_tensor ? 0 : row->layers;
+        check(step.kernel_nodes() + fused - split + kRoundKernels == census,
               "Inkling 2's census row is the kernels its step launches (choice_constants.h "
               "kDecodeLaunches: the plan prices them)");
     }
