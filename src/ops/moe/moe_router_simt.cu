@@ -260,8 +260,9 @@ void launch_t(const GemmArgs& args, const SelectArgs* select, const PlanArgs* pl
         // the wider unroll still fits a 64 KiB instruction window. The direct loads read
         // r.ldx, so the input pitch need not equal K. Other sizes keep the loop above.
         // Not on RTX 50: on an RTX 5090 one to three tokens gain nothing by it, four lose 0.3 to
-        // 0.5 us a layer, and two chats lost 0.6 %.
-        if constexpr (Route != 0 && T <= 4 && NINFERNO_BUILD_ARCH < 120) {
+        // 0.5 us a layer, and two chats lost 0.6 %. Not measured before RTX 30.
+        if constexpr (Route != 0 && T <= 4 && NINFERNO_BUILD_ARCH >= 80 &&
+                      NINFERNO_BUILD_ARCH < 120) {
             if (args.w.k == 8 * 256) return launch_route<T, Route, false, 8>(args, s, p, stream);
             if (args.w.k == 9 * 256) return launch_route<T, Route, false, 9>(args, s, p, stream);
         }
