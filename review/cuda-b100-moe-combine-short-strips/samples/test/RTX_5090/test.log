@@ -1,0 +1,64 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5090, 620.70.10, P1, 2370 MHz, 33.12, 575.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+T=2 H=832 K=10 mode=0 arms=7 equal
+T=2 H=832 K=10 mode=-1 arms=7 equal
+T=2 H=832 K=10 mode=1 arms=7 equal
+T=2 H=832 K=10 mode=2 arms=7 equal
+T=2 H=832 K=10 mode=3 arms=7 equal
+T=3 H=832 K=10 mode=0 arms=7 equal
+T=3 H=832 K=10 mode=-1 arms=7 equal
+T=3 H=832 K=10 mode=1 arms=7 equal
+T=3 H=832 K=10 mode=2 arms=7 equal
+T=3 H=832 K=10 mode=3 arms=7 equal
+T=7 H=832 K=10 mode=0 arms=7 equal
+T=7 H=832 K=10 mode=-1 arms=7 equal
+T=7 H=832 K=10 mode=1 arms=7 equal
+T=7 H=832 K=10 mode=2 arms=7 equal
+T=7 H=832 K=10 mode=3 arms=7 equal
+T=16 H=832 K=10 mode=0 arms=7 equal
+T=16 H=832 K=10 mode=-1 arms=7 equal
+T=16 H=832 K=10 mode=1 arms=7 equal
+T=16 H=832 K=10 mode=2 arms=7 equal
+T=16 H=832 K=10 mode=3 arms=7 equal
+T=2 H=768 K=10 mode=0 arms=7 equal
+T=2 H=2560 K=10 mode=1 arms=7 equal
+T=2 H=2560 K=10 mode=3 arms=7 equal
+T=2 H=4096 K=10 mode=0 arms=7 equal
+T=2 H=4096 K=10 mode=3 arms=7 equal
+T=3 H=768 K=10 mode=0 arms=7 equal
+T=3 H=2560 K=10 mode=1 arms=7 equal
+T=3 H=2560 K=10 mode=3 arms=7 equal
+T=3 H=4096 K=10 mode=0 arms=7 equal
+T=3 H=4096 K=10 mode=3 arms=7 equal
+T=4 H=768 K=10 mode=0 arms=7 equal
+T=4 H=2560 K=10 mode=1 arms=7 equal
+T=4 H=2560 K=10 mode=3 arms=7 equal
+T=4 H=4096 K=10 mode=0 arms=7 equal
+T=4 H=4096 K=10 mode=3 arms=7 equal
+T=6 H=768 K=10 mode=0 arms=7 equal
+T=6 H=2560 K=10 mode=1 arms=7 equal
+T=6 H=2560 K=10 mode=3 arms=7 equal
+T=6 H=4096 K=10 mode=0 arms=7 equal
+T=6 H=4096 K=10 mode=3 arms=7 equal
+T=8 H=768 K=10 mode=0 arms=7 equal
+T=8 H=2560 K=10 mode=1 arms=7 equal
+T=8 H=2560 K=10 mode=3 arms=7 equal
+T=8 H=4096 K=10 mode=0 arms=7 equal
+T=8 H=4096 K=10 mode=3 arms=7 equal
+T=12 H=768 K=10 mode=0 arms=7 equal
+T=12 H=2560 K=10 mode=1 arms=7 equal
+T=12 H=2560 K=10 mode=3 arms=7 equal
+T=12 H=4096 K=10 mode=0 arms=7 equal
+T=12 H=4096 K=10 mode=3 arms=7 equal
+T=16 H=768 K=10 mode=0 arms=7 equal
+T=16 H=2560 K=10 mode=1 arms=7 equal
+T=16 H=2560 K=10 mode=3 arms=7 equal
+T=16 H=4096 K=10 mode=0 arms=7 equal
+T=16 H=4096 K=10 mode=3 arms=7 equal
+all fields equal
