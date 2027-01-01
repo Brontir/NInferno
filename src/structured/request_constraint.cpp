@@ -556,9 +556,11 @@ std::string RequestConstraint::joint(std::string_view text) {
             at = same ? text.rfind(last, at - 1) : text.find_last_not_of(kJointBytes, at - 1);
             if (at == std::string_view::npos) { break; }
             const std::size_t end = text.find_first_not_of(kJointBytes, at + 1);
-            if (end != std::string_view::npos && end != at + 1) {
-                runs[count++] = text.substr(at + 1, end - at - 1);
-            }
+            if (end == std::string_view::npos) { continue; }
+            std::string_view run = text.substr(at + 1, end - at - 1);
+            // A string's own closing quote is not what follows it.
+            if (!same && run.starts_with('"')) { run.remove_prefix(1); }
+            if (!run.empty()) { runs[count++] = run; }
         }
     }
     for (std::size_t i = 0; i < count; ++i) {
