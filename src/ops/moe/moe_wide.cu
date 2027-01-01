@@ -492,7 +492,8 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
 
 // A CTA of jobs of at most 16 slots: half the warps of wide_tile's, and several an SM.
 template <Stage S>
-inline constexpr int kNarrowThreads = S == Stage::Down ? generic::kWideThreads / 2 : generic::kWideThreads;
+inline constexpr int kNarrowThreads =
+    S == Stage::Down ? generic::kWideThreads / 2 : generic::kWideThreads;
 template <Stage S>
 inline constexpr int kNarrowRows = kNarrowThreads<S>;
 
@@ -508,7 +509,8 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
     constexpr bool kGated   = S == Stage::GateUp;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, q = lane >> 2, c = lane & 3;
     const int superblocks = generic::wide_superblocks(w.k);
-    const int local0 = static_cast<int>(blockIdx.x) * kNarrowRows<S> + warp * generic::kWideWarpRows;
+    const int local0 =
+        static_cast<int>(blockIdx.x) * kNarrowRows<S> + warp * generic::kWideWarpRows;
     // As in wide_tile.
     const auto output_row = [&](int f, int i) {
         return kGated ? local0 / 2 + 8 * f + q : local0 + 16 * f + 8 * i + q;
