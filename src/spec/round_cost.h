@@ -180,7 +180,9 @@ inline constexpr double kStateRow = 128;
 
 // A recurrent layer's control is two matrices of a row a head. Up to this many rows, and not in the
 // exact mode, one kernel takes both with the norm before them and the gates behind
-// (ops::kSegmentedFusedControlMaxTokens). Wider they are two launches of their own.
+// (ops::kSegmentedFusedControlMaxTokens): one of the small kernels beside the matrices, whose time
+// the 2 b of the two hold (4.0 us on an RTX 4090, 4.1 priced). Wider they are matrices of their
+// own.
 inline constexpr std::int32_t kControlRows = 32;
 
 // The widest step priced, in rows: the widest token column the matrices' price covers (the

@@ -133,37 +133,31 @@ int main() {
         expect(!prices.plain(0) && prices.plain(64) && !prices.plain(65),
                "priced to the widest token column");
     }
-    // The control of a recurrent layer, two matrices of a row a head: one kernel has both up to
-    // kControlRows rows, two past them, and two at any width in the exact mode.
+    // The control of a recurrent layer, two matrices of a row a head: one of the small kernels
+    // beside the matrices up to kControlRows rows, two matrices past them and in the exact mode.
     {
         sp::RoundFacts hybrid = facts;
-        sp::LinearGroup control{.format = "gguf:F32", .n = 4, .k = 200, .count = 6};
+        const sp::LinearGroup control{.format = "gguf:F32", .n = 4, .k = 200, .count = 6};
         hybrid.target.recurrent = 4 * 3 * sp::kStateRow; // three layers of four heads
         hybrid.target.linears.push_back(control);
         const auto extra = [&](const sp::CardRates& on, std::int32_t rows) {
             const auto with  = sp::StepPrices(hybrid, on).terms({}, {}, rows);
             const auto alone = sp::StepPrices(facts, on).terms({}, {}, rows);
-            return std::pair{with->matrices - alone->matrices,
-                             (with->launches - alone->launches) / node};
+            expect(near(with->launches - alone->launches, 6 * node),
+                   "what stands beside two matrices a layer, at any width");
+            return with->matrices - alone->matrices;
         };
-        asked.clear();
-        const auto narrow = extra(card, sp::kControlRows), wide = extra(card, sp::kControlRows + 1);
-        sp::LinearGroup both = control;
-        both.n *= 2;
-        both.count /= 2;
-        expect(near(narrow.first, ms(both, 32)) && narrow.second == 0 &&
-                   std::ranges::count(asked, Asked{"gguf:F32", 8, 200, 32}) == 1,
-               "a recurrent layer's control: both matrices in one launch to 32 rows, and no small "
-               "kernels beside them");
-        expect(near(wide.first, ms(control, 33)) && near(wide.second, 6), "two launches past them");
+        expect(extra(card, sp::kControlRows) == 0, "a control to 32 rows is no matrix");
+        expect(near(extra(card, sp::kControlRows + 1), ms(control, 33)), "past them it is two");
         sp::CardRates exact = card;
         exact.activations   = ninferno::ActivationMode::Exact;
-        expect(near(extra(exact, 32).second, 6), "two in the exact mode");
-        hybrid.target.linears.back().format = "nvfp4";
-        expect(near(extra(card, 32).second, 6), "two in a format the one kernel does not read");
-        hybrid.target.linears.back()   = control;
-        hybrid.target.linears.back().n = 5;
-        expect(near(extra(card, 32).second, 6), "no control: its rows are not the heads'");
+        expect(near(extra(exact, 32), ms(control, 32)), "two in the exact mode");
+        auto& last  = hybrid.target.linears.back();
+        last.format = "nvfp4";
+        expect(near(extra(card, 32), ms(last, 32)), "two in a format the kernel does not read");
+        last   = control;
+        last.n = 5;
+        expect(near(extra(card, 32), ms(last, 32)), "no control: its rows are not the heads'");
     }
     // A round: the target over the chain's rows, the drafter's passes, the head it reads.
     {

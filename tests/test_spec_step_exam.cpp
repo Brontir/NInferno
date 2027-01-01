@@ -1223,19 +1223,9 @@ void exam_launches(bool full) {
             expect(false, "no price of a plain step of " + repo + " " + quant);
             continue;
         }
-        // A profile has the one kernel of a recurrent layer's control (kControlRows) beside the
-        // matrices, the price has it among them.
-        Model other = *file;
-        std::erase_if(other.facts.target.linears, [&](const sp::LinearGroup& g) {
-            return double(g.n) * g.count * sp::kStateRow == 2 * other.facts.target.recurrent;
-        });
-        const auto apart = terms_of(other, board, "plain", 1);
-        expect(apart && std::abs(apart->launches / terms->launches - 1) < 1e-9,
-               "a control's one kernel has no small kernels beside it");
-        const double controls = apart ? terms->matrices - apart->matrices : 0;
         const double left =
             (row.at("step_ms").get<double>() - row.at("matrices_ms").get<double>()) * 1e-3 -
-            controls - terms->states - sp::kRowWork * terms->row_work -
+            terms->states - sp::kRowWork * terms->row_work -
             sp::kRecurrentRow * terms->recurrent_row;
         seen.push_back({board, left / terms->launches,
                         terms->launches * 1e3 / row.at("step_ms").get<double>()});

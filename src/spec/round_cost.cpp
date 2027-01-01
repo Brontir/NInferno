@@ -219,7 +219,7 @@ LinearPriceNs& linear_price() {
 }
 
 // Whether `g`, of a pass with `recurrent` columns, holds the two matrices of each recurrent layer's
-// control, and one kernel runs both over `rows` rows (kControlRows), in the formats it reads. They
+// control, and one kernel runs them over `rows` rows (kControlRows), in the formats it reads. They
 // are told by their rows: one a head, each head kStateRow columns.
 bool one_control(const LinearGroup& g, double recurrent, std::int32_t rows,
                  ActivationMode activations) {
@@ -246,11 +246,8 @@ public:
         double& at = seconds_[static_cast<std::size_t>(rows - 1)];
         if (at < 0) {
             double ns = 0;
-            for (LinearGroup g : groups_) {
-                if (one_control(g, recurrent_, rows, card_.activations)) {
-                    g.n *= 2;
-                    g.count /= 2;
-                }
+            for (const LinearGroup& g : groups_) {
+                if (one_control(g, recurrent_, rows, card_.activations)) { continue; }
                 const double call = linear_price()(card_, g, rows);
                 if (!(call > 0)) {
                     ns = 0;
@@ -375,7 +372,7 @@ struct StepPrices::Impl {
         step.matrices += times * (*dense + routed.seconds - saved);
         step.experts += times * routed.seconds;
         step.beside += times * saved;
-        step.launches += times * launches(pass, rows) * node;
+        step.launches += times * launches(pass) * node;
         const double weights = routed_weights(pass);
         step.row_work += times * double(rows) * (pass.params + weights) / clocks_per_s();
         step.expert_row += times * double(rows) * weights / clocks_per_s();
@@ -459,14 +456,10 @@ struct StepPrices::Impl {
         return {.seconds = all, .work = std::clamp((more - few) * read / double(below), 0.0, all)};
     }
 
-    // The launches of a pass's matrices over `rows` rows, its routed experts' apart. What kLaunches
-    // counts beside a matrix, the one kernel of a control has in itself: the norm and the gates.
-    [[nodiscard]] double launches(const PassFacts& pass, std::int32_t rows) const {
+    // A pass's matrices, its routed experts apart.
+    [[nodiscard]] static double launches(const PassFacts& pass) {
         double count = 0;
-        for (const LinearGroup& g : pass.linears) {
-            if (g.expert || one_control(g, pass.recurrent, rows, card.activations)) { continue; }
-            count += g.count;
-        }
+        for (const LinearGroup& g : pass.linears) { count += g.expert ? 0 : g.count; }
         return count;
     }
 
