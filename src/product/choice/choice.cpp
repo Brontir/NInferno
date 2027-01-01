@@ -10,6 +10,7 @@
 #include "ops/generic/generic_wide_shape.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/mmq_unit.h"
+#include "ops/moe/moe_wide_formats.h"
 #include "ops/softmax_attention/gemma4/prompt_cut.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 #include "runtime/engine/quant_rule.h"
@@ -1157,16 +1158,15 @@ double tile_rounds(const TileCost& c, double ctas, double sms) noexcept {
     return resident > 1 && ctas <= sms ? kLoneTile : std::ceil(ctas / (sms * resident)) * resident;
 }
 
-// The FP16 tile's row where a prompt's routed bank runs on it (ops/moe prefill_fp16_authority: on
-// sm_86 and sm_89 its formats at the K steps they have, but under exact activations), else nullptr.
+// The FP16 tile's row where a prompt's routed bank runs on it (ops/moe prefill_fp16_authority: the
+// generation's formats at the K steps they have, but under exact activations), else nullptr.
 const TileCost* fp16_bank_cost(const LinearShape& l, const QuantOption& quant,
                                std::string_view generation, ActivationMode activations) {
     const TileCost* cost = tile_cost(generation, TileKernel::Fp16);
     if (cost == nullptr || activations == ActivationMode::Exact) { return nullptr; }
     const std::optional<QType> format = linear_format(l, quant);
-    const int step                    = format == QType::NVFP4 ? 64
-                                        : format == QType::GGML_Q4_K || format == QType::GGML_Q5_K ? 256
-                                                                                                   : 0;
+    const int step =
+        format ? ops::detail::moe::moe_wide_step(*format, generation == "gb20x") : 0;
     return step > 0 && std::fmod(l.k, step) == 0 ? cost : nullptr;
 }
 

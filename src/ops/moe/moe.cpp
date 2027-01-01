@@ -25,6 +25,7 @@
 #include "ops/moe/moe_cost.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/moe/moe_shared_gate.h"
+#include "ops/moe/moe_wide_formats.h"
 #include "ops/common/arch_limits.h"
 
 #include <algorithm>
@@ -816,34 +817,16 @@ bool a4x2_plan(const MoeWeights& w, const MoePlan& p) { return p.w4a8() && a4x2_
 
 // Whether a grouped stage over `b` takes the FP16 tile (launch_moe_wide) in a prompt's calls: by
 // the bank and the generation alone, at every width, or a token's bytes would ride on its call's.
-// RTX 30 and 40 alone: RTX 50 has FP4 and faster int8 tiles.
 bool fp16_bank(const Weight& b, const Tensor& bias) {
     const DeviceClass& d = device_class();
-    // The multiple of K a codec takes: whole superblocks, or quarters of one (wide::ShortRows).
-    int whole = 256;
-    switch (b.qtype) {
-    case QType::NVFP4:
-    case QType::Q8_G32_FP16:
-    case QType::GGML_IQ4_NL: whole = 64; break;
-    case QType::GGML_Q4_0: whole = is_frag(b) ? 256 : 64; break;
-    case QType::GGML_Q6_K:
-    case QType::GGML_Q5_K:
-    case QType::GGML_Q4_K:
-    case QType::GGML_Q3_K:
-    case QType::GGML_Q2_K:
-    case QType::GGML_IQ4_XS:
-    case QType::GGML_IQ3_XXS:
-    case QType::GGML_IQ3_S:
-    case QType::GGML_IQ2_XXS:
-    case QType::GGML_IQ2_XS:
-    case QType::GGML_IQ2_S: break;
-    default: return false;
-    }
-    return build_features().mma_bf16_native && d.major == 8 && (d.minor == 6 || d.minor == 9) &&
-           bias.data == nullptr && b.k % whole == 0 && b.k <= kMoeWideMostK;
+    const bool fp4       = d.major == 12;
+    const int step       = moe_wide_step(b.qtype, fp4);
+    return build_features().mma_bf16_native &&
+           (fp4 || (d.major == 8 && (d.minor == 6 || d.minor == 9))) && step > 0 &&
+           b.k % step == 0 && b.k <= kMoeWideMostK && bias.data == nullptr;
 }
 
-// The gate and up's: both banks' where they have two.
+// That of the gate and up, which may be two banks of two formats (MoeWeights::up).
 bool fp16_gate_up(const MoeWeights& w) {
     return fp16_bank(w.gate_up, w.gate_up_bias) && (!halves(w) || fp16_bank(w.up, w.gate_up_bias));
 }

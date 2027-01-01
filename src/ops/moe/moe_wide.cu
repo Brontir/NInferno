@@ -26,29 +26,26 @@ inline constexpr int kKeptAt = C::kTable > 0 ? generic::kWideOutputBytes + C::kT
 
 inline constexpr int kPrepareWarps = 4; // of a CTA, a token each
 
-// Q4_K and Q4_0 in fragment order (core/ggml_frag.h): each half's 64 bytes of nibbles as four chunks
-// of 16, the q-th of bytes 16i + 4q .. + 3 (i = 0 .. 3). A lane has two chunks of one half, so that
-// it needs the scales of four blocks. Q4_K's head of 16 bytes stays before them.
-template <class Base>
-struct NibblesFrag : Base {
-    static constexpr bool kHeads     = std::is_base_of_v<wide::Q45K<4>, Base>;
-    static constexpr unsigned kBlock = Base::kPlanes.codes, kSkip = kHeads ? 16 : 0;
+// Q4_K in fragment order: a superblock's 16 bytes of head as published, then each half's 64 bytes
+// of nibbles as four chunks of 16, the q-th of bytes 16i + 4q .. + 3 (i = 0 .. 3). A lane has two
+// chunks of one half, so that it needs the scales of four blocks.
+struct Q4KFrag : wide::Q45K<4> {
+    using Base = wide::Q45K<4>;
 
     struct Scales {
-        typename Base::Scales of[2]; // of the half's blocks 0 and 1, 2 and 3
+        Base::Scales of[2]; // of the half's blocks 0 and 1, 2 and 3
     };
 
     using Run = uint2;
 
     // Of a step, by its run's place: the half's two pairs of blocks in turn, then the second chunk.
-    // A byte's high nibble is 32 values on in Q4_K, 16 in Q4_0.
     __host__ __device__ static constexpr int value(int c, int step) {
-        const int u = step >> 2, word = step & 1, high = (step >> 1) & 1;
-        return 128 * (c >> 1) + 64 * (u & 1) + (kHeads ? 32 * high + 16 * word : 32 * word + 16 * high) +
+        const int u = step >> 2;
+        return 128 * (c >> 1) + 64 * (u & 1) + 32 * ((step >> 1) & 1) + 16 * (step & 1) +
                8 * (c & 1) + 4 * (u >> 1);
     }
 
-    __device__ __forceinline__ static Scales scales(int c, const typename Base::Head& h, float by) {
+    __device__ __forceinline__ static Scales scales(int c, const Head& h, float by) {
         const int half = c & 2;
         return {{Base::scales(half, h, by), Base::scales(half + 1, h, by)}};
     }
@@ -56,38 +53,31 @@ struct NibblesFrag : Base {
     template <class Args>
     __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
                                               const Run& /*before*/) {
-        return wide::plane_load<uint2>(a.codes, block, kBlock,
-                                       kSkip + 32 * c + 16 * (u >> 1) + 8 * (u & 1));
+        return wide::plane_load<uint2>(a.codes, block, kBytes,
+                                       16 + 32 * c + 16 * (u >> 1) + 8 * (u & 1));
     }
 
     __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
                                                    unsigned (&out)[2]) {
-        const unsigned low = (step & 1) != 0 ? r.y : r.x;
-        const auto& of     = s.of[u & 1];
-        if constexpr (!kHeads) {
-            wide::scaled<8>((step < 2 ? low : low >> 4) & 0x0f0f0f0fU,
-                            wide::both(of.pair, (step & 1) != 0), out);
-        } else if (step < 2) {
-            wide::scaled_rest<8>(low & 0x0f0f0f0fU, of.block[0], out);
+        const unsigned low          = (step & 1) != 0 ? r.y : r.x;
+        const unsigned* const block = s.of[u & 1].block;
+        if (step < 2) {
+            wide::scaled_rest<8>(low & 0x0f0f0f0fU, block[0], out);
         } else {
-            wide::scaled_rest<128>(low & 0xf0f0f0f0U, of.block[1], out);
+            wide::scaled_rest<128>(low & 0xf0f0f0f0U, block[1], out);
         }
     }
 };
 
 // The same values of K a step from a block as ggml stores it, so that a bank gives the same bytes
 // in either layout: a run's two words lie 16 bytes apart.
-template <class Base>
-struct NibblesPublished : NibblesFrag<Base> {
-    using Frag = NibblesFrag<Base>;
-    using Run  = uint2;
-
+struct Q4KPublished : Q4KFrag {
     template <class Args>
     __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
                                               const Run& /*before*/) {
-        const int at = Frag::kSkip + 64 * (c >> 1) + 32 * (u & 1) + 8 * (c & 1) + 4 * (u >> 1);
-        return make_uint2(wide::plane_load<unsigned>(a.codes, block, Frag::kBlock, at),
-                          wide::plane_load<unsigned>(a.codes, block, Frag::kBlock, at + 16));
+        const int at = 16 + 64 * (c >> 1) + 32 * (u & 1) + 8 * (c & 1) + 4 * (u >> 1);
+        return make_uint2(wide::plane_load<unsigned>(a.codes, block, kBytes, at),
+                          wide::plane_load<unsigned>(a.codes, block, kBytes, at + 16));
     }
 };
 
@@ -194,6 +184,7 @@ __host__ __device__ constexpr int value_of(int c, int step) {
     if constexpr (requires { C::value(c, step); }) {
         return C::value(c, step);
     } else {
+        static_assert(C::kOrder != generic::WideOrder::Pairs);
         return generic::wide_value(C::kOrder, c, step);
     }
 }
@@ -234,13 +225,8 @@ __global__ void __launch_bounds__(32 * kPrepareWarps)
     const int first = value_of<C>(c, 2 * p), second = value_of<C>(c, 2 * p + 1);
     for (int s = 0; s < padded / generic::kWideStageK; ++s) {
         const auto four = [&](int value) {
-            const auto* const at = row + 2 * (generic::kWideStageK * s + value);
-            uint2 v              = *reinterpret_cast<const uint2*>(at);
-            if constexpr (C::kOrder == generic::WideOrder::Pairs) {
-                constexpr int kApart = generic::wide_value_apart(C::kOrder, 1);
-                const unsigned two   = *reinterpret_cast<const unsigned*>(at + 2 * kApart);
-                v = make_uint2(__byte_perm(v.x, two, 0x5410U), __byte_perm(v.x, two, 0x7632U));
-            }
+            const uint2 v =
+                *reinterpret_cast<const uint2*>(row + 2 * (generic::kWideStageK * s + value));
             return make_uint2(
                 wide::two_halves(wide::first_value(v.x) * by, wide::second_value(v.x) * by),
                 wide::two_halves(wide::first_value(v.y) * by, wide::second_value(v.y) * by));
@@ -278,11 +264,7 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     };
     // A codec's number of a row's first superblock, a row.
     unsigned row_blocks = static_cast<unsigned>(superblocks);
-    if constexpr (C::kRowNumbers) {
-        row_blocks = C::kNumbers;
-    } else if constexpr (C::kShort) {
-        row_blocks = static_cast<unsigned>(w.groups_per_row * 32 / generic::kWideQuarterK);
-    }
+    if constexpr (C::kRowNumbers) row_blocks = C::kNumbers;
     // Where the lane's token of each eight lies in the copy, in pairs of steps.
     unsigned at[Eights];
 #pragma unroll
@@ -311,19 +293,19 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     }
     uint4 x[4][Eights]; // of the pairs of steps of two runs
     const std::uint8_t* from = values + c * 16;
-    // A superblock's four runs lie in one line, so that memory is asked once in a superblock's time
-    // and idles for the rest of it. Q4_K's gate/up of few slots, which waits for its weights, asks
-    // for the next superblock's line early on sm_89; nobody reads the word that comes. 13 % less
-    // time at 32 tokens there (RTX 4070 Ti SUPER). It costs 5 % with 64 slots, 15 % in Q5_K, and
-    // half the time again on sm_86 (RTX 3090).
+    // A superblock's runs lie in a line or two, so that memory is asked once in a superblock's time
+    // and idles for the rest of it. A gate/up of few slots waits for its weights, and where the
+    // superblock is large it asks for the next one's codes early on sm_89; nobody reads the word
+    // that comes. 12 to 13 % less time at 32 tokens there in Q4_K and IQ3_S (RTX 4070 Ti SUPER). It
+    // costs 5 % with 64 slots, 15 % in Q5_K, 6 to 10 % in the formats of 64 to 96 bytes, and in
+    // Q4_K half the time again on sm_86 (RTX 3090).
     const auto touch = [&]([[maybe_unused]] int f, [[maybe_unused]] int i) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 890
-        constexpr unsigned kCodes = C::kPlanes.codes;
-        if constexpr (S != Stage::Down && Eights == 4 && !C::kRowNumbers && !C::kShort &&
-                      !std::is_same_v<wide::Q45K<5>, C>) {
+        constexpr bool kQ4 = std::is_base_of_v<wide::Q45K<4>, C>;
+        if constexpr ((kQ4 || std::is_same_v<wide::Iq3S, C>) && S != Stage::Down && Eights == 4) {
             (void)*reinterpret_cast<const volatile unsigned*>(
-                static_cast<const std::uint8_t*>(w.codes) + (block[f][i] + 1) * kCodes +
-                (std::is_base_of_v<wide::Q45K<4>, C> ? 16U + 32U * c : kCodes / 4U * c & ~3U));
+                static_cast<const std::uint8_t*>(w.codes) + (block[f][i] + 1) * C::kPlanes.codes +
+                (kQ4 ? 16 : 0) + 32 * c);
         }
 #endif
     };
@@ -579,41 +561,30 @@ void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* 
 // The copy of `tokens` rows of a.x, then the stage over `jobs` jobs of at most 64 slots.
 void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const GemmArgs& a,
                      int tokens, int jobs, void* values, float* scales, cudaStream_t stream) {
-// The boards that take it (moe.cpp fp16_bank) run builds for sm_80 to sm_89.
-#if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH / 10 == 8
+// A Turing or Volta build has no FP16 or BF16 products of this kind (moe.cpp fp16_bank).
+#if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
     auto* const copy = static_cast<std::uint8_t*>(values);
     const auto with  = [&]<class C>() { launch<C>(stage, a, tokens, jobs, copy, scales, stream); };
-    // A row of whole superblocks, or one that ends inside a superblock.
-    const auto rows = [&]<class C>() {
-        a.w.k % generic::kWideStageK == 0 ? with.operator()<C>()
-                                          : with.operator()<wide::ShortRows<C>>();
-    };
-    const auto either = [&]<class Frag, class Published>() {
-        frag ? with.operator()<Frag>() : with.operator()<Published>();
-    };
     using Codec = generic::WeightCodec;
     switch (codec) {
+// RTX 50 has faster tiles for these three (moe_wide_step).
+#    if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH < 90
     case Codec::Nvfp4:
         return a.w.k % generic::kWideStageK == 0 ? with.operator()<wide::Nvfp4<false>>()
                                                  : with.operator()<wide::Nvfp4<true>>();
     case Codec::GgmlQ4K:
-        return either
-            .operator()<NibblesFrag<wide::Q45K<4>>, NibblesPublished<wide::Q45K<4>>>();
-    case Codec::GgmlQ40:
-        if (a.w.k % generic::kWideStageK != 0) return with.operator()<wide::ShortRows<wide::Q40>>();
-        return either.operator()<NibblesFrag<wide::Q40>, NibblesPublished<wide::Q40>>();
-    case Codec::GgmlIq3Xxs: return either.operator()<Iq3XxsFrag, Iq3XxsPublished>();
-    case Codec::GgmlIq2S: return either.operator()<Iq2SFrag, Iq2SPublished>();
-    case Codec::Q8: return rows.operator()<wide::Q8>();
-    case Codec::GgmlIq4Nl: return rows.operator()<wide::Iq4Nl>();
+        return frag ? with.operator()<Q4KFrag>() : with.operator()<Q4KPublished>();
     case Codec::GgmlQ5K: return with.operator()<wide::Q45K<5>>();
-    case Codec::GgmlQ6K: return with.operator()<wide::Q6K>();
+#    endif
     case Codec::GgmlQ3K: return with.operator()<wide::Q3K>();
     case Codec::GgmlQ2K: return with.operator()<wide::Q2K>();
-    case Codec::GgmlIq4Xs: return with.operator()<wide::Iq4Xs>();
+    case Codec::GgmlIq3Xxs:
+        return frag ? with.operator()<Iq3XxsFrag>() : with.operator()<Iq3XxsPublished>();
     case Codec::GgmlIq3S: return with.operator()<wide::Iq3S>();
     case Codec::GgmlIq2Xxs: return with.operator()<wide::Iq2Xxs>();
     case Codec::GgmlIq2Xs: return with.operator()<wide::Iq2Xs>();
+    case Codec::GgmlIq2S:
+        return frag ? with.operator()<Iq2SFrag>() : with.operator()<Iq2SPublished>();
     default:
         throw std::logic_error("moe: no FP16 tile for this expert format");
     }

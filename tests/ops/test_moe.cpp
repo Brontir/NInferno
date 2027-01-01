@@ -3946,12 +3946,17 @@ int check_prompt_a8(Case c, std::uint32_t seed) {
     return failures;
 }
 
-// The FP16 tile of a prompt's experts (MoePlan::fp16_gate_up, fp16_down): on RTX 30 and 40 every
+// The FP16 tile of a prompt's experts (MoePlan::fp16_gate_up, fp16_down): on RTX 30, 40 and 50 every
 // format it reads, rows that end inside a superblock of 256, both row orders, one up row alone, a
 // divisor per expert, and jobs on either side of its two widths; then the byte rule.
 int check_fp16() {
+    using Q          = QType;
     const auto& d    = device_class();
-    const bool takes = d.major == 8 && (d.minor == 6 || d.minor == 9);
+    const bool older = d.major == 8 && (d.minor == 6 || d.minor == 9);
+    // RTX 50 takes the formats of two and three bits alone.
+    const auto takes = [&](Q q) {
+        return older || (d.major == 12 && q != Q::NVFP4 && q != Q::GGML_Q4_K && q != Q::GGML_Q5_K);
+    };
     Case base;
     base.experts       = 12;
     base.top_k         = 4;
@@ -3969,7 +3974,7 @@ int check_fp16() {
         const ops::ScopedPrefillRoutes profile(true);
         const Layer l   = make_layer(c, seed);
         const auto plan = ops::detail::moe::select_plan(l.weights, c.config, 130, true);
-        if (plan.fp16_gate_up != takes || plan.fp16_down != (takes && down)) {
+        if (plan.fp16_gate_up != takes(c.gate_up) || plan.fp16_down != (down && takes(c.down))) {
             std::cerr << c.label << ": took " << ops::detail::moe::plan_name(plan) << '\n';
             ++failures;
         }
@@ -3978,7 +3983,6 @@ int check_fp16() {
         failures += check_relocation(c, seed, {1, 17, 90});
         seed += 10;
     };
-    using Q           = QType;
     using Act         = ops::MoeActivation;
     const auto shaped = [&](Q gate_up, Q down, int hidden, int inter, Act act) {
         Case c              = base;
@@ -4004,6 +4008,24 @@ int check_fp16() {
     c.frag_experts = true;
     run(c, "q4k in fragment order");
     run(shaped(Q::GGML_Q4_K, Q::GGML_Q6_K, 512, 256, Act::SwiGlu), "q4k beside q6k on int8", false);
+    run(shaped(Q::GGML_Q3_K, Q::GGML_Q2_K, 768, 512, Act::SwiGlu), "q3k, q2k");
+    run(shaped(Q::GGML_Q2_K, Q::GGML_IQ3_S, 512, 256, Act::Relu2), "q2k relu2, iq3s");
+    run(shaped(Q::GGML_IQ3_S, Q::GGML_IQ2_XXS, 512, 512, Act::SwiGlu), "iq3s, iq2xxs");
+    c                       = shaped(Q::GGML_IQ2_XS, Q::GGML_IQ2_XS, 512, 256, Act::SwiGlu);
+    c.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+    run(c, "iq2xs interleaved");
+    run(shaped(Q::GGML_IQ2_S, Q::GGML_IQ3_XXS, 768, 256, Act::GeGluTanh), "iq2s, iq3xxs");
+    c.frag_experts = true;
+    c.gate_up = Q::GGML_IQ3_XXS, c.down = Q::GGML_IQ2_S;
+    run(c, "iq3xxs, iq2s in fragment order");
+    // The gates and the ups in formats of their own: two launches, the second over the first's.
+    c    = shaped(Q::GGML_IQ2_XXS, Q::GGML_IQ3_S, 512, 256, Act::SwiGlu);
+    c.up = Q::GGML_IQ2_XS;
+    run(c, "iq2xxs, iq2xs halves");
+    c              = shaped(Q::GGML_IQ2_S, Q::GGML_IQ4_NL, 768, 192, Act::GeGluTanh);
+    c.up           = Q::GGML_IQ3_XXS;
+    c.frag_experts = true;
+    run(c, "iq2s, iq3xxs halves beside iq4nl on int8", false);
     return failures;
 }
 
