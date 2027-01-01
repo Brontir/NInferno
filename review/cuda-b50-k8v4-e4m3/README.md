@@ -1,0 +1,7 @@
+# Grouped K8V4 over the SM86 integer encoder
+
+Interaction test for #2473 (a7f7872d31aca4450dc7804211f5361c8683571c) with #2474 (6d675b9ac52a0a44912042bbf97e6f5eee7a3c99). The combined tree merged cleanly in git merge-tree. This focused test imports src/ops/common/e4m3_encode.cuh and src/ops/kv_cache/fp8_e4m3_row_codec.cuh from #2474 into **all** arms of the original [#2473 test](https://github.com/Brontir/NInferno/tree/8f9449c7bd922840986249793838469ccecb5f0d/review/cuda-b50-k8v4-stripes). The other edits to prompt processing are outside the measured path.
+
+A runs existing grouped K8V4 with the new encoder, B adds paired append, C adds QK stripes, D adds both changes. Run each kit in a fresh directory on Linux CUDA 12.8 with an SM86 GPU, using bash run.sh 86 8 95717 for confirm and bash run.sh 86 8 97729 for served. Redirect stdout to run.csv and stderr to test.log. See samples for version and status files. Run python -B verify.py >reproduced.csv here to check archived inputs, data completeness, correctness logs and reproduce cells.csv. Results use geometric means across cells and matched trials in both launch orders.
+
+These are isolated kernel timings on synthetic tensors with byte and partial checks. The served set replays attention geometries from batched runs (H16/KV2 B8 and H24/KV4 B4). It does not time the service. In 182 striped cells 179 improve at least 5% and none regress. All 14 losses in the full 214 cells are confined to the append-only cases, worst 0.9923x. No inference throughput claim.

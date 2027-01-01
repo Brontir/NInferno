@@ -1,0 +1,269 @@
+ptxas info    : 59 bytes gmem, 16 bytes cmem[4]
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail39_GLOBAL__N__335e61f0_7_main_cu_52111a5c6oracleEPj' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail39_GLOBAL__N__335e61f0_7_main_cu_52111a5c6oracleEPj
+    128 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 42 registers, used 0 barriers, 128 bytes cumulative stack size, 2192 bytes smem, 360 bytes cmem[0]
+ptxas info    : Compile time = 569.257 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi8ELi12ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi8ELi12ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    40 bytes stack frame, 44 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 168 registers, used 1 barriers, 40 bytes cumulative stack size, 19776 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 604.322 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi8ELi12ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi8ELi12ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    48 bytes stack frame, 68 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 168 registers, used 1 barriers, 48 bytes cumulative stack size, 19776 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 594.312 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi8ELi12ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi8ELi12ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    40 bytes stack frame, 44 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 168 registers, used 1 barriers, 40 bytes cumulative stack size, 19776 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 597.226 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi8ELi12ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi8ELi12ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    48 bytes stack frame, 68 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 168 registers, used 1 barriers, 48 bytes cumulative stack size, 19776 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 598.070 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li4EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li4EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 2 barriers, 19712 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 369.116 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li4EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li4EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 2 barriers, 19712 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 382.330 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi4ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi4ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    16 bytes stack frame, 20 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 16 bytes cumulative stack size, 13568 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 668.419 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi4ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi4ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    48 bytes stack frame, 56 bytes spill stores, 60 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 48 bytes cumulative stack size, 13568 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 645.164 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li3EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li3EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 2 barriers, 19712 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 364.011 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li3EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li3EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 2 barriers, 19712 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 367.737 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi3ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi3ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    16 bytes stack frame, 20 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 16 bytes cumulative stack size, 13568 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 646.331 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi3ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi3ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    48 bytes stack frame, 56 bytes spill stores, 60 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 48 bytes cumulative stack size, 13568 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 672.296 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li1EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li1EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 125 registers, used 2 barriers, 7808 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 377.176 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li1EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_21K8V4KvGroupedInstanceIS4_Li1EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 126 registers, used 2 barriers, 7808 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 359.951 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi1ELi8ELi32ELi2ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi1ELi8ELi32ELi2ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    16 bytes stack frame, 16 bytes spill stores, 16 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 16 bytes cumulative stack size, 6784 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 434.494 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELi256ELb1ELb1ELb1ELb0ELb0ELb0EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELi256ELb1ELb1ELb1ELb0ELb0ELb0EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 79 registers, used 1 barriers, 18480 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 131.755 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELi256ELb1ELb1ELb1ELb0ELb1ELb0EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELi256ELb1ELb1ELb1ELb0ELb1ELb0EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 18448 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 123.597 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELi256ELb1ELb1ELb1ELb0ELb1ELb1EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELi256ELb1ELb1ELb1ELb0ELb1ELb1EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 2064 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 73.254 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi1ELi8ELi32ELi2ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_24K8V4KvGroupedMmaScheduleILi1ELi8ELi32ELi2ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    16 bytes stack frame, 12 bytes spill stores, 12 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 16 bytes cumulative stack size, 6784 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 427.549 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li4EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li4EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 124 registers, used 2 barriers, 19712 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 378.226 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li4EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li4EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 2 barriers, 19712 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 403.464 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi4ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi4ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    16 bytes stack frame, 16 bytes spill stores, 16 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 16 bytes cumulative stack size, 13568 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 655.189 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi4ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi4ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    40 bytes stack frame, 40 bytes spill stores, 40 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 40 bytes cumulative stack size, 13568 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 652.708 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li3EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li3EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 124 registers, used 2 barriers, 19712 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 373.541 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li3EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li3EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 2 barriers, 19712 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 371.929 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi3ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi3ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    16 bytes stack frame, 16 bytes spill stores, 16 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 16 bytes cumulative stack size, 13568 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 657.972 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi3ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi3ELi8ELi64ELi1ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    40 bytes stack frame, 40 bytes spill stores, 40 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 40 bytes cumulative stack size, 13568 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 686.358 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li1EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26k8v4_kv_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li1EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 126 registers, used 2 barriers, 7808 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 347.936 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li1EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12score_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_21K8V4KvGroupedInstanceIS4_Li1EE6StripeELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSC_12writes_cacheEE4CodeESJ_PNSH_8KeyScaleEPNSH_10ValueScaleESE_SE_SE_iiiNS1_17CausalKvPartitionEfPfSP_SP_SE_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 126 registers, used 2 barriers, 7808 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 341.938 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi1ELi8ELi32ELi2ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail10row_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi1ELi8ELi32ELi2ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    8 bytes stack frame, 8 bytes spill stores, 8 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 8 bytes cumulative stack size, 6784 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 420.184 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELi256ELb1ELb1ELb1ELb0ELb0ELb0EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELi256ELb1ELb1ELb1ELb0ELb0ELb0EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 18480 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 126.387 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELi256ELb1ELb1ELb1ELb0ELb1ELb0EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELi256ELb1ELb1ELb1ELb0ELb1ELb0EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 18448 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 125.085 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELi256ELb1ELb1ELb1ELb0ELb1ELb1EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail27causal_natural_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELi256ELb1ELb1ELb1ELb0ELb1ELb1EEEvPKfS6_S6_PKiS8_iiNS1_17CausalKvPartitionEP13__nv_bfloat16PKSA_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 2064 bytes smem, 432 bytes cmem[0]
+ptxas info    : Compile time = 65.846 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi1ELi8ELi32ELi2ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail24prior_grouped_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_24K8V4KvGroupedMmaScheduleILi1ELi8ELi32ELi2ELb1EEELb1ELb1ENS1_17CausalAppendInputELb0ELb0ELb0EEEvPK13__nv_bfloat16T3_PKiPNS1_24QuantizedCausalCacheViewIh6__halfhXsrSB_12writes_cacheEE4CodeESI_PNSG_8KeyScaleEPNSG_10ValueScaleESD_SD_SD_iiiNS1_17CausalKvPartitionEfPfSO_SO_SD_
+    8 bytes stack frame, 8 bytes spill stores, 8 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 8 bytes cumulative stack size, 6784 bytes smem, 504 bytes cmem[0]
+ptxas info    : Compile time = 409.133 ms
+GPU NVIDIA GeForce RTX 3070 SMS 46 seed 97729 samples 8
+append oracle=2097152 mismatches=0 reserved=0
+OK h=16 kv=2 b=8 w=1 n=63 splits=5 kind=0
+OK h=16 kv=2 b=8 w=1 n=129 splits=5 kind=0
+OK h=16 kv=2 b=8 w=1 n=257 splits=5 kind=0
+OK h=16 kv=2 b=8 w=1 n=511 splits=5 kind=0
+OK h=16 kv=2 b=8 w=1 n=1021 splits=5 kind=0
+OK h=16 kv=2 b=8 w=1 n=2047 splits=5 kind=0
+OK h=16 kv=2 b=8 w=1 n=4093 splits=5 kind=0
+OK h=16 kv=2 b=8 w=1 n=8179 splits=5 kind=0
+OK h=16 kv=2 b=8 w=1 n=65 splits=5 kind=1
+OK h=16 kv=2 b=8 w=1 n=129 splits=5 kind=1
+OK h=16 kv=2 b=8 w=1 n=421 splits=5 kind=1
+OK h=16 kv=2 b=8 w=1 n=2017 splits=5 kind=1
+OK h=16 kv=2 b=8 w=1 n=67 splits=5 kind=2
+OK h=16 kv=2 b=8 w=3 n=63 splits=5 kind=0
+OK h=16 kv=2 b=8 w=3 n=129 splits=5 kind=0
+OK h=16 kv=2 b=8 w=3 n=257 splits=5 kind=0
+OK h=16 kv=2 b=8 w=3 n=511 splits=5 kind=0
+OK h=16 kv=2 b=8 w=3 n=1021 splits=5 kind=0
+OK h=16 kv=2 b=8 w=3 n=2047 splits=5 kind=0
+OK h=16 kv=2 b=8 w=3 n=4093 splits=5 kind=0
+OK h=16 kv=2 b=8 w=3 n=8179 splits=5 kind=0
+OK h=16 kv=2 b=8 w=3 n=65 splits=5 kind=1
+OK h=16 kv=2 b=8 w=3 n=129 splits=5 kind=1
+OK h=16 kv=2 b=8 w=3 n=421 splits=5 kind=1
+OK h=16 kv=2 b=8 w=3 n=2017 splits=5 kind=1
+OK h=16 kv=2 b=8 w=3 n=67 splits=5 kind=2
+OK h=16 kv=2 b=8 w=4 n=63 splits=5 kind=0
+OK h=16 kv=2 b=8 w=4 n=129 splits=5 kind=0
+OK h=16 kv=2 b=8 w=4 n=257 splits=5 kind=0
+OK h=16 kv=2 b=8 w=4 n=511 splits=5 kind=0
+OK h=16 kv=2 b=8 w=4 n=1021 splits=5 kind=0
+OK h=16 kv=2 b=8 w=4 n=2047 splits=5 kind=0
+OK h=16 kv=2 b=8 w=4 n=4093 splits=5 kind=0
+OK h=16 kv=2 b=8 w=4 n=8179 splits=5 kind=0
+OK h=16 kv=2 b=8 w=4 n=65 splits=5 kind=1
+OK h=16 kv=2 b=8 w=4 n=129 splits=5 kind=1
+OK h=16 kv=2 b=8 w=4 n=421 splits=5 kind=1
+OK h=16 kv=2 b=8 w=4 n=2017 splits=5 kind=1
+OK h=16 kv=2 b=8 w=4 n=67 splits=5 kind=2
+OK h=24 kv=4 b=4 w=1 n=63 splits=5 kind=0
+OK h=24 kv=4 b=4 w=1 n=129 splits=5 kind=0
+OK h=24 kv=4 b=4 w=1 n=257 splits=5 kind=0
+OK h=24 kv=4 b=4 w=1 n=511 splits=5 kind=0
+OK h=24 kv=4 b=4 w=1 n=1021 splits=5 kind=0
+OK h=24 kv=4 b=4 w=1 n=2047 splits=5 kind=0
+OK h=24 kv=4 b=4 w=1 n=4093 splits=5 kind=0
+OK h=24 kv=4 b=4 w=1 n=8179 splits=5 kind=0
+OK h=24 kv=4 b=4 w=1 n=65 splits=5 kind=1
+OK h=24 kv=4 b=4 w=1 n=129 splits=5 kind=1
+OK h=24 kv=4 b=4 w=1 n=421 splits=5 kind=1
+OK h=24 kv=4 b=4 w=1 n=2017 splits=5 kind=1
+OK h=24 kv=4 b=4 w=1 n=67 splits=5 kind=2
+OK h=24 kv=4 b=4 w=3 n=63 splits=5 kind=0
+OK h=24 kv=4 b=4 w=3 n=129 splits=5 kind=0
+OK h=24 kv=4 b=4 w=3 n=257 splits=5 kind=0
+OK h=24 kv=4 b=4 w=3 n=511 splits=5 kind=0
+OK h=24 kv=4 b=4 w=3 n=1021 splits=5 kind=0
+OK h=24 kv=4 b=4 w=3 n=2047 splits=5 kind=0
+OK h=24 kv=4 b=4 w=3 n=4093 splits=5 kind=0
+OK h=24 kv=4 b=4 w=3 n=8179 splits=5 kind=0
+OK h=24 kv=4 b=4 w=3 n=65 splits=5 kind=1
+OK h=24 kv=4 b=4 w=3 n=129 splits=5 kind=1
+OK h=24 kv=4 b=4 w=3 n=421 splits=5 kind=1
+OK h=24 kv=4 b=4 w=3 n=2017 splits=5 kind=1
+OK h=24 kv=4 b=4 w=3 n=67 splits=5 kind=2
+OK h=24 kv=4 b=4 w=4 n=63 splits=5 kind=0
+OK h=24 kv=4 b=4 w=4 n=129 splits=5 kind=0
+OK h=24 kv=4 b=4 w=4 n=257 splits=5 kind=0
+OK h=24 kv=4 b=4 w=4 n=511 splits=5 kind=0
+OK h=24 kv=4 b=4 w=4 n=1021 splits=5 kind=0
+OK h=24 kv=4 b=4 w=4 n=2047 splits=5 kind=0
+OK h=24 kv=4 b=4 w=4 n=4093 splits=5 kind=0
+OK h=24 kv=4 b=4 w=4 n=8179 splits=5 kind=0
+OK h=24 kv=4 b=4 w=4 n=65 splits=5 kind=1
+OK h=24 kv=4 b=4 w=4 n=129 splits=5 kind=1
+OK h=24 kv=4 b=4 w=4 n=421 splits=5 kind=1
+OK h=24 kv=4 b=4 w=4 n=2017 splits=5 kind=1
+OK h=24 kv=4 b=4 w=4 n=67 splits=5 kind=2
+OK h=24 kv=4 b=4 w=8 n=63 splits=5 kind=0
+OK h=24 kv=4 b=4 w=8 n=129 splits=5 kind=0
+OK h=24 kv=4 b=4 w=8 n=257 splits=5 kind=0
+OK h=24 kv=4 b=4 w=8 n=511 splits=5 kind=0
+OK h=24 kv=4 b=4 w=8 n=1021 splits=5 kind=0
+OK h=24 kv=4 b=4 w=8 n=2047 splits=5 kind=0
+OK h=24 kv=4 b=4 w=8 n=4093 splits=5 kind=0
+OK h=24 kv=4 b=4 w=8 n=8179 splits=5 kind=0
+OK h=24 kv=4 b=4 w=8 n=65 splits=5 kind=1
+OK h=24 kv=4 b=4 w=8 n=129 splits=5 kind=1
+OK h=24 kv=4 b=4 w=8 n=421 splits=5 kind=1
+OK h=24 kv=4 b=4 w=8 n=2017 splits=5 kind=1
+OK h=24 kv=4 b=4 w=8 n=67 splits=5 kind=2
