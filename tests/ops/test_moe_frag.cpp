@@ -354,8 +354,9 @@ int check_w4a8(const Case& c, std::uint32_t seed) {
         int failures = 0;
         for (const std::int32_t t : {17, 130}) {
             const auto s = dmoe::select_plan(l.frag, l.config, t, true);
-            if (s.w4a8_gate_up != admitted(l.frag.gate_up) || s.w4a8_down != admitted(l.frag.down) ||
-                iquant(c.gate_up) == s.w4a8_gate_up || iquant(c.down) == s.w4a8_down) {
+            if (s.w4a8_gate_up != admitted(l.frag.gate_up) ||
+                s.w4a8_down != admitted(l.frag.down) || iquant(c.gate_up) == s.w4a8_gate_up ||
+                iquant(c.down) == s.w4a8_down) {
                 std::cerr << c.label << ": T=" << t << " plan " << dmoe::plan_name(s)
                           << " does not put exactly the admitted banks' stages on the tier\n";
                 ++failures;
