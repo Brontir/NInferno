@@ -229,7 +229,8 @@ __launch_bounds__(kSampleMergeThreads) __global__ void sampling_group_finalize_s
         return;
     }
 
-    sampling_merge_group(workspace, col, group_begin, group_partials, cap, sort_storage, keys);
+    sampling_merge_ordinary_group(sampling_adjusts(cfg), workspace, col, group_begin,
+                                  group_partials, cap, sort_storage, keys);
     sampling_store_group_topk(keys, cap, workspace, col, partial_blocks + group);
     __syncthreads();
 
@@ -241,7 +242,8 @@ __launch_bounds__(kSampleMergeThreads) __global__ void sampling_group_finalize_s
     __syncthreads();
     if (!is_last) { return; }
 
-    sampling_merge_group(workspace, col, partial_blocks, group_count, cap, sort_storage, keys);
+    sampling_merge_ordinary_group(sampling_adjusts(cfg), workspace, col, partial_blocks,
+                                  group_count, cap, sort_storage, keys);
     // The final warp already owns all ranks. Preserve the sequential
     // sum at the split by starting each upper prefix with rank 31's mass.
     static_assert(kSamplerCandidateCap == 64 && kSamplerGroupItemsPerThread == 2);

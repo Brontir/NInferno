@@ -716,11 +716,14 @@ int many_lanes_distribution_contract() {
 
 // A wide list with its winners interleaved across two full groups and a one-token final group.
 // Invalid ranks in the final partial must not contribute, including when cap is odd.
-int uneven_groups_contract() {
-    constexpr int vocab = 32769;
+int uneven_groups_contract(int vocab) {
     std::vector<float> column(vocab + 1, -32.0f);
     for (int i = 0; i < 64; ++i) { column[512 * i] = 0.125f * (i % 5); }
     column[vocab - 1] = 1.0f;
+    if (vocab > 65536) {
+        // Equal negative winners above and below the 16-bit id boundary.
+        for (int i = 0; i < vocab; i += 512) column[i] = -0.5f;
+    }
     column[vocab]     = 100.0f;
     ops::SamplingConfig config;
     config.temperature = 0.75f;
@@ -1499,7 +1502,8 @@ int main() {
     failures += tied_shortlist_contract();
     failures += capped_distribution_contract();
     failures += many_lanes_distribution_contract();
-    failures += uneven_groups_contract();
+    failures += uneven_groups_contract(32769);
+    failures += uneven_groups_contract(66049);
     failures += real_shape_distribution_contract();
     failures += rng_key_contract();
     failures += last_greedy_partial_contract();

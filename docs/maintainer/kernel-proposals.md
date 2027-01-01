@@ -11543,6 +11543,22 @@ launch with and without the ordered prefixes. At most two loads per lane
 cover even the widest allowed row in the singleton path. Keep the two
 changes together if the combined finalizer wins across support sizes.
 
+## Merge BF16 shortlists using their rank within the group
+
+Both levels of the ordinary sampler merge up to 32 ordered lists of 64
+candidates. Their disjoint token intervals are in increasing order.
+Break score ties by list index and then rank, using a local slot number
+instead of the complete id. Unadjusted BF16 scores fit in the other half
+of a 32-bit key. Restore the original key from the winning slot in shared memory.
+Keep the FP32 network for adjusted logits. Check both group boundaries
+and ties involving ids above 65535.
+
+A 32-bit comparator replaces two 64-bit shuffles per score comparison
+with one 32-bit shuffle. A slot array keeps the inverted ids on chip and
+adds 512 bytes to the existing merge scratch. Expect 5 to 15% for
+multi-candidate finalization. Compare the gather alternative too, with
+2 to 7% extra expected if the reload stalls the winning warp.
+
 ## FP8 on the wide prompt tile (449)
 
 - **Seen.** With BF16 on the tile, FP8 is the last format of a prompt whose products add to FP32 on RTX
