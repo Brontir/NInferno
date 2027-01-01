@@ -9055,6 +9055,19 @@ untouched. Decision 388 has the served results.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
 
+## Inkling 2 prompt attention, bytes before products
+
+- Gap-map regime and counted law. `inkling2_prompt_kernel`, 24 query heads over 8 of 128, 2,048 tokens
+  over 24,576 keys. A CTA of 64 rows brings 512 bytes of K and V a key, 9.7 GB a call; an RTX 5070 Ti
+  takes 8.7 ms, 1.1 TB/s from L2. The products, 320 G with FP32 sums, need about 6 ms at the full rate.
+- Composition. 128 rows a CTA on eight warps halve the bytes; FP16 sums by halves of the head (375) halve
+  the products' time; exponentials of base two, no mask on a tile that every row sees whole; the bias by
+  distance in one product. Four warps and 64 rows where the launch would leave SMs empty.
+- Predicted: -40 % at 2,048 tokens over a long cache, where both limits halve; nothing at 64 tokens.
+- **Measured.** -24 to -29 % there on four boards, -1 to -13 % at 64 tokens; -77 to -80 % on an RTX 2080
+  Ti, where every product had turned BF16 to FP16 anew. FP16 sums without the wider CTA gained nothing.
+- **Decision.** Kept: [425](decisions/425.md).
+
 ## IQ4_XS Down, paired superblock on the single 8-slot 4 × 1 warp tile
 
 - Regime. Fast short MoE rounds on BF16 tensor builds. Even with R8 GateUp the
