@@ -113,7 +113,7 @@ __global__ void kv_cache_append_full_bf16_kernel(const __nv_bfloat16* __restrict
     store_vec(&cache_v[cache_off], v_value);
 }
 
-template <typename Geometry, typename Metadata>
+template <typename Geometry, typename Metadata, int Warps = 8>
 __launch_bounds__(256) __global__
     void kv_cache_append_full_fp8_kernel(const __nv_bfloat16* __restrict__ k,
                                          const __nv_bfloat16* __restrict__ v,
@@ -122,7 +122,6 @@ __launch_bounds__(256) __global__
                                          std::uint8_t* __restrict__ cache_v,
                                          __half* __restrict__ scale_k, __half* __restrict__ scale_v,
                                          std::int32_t width) {
-    constexpr int Warps         = 8;
     constexpr unsigned FullMask = 0xffffffffU;
     const int tokens            = metadata.valid_tokens(width);
     const int warp              = static_cast<int>(threadIdx.x) >> 5;
@@ -142,7 +141,7 @@ __launch_bounds__(256) __global__
 }
 
 // Independent request rows share physical planes, but select separate input and table rows.
-template <typename Geometry, bool Masked>
+template <typename Geometry, bool Masked, int Warps = 8>
 __launch_bounds__(256) __global__
     void kv_cache_append_full_fp8_batch_kernel(const __nv_bfloat16* k, const __nv_bfloat16* v,
                                                const std::int32_t* positions,
@@ -154,7 +153,7 @@ __launch_bounds__(256) __global__
     metadata.table_rows += batch;
     if constexpr (Masked) metadata.valid_columns += batch;
     const int tokens = metadata.valid_tokens(width);
-    const int unit   = blockIdx.x * 8 + (threadIdx.x >> 5);
+    const int unit   = blockIdx.x * Warps + (threadIdx.x >> 5);
     if (unit >= tokens * Geometry::KVHeads) return;
     const int token         = unit / Geometry::KVHeads;
     const int kv_head       = unit % Geometry::KVHeads;

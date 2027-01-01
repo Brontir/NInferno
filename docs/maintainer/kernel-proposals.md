@@ -254,6 +254,26 @@ length, so the sliding gain alone would overstate the benefit.
   The replay compared residual, normalized, history and partial buffers.
   These are isolated cooperative launches with generated inputs.
 
+### Give short standalone FP8 cache appends two warps per CTA
+
+- **Regime.** D256 FP8 E4M3 cache append. The H2 B1 page schedule at
+  T>=128 keeps precedence. Otherwise two warps replace eight if H*T>=8
+  and B*H*T<=2*SMs. The rule already applies to INT8. It avoids leaving
+  most SMs idle on short grids while bounding the extra CTAs.
+- **Mechanism.** Template the row stride in direct and batched launches.
+  Every warp keeps the same token-head arithmetic and scale rounding.
+- **Controls.** Force the previous fill and H2 B1 page kernels. Separate
+  K and V CTAs were faster again on Ampere. Keep the smaller change
+  here because it reuses one implementation and one existing grid rule.
+- **Result.** RTX 3060, 3090, 4080S, 5060 Ti, 5070 Ti, 5080. Across 385 admitted
+  cells, medians were 1.744 to 1.536 us (+16.49% vs dispatch, +16.28%
+  vs forced best). 375/385 gained at least 5% vs forced best.
+  Worst vs forced best was -0.39%.
+  The 704 bypass cells, including T4096, used the original body
+  (+0.00% vs dispatch). No new scratch, encoding or fused path.
+  This measures generated data and standalone writes. Grouped attention
+  can fuse the write at short widths. No end-to-end speedup is implied.
+
 ### Mixed IQ2 experts on the eight-slot exact tile
 
 **Regime.** Decision 313 splits mixed experts into two A16 launches. At K2048, T1–32,

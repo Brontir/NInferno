@@ -13,9 +13,9 @@ namespace {
 
 constexpr int kBlock = 256;
 
-// Each warp owns an entire token-head. Give small grids a CTA per two rows,
+// Both row-wise FP8 and grouped INT8 give a warp one token-head. Give small grids two rows a CTA,
 // bounded by one CTA per SM. A partial eight-warp CTA rarely benefits.
-int int8_append_warps(std::int64_t rows, std::int64_t batch) {
+int quantized_append_warps(std::int64_t rows, std::int64_t batch) {
     return rows >= 8 && rows * batch <= 2LL * device_class().sms ? 2 : kBlock / 32;
 }
 
@@ -43,11 +43,12 @@ void launch_full(const Tensor& k, const Tensor& v, const Tensor& positions, Cach
                     static_cast<__half*>(cache_k_scale.data),
                     static_cast<__half*>(cache_v_scale.data), tokens);
         } else {
-            constexpr int FillWarps       = kBlock / 32;
-            const std::int64_t fill_units = static_cast<std::int64_t>(tokens) * Geometry::KVHeads;
-            const int fill_grid =
-                static_cast<int>(div_up(fill_units, static_cast<std::int64_t>(FillWarps)));
-            kv_cache_append_full_fp8_kernel<Geometry, Metadata><<<fill_grid, kBlock, 0, stream>>>(
+            const std::int64_t rows = static_cast<std::int64_t>(tokens) * Geometry::KVHeads;
+            const int warps         = quantized_append_warps(rows, 1);
+            const int blocks = static_cast<int>(div_up(rows, static_cast<std::int64_t>(warps)));
+            const auto fn    = warps == 2 ? kv_cache_append_full_fp8_kernel<Geometry, Metadata, 2>
+                                          : kv_cache_append_full_fp8_kernel<Geometry, Metadata>;
+            fn<<<blocks, warps * 32, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(k.data),
                 static_cast<const __nv_bfloat16*>(v.data),
                 static_cast<const std::int32_t*>(positions.data), metadata,
@@ -77,7 +78,7 @@ void launch_full(const Tensor& k, const Tensor& v, const Tensor& positions, Cach
                                                  static_cast<__half*>(cache_k_scale.data),
                                                  static_cast<__half*>(cache_v_scale.data), tokens);
         } else {
-            const int warps               = int8_append_warps(k.ne[2] * Geometry::KVHeads, 1);
+            const int warps               = quantized_append_warps(k.ne[2] * Geometry::KVHeads, 1);
             const std::int64_t fill_units = static_cast<std::int64_t>(tokens) * Geometry::KVHeads;
             const int fill_grid =
                 static_cast<int>(div_up(fill_units, static_cast<std::int64_t>(warps)));
@@ -315,16 +316,20 @@ void kv_cache_append_batch_launch(const Tensor& k, const Tensor& v, const Tensor
         }
         if (cache.storage == KvCacheStorage::Fp8E4M3Row256 && k.ne[3] > 1) {
             const auto append = [&]<class Geometry>() {
-                const dim3 grid(div_up(k.ne[2] * Geometry::KVHeads, 8), 1, k.ne[3]);
-                kv_cache_append_full_fp8_batch_kernel<Geometry, Masked>
-                    <<<grid, kBlock, 0, stream>>>(
-                        static_cast<const __nv_bfloat16*>(k.data),
-                        static_cast<const __nv_bfloat16*>(v.data),
-                        static_cast<const std::int32_t*>(positions.data), metadata,
-                        static_cast<std::uint8_t*>(cache.k_pages.data),
-                        static_cast<std::uint8_t*>(cache.v_pages.data),
-                        static_cast<__half*>(cache.k_scale_pages.data),
-                        static_cast<__half*>(cache.v_scale_pages.data), k.ne[2]);
+                const int rows  = k.ne[2] * Geometry::KVHeads;
+                const int warps = quantized_append_warps(rows, k.ne[3]);
+                const dim3 grid(div_up(rows, warps), 1, k.ne[3]);
+                const auto fn = warps == 2
+                                    ? kv_cache_append_full_fp8_batch_kernel<Geometry, Masked, 2>
+                                    : kv_cache_append_full_fp8_batch_kernel<Geometry, Masked>;
+                fn<<<grid, warps * 32, 0, stream>>>(
+                    static_cast<const __nv_bfloat16*>(k.data),
+                    static_cast<const __nv_bfloat16*>(v.data),
+                    static_cast<const std::int32_t*>(positions.data), metadata,
+                    static_cast<std::uint8_t*>(cache.k_pages.data),
+                    static_cast<std::uint8_t*>(cache.v_pages.data),
+                    static_cast<__half*>(cache.k_scale_pages.data),
+                    static_cast<__half*>(cache.v_scale_pages.data), k.ne[2]);
             };
             if (k.ne[1] == KVCacheAppendD256Kv4::KVHeads)
                 append.template operator()<KVCacheAppendD256Kv4>();
@@ -335,7 +340,7 @@ void kv_cache_append_batch_launch(const Tensor& k, const Tensor& v, const Tensor
         }
         if (cache.storage == KvCacheStorage::Int8Group64 && k.ne[3] > 1) {
             const auto append = [&]<class Geometry>() {
-                const int warps = int8_append_warps(k.ne[2] * Geometry::KVHeads, k.ne[3]);
+                const int warps = quantized_append_warps(k.ne[2] * Geometry::KVHeads, k.ne[3]);
                 const dim3 grid(div_up(k.ne[2] * Geometry::KVHeads, warps), 1, k.ne[3]);
                 using Tables = PagedKVBatchMetadata<Masked>;
                 const bool packet =
