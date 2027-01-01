@@ -1703,9 +1703,11 @@ private:
     // Whether a waiting prompt with this many tokens to read goes before the round that is due
     // (prompt_joins_next_round). --concurrent-prefill shares the GPU by its own credit.
     [[nodiscard]] bool prompt_joins_round(std::uint64_t tokens) const noexcept {
-        return !scheduler_.concurrent_prefill() &&
-               prompt_joins_next_round(prompts_since_round_ns_, tokens, last_unit_tokens_,
-                                       last_unit_ns_);
+        if (scheduler_.concurrent_prefill() || !round_waits_since_) { return false; }
+        const auto waited = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - *round_waits_since_);
+        return prompt_joins_next_round(static_cast<std::uint64_t>(waited.count()), tokens,
+                                       last_unit_tokens_, last_unit_ns_);
     }
 
     // Returns the prefill work the step ran.
@@ -1762,7 +1764,7 @@ private:
             last_unit_tokens_ = progress.work.tokens;
             last_unit_ns_     = unit_ns;
         }
-        prompts_since_round_ns_ += unit_ns;
+        if (!round_waits_since_) { round_waits_since_ = unit_started; }
         // Nothing is owed after a prompt's last chunk: its request decodes with the rest.
         answers_owed_ns_ = 0;
         if (beside) { request->beside_answers_ns += unit_ns; }
@@ -2871,10 +2873,19 @@ private:
                             prompt_joins_round(begin->prompt_tokens - begin->reused_prompt_tokens);
                     }
                 }
-                const ExecutionAction action = scheduler_.choose_execution(
-                    !membership.empty(), prefill_runnable, previous_unit_was_decode,
-                    scheduler_.concurrent_prefill() ? decode_credit > 0 : answers_owed_ns_ > 0,
-                    prompt_joins);
+                // The copies of the state it goes on from take a few milliseconds.
+                const bool prompt_comes =
+                    materializing_ && !membership.empty() && !previous_unit_was_decode &&
+                    prompt_joins_round(materializing_->summary.prompt_tokens -
+                                       materializing_->summary.reusable_prompt_tokens);
+                const ExecutionAction action =
+                    prompt_comes
+                        ? ExecutionAction::Wait
+                        : scheduler_.choose_execution(
+                              !membership.empty(), prefill_runnable, previous_unit_was_decode,
+                              scheduler_.concurrent_prefill() ? decode_credit > 0
+                                                              : answers_owed_ns_ > 0,
+                              prompt_joins);
                 if (action == ExecutionAction::Prefill) {
                     set_host_work_class(HostWorkClass::Prefill);
                     finish_engine_phase(boundary, EngineHostPhase::Boundary);
@@ -2922,7 +2933,7 @@ private:
                             std::chrono::steady_clock::now() - round_started)
                             .count());
                     answers_owed_ns_ -= std::min(answers_owed_ns_, took);
-                    prompts_since_round_ns_  = 0;
+                    round_waits_since_.reset();
                     previous_unit_was_decode = true;
                     continue;
                 }
@@ -3028,11 +3039,11 @@ private:
     const std::uint32_t answer_share_;  // percent of the GPU beside a prompt (EngineOptions)
     std::uint64_t prompt_token_ns_ = 0; // of the last wide prefill unit, as timed
     std::uint64_t answers_owed_ns_ = 0; // decode owed before the prompt's next chunk
-    // The last prefill unit as timed, tails aside (no tokens: it read an image), and the time of
-    // all since the last round.
-    std::uint64_t last_unit_tokens_       = 0;
-    std::uint64_t last_unit_ns_           = 0;
-    std::uint64_t prompts_since_round_ns_ = 0;
+    // The last prefill unit as timed, tails aside (no tokens: it read an image), and the start of
+    // the first one since the last round.
+    std::uint64_t last_unit_tokens_ = 0;
+    std::uint64_t last_unit_ns_     = 0;
+    std::optional<std::chrono::steady_clock::time_point> round_waits_since_;
     const std::size_t max_outstanding_;
     const std::chrono::milliseconds pending_timeout_;
     const bool kv_lease_;
