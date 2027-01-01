@@ -40,13 +40,14 @@ struct OfflinePlan {
     // the same request would hold under --expert-offload auto. None where the host cannot pin
     // every expert.
     std::optional<OffloadedFit> offloaded;
-    // Of the chosen rung, for the comparison of two starts (offload_choice): the tokens its pool
-    // holds, the chunk, and the seconds of the request mix (product::start_seconds).
-    std::uint64_t kv_tokens = 0;
-    std::uint32_t chunk     = 0;
+    // For the comparison of two starts (offload_reason): the chosen rung, whether it holds what
+    // the requests need (runtime::request_need), and the seconds of the request mix
+    // (product::start_seconds).
+    std::optional<runtime::PlanRung> rung;
+    std::uint32_t concurrency = 1;
+    bool holds_requests       = false;
     std::optional<double> seconds;
-    std::uint64_t cached_expert_bytes = 0; // under the offload: what its cache holds
-    std::uint64_t expert_bytes        = 0; // the model's routed experts
+    bool every_expert_held = false; // under the offload: its cache is the whole model on the card
 };
 
 // "--expert-offload auto holds 32,768 tokens x 4 contexts (...)", for a refusal and a plan.
@@ -55,20 +56,14 @@ struct OfflinePlan {
 // offload is not on offer, or the model or the card cannot be read.
 [[nodiscard]] std::string offload_advice(ServeOptions options);
 
-// Whether a start without --expert-offload keeps the experts in system RAM by itself
-// (DECISIONS 457): where the start that holds the whole model on the card does not fit, holds fewer
-// tokens than the requests ask for, or is priced slower for them, and the host can pin every
-// expert. `why` says so in words; "" where the model stays whole. `asks_nothing`: an automatic
-// context asks for kExpertOffloadContext tokens a request, as the cache's size does.
-struct OffloadChoice {
-    bool offload = false;
-    std::string why;
-};
-
-[[nodiscard]] OffloadChoice offload_choice(ServeOptions options);
-// The rule itself, of the two plans.
-[[nodiscard]] OffloadChoice offload_choice(const OfflinePlan& whole, const OfflinePlan& offloaded,
-                                           std::uint64_t asked_tokens);
+// Why a start without --expert-offload keeps the experts in system RAM by itself (DECISIONS 457),
+// of the plans of both starts; "" where the whole model stays on the card. It goes where the start
+// that holds the whole model does not fit, does not hold what the requests need and the other holds
+// more, or is priced slower for them; and only where the host can pin every expert.
+[[nodiscard]] std::string offload_reason(const OfflinePlan& whole, const OfflinePlan& offloaded);
+// The same of a start with these options at the free memory now; "" under a given --expert-offload
+// and for a model without experts to offload.
+[[nodiscard]] std::string offload_reason(ServeOptions options);
 
 // --plan --no-load. Throws std::runtime_error when the model cannot be read (no listing offline,
 // no header) or the device cannot be (no GPU and no --plan-device). `weight_bytes`: a safetensors

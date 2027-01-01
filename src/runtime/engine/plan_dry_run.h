@@ -891,9 +891,26 @@ struct DryRunPlan {
     [[nodiscard]] bool private_contexts() const noexcept;
 };
 
-// The tokens a request is taken to ask for under an automatic context where the routed experts may
-// lie in system RAM: their cache is sized beside a rung of so many.
-inline constexpr std::uint32_t kExpertOffloadContext = 32768;
+// What the requests of a server need of its KV where the routed experts may lie in system RAM: the
+// cache of an automatic offload leaves it free, and a start that cannot hold it beside the whole
+// model takes the offload. One request of `context` tokens (the asked ceiling, at most
+// kExpertOffloadContext), and a pool of kExpertOffloadLaneTokens for each request at once: the
+// longest request of the mix the pool rule weighs a drafter by. With one full context for four
+// lanes that rule dropped the MTP head of Qwen3.6 35B on an RTX 5070 Ti, whose KV of 16,384 tokens
+// takes a hundredth of the card.
+inline constexpr std::uint32_t kExpertOffloadContext    = 32768;
+inline constexpr std::uint32_t kExpertOffloadLaneTokens = 16384;
+
+struct RequestNeed {
+    std::uint32_t context  = 0;
+    std::uint64_t kv_pages = 0;
+
+    [[nodiscard]] bool held_by(const PlanRung& rung) const noexcept {
+        return rung.max_context >= context && rung.kv_pages >= kv_pages;
+    }
+};
+
+[[nodiscard]] RequestNeed request_need(const PlanAxes& axes) noexcept;
 
 // Whether `wide`, the plan at a wider prefill `chunk`, serves that chunk with the context, the pool
 // and the cached states of `plan`: from memory that nothing else would take.

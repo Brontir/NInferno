@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <utility>
 
 #include <unistd.h>
 
@@ -91,6 +92,7 @@ sv::ServeOptions asked(const fs::path& model, const std::string& board) {
     o.plan_device     = board;
     o.max_concurrency = 4;
     o.max_context     = 32768;
+    o.expert_offload_given = true; // --expert-offload off
     return o;
 }
 
@@ -134,6 +136,44 @@ int main() {
     check(!whole.fits && !whole.offloaded &&
               sv::offload_advice(asked(dense, "RTX 4060 Ti 16GB")).empty(),
           "a dense model has no experts to keep in system RAM");
+
+    // Without the flag: the offload where the whole model does not fit, the whole model where the
+    // card has room or there are no experts.
+    const auto by_itself = [&](const fs::path& model, const std::string& board) {
+        sv::ServeOptions o     = asked(model, board);
+        o.expert_offload_given = false;
+        return std::pair{sv::plan_without_load(o), sv::offload_reason(o)};
+    };
+    const auto [taken, why] = by_itself(moe, "RTX 4060 Ti 16GB");
+    check(taken.fits && taken.json.value("expert_offload_why", "") == why &&
+              why.starts_with("the whole model does not fit: "),
+          "a start that does not fit takes the offload by itself: " + why);
+    check(by_itself(moe, "RTX 5090").second.empty() &&
+              by_itself(dense, "RTX 4060 Ti 16GB").second.empty(),
+          "a model that fits with room, and a dense one, stay as they are");
+
+    // The rule, of two plans that fit.
+    sv::OfflinePlan whole_plan, other;
+    whole_plan.fits = other.fits = true;
+    whole_plan.rung = other.rung = ninferno::runtime::PlanRung{
+        .max_context = 32768, .kv_pages = 4 * 512, .prefill_chunk = 1024};
+    whole_plan.holds_requests = other.holds_requests = true;
+    whole_plan.seconds                               = 3.0;
+    other.seconds                                    = 2.9;
+    other.offloaded                                  = sv::OffloadedFit{};
+    check(!sv::offload_reason(whole_plan, other).empty(), "the faster of two that hold as much");
+    other.seconds = 2.99;
+    check(sv::offload_reason(whole_plan, other).empty(), "a gain within the noise moves nothing");
+    other.seconds             = 3.5;
+    whole_plan.holds_requests = false;
+    whole_plan.rung->kv_pages = 512;
+    check(!sv::offload_reason(whole_plan, other).empty(),
+          "a start that cannot hold its requests gives way to a slower one that can");
+    other.every_expert_held = true;
+    check(sv::offload_reason(whole_plan, other).empty(), "a cache of every expert is no offload");
+    other.every_expert_held = false;
+    other.offloaded.reset();
+    check(sv::offload_reason(whole_plan, other).empty(), "a host that cannot pin the experts");
 
     fs::remove_all(dir);
     if (failures == 0) { std::cout << "offload advice OK\n"; }
