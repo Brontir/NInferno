@@ -10383,3 +10383,14 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+## Short Q8 stores under a 16-way register split
+
+- **Seen.** Inkling 2 Mini projects a 2,304-wide activation to 384 relative or 1,024 K/V rows.
+  These full rows do not require segment selection. Each lane already holds four FP32 partials.
+- **Idea.** Split each signed byte before permutation, transfer four partials together and preserve
+  the planned warp order. Use this only for at most one 16-row CTA per SM and the same store plan.
+- **Prediction.** 5–12% on short calls. Test against both latency templates and the other split.
+- **Measured.** The 144 admitted cells on five boards averaged 1.297x geometrically against the
+  fastest existing control. The K/V/relative graphs averaged 1.108x including fallback calls.
+  On the RTX 5060 Ti this graph measured 0.968x at one address and 1.017x at 24 addresses.
