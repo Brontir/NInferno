@@ -55,4 +55,119 @@ void launch_control_down(const ControlDown& p, int warps, cudaStream_t stream) {
     CUDA_CHECK(cudaGetLastError());
 }
 
+// A 64-wide BF16 controller has exactly two K steps. Keep the two
+// fragments and both partials in the same warp. The selected schedule
+// still determines whether step two continues the first accumulator or
+// starts from zero. A four-warp split has two empty positive-zero terms.
+template <int WK>
+__device__ __forceinline__ void expand_mma(GemmArgs& a, const __nv_bfloat16* const (&col)[1], int r,
+                                           int quad, float (&sum)[1][1][1][4],
+                                           float (&tail)[1][1][1][4]) {
+    Bf16Decoder::Run runs[2][1][1][2];
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        runs[i][0][0][0] = Bf16Decoder::load(a, r, 32 * i + quad * 8);
+        runs[i][0][0][1] = Bf16Decoder::load(a, r + 8, 32 * i + quad * 8);
+    }
+    mma_step<Bf16Decoder, 1, 2, 1, 1>(sum, runs[0], col, 0, quad, 64);
+    if constexpr (WK == 1) {
+        mma_step<Bf16Decoder, 1, 2, 1, 1>(sum, runs[1], col, 32, quad, 64);
+    } else {
+        mma_step<Bf16Decoder, 1, 2, 1, 1>(tail, runs[1], col, 32, quad, 64);
+    }
+}
+
+template <int WK>
+__device__ __forceinline__ void expand_fragment(const unsigned char* weights,
+                                                const __nv_bfloat16* const (&col)[1], int r,
+                                                int quad, float (&values)[4]) {
+    GemmArgs a{};
+    a.codes               = weights;
+    a.k                   = 64;
+    float sum[1][1][1][4] = {}, tail[1][1][1][4] = {};
+    expand_mma<WK>(a, col, r, quad, sum, tail);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        float f = sum[0][0][0][i];
+        if constexpr (WK > 1) f = __fadd_rn(f, tail[0][0][0][i]);
+        if constexpr (WK == 4) f = __fadd_rn(__fadd_rn(f, 0.0F), 0.0F);
+        values[i] = f;
+    }
+}
+
+template <int WK>
+__global__ __launch_bounds__(128) void expand_six(const __grid_constant__ ControlExpand p) {
+    const int plane = blockIdx.z, j = plane / 2;
+    const int lane = threadIdx.x & 31, group = lane / 4, quad = lane % 4;
+    const int row               = blockIdx.x * 64 + (threadIdx.x / 32) * 16 + group;
+    const auto* x               = static_cast<const __nv_bfloat16*>(p.input[j]);
+    const __nv_bfloat16* col[1] = {group < p.tokens ? x + group * 64 : nullptr};
+    const int r                 = row + (plane & 1) * p.rows;
+    GemmArgs a{};
+    a.codes               = p.weight[j];
+    a.k                   = 64;
+    float sum[1][1][1][4] = {}, tail[1][1][1][4] = {};
+    expand_mma<WK>(a, col, r, quad, sum, tail);
+    auto* out = static_cast<__nv_bfloat16*>(p.output[plane]);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        float f = sum[0][0][0][i];
+        if constexpr (WK > 1) f = __fadd_rn(f, tail[0][0][0][i]);
+        if constexpr (WK == 4) f = __fadd_rn(__fadd_rn(f, 0.0F), 0.0F);
+        const int t = 2 * quad + (i & 1);
+        if (t < p.tokens) out[t * p.rows + row + 8 * (i / 2)] = __float2bfloat16(f);
+    }
+}
+
+void launch_control_expand(const ControlExpand& p, int warps, cudaStream_t stream) {
+    const dim3 grid(p.rows / 64, 1, 6);
+    if (warps == 1) {
+        expand_six<1><<<grid, 128, 0, stream>>>(p);
+    } else if (warps == 2) {
+        expand_six<2><<<grid, 128, 0, stream>>>(p);
+    } else {
+        expand_six<4><<<grid, 128, 0, stream>>>(p);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+// A single FFN controller needs the rounded gain and forget only to
+// update its current state. Consume both fragments before leaving the warp.
+template <int WK>
+__global__ __launch_bounds__(128) void update_ffn(const __grid_constant__ ControlUpdate p) {
+    const int lane = threadIdx.x & 31, group = lane / 4, quad = lane % 4;
+    const int row               = blockIdx.x * 64 + (threadIdx.x / 32) * 16 + group;
+    const auto* x               = static_cast<const __nv_bfloat16*>(p.input);
+    const __nv_bfloat16* col[1] = {group < p.tokens ? x + group * 64 : nullptr};
+    float gain[4], forget[4];
+    expand_fragment<WK>(p.weight, col, row, quad, gain);
+    expand_fragment<WK>(p.weight, col, row + p.rows, quad, forget);
+    const auto* cur = static_cast<const __nv_bfloat16*>(p.current);
+    const auto* msg = static_cast<const __nv_bfloat16*>(p.message);
+    auto* out       = static_cast<__nv_bfloat16*>(p.output);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int t = 2 * quad + (i & 1);
+        if (t < p.tokens) {
+            const int at  = t * p.rows + row + 8 * (i / 2);
+            const float g = __bfloat162float(__float2bfloat16(gain[i]));
+            const float f = __bfloat162float(__float2bfloat16(forget[i]));
+            const float c = __bfloat162float(cur[at]), m = __bfloat162float(msg[at]);
+            out[at] = __float2bfloat16(c - tanhf(f) * c + tanhf(g) * m);
+        }
+    }
+}
+
+void launch_control_update(const ControlUpdate& p, int warps, cudaStream_t stream) {
+    const dim3 grid(p.rows / 64);
+    if (warps == 1) {
+        update_ffn<1><<<grid, 128, 0, stream>>>(p);
+    } else if (warps == 2) {
+        update_ffn<2><<<grid, 128, 0, stream>>>(p);
+    } else {
+        update_ffn<4><<<grid, 128, 0, stream>>>(p);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail::generic

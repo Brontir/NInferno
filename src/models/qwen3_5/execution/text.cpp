@@ -488,10 +488,11 @@ void TextContext::mtp_forward_tail(Tensor& x, const Tensor& ah, const Tensor& po
     const auto post = workspace::mtp_post_attention(work_, config_, T);
     Tensor o        = post.output;
     project(a.view({dimension(config_.attention->query_width()), T}), mtp_->output, o, work_, s);
-    ops::residual_add(o, x, s);
-
     Tensor mh = post.post_mixer_hidden;
-    ops::rmsnorm(x, mtp_->post_attention_norm, config_.rms_norm_eps, true, mh, s);
+    if (!ops::try_mtp_residual_norm(x, o, mtp_->post_attention_norm, config_.rms_norm_eps, mh, s)) {
+        ops::residual_add(o, x, s);
+        ops::rmsnorm(x, mtp_->post_attention_norm, config_.rms_norm_eps, true, mh, s);
+    }
 
     {
         auto post_mixer_scope = work_.scope();
@@ -689,10 +690,12 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
         Tensor o = work_.alloc(DType::BF16, {dimension(config_.hidden_size), 1});
         project(a.view({dimension(config_.attention->query_width()), 1}), mtp_->output, o, work_,
                 s);
-        ops::residual_add(o, x_last, s);
-
         Tensor mh = work_.alloc(DType::BF16, {dimension(config_.hidden_size), 1});
-        ops::rmsnorm(x_last, mtp_->post_attention_norm, config_.rms_norm_eps, true, mh, s);
+        if (!ops::try_mtp_residual_norm(x_last, o, mtp_->post_attention_norm, config_.rms_norm_eps,
+                                        mh, s)) {
+            ops::residual_add(o, x_last, s);
+            ops::rmsnorm(x_last, mtp_->post_attention_norm, config_.rms_norm_eps, true, mh, s);
+        }
         {
             auto post_mixer_scope = work_.scope();
             ffn(mh, mtp_->ffn, x_last, {}, work_, ctx_.execution_view(), true);
@@ -2043,9 +2046,22 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
     int inj = 0;
     ops::Qwen4HcEntryInputs entry{ops::Qwen4HcEntry::Init, Tensor{}, embedding, Tensor{}};
 
+    // A prompt's residual is in FP16 from the first combine behind the PLE, which adds into FP32.
+    const auto halves = [](const Qwen4HcMixParameters& m) {
+        return ops::qwen4_hc_half_residual(m.weights, m.policy);
+    };
+    const bool half = prefill && halves(q.head) &&
+                      std::all_of(q.layers.begin(), q.layers.end(), [&](const auto& l) {
+                          return halves(l.hc_attention) && halves(l.hc_ffn);
+                      });
+    bool past_ple = q.ple_layer < 0;
+
     const auto mix = [&](const Qwen4HcMixParameters& m, bool head, Tensor& out_mixed) {
         auto scope     = work_.scope();
         const int next = entry.kind == ops::Qwen4HcEntry::Plain ? cur : 1 - cur;
+        if (half && past_ple && entry.kind == ops::Qwen4HcEntry::Combine) {
+            res[next] = Tensor(res[next].data, DType::FP16, {hc, T});
+        }
         ops::Qwen4HcMixOutputs out{res[next], out_mixed, head ? Tensor{} : inject[1 - inj]};
         ops::qwen4_hc_mix(entry, m.weights, eps, m.policy, out, work_, s);
         cur = next;
@@ -2075,7 +2091,8 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
                     throw std::logic_error("Qwen4 PLE on the first layer is not supported");
                 }
                 qwen4_ple(ple, res[cur]);
-                entry = {ops::Qwen4HcEntry::Plain, res[cur], Tensor{}, Tensor{}};
+                entry    = {ops::Qwen4HcEntry::Plain, res[cur], Tensor{}, Tensor{}};
+                past_ple = true;
             } else if (entry.kind != ops::Qwen4HcEntry::Init) {
                 entry.residual = res[cur];
             }

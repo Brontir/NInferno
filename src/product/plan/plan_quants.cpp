@@ -10,6 +10,7 @@
 #include "convert/fetch.h"
 #include "convert/gguf.h"
 #include "core/ascii.h"
+#include "core/device_class.h"
 #include "core/machine_facts.h"
 #include "spec/engine_support.h"
 #include "spec/pairs.h"
@@ -332,6 +333,45 @@ std::uint64_t proposal_bytes_at(const PlanSourceFacts& facts, const DryRunInputs
     return proposal_at(facts, inputs).bytes;
 }
 
+// The expert offload's price for the drafters of a start planned by `inputs`; nullopt without the
+// offload or where nothing prices it.
+std::optional<std::pair<spec::OffloadPrice, spec::GpuKey>>
+offload_price_of(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
+    const EngineOptions& options = inputs.options;
+    if (options.expert_offload == ExpertOffload::Off || inputs.subject == nullptr ||
+        !inputs.ask.automatic) {
+        return std::nullopt;
+    }
+    OffloadStart start;
+    start.speculation = [&](const SpeculationSubject& drafting) {
+        const auto served = served_speculation(drafting, inputs.ask.thinking,
+                                               per_request_of(inputs.ask, &drafting));
+        return served ? with_given_settings(served->engine, inputs.ask.given) : inputs.ask.given;
+    };
+    start.cache_mib = [&](const SpeculativeOptions& speculative) {
+        if (options.expert_offload != ExpertOffload::Auto) { return options.expert_cache_mib; }
+        EngineOptions planned = options;
+        planned.speculative   = speculative;
+        const auto plan       = runtime::dry_run_plan(facts.model, inputs.device, planned);
+        if (!plan.expert_cache_mib) { throw std::runtime_error("no routed experts to offload"); }
+        return *plan.expert_cache_mib;
+    };
+    start.other_drafters = true;
+    start.model_type     = facts.model.model_type;
+    // A board that is not in this machine: its link at all sixteen lanes.
+    const PcieLink link =
+        inputs.device.cuda_device >= 0
+            ? query_pcie_link(inputs.device.cuda_device)
+            : PcieLink{
+                  static_cast<unsigned>(runtime::plan_device_class(inputs.device).facts.pcie_gen),
+                  16};
+    start.link_bytes_per_s = pcie_copy_bytes_per_s(link);
+    start.streams = static_cast<std::int32_t>(std::max<std::uint32_t>(options.max_concurrency, 1));
+    const auto price = offload_price(*inputs.subject, start);
+    if (!price) { return std::nullopt; }
+    return std::pair{*price, inputs.gpu};
+}
+
 PlannedSpeculation plan_model(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
     // The default proposal head is part of the converted target's weights, loaded only under a
     // drafter it serves (dry_run_plan's proposal_bytes rule).
@@ -352,7 +392,15 @@ PlannedSpeculation plan_model(const PlanSourceFacts& facts, const DryRunInputs& 
         at.model.proposal_dflash_bytes = share("dflash");
     }
     at.model.drafter_geometry = inputs.drafter_geometry;
-    return plan_with_speculation(at, inputs.device, inputs.options, inputs.subject, inputs.ask,
+    // Under the expert offload the start speculates by a profile with the misses in it.
+    const SpeculationSubject* subject = inputs.subject;
+    std::optional<SpeculationSubject> priced;
+    if (const auto offload = offload_price_of(at, inputs)) {
+        priced = *subject;
+        (void)price_offload(*priced, offload->first, offload->second);
+        subject = &*priced;
+    }
+    return plan_with_speculation(at, inputs.device, inputs.options, subject, inputs.ask,
                                  inputs.drafter_bytes, inputs.drafter_state);
 }
 

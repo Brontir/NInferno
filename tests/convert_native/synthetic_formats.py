@@ -185,8 +185,8 @@ def enc_fp8_block(n, k, rng):
     return m
 
 
-def enc_ct_int(bits, group, zero_point, act_order, scales=(0.001, 0.05)):
-    """group None: per-channel (one scale per row)."""
+def enc_ct_int(bits, group, zero_point, act_order, scales=(0.001, 0.05), dead=None):
+    """group None: per-channel (one scale per row). dead: the range of the first row's scales."""
     def encode(n, k, rng):
         m = Matrix()
         g = group or k
@@ -194,6 +194,8 @@ def enc_ct_int(bits, group, zero_point, act_order, scales=(0.001, 0.05)):
         q = rng.integers(lo, hi + 1, (n, k))
         groups = k // g
         scale = bf16_round(rng.uniform(*scales, (n, groups)))
+        if dead:
+            scale[0] = bf16_round(rng.uniform(*dead, groups))
         z = rng.integers(lo, hi + 1, (n, groups)) if zero_point else np.zeros((n, groups), int)
         g_idx = rng.permutation(np.repeat(np.arange(groups), g)) if act_order else np.arange(k) // g
         m.q[".weight_packed"] = Matrix.tensor("I32", pack_bits(q + (1 << (bits - 1)), bits, 1))
@@ -206,7 +208,7 @@ def enc_ct_int(bits, group, zero_point, act_order, scales=(0.001, 0.05)):
         rows = np.arange(n)[:, None]
         m.t = dequantized_twin(f32(q - z[rows, g_idx[None, :]]) * scale[rows, g_idx[None, :]])
         exact = np.all(scale.astype(np.float16).astype(np.float32) == scale)
-        if bits == 4 and exact:
+        if bits == 4 and (exact or dead):
             t = u4_target(k, g)
             m.u4 = (f"u4_g{t}_zp_fp16",
                     kept_u4(q + 8, expand(z + 8, g, t, k), expand(scale, g, t, k).astype(np.float16),
@@ -516,6 +518,8 @@ CASES = {
     "ct-int4-g128-sym": (enc_ct_int(4, 128, False, False), None, True),
     "ct-int4-g128-asym": (enc_ct_int(4, 128, True, False), None, True),
     # BF16 scales below binary16's normal range: not held exactly, so not kept.
+    # The same in one row that is next to nothing beside the others: kept, those scales rounded.
+    "ct-int4-g128-dead-row": (enc_ct_int(4, 128, True, False, dead=(1e-7, 1e-6)), None, True),
     "ct-int4-g128-tiny-scales": (enc_ct_int(4, 128, False, False, scales=(1e-7, 1e-6)), None, False),
     "mxfp4-exact": (enc_mxfp4(12), None, True),
     "mxfp4-wide": (enc_mxfp4(30), None, False),

@@ -3,6 +3,7 @@
 
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/linear_q8_short.h"
 #include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/residual_add.h"
@@ -28,6 +29,9 @@ void check(cudaError_t status, const char* what) {
 
 void project(const Tensor& x, const Projection& p, Tensor& out, DeviceArena& work, cudaStream_t s) {
     auto scope = work.scope();
+    if (p.weight.qtype == QType::Q8_G32_FP16 &&
+        ops::try_linear_q8_short(x, p.weight, out, p.policy, work, s))
+        return;
     ops::linear(x, p.weight, out, p.policy, work, s);
 }
 
@@ -115,9 +119,10 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     };
     const auto control = [&](const Tensor& cur, const Tensor& msg, const Controller& ctrl,
                              const Tensor& pair, const Tensor& weight, Tensor z = {},
-                             bool projected = false) {
+                             bool projected = false, Tensor gain = {}, Tensor forget = {}) {
         if (!z.data) z = tmp(c_.gate_rank);
-        Tensor gain = tmp(H), forget = tmp(H);
+        if (!gain.data) gain = tmp(H);
+        if (!forget.data) forget = tmp(H);
         if (!projected) project(pair, ctrl.down, z, work, s);
         if (!ctrl.packed ||
             !ops::try_inkling2_control_pair(z, ctrl.gain.weight, ctrl.forget.weight,
@@ -250,9 +255,30 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                     projected = ops::try_inkling2_control_down(pairs, down, z, work, s);
                 }
                 ops::Inkling2ControlInput inputs[3];
-                for (int j = 0; j < 3; ++j)
-                    inputs[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)],
-                                        pairs[j], weights[j], z[j], projected);
+                ops::Inkling2ControlExpansion group[3]{};
+                bool expanded = false;
+                if (projected && c_.gate_rank == 64 && c[0].packed && c[1].packed && c[2].packed) {
+                    for (int j = 0; j < 3; ++j) {
+                        group[j] = {z[j],
+                                    &c[j].gain.weight,
+                                    &c[j].forget.weight,
+                                    &c[j].packed->weight,
+                                    tmp(H),
+                                    tmp(H)};
+                    }
+                    expanded = ops::try_inkling2_control_expand(group, work, s);
+                    if (expanded) {
+                        for (int j = 0; j < 3; ++j)
+                            inputs[j] = {in[j], msg[j], group[j].gain_out, group[j].forget_out,
+                                         weights[j]};
+                    }
+                }
+                if (!expanded) {
+                    for (int j = 0; j < 3; ++j)
+                        inputs[j] = control(in[j], msg[j], L.control[static_cast<std::size_t>(j)],
+                                            pairs[j], weights[j], z[j], projected,
+                                            group[j].gain_out, group[j].forget_out);
+                }
                 done = ops::try_inkling2_control_norm(inputs, normalized, c_.rms_norm_eps, s);
                 if (!done)
                     for (int j = 0; j < 3; ++j) in[j] = rounded(inputs[j]);
@@ -275,7 +301,9 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         project(hk, L.key, k, work, s);
         project(hv, L.value, vv, work, s);
         project(hq, L.relative, r, work, s);
-        project(hq, L.sink, sink, work, s);
+        if (L.sink.policy != ops::LinearPolicy::A16Only ||
+            !ops::try_inkling2_sink(hq, L.sink.weight, sink, work, s))
+            project(hq, L.sink, sink, work, s);
         project(hq, L.gate, gate, work, s);
         see("node_14", hq);
         see("node_15", k);
@@ -367,11 +395,20 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         if (messages) {
             Tensor pair = tmp(2 * H);
             ops::inkling2_norm_pair(f, msg[3], pair, s);
-            const auto c = control(f, msg[3], L.control[3], pair, L.ffn_norm);
-            fn           = tmp(H);
-            if (!ops::try_inkling2_control_norm({&c, 1}, {&fn, 1}, c_.rms_norm_eps, s)) {
-                f = rounded(c);
-                ops::rmsnorm(f, L.ffn_norm, c_.rms_norm_eps, false, fn, s);
+            const auto& ctrl = L.control[3];
+            Tensor z = tmp(c_.gate_rank), gain = tmp(H), forget = tmp(H);
+            project(pair, ctrl.down, z, work, s);
+            if (ctrl.packed && ops::try_inkling2_control_update(
+                                   z, ctrl.gain.weight, ctrl.forget.weight, ctrl.packed->weight, f,
+                                   msg[3], gain, forget, work, s)) {
+                fn = rms(gain, L.ffn_norm);
+            } else {
+                const auto c = control(f, msg[3], ctrl, pair, L.ffn_norm, z, true, gain, forget);
+                fn           = tmp(H);
+                if (!ops::try_inkling2_control_norm({&c, 1}, {&fn, 1}, c_.rms_norm_eps, s)) {
+                    f = rounded(c);
+                    ops::rmsnorm(f, L.ffn_norm, c_.rms_norm_eps, false, fn, s);
+                }
             }
         } else
             fn = rms(f, L.ffn_norm);

@@ -129,4 +129,5 @@ ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/generic_wide_codebook.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_wide_ggml32.cu"
   "${CMAKE_CURRENT_LIST_DIR}/generic_wide_kquant.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/generic_wide_nvfp4.cu")
+  "${CMAKE_CURRENT_LIST_DIR}/generic_wide_nvfp4.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/generic_wide_u4.cu")

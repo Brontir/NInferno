@@ -161,6 +161,27 @@ void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStrea
                                              const Weight& pair, Tensor& gain, Tensor& forget,
                                              DeviceArena& work, cudaStream_t stream);
 
+// Three independently packed BF16 pairs with all low-rank inputs ready.
+// On refusal the original per-controller pair calls remain available.
+struct Inkling2ControlExpansion {
+    Tensor x;
+    const Weight *gain, *forget, *packed;
+    Tensor gain_out, forget_out;
+};
+
+[[nodiscard]] bool try_inkling2_control_expand(Inkling2ControlExpansion (&calls)[3],
+                                               DeviceArena& work, cudaStream_t stream);
+
+/// A short FFN controller expansion immediately consumed by its state update.
+/// The two rounded coefficients stay local. The output is the rounded BF16 state.
+/// Use the ordinary pair's two distinct destination buffers as out and scratch
+/// to ask the same two projection plans. The scratch contents are unspecified.
+[[nodiscard]] bool try_inkling2_control_update(const Tensor& x, const Weight& gain,
+                                               const Weight& forget, const Weight& packed,
+                                               const Tensor& current, const Tensor& message,
+                                               Tensor& out, Tensor& scratch, DeviceArena& work,
+                                               cudaStream_t stream);
+
 // A rounded controller update followed by an ordinary weighted RMSNorm.
 // Each output must be fresh. Returns false without launching if the geometry,
 // alignment or disjointness of one FFN or three attention planes does not fit.
@@ -177,6 +198,11 @@ struct Inkling2ControlInput {
 // plane disjoint from all inputs. The fourth message is reserved for the FFN.
 void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tensor (&out)[3],
                             cudaStream_t stream);
+
+// A16 sink projections with few query heads. Return false to keep the
+// selected linear path when its K reduction or the layout does not fit.
+[[nodiscard]] bool try_inkling2_sink(const Tensor& x, const Weight& w, Tensor& out,
+                                     DeviceArena& work, cudaStream_t stream);
 
 /**
  * Op: the attention inputs of one layer visit (the clips, the value norm, the log scaling).

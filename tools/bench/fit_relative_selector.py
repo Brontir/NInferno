@@ -34,8 +34,9 @@ from relative_fit_folds import (as_in_a_round, carried_bands, carry_votes, fold_
                                 margin_pair, model_fold, race_weight, regret_table, served_pick,
                                 shape_of, time_weight)
 from relative_fit_digest import (HISTORICAL_ARCHIVE, board_lines, feature_identity, fit_menu,
-                                 fit_scope, kernel_digest, limit_lines, measurement_identity,
-                                 race_limits, scope_lines, within)
+                                 fit_scope, input_digest, input_requests, input_sample,
+                                 kernel_digest, limit_lines, measurement_identity, race_limits,
+                                 scope_lines, within)
 
 
 def relevance(times):
@@ -426,7 +427,19 @@ def as_float(value):
     return v + ("f" if "." in v or "e" in v else ".0f")
 
 
-def export(model, archives, earlier, inputs, cells, boards, carried, width, lead, limits):
+def input_lines(archives, hosts):
+    """The header lines that name the inputs of the fit, an architecture each."""
+    lines = []
+    for arch, sample in sorted(input_sample(archives).items()):
+        reply = subprocess.run([hosts[arch], "route-analyzer", "--execution", "--launch", "graph"],
+                               input="".join(json.dumps(q) + "\n" for q in input_requests(sample)),
+                               text=True, capture_output=True, check=True)
+        answers = [json.loads(line) for line in reply.stdout.splitlines()]
+        lines.append(f"// Inputs of SM{arch} SHA-256 {input_digest(sample, answers)}")
+    return lines
+
+
+def export(model, archives, earlier, read, inputs, cells, boards, carried, width, lead, limits):
     nodes, roots = [], []
 
     def node(tree):
@@ -455,6 +468,7 @@ def export(model, archives, earlier, inputs, cells, boards, carried, width, lead
              *(f"// Races SHA-256 {digest}" for digest in archives),
              *(f"// Races of earlier kernels SHA-256 {digest}" for digest in earlier),
              *limit_lines(limits),
+             *read,
              "// Build architecture, the kernels the races timed, the feature exporter of the fit.",
              "constexpr FitIdentity kFitIdentities[] = {",
              *(f'    {{{arch}, "{inputs[arch][0]}",\n     "{inputs[arch][1]}"}},'
@@ -549,7 +563,8 @@ def main():
     lead = margin(held_out(x, y, races, weights, hosts, "shape"), args.margin_percent)
     boards, carried = carry(held_out(x, y, races, weights, hosts, "board"), lead)
     own = len(args.races) + len(args.rounds)
-    args.out.write_text(export(model, archives[:own], archives[own:], identities, cells, boards,
+    args.out.write_text(export(model, archives[:own], archives[own:],
+                               input_lines(args.races, hosts), identities, cells, boards,
                                carried, x.shape[1], lead, limits),
                         encoding="utf-8", newline="\n")
     print(f"{len(groups)} races, {len(y)} candidates, {model.num_trees()} trees")
