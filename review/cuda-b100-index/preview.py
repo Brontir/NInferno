@@ -35,7 +35,7 @@ def main():
     excluded = [':(exclude)' + p for p in info['handled_together']]
     for item in info['open']:
         before, head = item['from'], item['head']
-        patch = git('diff', '--no-ext-diff', '--no-textconv', '--full-index','--binary',
+        patch = git('diff', '--no-ext-diff', '--no-textconv', '--full-index', '--binary',
                     before, head, '--', '.', ':(exclude)docs', *excluded)
         if not patch:
             raise SystemExit('No source change for ' + str(item['pr']))
@@ -49,7 +49,7 @@ def main():
         raise SystemExit('Unexpected tree ' + tree)
     git('diff', '--check', base, tree)
     print('Verified', len(info['open']), 'drafts in tree', tree, file=sys.stderr)
-    sys.stdout.buffer.write(git('diff', '--no-ext-diff', '--no-textconv', '--full-index','--binary', base, tree))
+    sys.stdout.buffer.write(git('diff', '--no-ext-diff', '--no-textconv', '--full-index', '--binary', base, tree))
 
 
 if __name__ == '__main__':
