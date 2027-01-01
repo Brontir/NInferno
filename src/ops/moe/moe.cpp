@@ -1821,8 +1821,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     const std::int32_t a = t * c.top_k;
     // The list of jobs is the shorter the more slots a CTA has; the workspace holds the longer one.
+    static const bool lab_mx = std::getenv("LAB_MX") != nullptr;
+    const bool wide_mx       = lab_mx && mx8_banks(w) && w.gate_up.k % 64 == 0 &&
+                         w.down.k % 64 == 0 && w.gate_up.k == w.router.k && !halves(w);
     const int job_columns =
-        p.w4a8_gate_up && p.w4a8_down && a4x2_plan(w, p) ? kMoeA4x2Slots : p.job_columns;
+        p.w4a8_gate_up && p.w4a8_down && (a4x2_plan(w, p) || wide_mx) ? kMoeA4x2Slots : p.job_columns;
     const std::int32_t jobs = max_jobs(a, g.experts, job_columns);
 
     // The shared expert, through the generic projection path: x and its own buffers only, and
@@ -2056,7 +2059,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             set_sm_memory(args, bank);
             if (a4x2_plan(w, p)) {
                 launch_moe_a4x2_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
-                launch_moe_a4x2(first, args, xq.view(), jobs, stream);
+                launch_moe_a4x2(first, false, args, xq.view(), jobs, stream);
+            } else if (mx && wide_mx) {
+                launch_moe_mx8_wide_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
+                launch_moe_a4x2(first, true, args, xq.view(), jobs, stream);
             } else if (mx) {
                 launch_moe_mx8_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
                 if (!launch_moe_w4a8_mx(generic::codec_of(bank), first, args, xq.view(), grid,
@@ -2121,7 +2127,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             set_sm_memory(args, w.down);
             if (a4x2_plan(w, p)) {
                 launch_moe_a4x2_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
-                launch_moe_a4x2(Stage::Down, args, mq.view(), jobs, stream);
+                launch_moe_a4x2(Stage::Down, false, args, mq.view(), jobs, stream);
+            } else if (mx8_banks(w) && wide_mx) {
+                launch_moe_mx8_wide_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
+                launch_moe_a4x2(Stage::Down, true, args, mq.view(), jobs, stream);
             } else if (mx8_banks(w)) {
                 launch_moe_mx8_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
                 if (!launch_moe_w4a8_mx(generic::codec_of(w.down), Stage::Down, args, mq.view(),
