@@ -1,0 +1,79 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.91.07, P1, 2700 MHz, 29, 315.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic6longer15quantize_kernelEPK13__nv_bfloat16iiiPhPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic6longer15quantize_kernelEPK13__nv_bfloat16iiiPhPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 18.400 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic4both15quantize_kernelEPK13__nv_bfloat16iiiPhPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic4both15quantize_kernelEPK13__nv_bfloat16iiiPhPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 12.785 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic5cache15quantize_kernelEPK13__nv_bfloat16iiiPhPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic5cache15quantize_kernelEPK13__nv_bfloat16iiiPhPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 13.439 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic5redux15quantize_kernelEPK13__nv_bfloat16iiiPhPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic5redux15quantize_kernelEPK13__nv_bfloat16iiiPhPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 18.077 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic4base15quantize_kernelEPK13__nv_bfloat16iiiPhPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic4base15quantize_kernelEPK13__nv_bfloat16iiiPhPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 18.877 ms
+ptxas info    : Compiling entry function '_Z5scrubPji' for 'sm_120a'
+ptxas info    : Function properties for _Z5scrubPji
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 0 barriers
+ptxas info    : Compile time = 2.043 ms
+K2048 T33 sets=1 exact
+K2048 T33 sets=64 exact
+K2048 T128 sets=1 exact
+K2048 T128 sets=64 exact
+K2048 T513 sets=1 exact
+K2048 T513 sets=63 exact
+K2048 T2048 sets=1 exact
+K2048 T2048 sets=16 exact
+K2048 T4096 sets=1 exact
+K2048 T4096 sets=8 exact
+K2688 T33 sets=1 exact
+K2688 T33 sets=64 exact
+K2688 T128 sets=1 exact
+K2688 T128 sets=64 exact
+K2688 T513 sets=1 exact
+K2688 T513 sets=48 exact
+K2688 T2048 sets=1 exact
+K2688 T2048 sets=12 exact
+K2688 T4096 sets=1 exact
+K2688 T4096 sets=6 exact
+K4096 T33 sets=1 exact
+K4096 T33 sets=64 exact
+K4096 T128 sets=1 exact
+K4096 T128 sets=64 exact
+K4096 T513 sets=1 exact
+K4096 T513 sets=31 exact
+K4096 T2048 sets=1 exact
+K4096 T2048 sets=8 exact
+K4096 T4096 sets=1 exact
+K4096 T4096 sets=4 exact
+K5376 T33 sets=1 exact
+K5376 T33 sets=64 exact
+K5376 T128 sets=1 exact
+K5376 T128 sets=64 exact
+K5376 T513 sets=1 exact
+K5376 T513 sets=24 exact
+K5376 T2048 sets=1 exact
+K5376 T2048 sets=6 exact
+K5376 T4096 sets=1 exact
+K5376 T4096 sets=3 exact

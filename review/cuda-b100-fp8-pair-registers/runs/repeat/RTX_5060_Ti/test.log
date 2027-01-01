@@ -1,0 +1,104 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5060 Ti, 595.91.07, P1, 2737 MHz, 67, 180.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+main.cu(220): warning #177-D: member "ninferno::ops::detail::generic::<unnamed>::PaddedRows::kWarpPaired" was declared but never referenced
+      static constexpr bool kWarpPaired = false;
+                            ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+main.cu(220): warning #177-D: member "ninferno::ops::detail::generic::<unnamed>::PaddedRows::kWarpPaired" was declared but never referenced
+      static constexpr bool kWarpPaired = false;
+                            ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+ptxas info    : 33809 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic39_GLOBAL__N__86adfcb0_7_main_cu_d6c5df325stock15quantize_kernelEPK13__nv_bfloat16iiiPhPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic39_GLOBAL__N__86adfcb0_7_main_cu_d6c5df325stock15quantize_kernelEPK13__nv_bfloat16iiiPhPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 128 bytes smem
+ptxas info    : Compile time = 46.705 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic39_GLOBAL__N__86adfcb0_7_main_cu_d6c5df3215quantize_kernelILb0EEEvPK13__nv_bfloat16iiiPhPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic39_GLOBAL__N__86adfcb0_7_main_cu_d6c5df3215quantize_kernelILb0EEEvPK13__nv_bfloat16iiiPhPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers, 128 bytes smem
+ptxas info    : Compile time = 53.442 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic39_GLOBAL__N__86adfcb0_7_main_cu_d6c5df3215quantize_kernelILb1EEEvPK13__nv_bfloat16iiiPhPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic39_GLOBAL__N__86adfcb0_7_main_cu_d6c5df3215quantize_kernelILb1EEEvPK13__nv_bfloat16iiiPhPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 1 barriers, 128 bytes smem
+ptxas info    : Compile time = 29.552 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail21fp8_a8_tma_mma_kernelINS1_19Fp8A8TmaMmaScheduleILi128ELi128ELi128ELi2ELi4ELi3ELi1ELNS1_12Fp8MmaRasterE1ELi1EEELb0ENS1_7generic16TileFinishOutputENS6_39_GLOBAL__N__86adfcb0_7_main_cu_d6c5df3210PairFinishILNS6_8EpilogueE0EEELb0ENS8_10PaddedRowsEfEEvNS1_17Fp8TmaDescriptorsENS1_13Fp8A8OperandsIT5_EET1_T2_T4_iiNS1_16Fp8TmaSplitKPlanEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail21fp8_a8_tma_mma_kernelINS1_19Fp8A8TmaMmaScheduleILi128ELi128ELi128ELi2ELi4ELi3ELi1ELNS1_12Fp8MmaRasterE1ELi1EEELb0ENS1_7generic16TileFinishOutputENS6_39_GLOBAL__N__86adfcb0_7_main_cu_d6c5df3210PairFinishILNS6_8EpilogueE0EEELb0ENS8_10PaddedRowsEfEEvNS1_17Fp8TmaDescriptorsENS1_13Fp8A8OperandsIT5_EET1_T2_T4_iiNS1_16Fp8TmaSplitKPlanEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 2 barriers
+ptxas info    : Compile time = 78.282 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail21fp8_a8_tma_mma_kernelINS1_19Fp8A8TmaMmaScheduleILi128ELi128ELi128ELi2ELi4ELi3ELi1ELNS1_12Fp8MmaRasterE1ELi1EEELb1ENS1_7generic16TileFinishOutputENS6_39_GLOBAL__N__86adfcb0_7_main_cu_d6c5df3210PairFinishILNS6_8EpilogueE0EEELb0ENS8_10PaddedRowsEfEEvNS1_17Fp8TmaDescriptorsENS1_13Fp8A8OperandsIT5_EET1_T2_T4_iiNS1_16Fp8TmaSplitKPlanEPf' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail21fp8_a8_tma_mma_kernelINS1_19Fp8A8TmaMmaScheduleILi128ELi128ELi128ELi2ELi4ELi3ELi1ELNS1_12Fp8MmaRasterE1ELi1EEELb1ENS1_7generic16TileFinishOutputENS6_39_GLOBAL__N__86adfcb0_7_main_cu_d6c5df3210PairFinishILNS6_8EpilogueE0EEELb0ENS8_10PaddedRowsEfEEvNS1_17Fp8TmaDescriptorsENS1_13Fp8A8OperandsIT5_EET1_T2_T4_iiNS1_16Fp8TmaSplitKPlanEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 2 barriers
+ptxas info    : Compile time = 78.900 ms
+ptxas info    : Compiling entry function '_Z5scrubPji' for 'sm_120a'
+ptxas info    : Function properties for _Z5scrubPji
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 0 barriers
+ptxas info    : Compile time = 4.568 ms
+K128 T17 N8 full=0 exact
+K128 T17 N256 full=1 exact
+K128 T65 N8 full=0 exact
+K128 T65 N256 full=1 exact
+K128 T257 N8 full=0 exact
+K128 T257 N256 full=1 exact
+K128 T1024 N8 full=0 exact
+K128 T4096 N8 full=0 exact
+K2048 T17 N8 full=0 exact
+K2048 T17 N256 full=1 exact
+K2048 T65 N8 full=0 exact
+K2048 T65 N256 full=1 exact
+K2048 T257 N8 full=0 exact
+K2048 T257 N256 full=1 exact
+K2048 T1024 N8 full=0 exact
+K2048 T4096 N8 full=0 exact
+K2688 T17 N8 full=0 exact
+K2688 T17 N10304 full=1 exact
+K2688 T65 N8 full=0 exact
+K2688 T65 N10304 full=1 exact
+K2688 T257 N8 full=0 exact
+K2688 T257 N10304 full=1 exact
+K2688 T1024 N8 full=0 exact
+K2688 T1024 N10304 full=1 exact
+K2688 T4096 N8 full=0 exact
+K2688 T4096 N10304 full=1 exact
+K4096 T17 N8 full=0 exact
+K4096 T17 N2688 full=1 exact
+K4096 T65 N8 full=0 exact
+K4096 T65 N2688 full=1 exact
+K4096 T257 N8 full=0 exact
+K4096 T257 N2688 full=1 exact
+K4096 T1024 N8 full=0 exact
+K4096 T1024 N2688 full=1 exact
+K4096 T4096 N8 full=0 exact
+K4096 T4096 N2688 full=1 exact
+K4224 T17 N8 full=0 exact
+K4224 T17 N256 full=1 exact
+K4224 T65 N8 full=0 exact
+K4224 T65 N256 full=1 exact
+K4224 T257 N8 full=0 exact
+K4224 T257 N256 full=1 exact
+K4224 T1024 N8 full=0 exact
+K4224 T4096 N8 full=0 exact
+K5376 T17 N8 full=0 exact
+K5376 T17 N256 full=1 exact
+K5376 T65 N8 full=0 exact
+K5376 T65 N256 full=1 exact
+K5376 T257 N8 full=0 exact
+K5376 T257 N256 full=1 exact
+K5376 T1024 N8 full=0 exact
+K5376 T4096 N8 full=0 exact
+PASS
