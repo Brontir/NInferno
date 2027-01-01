@@ -1,0 +1,7 @@
+T=1 H=16 prior=32767 top=2048 mode=1 splits=16 out=8192 partial=264192 equal
+T=16 H=16 prior=32752 top=2048 mode=1 splits=8 out=131072 partial=2113536 equal
+T=400 H=16 prior=60000 top=2048 mode=0 splits=1 out=3276800 partial=0 equal
+T=4096 H=16 prior=0 top=2048 mode=1 splits=1 out=33554432 partial=0 equal
+T=4096 H=16 prior=28672 top=2048 mode=1 splits=1 out=33554432 partial=0 equal
+T=4096 H=16 prior=116904 top=2048 mode=1 splits=1 out=33554432 partial=0 equal
+all sparse attention arms matched

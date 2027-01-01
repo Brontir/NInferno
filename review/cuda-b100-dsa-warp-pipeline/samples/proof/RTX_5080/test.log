@@ -1,0 +1,37 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 615.71.09, P8, 270 MHz, 38, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+T=44 H=13 prior=8192 top=2048 mode=13 splits=4 out=292864 partial=2361216 equal
+T=401 H=15 prior=4096 top=513 mode=4 splits=1 out=3079680 partial=0 equal
+T=77 H=14 prior=12285 top=1033 mode=5 splits=3 out=551936 partial=3337488 equal
+T=26 H=1 prior=4096 top=513 mode=31 splits=7 out=13312 partial=187824 equal
+T=44 H=4 prior=12191 top=4097 mode=28 splits=4 out=90112 partial=726528 equal
+T=513 H=8 prior=4097 top=1023 mode=21 splits=1 out=2101248 partial=0 equal
+T=192 H=16 prior=10973 top=2048 mode=29 splits=1 out=1572864 partial=0 equal
+T=411 H=16 prior=6759 top=2048 mode=21 splits=1 out=3366912 partial=0 equal
+T=128 H=1 prior=8192 top=2048 mode=1 splits=2 out=65536 partial=264192 equal
+T=400 H=8 prior=8192 top=2048 mode=1 splits=1 out=1638400 partial=0 equal
+T=400 H=12 prior=8192 top=2048 mode=0 splits=1 out=2457600 partial=0 equal
+T=400 H=13 prior=8192 top=2048 mode=1 splits=1 out=2662400 partial=0 equal
+T=1 H=16 prior=32768 top=2048 mode=1 splits=16 out=8192 partial=264192 equal
+T=4 H=16 prior=8192 top=2048 mode=0 splits=16 out=32768 partial=1056768 equal
+T=8 H=16 prior=65536 top=2048 mode=1 splits=16 out=65536 partial=2113536 equal
+T=16 H=16 prior=32767 top=2048 mode=1 splits=11 out=131072 partial=2906112 equal
+T=128 H=16 prior=8192 top=2048 mode=0 splits=2 out=1048576 partial=4227072 equal
+T=400 H=16 prior=60000 top=2048 mode=1 splits=1 out=3276800 partial=0 equal
+T=1024 H=16 prior=32768 top=2048 mode=3 splits=1 out=8388608 partial=0 equal
+T=4096 H=16 prior=0 top=2048 mode=1 splits=1 out=33554432 partial=0 equal
+T=4096 H=16 prior=12288 top=2048 mode=0 splits=1 out=33554432 partial=0 equal
+T=4096 H=16 prior=28672 top=2048 mode=1 splits=1 out=33554432 partial=0 equal
+T=4096 H=16 prior=116904 top=2048 mode=1 splits=1 out=33554432 partial=0 equal
+all sparse attention arms matched
