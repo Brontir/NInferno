@@ -20,7 +20,7 @@ sys.path.insert(0, HERE)
 import sass_counts as sc  # noqa: E402
 
 KERNEL = re.compile(r"ring_kernelINS3_\d*(\w+?)(?:ILi(\d+)EE)?ELi(\d+)ELi(\d+)ELi(\d+)ELi(\d+)"
-                    r"ELb(\d)ENS3_8CallArgsILb0")
+                    r"ELb(\d)ENS3_8(?:Call|Line)ArgsILb0")
 
 
 def unit_instructions(body, direct):

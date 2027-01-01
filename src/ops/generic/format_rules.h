@@ -419,7 +419,7 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "-29 / -16 % (24 and 32 not timed), 6656x19968 -16 / -9 / -24 / -14, 2816x8192 -2 / -5 / -18 "
      "/ "
      "-20; 8192x2816, of eleven superblocks, +10 / +11 / +4 / +2. The int8 one, served: DECISIONS "
-     "272. Ampere from 17 tokens on (ring_verify_min_tokens)"},
+     "272. Ampere from 4 tokens on (ring_verify_min_tokens, DECISIONS 472)"},
 
     // --- ring_verify_by_work: the formats whose band asks the tile's work from its first width ---
     {Rule::RingVerifyByWork, Basis::Measured,
