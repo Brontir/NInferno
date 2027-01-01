@@ -90,13 +90,31 @@ __global__ void __launch_bounds__(kWideThreads)
         }
     }
     float fw[kWideStreams], g[kWideStreams], fa[kWideStreams], fb[kWideStreams];
+    if constexpr (Specialize && Write) {
+        // Each warp uses the same three coefficients per port. Compute one sigmoid per
+        // live lane in groups of four, then broadcast each port's three results. The
+        // fourth lane of each group must not read past the three-element tensor.
+        const int lane   = threadIdx.x & 31;
+        const int k      = lane & 3;
+        const float* src = lane < 4 ? write : lane < 8 ? retention : lane < 12 ? logit_a : logit_b;
+        const float in   = lane < (Pair ? 16 : 12) && k < 3 ? src[k] : 0.0F;
+        const float signal = sigmoidf_(lane >= 4 && lane < 8 ? -in : in);
 #pragma unroll
-    for (int k = 0; k < kWideStreams; ++k) {
-        if (k < s) {
-            fw[k] = u != nullptr ? 2.0F * sigmoidf_(write[k]) : 0.0F;
-            g[k]  = u != nullptr ? 1.0F - max_forget * sigmoidf_(-retention[k]) : 1.0F;
-            fa[k] = sigmoidf_(logit_a[k]);
-            fb[k] = out_b != nullptr ? sigmoidf_(logit_b[k]) : 0.0F;
+        for (int j = 0; j < 3; ++j) {
+            fw[j] = 2.0F * __shfl_sync(0xffffffffU, signal, j);
+            g[j]  = 1.0F - max_forget * __shfl_sync(0xffffffffU, signal, 4 + j);
+            fa[j] = __shfl_sync(0xffffffffU, signal, 8 + j);
+            fb[j] = Pair ? __shfl_sync(0xffffffffU, signal, 12 + j) : 0.0F;
+        }
+    } else {
+#pragma unroll
+        for (int k = 0; k < kWideStreams; ++k) {
+            if (k < s) {
+                fw[k] = u != nullptr ? 2.0F * sigmoidf_(write[k]) : 0.0F;
+                g[k]  = u != nullptr ? 1.0F - max_forget * sigmoidf_(-retention[k]) : 1.0F;
+                fa[k] = sigmoidf_(logit_a[k]);
+                fb[k] = out_b != nullptr ? sigmoidf_(logit_b[k]) : 0.0F;
+            }
         }
     }
     float ma[PER], mb[PER];

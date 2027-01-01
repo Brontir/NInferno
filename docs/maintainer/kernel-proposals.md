@@ -3968,6 +3968,38 @@ or global scratch. Small single- and two-panel tiles keep their code.
   - an ABBA against the two-pass form, to price the step in the decode law;
   - a T 9-64 cell, for verify widths at C>1.
 
+### Share three-stream residual gate coefficients and final norm sum
+
+Before measurement at 1bf0bcb3b. NemoChonk has a 3072-element
+wide residual with three FP32 streams. The current specialization
+knows the active read and write ports. Each of 1024 threads still
+evaluates the same three to twelve scalar sigmoid coefficients.
+Issue one per lane and broadcast within a warp. Try separately and
+together with duplicating the final warp reduction in each warp.
+This replaces a second barrier and shared register exchange while
+leaving the order of every FP32 term unchanged.
+
+Compare the stock specialized route and the generic fallback for
+all four port combinations. Expect 5 to 18 percent in the common
+write plus read and write plus two reads cases. Expect the
+advantage to narrow at long lengths. Reject any differences in any
+persisted stream or BF16 port after single and repeated launches.
+
+- **Measured.** On RTX 3090, 4060 Ti, 4080 SUPER, 5070 Ti and 5080,
+  ten public Mistral 5 Nano UD-IQ3_XXS tensors from blocks 3 and 4,
+  generated states and updates, eleven mirrored cycles. The faster
+  of the specialized and generic controls in each cycle. T1 through
+  T8 won 13.85 to 33.10% in 40/40 cells, median 25.31%. T17 and
+  T64 gained 22.08% at the median and T256 gained 25.95%. T1024
+  gained only 1.25% and T4096 lost 0.25%, worst loss 0.90%.
+  All writes together, 74/90 cleared 5%. Counting each shape once,
+  summed time gained just 0.90%, with a 0.10% loss on the 4060 Ti.
+- **Decision.** Share just the three-stream write gates. The extra
+  reduction lost time. The read-only broadcast regressed by up to
+  5.56% in the screen and stays out. FP32 streams and BF16 ports
+  matched byte for byte, including partial widths and absent ports.
+  No extra workspace or length guard. This is kernel time only.
+
 ### Gemma 4 text D256 QKV row scheduling
 
 Forecast from 2206ee76a before code. The RTX 5090 Gemma 4 26B-A4B graph executes 25 D256
