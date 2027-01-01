@@ -1,5 +1,6 @@
 #include "core/weight.h"
 #include "ops/linear/fp8/fp8_a8_plan.h"
+#include "ops/linear/fp8/fp8_operands.h"
 
 #include "core/device.h"
 #include "ops/common/math.cuh"
