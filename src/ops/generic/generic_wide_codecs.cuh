@@ -115,6 +115,7 @@ struct NoTable {
     static constexpr int kTable    = 0;
     static constexpr bool kAhead   = false;
     static constexpr bool kAllRuns = true;
+    static constexpr bool kShort   = false; // ShortRows
 
     __device__ __forceinline__ static void tables(int /*thread*/) {}
 };
@@ -470,6 +471,44 @@ struct Q40 : NoTable, BlockScales {
                                                    unsigned (&out)[2]) {
         const unsigned w = (step & 1) != 0 ? r.y : r.x;
         scaled<8>((step < 2 ? w : w >> 4) & 0x0f0f0f0fU, both(s.pair, u >= 2), out);
+    }
+};
+
+// Codec C of weights whose rows end inside a superblock, at a whole quarter of it (K of gpt-oss,
+// 2880). A superblock's number counts quarters, for a row may begin at any, and has kTail where it
+// is a row's last. What the row lacks of that one has scales of zero, and its codes are read from
+// the quarter the row has: no byte past the row.
+template <class C>
+struct ShortRows : C {
+    static constexpr bool kShort    = true;
+    static constexpr unsigned kTail = 0x80000000U;
+    static_assert(C::kPlanes.scales == 16 && C::kPlanes.high == 0 && C::kTable == 0);
+
+    using Head = typename C::Head;
+    using Run  = typename C::Run;
+
+    template <class Args>
+    __device__ __forceinline__ static int quarters(const Args& a, unsigned block) {
+        return (block & kTail) != 0U ? a.k / kWideQuarterK % 4 : 4;
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Head head(const Args& a, int /*c*/, unsigned block) {
+        const int have = quarters(a, block);
+        unsigned v[4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            v[i] = plane_load<unsigned>(a.scales, (block & ~kTail) + min(i, have - 1), 4);
+            if (i >= have) v[i] = 0U;
+        }
+        return make_uint4(v[0], v[1], v[2], v[3]);
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
+        const unsigned quarter = (block & ~kTail) + (c < quarters(a, block) ? c : 0);
+        return plane_load<Run>(a.codes, quarter, C::kPlanes.codes / 4, C::kPlanes.codes / 16 * u);
     }
 };
 
