@@ -94,6 +94,24 @@ __device__ __forceinline__ float stored_value(const __half*, float value) {
     return __half2float(__float2half_rn(fp16_saturate(value)));
 }
 
+// NINFERNO-SPECIAL(arch:sm80): convert two FP32 elements at once, clipping
+// overflow and infinities but preserving NaN. PTX packs its first source
+// into the high half. The next chunk still sees the widened FP16 values.
+template <class StateT>
+__device__ __forceinline__ void round_pair(const StateT* state, float& lo, float& hi) {
+#if NINFERNO_BUILD_ARCH >= 80
+    if constexpr (std::is_same_v<StateT, __half>) {
+        unsigned bits;
+        asm("cvt.rn.satfinite.f16x2.f32 %0,%1,%2;" : "=r"(bits) : "f"(hi), "f"(lo));
+        lo = __half2float(__ushort_as_half(static_cast<unsigned short>(bits)));
+        hi = __half2float(__ushort_as_half(static_cast<unsigned short>(bits >> 16)));
+        return;
+    }
+#endif
+    lo = stored_value(state, lo);
+    hi = stored_value(state, hi);
+}
+
 template <int DV>
 __device__ __forceinline__ void load_bf16_b(const float* p, int k, int n, int lane, unsigned& b0,
                                             unsigned& b1) {
@@ -419,10 +437,9 @@ __launch_bounds__(kThreads<DV, Private>, (DV >= 32 ? 2 : 4)) void chunk_recurren
             for (int ni = 0; ni < NPW; ++ni) {
 #pragma unroll
                 for (int mi = 0; mi < MPW; ++mi) {
-#pragma unroll
-                    for (int e = 0; e < 4; ++e) {
-                        state[ni][mi][e] = stored_value(state_out, state[ni][mi][e]);
-                    }
+                    auto& frag = state[ni][mi];
+                    round_pair(state_out, frag[0], frag[1]);
+                    round_pair(state_out, frag[2], frag[3]);
                 }
             }
         }

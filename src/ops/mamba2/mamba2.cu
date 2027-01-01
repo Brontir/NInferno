@@ -13,6 +13,7 @@
 #include "core/device.h"
 #include "core/device_class.h"
 #include "core/pdl.cuh"
+#include "ops/mamba2/chunked.h"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -715,6 +716,26 @@ void mamba2_scan(const Tensor& xbc, const Tensor& dt, const Tensor& dt_bias, con
     if (!contiguous_bf16(y, inner, t)) fail("y must be contiguous BF16 [H*P, T]");
     if (dt_record != nullptr && !contiguous_bf16(*dt_record, g.heads, t)) {
         fail("dt_record must be contiguous BF16 [H, T]");
+    }
+    if (dt_record == nullptr && detail::chunked_scan_admits(g, t / batch)) {
+        detail::launch_chunked_scan({.xbc        = static_cast<const __nv_bfloat16*>(xbc.data),
+                                     .ldxbc      = ldxbc,
+                                     .dt         = static_cast<const __nv_bfloat16*>(dt.data),
+                                     .lddt       = lddt,
+                                     .dt_bias    = static_cast<const float*>(dt_bias.data),
+                                     .a_log      = static_cast<const float*>(a_log.data),
+                                     .d          = static_cast<const float*>(d.data),
+                                     .states     = states.data,
+                                     .slots      = static_cast<const std::int32_t*>(slots.data),
+                                     .y          = static_cast<__nv_bfloat16*>(y.data),
+                                     .heads      = g.heads,
+                                     .groups     = g.groups,
+                                     .row_tokens = t / batch,
+                                     .store      = store_state ? 1 : 0,
+                                     .dt_min     = g.dt_min,
+                                     .dt_max     = g.dt_max},
+                                    states.dtype, batch, stream);
+        return;
     }
     ScanArgs a{};
     a.xbc        = static_cast<const __nv_bfloat16*>(xbc.data);

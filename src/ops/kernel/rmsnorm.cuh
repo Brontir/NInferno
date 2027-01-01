@@ -38,7 +38,7 @@ __device__ __forceinline__ float rmsnorm_epilogue(float x, float inv, float weig
 // registers, and uses only warp shuffles for the reduction. Block is a scheduling choice rather
 // than part of the row geometry. With `groups` > 0 the rows are `heads` heads per token and head
 // g * (heads / groups) + j is written at j * groups + g (llama.cpp's tiled value-head order).
-template <RmsEpilogue Epilogue, int Block, bool Prefetch, int FixedD = 0>
+template <RmsEpilogue Epilogue, int Block, bool Prefetch, int FixedD = 0, bool Tiled = false>
 __launch_bounds__(Block) __global__
     void rmsnorm_warp_bf16x2_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
                                     const __nv_bfloat162* z, __nv_bfloat162* out,
@@ -57,13 +57,21 @@ __launch_bounds__(Block) __global__
     constexpr int kMaxPairsPerLane = 4;
     const int lane                 = static_cast<int>(threadIdx.x) & (kWarpSize - 1);
     const int warp                 = static_cast<int>(threadIdx.x) / kWarpSize;
-    const std::int64_t row         = static_cast<std::int64_t>(blockIdx.x) * kWarpsPerBlock + warp;
+    // The launcher bounds all row indices to INT_MAX. Nearby CTAs touch
+    // adjacent input heads of the same token before moving to the next.
+    const unsigned group   = blockIdx.y * kWarpsPerBlock + warp;
+    const unsigned base    = blockIdx.z * static_cast<unsigned>(heads);
+    const std::int64_t row = Tiled ? base + group * gridDim.x + blockIdx.x
+                                   : static_cast<std::int64_t>(blockIdx.x) * kWarpsPerBlock + warp;
     if (row >= rows) { return; }
 
     const int pairs             = d / 2;
     const std::int64_t row_base = row * static_cast<std::int64_t>(pairs);
     std::int64_t out_row        = row;
-    if (groups > 0) {
+    if constexpr (Tiled) {
+        static_assert(rms_gated(Epilogue) && FixedD == 128);
+        out_row = base + blockIdx.x * static_cast<unsigned>(groups) + group;
+    } else if (groups > 0) {
         const std::int64_t token = row / heads;
         const int head           = static_cast<int>(row - token * heads);
         const int per            = heads / groups;

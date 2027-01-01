@@ -265,8 +265,9 @@ drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
         out.options.push_back(std::move(option));
         out.served.push_back(*served);
         // Priced by the profile that measured this mode, as the pool rule prices a drafter.
-        out.load_price.push_back(
-            load_price(drafter_priced_profile(one, mode), *served, concurrency));
+        const HeadPrice price = load_price(drafter_priced_profile(one, mode), *served, concurrency);
+        out.load_price.push_back(price.over_plain);
+        out.asked_price.push_back(price.asked);
         if (base && base->engine.backend != SpeculativeBackend::None && base->menu.mode == mode) {
             out.default_drafter = out.options.size();
         }
@@ -288,13 +289,11 @@ drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
                     [](const std::optional<double>& price) { return price.has_value(); });
     if (out.default_drafter != 0 && out.load_price.size() >= 2 && every_priced) {
         out.by_load = true;
-        double best = *out.load_price[out.default_drafter - 1];
+        std::vector<spec::OverLoads> prices;
         for (std::size_t i = 0; i < out.load_price.size(); ++i) {
-            if (out.load_price[i] && *out.load_price[i] > best) {
-                best                = *out.load_price[i];
-                out.default_drafter = i + 1;
-            }
+            prices.push_back({std::log(*out.load_price[i]), std::log(*out.asked_price[i])});
         }
+        out.default_drafter = 1 + spec::first_over_loads(prices, out.default_drafter - 1);
     }
     return out;
 }
@@ -327,6 +326,7 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     out.input_table_bytes = static_cast<double>(s.input_table_bytes);
     out.layers            = static_cast<std::uint32_t>(s.num_hidden_layers);
     out.revisit_share     = s.revisit_share;
+    out.prompt_params        = s.prompt_params;
     out.head_params       = static_cast<double>(s.vocab_size) * static_cast<double>(s.hidden_size);
     out.decode_graph         = s.decode_graph;
     out.added_weight_kernels = s.added_weight_kernels;
@@ -751,6 +751,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     model.default_drafter = axis.default_drafter;
     if (axis.by_load) {
         for (const auto& price : axis.load_price) { model.drafter_load_price.push_back(*price); }
+        for (const auto& price : axis.asked_price) { model.drafter_asked_price.push_back(*price); }
     }
     const EngineOptions& o = inputs.options;
     if (pins.kv) { p.kv = o.kv_cache; }
@@ -963,6 +964,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     out.drafters       = std::move(axis.served);
     out.drafter_options = axis.options;
     out.drafter_load_price    = axis.load_price;
+    out.drafter_asked_price   = axis.asked_price;
     out.profile_drafter       = axis.profile_drafter;
     out.default_drafter       = axis.default_drafter;
     const std::uint32_t asked = ask.context != 0 ? ask.context : runtime::quant_own_targets(ask).front();
@@ -1473,21 +1475,24 @@ Json choice_json(const ServedChoice& served) {
     out["kv_options"] = kv;
     out["activations_allowed"] = modes;
     // The drafter axis's default (DrafterAxis, DECISIONS 117): each option's price over the loads
-    // the server runs (null: not priced), the default it gives and whether that moved it from the
-    // profile's own.
-    Json by_load = Json::object();
-    for (std::size_t i = 0; i < served.drafter_options.size(); ++i) {
-        const auto price =
-            i < served.drafter_load_price.size() ? served.drafter_load_price[i] : std::nullopt;
-        by_load[served.drafter_options[i].label] =
-            price ? Json(round_to(*price, 4)) : Json(nullptr);
-    }
+    // the server runs and at the load asked for alone (null: not priced), the default they give
+    // and whether that moved it from the profile's own.
+    const auto prices_of = [&](const std::vector<std::optional<double>>& prices) {
+        Json by_label = Json::object();
+        for (std::size_t i = 0; i < served.drafter_options.size(); ++i) {
+            const auto price = i < prices.size() ? prices[i] : std::nullopt;
+            by_label[served.drafter_options[i].label] =
+                price ? Json(round_to(*price, 4)) : Json(nullptr);
+        }
+        return by_label;
+    };
     const auto drafter_label = [&](std::size_t option) {
         return option == 0 || option > served.drafter_options.size()
                    ? std::string("plain")
                    : served.drafter_options[option - 1].label;
     };
-    out["drafter_load_price"]      = by_load;
+    out["drafter_load_price"]      = prices_of(served.drafter_load_price);
+    out["drafter_asked_price"]     = prices_of(served.drafter_asked_price);
     out["drafter_default"]         = drafter_label(served.default_drafter);
     out["drafter_default_by_load"] = served.default_drafter != served.profile_drafter;
     // The why and the gates as codes a caller words (#618 step 11): what kind of why, the first

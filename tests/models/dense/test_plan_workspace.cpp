@@ -599,7 +599,8 @@ detail::WorkspacePlan start_plan(const art::Directory& directory, const EngineOp
     const std::string type =
         directory.components.at("text").config.value("model_type", std::string());
     if (type == "inkling2_text") {
-        const auto model = ink::Model::describe(directory);
+        const auto model = ink::Model::describe(
+            directory, exact ? ink::ActivationProfile::A16 : ink::ActivationProfile::Artifact);
         return ink::target_workspace_plan(*model, tokens, plan);
     }
     if (type == "nemotron_h") {
@@ -1004,7 +1005,7 @@ void inkling2_step_is_the_census(const art::Directory& directory) {
                      [](const ch::DecodeLaunches& r) { return r.family == "inkling2_text"; });
     check(row != std::end(ch::kDecodeLaunches), "the launch census has Inkling 2's row");
     if (row == std::end(ch::kDecodeLaunches)) { return; }
-    const auto model     = ink::Model::describe(directory);
+    const auto model     = ink::Model::describe(directory, ink::ActivationProfile::Artifact);
     const ink::Config& c = model->config();
     ink::Pass pass(*model);
     check(static_cast<double>(pass.visits().size()) == row->layers,
@@ -1054,7 +1055,10 @@ void inkling2_step_is_the_census(const art::Directory& directory) {
                   << "\n";
         check(split == 0 || (split == 1 && !build_features().mma_tensor),
               "Inkling 2's head is a projection and a softcap");
-        check(step.kernel_nodes() - split + kRoundKernels == census,
+        // Volta's experts run int8 through both matrices of a round, and the second one adds the
+        // experts' outputs up itself: a kernel a visit fewer.
+        const double fused = build_features().mma_tensor ? 0 : row->layers;
+        check(step.kernel_nodes() + fused - split + kRoundKernels == census,
               "Inkling 2's census row is the kernels its step launches (choice_constants.h "
               "kDecodeLaunches: the plan prices them)");
     }
@@ -1209,7 +1213,8 @@ int main() {
             inkling2_step_is_the_census(inkling());
             {
                 const art::Directory directory = inkling();
-                const auto model               = ink::Model::describe(directory);
+                const auto model =
+                    ink::Model::describe(directory, ink::ActivationProfile::Artifact);
                 same_experts("Inkling-2-Mini", directory, rt::expert_facts(model->config()));
                 check(rt::expert_facts(model->config()).routed == 128,
                       "Inkling-2-Mini: a start reports its 128 routed experts");
