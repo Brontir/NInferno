@@ -21,6 +21,7 @@
 #include "core/weight_view.h"
 #include "core/weight_walk.h"
 #include "models/common/expert_cache.h"
+#include "ninferno/ops/inkling2.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
@@ -3399,7 +3400,7 @@ int check_bank_refusals() {
 int check_prefill_columns() {
     if (filtering()) return 0;
     int failures = 0;
-    for (const QType q : {QType::GGML_IQ3_XXS, QType::BF16}) {
+    for (const QType q : {QType::GGML_TQ1_0, QType::BF16}) {
         ops::MoeWeights w;
         w.router        = stand_in_weight(QType::BF16, 256, 2048);
         w.gate_up       = stand_in_weight(q, 256 * 2 * 512, 2048);
@@ -3724,6 +3725,74 @@ int check_iq1_gate(const Case& c, std::uint32_t seed) {
     return failures;
 }
 
+int check_expert_filter() {
+    Case c{};
+    c.label = "Inkling expert filter";
+    if (filtered_out(c.label)) return 0;
+    c.experts = 12;
+    c.hidden  = 512;
+    c.inter   = 256;
+    c.top_k = c.config.top_k = 8;
+    c.gate_up = c.down  = QType::Q8_G32_FP16;
+    c.config.activation = ops::MoeActivation::SwiGlu;
+    c.epilogue          = ops::MoeEpilogue::Store;
+    const auto l        = make_layer(c, 1400U);
+    const int h         = c.hidden;
+    std::vector<float> taps(4 * h);
+    for (int i = 0; i < 4 * h; ++i) taps[i] = float(i % 41 - 20) / 32.0F;
+    DeviceBuffer dw(taps.size() * sizeof(float));
+    dw.copy_from_host(taps.data(), dw.bytes);
+    const Tensor weight(dw.p, DType::FP32, {4, h});
+    int failures = 0;
+    for (int t : {1, 2, 4, 7, 8, 9}) {
+        const int rows     = t == 4 ? 8 : 4;
+        const int keep     = t - 1;
+        const auto x       = random_bf16(t * h, 1420U + t, -1, 1);
+        const auto skip    = random_bf16(x.size(), 1430U + t, -1, 1);
+        const auto history = random_bf16(rows * h, 1440U + t, -1, 1);
+        std::vector<int> positions(t);
+        std::iota(positions.begin(), positions.end(), 17);
+        DeviceBuffer dx(x.size() * 2), dr(dx.bytes), dy(dx.bytes), dz(dx.bytes);
+        DeviceBuffer ring(history.size() * 2), pos(t * sizeof(int)), stored(sizeof(int));
+        dx.copy_from_host(x.data(), dx.bytes);
+        dr.copy_from_host(skip.data(), dr.bytes);
+        pos.copy_from_host(positions.data(), pos.bytes);
+        stored.copy_from_host(&keep, stored.bytes);
+        ops::Inkling2ConvState st{.data      = ring.p,
+                                  .stride    = h,
+                                  .rows      = rows,
+                                  .positions = static_cast<int*>(pos.p),
+                                  .stored    = t == 4 ? static_cast<int*>(stored.p) : nullptr};
+        const Tensor input(dx.p, DType::BF16, {h, t});
+        const Tensor residual(dr.p, DType::BF16, {h, t, 1});
+        Tensor tmp(dy.p, DType::BF16, {h, t}), out(dz.p, DType::BF16, {h, t, 1});
+        const auto reference = run_op(c, l, x, 0, t, skip);
+        dy.copy_from_host(reference.out.data(), dy.bytes);
+        ring.copy_from_host(history.data(), ring.bytes);
+        ops::inkling2_conv(tmp.view({h, t, 1}), weight, {}, 1, st, out, nullptr, &residual);
+        const auto read = [](const DeviceBuffer& d) {
+            std::vector<std::uint16_t> result(d.bytes / 2);
+            check(cudaMemcpy(result.data(), d.p, d.bytes, cudaMemcpyDeviceToHost), "filter");
+            return result;
+        };
+        const auto expected = read(dz), state = read(ring);
+        ring.copy_from_host(history.data(), ring.bytes);
+        check(cudaMemset(dy.p, 0xff, dy.bytes), "poison temporary");
+        check(cudaMemset(dz.p, 0xff, dz.bytes), "poison output");
+        DeviceArena work(std::max<std::size_t>(reference.capacity, 256));
+        ops::inkling2_moe_conv(input, l.weights, c.config, tmp, work, weight, st, residual, out,
+                               nullptr);
+        const auto values = read(dy);
+        const bool kept =
+            std::all_of(values.begin(), values.end(), [](auto v) { return v == 0xffffU; });
+        if (read(dz) != expected || read(ring) != state || kept != (t <= 8)) {
+            std::cerr << c.label << " at T=" << t << " consumed=" << kept << '\n';
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 // With both experts selected each token, force one or two subtiles of the same K split.
 // Both calls use A16 and the same weights. The wider job uses the original decoder.
 int check_nvfp4_down_shift(int inter, int down, bool split, bool bias = false) {
@@ -3946,12 +4015,20 @@ int check_prompt_a8(Case c, std::uint32_t seed) {
     return failures;
 }
 
-// The FP16 tile of a prompt's experts (MoePlan::fp16_gate_up, fp16_down): on RTX 30 and 40 every
-// format it reads, rows that end inside a superblock of 256, both row orders, one up row alone, a
-// divisor per expert, and jobs on either side of its two widths; then the byte rule.
+// The FP16 tile of a prompt's experts (MoePlan::fp16_gate_up, fp16_down): on RTX 30, 40 and 50
+// every format it reads, rows that end inside a superblock of 256, both row orders, one up row
+// alone, a divisor per expert, and jobs on either side of its two widths; then the byte rule.
 int check_fp16() {
+    using Q          = QType;
     const auto& d    = device_class();
-    const bool takes = d.major == 8 && (d.minor == 6 || d.minor == 9);
+    const bool older = d.major == 8 && (d.minor == 6 || d.minor == 9);
+    // Of four bits and more RTX 50 takes the published int4 alone, and RTX 30 and 40 the others.
+    const auto takes = [&](Q q, bool down) {
+        if (q == Q::NVFP4 || q == Q::GGML_Q4_K || q == Q::GGML_Q5_K) return older;
+        if (u4_zp_group(q) != 0) return d.major == 12;
+        if (q == Q::GGML_IQ3_S && !down) return older;
+        return older || d.major == 12;
+    };
     Case base;
     base.experts       = 12;
     base.top_k         = 4;
@@ -3969,16 +4046,19 @@ int check_fp16() {
         const ops::ScopedPrefillRoutes profile(true);
         const Layer l   = make_layer(c, seed);
         const auto plan = ops::detail::moe::select_plan(l.weights, c.config, 130, true);
-        if (plan.fp16_gate_up != takes || plan.fp16_down != (takes && down)) {
+        if (plan.fp16_gate_up != takes(c.gate_up, false) ||
+            plan.fp16_down != (down && takes(c.down, true))) {
             std::cerr << c.label << ": took " << ops::detail::moe::plan_name(plan) << '\n';
             ++failures;
         }
         failures += check_case(c, seed, {1, 17, 90, 130, 400});
         failures += check_invariance(c, seed);
-        failures += check_relocation(c, seed, {1, 17, 90});
+        // The expert offload does not move the published int4 banks (moe_expert_plane_bytes).
+        if (u4_zp_group(c.gate_up) == 0 && u4_zp_group(c.down) == 0) {
+            failures += check_relocation(c, seed, {1, 17, 90});
+        }
         seed += 10;
     };
-    using Q           = QType;
     using Act         = ops::MoeActivation;
     const auto shaped = [&](Q gate_up, Q down, int hidden, int inter, Act act) {
         Case c              = base;
@@ -4004,6 +4084,27 @@ int check_fp16() {
     c.frag_experts = true;
     run(c, "q4k in fragment order");
     run(shaped(Q::GGML_Q4_K, Q::GGML_Q6_K, 512, 256, Act::SwiGlu), "q4k beside q6k on int8", false);
+    run(shaped(Q::GGML_Q3_K, Q::GGML_Q2_K, 768, 512, Act::SwiGlu), "q3k, q2k");
+    run(shaped(Q::GGML_Q2_K, Q::GGML_IQ3_S, 512, 256, Act::Relu2), "q2k relu2, iq3s");
+    run(shaped(Q::GGML_IQ3_S, Q::GGML_IQ2_XXS, 512, 512, Act::SwiGlu), "iq3s, iq2xxs");
+    c                       = shaped(Q::GGML_IQ2_XS, Q::GGML_IQ2_XS, 512, 256, Act::SwiGlu);
+    c.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+    run(c, "iq2xs interleaved");
+    run(shaped(Q::GGML_IQ1_S, Q::GGML_IQ1_M, 768, 256, Act::SwiGlu), "iq1s, iq1m");
+    run(shaped(Q::U4_G32_ZP_FP16, Q::U4_G128_ZP_FP16, 768, 512, Act::SwiGlu), "u4 g32, g128");
+    run(shaped(Q::U4_G64_ZP_FP16, Q::GGML_IQ2_S, 512, 256, Act::GeGluTanh), "u4 g64, iq2s");
+    run(shaped(Q::GGML_IQ2_S, Q::GGML_IQ3_XXS, 768, 256, Act::GeGluTanh), "iq2s, iq3xxs");
+    c.frag_experts = true;
+    c.gate_up = Q::GGML_IQ3_XXS, c.down = Q::GGML_IQ2_S;
+    run(c, "iq3xxs, iq2s in fragment order");
+    // The gates and the ups in formats of their own: two launches, the second over the first's.
+    c    = shaped(Q::GGML_IQ2_XXS, Q::GGML_IQ3_S, 512, 256, Act::SwiGlu);
+    c.up = Q::GGML_IQ2_XS;
+    run(c, "iq2xxs, iq2xs halves");
+    c              = shaped(Q::GGML_IQ2_S, Q::GGML_IQ4_NL, 768, 192, Act::GeGluTanh);
+    c.up           = Q::GGML_IQ3_XXS;
+    c.frag_experts = true;
+    run(c, "iq2s, iq3xxs halves beside iq4nl on int8", false);
     return failures;
 }
 
@@ -4366,6 +4467,7 @@ int main(int argc, char** argv) {
             failures += check_q20_short(512, 768, false);
             failures += check_q20_short(2560, 640, true);
             failures += check_nvfp4_down_shift(448, 2, false);
+            failures += check_expert_filter();
             failures += check_nvfp4_down_shift(512, 2, true);
             failures += check_nvfp4_down_shift(576, 2, false);
             failures += check_nvfp4_down_shift(640, 2, true);

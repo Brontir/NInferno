@@ -164,6 +164,9 @@ QType parse_format(const std::string& s) {
     if (s == "q5_0") return QType::GGML_Q5_0;
     if (s == "q5_1") return QType::GGML_Q5_1;
     if (s == "iq4_nl") return QType::GGML_IQ4_NL;
+    if (s == "u4_g32") return QType::U4_G32_ZP_FP16;
+    if (s == "u4_g64") return QType::U4_G64_ZP_FP16;
+    if (s == "u4_g128") return QType::U4_G128_ZP_FP16;
     throw std::invalid_argument("unknown format " + s);
 }
 
@@ -175,6 +178,10 @@ QuantLayout layout_of(QType q) {
     case QType::FP8_E4M3FN_ROW_BF16: return QuantLayout::RowScale;
     case QType::GGML_Q4_K:
     case QType::GGML_Q5_K: return QuantLayout::GgmlBlocks;
+    case QType::U4_G32_ZP_FP16:
+    case QType::U4_G64_ZP_FP16:
+    case QType::U4_G128_ZP_FP16:
+        return QuantLayout::RowGroupZp;
     default: return is_ggml_block(q) ? QuantLayout::GgmlPlanes : QuantLayout::RowSplit;
     }
 }

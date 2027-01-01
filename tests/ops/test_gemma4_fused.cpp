@@ -421,7 +421,7 @@ int run_qkv(const QkvCase& c, bool report_controls) {
         }
     }
     {
-        // The query-only form runs the same rows through the same kernel, so it must reproduce
+        // The query-only form can use a separate kernel. It must reproduce
         // the query half bit for bit.
         GuardedDeviceBuffer d_q_only(std::size_t(q_width) * t_count * 2);
         Tensor q_only(d_q_only.data(), DType::BF16, {d, c.q_heads, t_count});
@@ -1273,8 +1273,11 @@ int main() {
         return 77;
     }
     int failures = 0;
-    for (int d : {514, 768, 1024, 1152, 1536, 2048, 2816, 5120, 5376})
+    for (int d : {512, 514, 766, 768, 770, 1022, 1024, 1026, 1152, 1278, 1280, 1282, 1534, 1536,
+                  1538, 2048, 2816, 5120, 5376})
         for (bool last : {false, true}) failures += check_vision_norm(d, 9, last);
+    failures += check_vision_norm(1152, 576, false);
+    for (int t : {910, 911}) failures += check_vision_norm(1152, t, false);
     // Every whole-stripe width plus partial rows in the adjacent dispatch classes.
     for (int d : {512,  514,  1024, 1026, 1536, 1538, 2048, 2050, 2558, 2560, 2562, 2816,
                   3072, 3074, 4096, 4098, 5120, 5376, 6144, 6146, 7168, 7170, 8192})
@@ -1295,6 +1298,12 @@ int main() {
         failures +=
             run_qkv({"D256 complete head groups", 256, 8, 8, 1, 200719, 1.0e4, pairs, true}, true);
     }
+    // Shared KV uses only the queries. run_qkv checks their bytes
+    // against jointly prepared QKV in both the ordinary and turned bases.
+    failures += run_qkv({"shared sliding D256", 256, 8, 2, 17, 200719, 1.0e4, 128, false}, true);
+    failures += run_qkv({"shared global D512", 512, 8, 1, 13, 236841, 1.0e6, 64, true}, true);
+    failures += run_qkv({"shared D256 prompt", 256, 8, 2, 129, 3011, 1.0e4, 128, false}, false);
+    failures += run_qkv({"shared D512 prompt", 512, 8, 1, 129, 3011, 1.0e6, 64, true}, false);
     failures += run_qkv({"D256 mixed rows", 256, 16, 4, 1, 203859, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B sliding D256 16/8", 256, 16, 8, 5, 0, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B full D512 16/2 k=v", 512, 16, 2, 5, 3000, 1.0e6, 64, true}, true);
@@ -1313,6 +1322,14 @@ int main() {
     failures += run_geglu("geglu single", 704, 1);
     failures += run_geglu("geglu partial pack", 516, 19);
     failures += run_geglu("geglu long slice", 8, 65536);
+    // The thin plane switches to four adjacent values at T65, including the
+    // real E2B and E4B strides. A non-power-of-two width stays on the pair path.
+    failures += run_geglu_planes("geglu last short slice", 256, 3, 1, 64);
+    failures += run_geglu_planes("geglu E2B prompt slice", 256, 35, 17, 65);
+    failures += run_geglu_planes("geglu E4B prompt slice", 256, 42, 41, 257);
+    failures += run_geglu_planes("geglu thin 64", 64, 3, 1, 65);
+    failures += run_geglu_planes("geglu thin 128", 128, 3, 1, 127);
+    failures += run_geglu_planes("geglu thin pairs", 258, 3, 1, 129);
     failures += run_geglu_planes("geglu narrow slice", 384, 3, 1, 257);
     failures += run_geglu_planes("geglu pair-aligned slice", 514, 3, 1, 23);
     failures += run_geglu_planes("geglu packed slice", 1024, 3, 1, 23);

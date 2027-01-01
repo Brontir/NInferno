@@ -163,8 +163,9 @@ inline constexpr DecodeLaunches kDecodeLaunches[] = {
     // and preparation saves one kernel on 40 sliding visits at one and four rows (#2541), and the
     // gate in the join of the split attention one a visit at one, four and eight (#2545). So does
     // writing the cache's rows from the preparation (#2557), and mixing messages and attention
-    // together two on each of 24 visits (#2562).
-    {"inkling2_text", WeightClass::Other, 48, 785, {665, 665, 748}, 1, 10, true},
+    // together two on each of 24 visits (#2562). Combining routed experts directly into the
+    // feed-forward filter removes one more on each of the 48 visits.
+    {"inkling2_text", WeightClass::Other, 48, 785, {617, 617, 700}, 1, 10, true},
     {"qwen3_5_text", WeightClass::IQ4, 32, 161, {167, 295, 167}, 1, 7}, // RTX 4060 Ti's census
 };
 
@@ -617,6 +618,7 @@ inline constexpr TileCost kTileCost[] = {
     {"gb20x", TileKernel::Mx, 1226, 8.34, 1, 1},
     {"ada", TileKernel::Fp16, 1900, 36.7, 2, 1, 256},
     {"ga10x", TileKernel::Fp16, 2076, 34.1, 1, 1, 256},
+    {"gb20x", TileKernel::Fp16, 1900, 38.0, 1, 1, 256},
 };
 
 // The wide tile of the prefill calls (ops/generic/generic_wide.cuh; DECISIONS 135): `clocks` of

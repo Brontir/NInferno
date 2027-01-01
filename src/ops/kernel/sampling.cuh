@@ -122,6 +122,9 @@ __launch_bounds__(kSamplerBlock) __global__
     const std::int64_t base = static_cast<std::int64_t>(col) * physical_rows;
     const int tile_start    = partial * kSamplerPartialTileItems;
     __shared__ __align__(16) std::uint32_t mask_stage[kSamplerPartialTileItems / 32];
+    // A one-candidate column has a single reader in the next launch.
+    // Pack the winners at its own row base. Other columns still use
+    // partial_stride full lists and never alias this prefix.
     if (!adjusted) {
         unsigned int raw_keys[kSamplerItemsPerThread];
 #pragma unroll
@@ -142,7 +145,7 @@ __launch_bounds__(kSamplerBlock) __global__
             const unsigned int best =
                 sampling_tile_max(max(raw_keys[0], raw_keys[1]), topk_storage.bf16);
             if (threadIdx.x == 0) {
-                const int off               = sampling_partial_offset(workspace, col, partial, 0);
+                const int off = sampling_partial_offset(workspace, col, 0, 0) + partial;
                 workspace.partial_keys[off] = sampling_expand_bf16_tile_sort_key(best, tile_start);
             }
             return;
@@ -165,7 +168,7 @@ __launch_bounds__(kSamplerBlock) __global__
         }
         best = sampling_tile_max(best, greedy_warp_keys);
         if (threadIdx.x == 0) {
-            const int off               = sampling_partial_offset(workspace, col, partial, 0);
+            const int off               = sampling_partial_offset(workspace, col, 0, 0) + partial;
             workspace.partial_keys[off] = best;
         }
         return;
@@ -173,7 +176,11 @@ __launch_bounds__(kSamplerBlock) __global__
     sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.fp32);
 }
 
-__launch_bounds__(kSamplerGroupBlock) __global__ void sampling_group_finalize_sample_kernel(
+// One warp combines a pair of partial lists. Tile capacity in the workspace
+// stays fixed, independent of how many threads participate in this launch.
+inline constexpr int kSampleMergeThreads = (kSamplerPartialsPerGroup / 2) * 32;
+
+__launch_bounds__(kSampleMergeThreads) __global__ void sampling_group_finalize_sample_kernel(
     std::int32_t* out, const SamplingConfig* cfg_ptr, const std::int32_t* logical_positions,
     std::int32_t purpose, std::int32_t token_domain, std::int32_t partial_blocks,
     std::int32_t group_count, SamplingWorkspace workspace) {
@@ -182,12 +189,10 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void sampling_group_finalize_sa
     const int tid            = threadIdx.x;
     const SamplingConfig cfg = cfg_ptr[col];
     __shared__ SamplingMergeScratch sort_storage;
-    __shared__ float cand_val[kSamplerCandidateCap];
     __shared__ int cand_idx[kSamplerCandidateCap];
     __shared__ float prob[kSamplerCandidateCap];
-    __shared__ int n_support;
     __shared__ int is_last;
-    __shared__ unsigned long long greedy_warp_keys[kSamplerGroupBlock / 32];
+    __shared__ unsigned long long greedy_warp_keys[kSampleMergeThreads / 32];
     unsigned long long keys[kSamplerGroupItemsPerThread];
 
     const bool greedy = !(cfg.temperature > 0.0f);
@@ -200,14 +205,19 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void sampling_group_finalize_sa
     if (group_partials < 0) { group_partials = 0; }
     if (group_partials > kSamplerPartialsPerGroup) { group_partials = kSamplerPartialsPerGroup; }
 
-    if (greedy) {
+    // Both partial paths already emit only rank zero when the support
+    // has size one. Positive-temperature top_k=1 also selects that key
+    // deterministically. Drawing from a singleton has no persistent RNG state.
+    if (cap == 1) {
         // sampler_multiblock_ok bounds a row to at most 32 groups of 32 partials.
         // The preceding launch published every partial, so no inter-group ticket is needed.
-        static_assert(kSamplerPartialsPerGroup * kSamplerPartialsPerGroup <= kSamplerGroupBlock);
+        static_assert(kSamplerPartialsPerGroup * kSamplerPartialsPerGroup <=
+                      2 * kSampleMergeThreads);
         if (group != 0) { return; }
         unsigned long long best = 0ull;
-        if (tid < partial_blocks) {
-            best = workspace.partial_keys[sampling_partial_offset(workspace, col, tid, 0)];
+        for (int p = tid; p < partial_blocks; p += kSampleMergeThreads) {
+            best = max(best,
+                       workspace.partial_keys[sampling_partial_offset(workspace, col, 0, 0) + p]);
         }
         best = sampling_block_max_key(best, greedy_warp_keys);
         if (tid == 0) {
@@ -232,20 +242,54 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void sampling_group_finalize_sa
     if (!is_last) { return; }
 
     sampling_merge_group(workspace, col, partial_blocks, group_count, cap, sort_storage, keys);
-#pragma unroll
-    for (int item = 0; item < kSamplerGroupItemsPerThread; ++item) {
-        const int rank = tid + 32 * item;
-        if (tid < 32 && rank < cap) {
-            cand_val[rank] = sampling_key_float(keys[item]);
-            cand_idx[rank] = sampling_key_index(keys[item]);
-        }
-    }
-    __syncthreads();
+    // The final warp already owns all ranks. Preserve the sequential
+    // sum at the split by starting each upper prefix with rank 31's mass.
+    static_assert(kSamplerCandidateCap == 64 && kSamplerGroupItemsPerThread == 2);
+    if (tid >= 32) return;
+    const int lane          = tid;
+    constexpr unsigned mask = 0xffffffffu;
+    const float inv         = 1.0f / cfg.temperature;
+    const float x           = sampling_key_float(keys[0]);
+    const float y           = sampling_key_float(keys[1]);
+    const float m           = __shfl_sync(mask, x, 0) * inv;
+    const float p           = __expf(x * inv - m);
+    const float q           = __expf(y * inv - m);
+    cand_idx[lane]          = sampling_key_index(keys[0]);
+    cand_idx[lane + 32]     = sampling_key_index(keys[1]);
+    prob[lane]              = p;
+    prob[lane + 32]         = q;
+    __syncwarp();
 
-    sampling_normalize_support(cfg, cand_val, cand_idx, prob, &n_support, cap);
-    if (tid >= 32) { return; }
+    float lo = 0.0f;
+#pragma unroll
+    for (int j = 0; j < 31; ++j)
+        if (j < lane) lo += prob[j];
+    const float left = lo + p;
+    float hi         = __shfl_sync(mask, left, 31);
+    if (cap > 32) {
+#pragma unroll
+        for (int j = 0; j < 31; ++j)
+            if (j < lane) hi += prob[32 + j];
+    }
+    const float right  = hi + q;
+    const float total  = __shfl_sync(mask, cap > 32 ? right : left, (cap - 1) & 31);
+    const float cutoff = cfg.min_p > 0.0f ? cfg.min_p * prob[0] : -1.0f;
+    const auto retain  = [&](int rank, float v, float score, float prior) {
+        return rank == 0 ||
+               (rank < cap && v > -CUDART_INF_F && !(cutoff >= 0.0f && score < cutoff) &&
+                !(cfg.top_p < 1.0f && prior >= cfg.top_p * total));
+    };
+    const int first   = __popc(__ballot_sync(mask, retain(lane, x, p, lo)));
+    const int second  = __popc(__ballot_sync(mask, retain(lane + 32, y, q, hi)));
+    const int support = first + second;
+    const float mass  = __shfl_sync(mask, support > 32 ? right : left, (support - 1) & 31);
+    const float scale = 1.0f / mass;
+    __syncwarp();
+    prob[lane]      = p * scale;
+    prob[lane + 32] = q * scale;
+    __syncwarp();
     const int rank =
-        sampling_draw_rank(cand_idx, prob, n_support, cfg, logical_positions[col], purpose);
+        sampling_draw_rank(cand_idx, prob, support, cfg, logical_positions[col], purpose);
     if (tid == 0) {
         const int picked = cand_idx[rank];
         out[col]         = picked;

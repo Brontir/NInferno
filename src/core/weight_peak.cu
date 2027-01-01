@@ -1,9 +1,11 @@
-// The largest magnitude of a BF16 matrix (weight_peak.h).
+// The largest magnitude of a BF16 matrix, and the largest sum of 128 codes of an E4M3 one
+// (weight_peak.h).
 
 #include "core/weight_peak.h"
 
 #include "core/device.h"
 
+#include <cuda_fp8.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -43,7 +45,45 @@ __global__ void __launch_bounds__(kThreads)
     if ((threadIdx.x & 31) == 0) atomicMax(peak, most << 16);
 }
 
+// A thread takes a whole window after another.
+__global__ void __launch_bounds__(kThreads)
+    weight_reach_kernel(const unsigned char* codes, unsigned long long rows, unsigned long long k,
+                        unsigned* reach) {
+    const unsigned long long in_row  = (k + kWeightReachValues - 1) / kWeightReachValues;
+    const unsigned long long windows = rows * in_row;
+    const unsigned long long stride  = static_cast<unsigned long long>(gridDim.x) * kThreads;
+    float most                       = 0.0F;
+    for (unsigned long long i =
+             static_cast<unsigned long long>(blockIdx.x) * kThreads + threadIdx.x;
+         i < windows; i += stride) {
+        const unsigned long long begin = i % in_row * kWeightReachValues;
+        const unsigned char* row       = codes + i / in_row * k;
+        float sum                      = 0.0F;
+        for (unsigned long long c = begin; c < min(begin + kWeightReachValues, k); ++c) {
+            sum += __half2float(__nv_cvt_fp8_to_halfraw(
+                static_cast<__nv_fp8_storage_t>(row[c] & 0x7fU), __NV_E4M3));
+        }
+        most = fmaxf(most, sum); // a NaN does not count
+    }
+    unsigned bits = __float_as_uint(most);
+#pragma unroll
+    for (int apart = 16; apart > 0; apart >>= 1) {
+        bits = max(bits, __shfl_xor_sync(0xffffffffU, bits, apart));
+    }
+    if ((threadIdx.x & 31) == 0) atomicMax(reach, bits);
+}
+
 } // namespace
+
+void launch_weight_reach(const void* e4m3, std::uint64_t rows, std::uint64_t k, float* reach,
+                         cudaStream_t stream) {
+    CUDA_CHECK(cudaMemsetAsync(reach, 0, sizeof(float), stream));
+    const std::uint64_t ctas = std::clamp<std::uint64_t>(rows * k / kWeightReachValues / kThreads,
+                                                         1, std::uint64_t{1} << 14);
+    weight_reach_kernel<<<static_cast<unsigned>(ctas), kThreads, 0, stream>>>(
+        static_cast<const unsigned char*>(e4m3), rows, k, reinterpret_cast<unsigned*>(reach));
+    CUDA_CHECK(cudaGetLastError());
+}
 
 void launch_weight_peak(const void* bf16, std::uint64_t values, float* peak, cudaStream_t stream) {
     CUDA_CHECK(cudaMemsetAsync(peak, 0, sizeof(float), stream));

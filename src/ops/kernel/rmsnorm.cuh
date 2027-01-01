@@ -227,6 +227,66 @@ __launch_bounds__(256) __global__
     }
 }
 
+// Four BF16 values per lane. Keep an independent sum for each original
+// BF16 pair. The two half-warps reproduce two logical 32-lane reductions
+// at distances 16, 8, 4 and 2, then each lane adds its neighbor locally.
+template <int Passes>
+__launch_bounds__(128) __global__
+    void rmsnorm_ragged_short_kernel(const uint2* x, const uint2* weight, uint2* out, int d,
+                                     float eps) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int tid = threadIdx.x, packs = d / 4;
+    const auto base = static_cast<std::int64_t>(blockIdx.x) * packs;
+    float2 values[Passes][2], gains[Passes][2];
+    float sum[2]{};
+#pragma unroll
+    for (int k = 0; k < Passes; ++k) {
+        const int i = k * 128 + tid;
+        if (k + 1 == Passes && i >= packs) continue;
+        const uint2 xv = x[base + i], wv = weight[i];
+        __nv_bfloat162 a[2], b[2];
+        memcpy(a, &xv, sizeof(xv));
+        memcpy(b, &wv, sizeof(wv));
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const float2 v = __bfloat1622float2(a[j]);
+            values[k][j]   = v;
+            gains[k][j]    = __bfloat1622float2(b[j]);
+            sum[j] += v.x * v.x + v.y * v.y;
+        }
+    }
+#pragma unroll
+    for (int offset = 8; offset > 0; offset >>= 1) {
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            sum[j] += __shfl_down_sync(kFullWarpMask, sum[j], offset, 16);
+        }
+    }
+    __shared__ __align__(16) float sums[8];
+    if (tid % 16 == 0) sums[tid / 16] = sum[0] + sum[1];
+    __syncthreads();
+    float4 a, b;
+    memcpy(&a, sums, sizeof(a));
+    memcpy(&b, sums + 4, sizeof(b));
+    const float total = ((a.x + b.x) + (a.z + b.z)) + ((a.y + b.y) + (a.w + b.w));
+    const float inv   = rsqrtf(total / static_cast<float>(d) + eps);
+#pragma unroll
+    for (int k = 0; k < Passes; ++k) {
+        const int i = k * 128 + tid;
+        if (k + 1 == Passes && i >= packs) continue;
+        __nv_bfloat162 y[2];
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const float2 v = values[k][j], w = gains[k][j];
+            y[j] = __floats2bfloat162_rn(v.x * inv * w.x, v.y * inv * w.y);
+        }
+        uint2 packed;
+        memcpy(&packed, y, sizeof(packed));
+        out[base + i] = packed;
+    }
+}
+
 // Fast geometry for wide rows. One CTA owns one row and keeps up to MaxPairsPerThread BF16x2
 // values per lane. Ragged: the pairs are not a multiple of Block (Gemma 4 26B's 2816, gpt-oss's
 // 2880, Nemotron's 2688) and the last pass is bounds-checked per lane; it is a separate

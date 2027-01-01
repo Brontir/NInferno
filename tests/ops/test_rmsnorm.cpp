@@ -230,6 +230,11 @@ int main() {
     }
 
     int failures = 0;
+    for (int d : {2052, 2304, 2556, 2564, 2688, 2816, 3068}) {
+        const auto label = "rmsnorm short ragged D=" + std::to_string(d);
+        failures += run_case(label.c_str(), {d, 16}, false, 717U + d, 4.f, false, true);
+        failures += run_case(label.c_str(), {d, 17}, false, 731U + d);
+    }
     for (int d : {512, 2048, 2880, 4096, 5120, 5376, 6144, 6656, 7168}) {
         failures += run_sum(d, 1);
         failures += run_sum(d, 5);

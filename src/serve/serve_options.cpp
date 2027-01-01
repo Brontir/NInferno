@@ -198,7 +198,8 @@ std::string serve_usage_text(const char* argv0) {
            "RAM cache (default 3 %)\n"
            "       --expert-offload keeps a MoE model's routed experts in host memory and the most "
            "used of them in a GPU cache (auto: what is free beside a 32K-token plan, or a size in "
-           "MiB), for a model whose experts do not fit the GPU (Qwen4 family); --expert-cpu "
+           "MiB); without the option a start takes auto where the whole model does not fit, leaves "
+           "the requests too little context or is priced clearly slower, and says so; --expert-cpu "
            "computes part of each call's missed experts on the CPU (K-quant banks; the output then "
            "depends on what the cache held)\n"
            "       --kv-capacity defaults to auto with an automatic context, to --max-context "
@@ -534,7 +535,8 @@ ServeOptions parse_serve_options(int argc, char** argv) {
                 throw std::invalid_argument("--host-table must be auto, device, host or disk");
             }
         } else if (arg == "--expert-offload") {
-            const std::string value = require_value("--expert-offload");
+            const std::string value      = require_value("--expert-offload");
+            options.expert_offload_given = true;
             if (value == "off") {
                 options.expert_offload = ninferno::ExpertOffload::Off;
             } else if (value == "auto") {

@@ -512,6 +512,24 @@ int main() {
     failures +=
         run_pair_case(execution, {"35b text mrope", 256, 64, 3, 7, kTextTheta}, 16, 2, 2048, 16, 8);
 
+    // Qwen3.8-Flash-Next's 24+2 generic path. The last two KV heads
+    // go to the last tile. Include odd strides, replay, and the first
+    // fallback token count above the four-tile-per-token boundary.
+    for (int axes : {1, 3}) {
+        failures += run_pair_case(execution, {"generic R64 decode", 256, 64, axes, 1, kTextTheta},
+                                  24, 2, 4096);
+        for (int t : {execution.multiprocessor_count, execution.multiprocessor_count + 1}) {
+            failures += run_pair_case(execution, {"generic R64 edge", 256, 64, axes, t, kTextTheta},
+                                      24, 2, 37, 1, 3, 0, true);
+        }
+        failures += run_single_case(execution, {"single R64 scale", 256, 64, axes, 7, kTextTheta},
+                                    9, 37, 1, 1.125F);
+    }
+    failures += run_pair_case(execution, {"generic R64 mixed tile", 256, 64, 1, 4, 500000.0F}, 7, 3,
+                              73, 1, 3);
+    failures += run_pair_case(execution, {"generic R64 vision", 64, 64, 2, 4, kVisionTheta}, 12, 12,
+                              13, 1, 3);
+
     // Exercise both public forms on either side of the large-block residency boundary.
     const int large_block_capacity = execution.multiprocessor_count * 6;
     for (int tokens : {large_block_capacity, large_block_capacity + 1}) {
