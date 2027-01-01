@@ -4104,6 +4104,10 @@ int main() {
         }
         failures += check_fp8_a8(fp8, Op::Linear, 2688, 1024, 64, true, 413U,
                                  ninferno::PrefillRoute::A16, true);
+        // A partial last load, the register limit and the first streaming width.
+        for (const int k : {2688, 4096, 4224}) {
+            failures += check_fp8_a8(fp8, Op::Linear, 256, k, 65, true, 417U, kAuto, true);
+        }
         failures += check_fp8_pair_stand_ins(fp8);
         const std::vector<generic::Route> tiles = {{generic::Family::Fp8BlockMma, 4},
                                                    {generic::Family::Fp8BlockMma, 5},
