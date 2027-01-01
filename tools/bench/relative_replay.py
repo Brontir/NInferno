@@ -80,7 +80,9 @@ def verdict(rows, before, after):
     groups = ", ".join(f"{pci:#06x} {band} tokens {form} {policy} {100 * (ratio - 1):+.1f} %"
                        for (pci, band, form, policy), ratio in worse[:5])
     return (f"{told}, and {len(worse)} groups are over 1 % slower ({groups}): fit again from the "
-            "stored races (docs/maintainer/route-regret.md), 40 minutes of a CPU and no GPU")
+            "stored races (docs/maintainer/route-regret.md), 40 minutes of a CPU and no GPU. Where "
+            "the change made a kernel faster or slower the stored times are not its own: race those "
+            "calls, and list the digest with what they say")
 
 
 def main():

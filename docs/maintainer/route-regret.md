@@ -788,9 +788,17 @@ cmp reproduced.inc src/ops/generic/relative_model.inc
 
 The header also names a digest of the inputs the trees were grown on, an architecture each: those of
 one race of every format, policy, width and kernel family. The probe of a start asks eight calls, so
-a change of an input can leave the fit active and the file no longer what this command writes. The
-host test computes the digests again and fails then: fit again from the stored races, which takes 40
-minutes of a CPU and no GPU, or keep the input as the trees know it.
+a change of an input, a kernel's price for one, can leave the fit active on inputs it was not grown
+on. The host test computes the digests again. Where one moved it replays the stored races
+([`relative_replay.py`](../../tools/bench/relative_replay.py), half a minute) against the first
+candidates of the fit, which `firsts/` beside the races holds, and says what to do:
+
+- No group of a board, a band of widths, a format and a policy is over 1 % slower by the stored times:
+  list the new digest in `relative_fit_aged.txt` with the reason.
+- Some group is: fit again from the stored races, 40 minutes of a CPU and no GPU, and write the first
+  candidates of the new fit (`relative_replay.py --write`).
+- The change made a kernel faster or slower, so that the stored times are not its own: race those
+  calls, and list the digest with what they say.
 
 A fit holds the races of one build's kernels. After a change of some of them the calls of the
 changed kernels are raced again, on every board, and `--earlier` and `--earlier-rounds` name the

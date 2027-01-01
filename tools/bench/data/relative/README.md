@@ -71,6 +71,9 @@ with its SM count as `device`, and the kernel identity of the measuring build as
 `rounds/` holds the calls of `races/` timed [as a round runs them](rounds/README.md). The fit takes
 these times instead of those above.
 
+`firsts/` holds the ranking's first candidate of every call of `rounds/` (of `races/` for the RTX
+2080 Ti) as the stored fit gave it, a line a call in the order of the archives.
+
 `earlier/` holds the archives of the fit before this one, races and rounds of older kernels. They
 fill in the calls the new ones do not hold (`--earlier`, `--earlier-rounds`), and all the rounds of
 the RTX 2080 Ti. In them a board's archive holds none of the frozen archive's queries, and the races
