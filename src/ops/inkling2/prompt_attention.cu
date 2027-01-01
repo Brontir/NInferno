@@ -33,15 +33,19 @@ namespace {
 constexpr int kDim = 128, kRel = 16;
 constexpr int kKeys = 64;
 
+// The keys that a strip of distances serves: a tile's, or half of them, so that two CTAs of four
+// warps still fit an SM.
+template <int Warps>
+constexpr int kStripKeys = Warps > 4 ? kKeys : kKeys / 2;
 // The strip's columns: the keys', and as many more as a warp's first and last token are apart.
-template <int G>
-constexpr int kStrip = (kKeys + (15 + G - 1) / G + 7) / 8 * 8;
+template <int G, int Warps>
+constexpr int kStrip = (kStripKeys<Warps> + (15 + G - 1) / G + 7) / 8 * 8;
 
 template <int G, int Warps>
 struct PromptTile {
     __nv_bfloat16 k[kKeys][kDim]; // the queries at first, 128 rows over both
     __nv_bfloat16 v[kKeys][kDim];
-    float strip[Warps][16][kStrip<G>];
+    float strip[Warps][16][kStrip<G, Warps>];
 };
 
 // The pieces of 16 bytes that a thread has of 64 rows of 128 values: a row is shared by two threads
@@ -211,43 +215,45 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
         // The scale, the bias by distance and the mask, which a tile that every row sees whole
         // needs not.
         const bool seen   = key0 + kKeys - 1 <= nearest && (p.window == 0 || key0 > last - p.window);
-        const int nearer  = origin - (key0 + kKeys - 1); // the strip's first distance
-        const bool biased = nearer < p.extent && nearer + kStrip<G> > 0;
-        float (&strip)[16][kStrip<G>] = tile.strip[warp];
-        if (biased) {
-#pragma unroll
-            for (int n = 0; n < kStrip<G> / 8; ++n) {
-                const int distance = nearer + n * 8 + quad;
-                unsigned b[2] = {0U, 0U};
-                float c[4]    = {0.0F, 0.0F, 0.0F, 0.0F};
-                if (distance >= 0 && distance < p.extent) {
-                    const auto* source = reinterpret_cast<const float2*>(
-                        p.bias + static_cast<std::int64_t>(distance) * kRel);
-                    const float2 low = source[t], high = source[4 + t];
-                    b[0] = pack_f16(low.x, low.y), b[1] = pack_f16(high.x, high.y);
-                }
-                mma_f16(c[0], c[1], c[2], c[3], r[0], r[1], r[2], r[3], b[0], b[1]);
-                *reinterpret_cast<float2*>(&strip[quad][n * 8 + 2 * t])     = {c[0], c[1]};
-                *reinterpret_cast<float2*>(&strip[quad + 8][n * 8 + 2 * t]) = {c[2], c[3]};
-            }
-            __syncwarp();
-        }
 #pragma unroll
         for (int j = 0; j < kKeys / 8; ++j) {
 #pragma unroll
             for (int i = 0; i < 4; ++i) { s[j][i] *= scale; }
         }
-        if (biased || !seen) {
+        constexpr int kSpan = kStripKeys<Warps>, kColumns = kStrip<G, Warps>;
 #pragma unroll
-            for (int j = 0; j < kKeys / 8; ++j) {
+        for (int part = 0; part < kKeys / kSpan; ++part) {
+            const int key     = key0 + part * kSpan;
+            const int nearer  = origin - (key + kSpan - 1); // the strip's first distance
+            const bool biased = nearer < p.extent && nearer + kColumns > 0;
+            if (seen && !biased) { continue; }
+            float (&strip)[16][kColumns] = tile.strip[warp];
+            if (biased) {
+#pragma unroll
+                for (int n = 0; n < kColumns / 8; ++n) {
+                    const int distance = nearer + n * 8 + quad;
+                    unsigned b[2]      = {0U, 0U};
+                    float c[4]         = {0.0F, 0.0F, 0.0F, 0.0F};
+                    if (distance >= 0 && distance < p.extent) {
+                        const auto* source = reinterpret_cast<const float2*>(
+                            p.bias + static_cast<std::int64_t>(distance) * kRel);
+                        const float2 low = source[t], high = source[4 + t];
+                        b[0] = pack_f16(low.x, low.y), b[1] = pack_f16(high.x, high.y);
+                    }
+                    mma_f16(c[0], c[1], c[2], c[3], r[0], r[1], r[2], r[3], b[0], b[1]);
+                    *reinterpret_cast<float2*>(&strip[quad][n * 8 + 2 * t])     = {c[0], c[1]};
+                    *reinterpret_cast<float2*>(&strip[quad + 8][n * 8 + 2 * t]) = {c[2], c[3]};
+                }
+                __syncwarp();
+            }
+#pragma unroll
+            for (int j = 0; j < kSpan / 8; ++j) {
 #pragma unroll
                 for (int i = 0; i < 4; ++i) {
                     const int e        = i >> 1;
-                    const int distance = position[e] - (key0 + j * 8 + 2 * t + (i & 1));
-                    float& x           = s[j][i];
-                    if (biased) {
-                        x += strip[quad + 8 * e][distance - nearer] * kLog2E;
-                    }
+                    const int distance = position[e] - (key + j * 8 + 2 * t + (i & 1));
+                    float& x           = s[part * (kSpan / 8) + j][i];
+                    if (biased) { x += strip[quad + 8 * e][distance - nearer] * kLog2E; }
                     if (distance < 0 || (p.window != 0 && distance >= p.window) || !has[e]) {
                         x = -INFINITY;
                     }
