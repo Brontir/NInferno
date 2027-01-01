@@ -146,7 +146,8 @@ int main() {
     };
     const auto [taken, why] = by_itself(moe, "RTX 4060 Ti 16GB");
     check(taken.fits && taken.json.value("expert_offload_why", "") == why &&
-              why.starts_with("the whole model does not fit: "),
+              why.find("GiB of experts in pinned system RAM") != std::string::npos &&
+              why.find("the whole model does not fit: ") != std::string::npos,
           "a start that does not fit takes the offload by itself: " + why);
     check(by_itself(moe, "RTX 5090").second.empty() &&
               by_itself(dense, "RTX 4060 Ti 16GB").second.empty(),

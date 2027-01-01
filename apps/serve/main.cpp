@@ -481,9 +481,7 @@ int run(int argc, char** argv) {
             if (const std::string why = ninferno::serve::offload_reason(std::move(of_artifact));
                 !why.empty()) {
                 options.expert_offload = ninferno::ExpertOffload::Auto;
-                logger->info("choice | the experts in system RAM and the most used on the card, as "
-                             "--expert-offload auto: {} (--expert-offload off: the whole model on "
-                             "the card)",
+                logger->info("choice | {} (--expert-offload off keeps the whole model on the card)",
                              why);
             }
         }

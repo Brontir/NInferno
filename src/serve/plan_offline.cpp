@@ -711,24 +711,29 @@ std::string offload_advice(ServeOptions options) {
 
 std::string offload_reason(const OfflinePlan& whole, const OfflinePlan& offloaded) {
     if (!offloaded.fits || !offloaded.offloaded || offloaded.every_expert_held) { return ""; }
-    if (!whole.fits || !whole.rung) { return "the whole model does not fit: " + whole.reason; }
     const auto tell = [](const OfflinePlan& plan) {
         return runtime::describe_plan_rung(*plan.rung, plan.concurrency);
     };
-    if (!whole.holds_requests &&
-        (offloaded.holds_requests || offloaded.rung->kv_pages > whole.rung->kv_pages)) {
-        return "the whole model leaves the requests " + tell(whole) + ", the offload " +
-               tell(offloaded);
-    }
-    if (whole.seconds && offloaded.seconds &&
-        std::log(*whole.seconds / *offloaded.seconds) > spec::kAskedLoadLoss) {
-        char text[96];
+    char text[96];
+    std::string why;
+    if (!whole.fits || !whole.rung) {
+        why = "the whole model does not fit: " + whole.reason;
+    } else if (!whole.holds_requests &&
+               (offloaded.holds_requests || offloaded.rung->kv_pages > whole.rung->kv_pages)) {
+        why = "the whole model leaves the requests too little context, " + tell(whole) +
+              "; now they have " + tell(offloaded);
+    } else if (whole.seconds && offloaded.seconds &&
+               std::log(*whole.seconds / *offloaded.seconds) > spec::kAskedLoadLoss) {
         std::snprintf(text, sizeof text,
-                      "the request mix is priced at %.2f s, %.2f with the whole model on the card",
+                      "the requests are priced faster so, %.2f s for the mix against %.2f",
                       *offloaded.seconds, *whole.seconds);
-        return text;
+        why = text;
+    } else {
+        return "";
     }
-    return "";
+    std::snprintf(text, sizeof text, "%.1f GiB of experts in pinned system RAM",
+                  static_cast<double>(offloaded.offloaded->host_bytes) / 1073741824.0);
+    return std::string(text) + " and the most used on the card, as --expert-offload auto: " + why;
 }
 
 std::string offload_reason(ServeOptions options) {
@@ -756,9 +761,7 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
             OfflinePlan offloaded = plan_without_load(asked, weight_bytes);
             if (const std::string why = offload_reason(whole, offloaded); !why.empty()) {
                 offloaded.json["expert_offload_why"] = why;
-                offloaded.text += "offload| the experts in system RAM and the most used on the "
-                                  "card, as --expert-offload auto: " +
-                                  why + "\n";
+                offloaded.text += "offload| " + why + "\n";
                 return offloaded;
             }
         } catch (const std::exception&) {} // the whole model's plan says what stops it
