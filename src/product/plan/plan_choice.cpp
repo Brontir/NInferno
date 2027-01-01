@@ -683,6 +683,179 @@ choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::str
     return quant;
 }
 
+std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunInputs& inputs,
+                                    const PlannedSpeculation& planned) {
+    const runtime::DryRunRung* const rung = planned.plan.chosen();
+    if (rung == nullptr || inputs.subject == nullptr || !inputs.subject->resolved) {
+        return std::nullopt;
+    }
+    const auto streams =
+        static_cast<std::int32_t>(std::max<std::uint32_t>(inputs.options.max_concurrency, 1));
+    // Its drafter's rate at the requests asked for, over plain decode's with every expert held.
+    spec::OffloadPrice price{.cache_fraction = 1, .plain_fraction = 1, .streams = streams};
+    const auto offload = offload_price_of(facts, inputs);
+    if (offload) { price = offload->first; }
+    const SpeculativeBackend backend = planned.speculation.engine.backend;
+    const bool drafts                = backend != SpeculativeBackend::None;
+    const spec::Mode mode            = backend == SpeculativeBackend::Mtp ? spec::Mode::Mtp
+                                       : backend == SpeculativeBackend::DFlash2 ? spec::Mode::DFlash2
+                                                                                : spec::Mode::DFlash;
+    const SpeculationSubject subject =
+        drafts ? subject_of_mode(*inputs.subject, mode) : *inputs.subject;
+    const spec::RoundFacts* const rounds = subject.resolved->facts ? &*subject.resolved->facts
+                                           : subject.resolved->planned_facts
+                                               ? &*subject.resolved->planned_facts
+                                               : nullptr;
+    if (rounds == nullptr) { return std::nullopt; }
+    if (const auto own = price.drafter_fraction.find(spec::mode_name(mode));
+        drafts && own != price.drafter_fraction.end()) {
+        price.cache_fraction = own->second;
+    }
+    spec::SelectOptions options;
+    options.portable_within = 0;
+    options.served          = subject.support;
+    const auto rate         = spec::start_rate(subject.resolved->profile, *rounds,
+                                               spec::card_rates(inputs.gpu), price, drafts, options);
+    if (!rate) { return std::nullopt; }
+
+    choice::ModelFacts model = choice_model_of(facts);
+    with_moe_routes(model, facts, inputs.device);
+    with_prefill_routes(model, inputs.device);
+    const choice::CardFacts card = choice_card_of(inputs.gpu);
+    const auto quant             = quant_option_of(facts);
+    choice::Candidate plain =
+        candidate_storages_of(facts, inputs.options, inputs.gpu.compute_capability);
+    plain.kv      = planned.plan.kv_cache;
+    plain.state   = planned.plan.recurrent;
+    plain.drafter = 0;
+    plain.chunk   = rung->rung.prefill_chunk;
+    choice::Task task;
+    task.concurrency = static_cast<std::uint32_t>(streams);
+    task.contexts    = {inputs.options.max_context_automatic ? runtime::kExpertOffloadContext
+                                                             : inputs.options.max_context};
+    // A prompt call routes to nearly every expert and waits for those the cache lacks: by 66 ms a
+    // call on an RTX 4070 Ti and 143 on a 4060 Ti, where their copies take 67 and 150 (#2599).
+    const double held   = drafts ? price.cache_fraction : price.plain_fraction;
+    const double copies = offload
+                              ? (1 - held) * static_cast<double>(facts.model.routed_expert_bytes) /
+                                    price.link_bytes_per_s
+                              : 0;
+    const auto seconds  = [&](std::uint32_t prompt) {
+        const double all = choice::single_request_seconds(model, card, quant, plain, task, prompt);
+        const double answer =
+            task.answer / choice::speed_of(model, card, quant, plain, task.concurrency,
+                                            prompt + task.answer / 2.0, prompt)
+                              .decode_per_stream;
+        const double calls = std::ceil(static_cast<double>(prompt) / plain.chunk);
+        return all - answer + calls * copies + answer / *rate;
+    };
+    double out = std::log(seconds(task.prompt));
+    if (const std::uint32_t prompt = task.long_prompt(); prompt != 0) {
+        out = (out * choice::kMixShortRequests +
+               std::log(seconds(prompt)) * choice::kMixLongRequests) /
+              (choice::kMixShortRequests + choice::kMixLongRequests);
+    }
+    return std::isfinite(out) ? std::optional(std::exp(out)) : std::nullopt;
+}
+
+StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
+                     PlannedSpeculation planned) {
+    const runtime::DryRunPlan& plan = planned.plan;
+    StartPlan out;
+    out.concurrency = std::max<std::uint32_t>(inputs.options.max_concurrency, 1);
+    if (const runtime::DryRunRung* const chosen = plan.chosen()) {
+        out.fits = true;
+        out.rung = chosen->rung;
+        out.holds_requests =
+            runtime::request_need(plan.axes, runtime::kWholeModelLaneTokens).held_by(chosen->rung);
+    }
+    if (plan.expert_cache_mib) {
+        const std::uint64_t routed =
+            facts.model.routed_expert_bytes + facts.model.mtp_routed_expert_bytes;
+        out.every_expert_held = (std::uint64_t{*plan.expert_cache_mib} << 20) >= routed;
+        if (plan.expert_file_layers == 0) { out.pinned_expert_bytes = plan.expert_pinned_bytes; }
+    }
+    out.seconds = [&facts, inputs, planned = std::move(planned)] {
+        return start_seconds(facts, inputs, planned);
+    };
+    return out;
+}
+
+StartPlan start_at_least_memory(const PlanSourceFacts& facts, const DryRunInputs& inputs,
+                                const ChoicePins& pins) {
+    DryRunInputs least = inputs;
+    EngineOptions& o   = least.options;
+    if (!pins.kv) {
+        o.kv_cache           = KvCacheStorage::BFloat16;
+        o.kv_cache_automatic = false;
+        const auto bytes     = [&](KvCacheStorage kv) {
+            return runtime::plan_kv_bytes_per_token(facts.model, kv);
+        };
+        for (const KvOption& kv : kv_options(facts, inputs.device.compute_capability)) {
+            if (kv.allowed && bytes(kv.codec) < bytes(o.kv_cache)) { o.kv_cache = kv.codec; }
+        }
+    }
+    if (!pins.ring && runtime::plan_ring_bytes_per_token(facts.model, o.kv_cache) != 0) {
+        o.sliding_kv_cache = o.kv_cache;
+    }
+    if (!pins.state) {
+        o.recurrent_state           = RecurrentStateStorage::BF16;
+        o.recurrent_state_automatic = false;
+    }
+    if (inputs.ask.automatic) {
+        least.ask.automatic          = false;
+        least.ask.depth_from_profile = false;
+        least.ask.given              = {};
+        o.speculative                = {};
+    }
+    PlannedSpeculation planned = plan_model(facts, least);
+    const bool known           = planned.plan.planned;
+    StartPlan out              = start_plan(facts, least, std::move(planned));
+    if (!known) { out.fits = out.holds_requests = true; } // nothing is said against it
+    return out;
+}
+
+namespace {
+
+// The words of a start that keeps the experts in system RAM by itself; "" where it would not.
+std::string offload_words(const StartPlan& offloaded, const std::string& why) {
+    if (!offloaded.fits || offloaded.pinned_expert_bytes == 0 || offloaded.every_expert_held) {
+        return "";
+    }
+    char pinned[64];
+    std::snprintf(pinned, sizeof pinned, "%.1f GiB of experts in pinned system RAM",
+                  static_cast<double>(offloaded.pinned_expert_bytes) / 1073741824.0);
+    return std::string(pinned) + " and the most used on the card, as --expert-offload auto: " + why;
+}
+
+} // namespace
+
+std::string offload_for_room(const StartPlan& least, const StartPlan& offloaded) {
+    if (!least.fits) { return offload_words(offloaded, "the whole model does not fit"); }
+    if (least.holds_requests ||
+        (!offloaded.holds_requests && offloaded.rung.kv_pages <= least.rung.kv_pages)) {
+        return "";
+    }
+    return offload_words(offloaded,
+                         "the whole model leaves the requests too little context, at most " +
+                             runtime::describe_plan_rung(least.rung, least.concurrency));
+}
+
+std::string offload_for_price(const StartPlan& whole, const StartPlan& offloaded) {
+    // How much faster the offload is to be priced (log): of starts served both ways, the price of
+    // one against the other was up to 16 % too good for the offload (DECISIONS 469, #2599).
+    constexpr double kOffloadPriceMargin = 0.2;
+    if (!whole.fits) { return offload_words(offloaded, "the whole model does not fit"); }
+    const auto alone = whole.seconds ? whole.seconds() : std::nullopt;
+    const auto other = alone && offloaded.seconds ? offloaded.seconds() : std::nullopt;
+    if (!other || std::log(*alone / *other) <= kOffloadPriceMargin) { return ""; }
+    char why[96];
+    std::snprintf(why, sizeof why,
+                  "the requests are priced faster so, %.2f s for the mix against %.2f", *other,
+                  *alone);
+    return offload_words(offloaded, why);
+}
+
 std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
                                               const DryRunInputs& inputs, const ChoicePins& pins,
                                               const std::string& label, OwnContext memory,
