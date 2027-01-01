@@ -81,19 +81,45 @@ void launch_causal_prompt(const CausalAttentionOperands& p, typename Codec::Cach
         blocks.partial         = {reinterpret_cast<__half*>(values),
                                   reinterpret_cast<float2*>(values + rows * kCausalPromptPartialValues)};
     }
-    const bool few =
-        causal_prompt_few(kCtas, G::QHeads, G::KVHeads, rest, schedule.at_once, multiprocessors);
-    const int ctas = few ? div_up(G::GroupSize * rest, kCtas.few_rows)
-                         : causal_prompt_parallel_ctas(kCtas, G::QHeads, G::KVHeads, rest);
+    // K8V4 (HeldValues) can enlist extra warps to fetch and decode V while two
+    // warps take 32 rows. Limit that grid to one CTA per SM. Choose it here
+    // so the sweep, block cuts and merge are the original schedule's.
+    constexpr bool kWorkers = Codec::kTurn == CausalPromptTurn::HeldValues;
+    constexpr int kFewRows  = kWorkers ? 2 * kCausalPromptWarpRows : kCtas.few_rows;
+    const bool few          = kWorkers ? div_up(G::GroupSize * rest, 2 * kCausalPromptWarpRows) *
+                                        G::KVHeads * schedule.at_once <=
+                                    multiprocessors
+                                       : causal_prompt_few(kCtas, G::QHeads, G::KVHeads, rest,
+                                                           schedule.at_once, multiprocessors);
+    const int ctas          = few ? div_up(G::GroupSize * rest, kFewRows)
+                                  : causal_prompt_parallel_ctas(kCtas, G::QHeads, G::KVHeads, rest);
     for (; blocks.first < count; blocks.first += schedule.at_once) {
         const int part = std::min(schedule.at_once, count - blocks.first);
         const dim3 grid(ctas, G::KVHeads, part);
-        if constexpr (kCtas.few_rows > 0) {
+        const auto paired = [&]<class Tile>() {
+            using Pair = CausalPromptPair<Tile>;
+            if constexpr (requires { Pair::kQueryRows; }) {
+                // With another wave, reading the pages again can cost more
+                // than the shorter QK and PV save. Keep the original cuts.
+                const int rows = div_up(G::GroupSize * rest, Pair::kQueryRows);
+                if (static_cast<std::int64_t>(rows) * G::KVHeads * part <= multiprocessors) {
+                    invoke_causal_prompt<Pair, G>(last, cache, metadata,
+                                                  dim3(rows, G::KVHeads, part), blocks, stream);
+                    return true;
+                }
+            }
+            return false;
+        };
+        if constexpr (kFewRows > 0) {
             using Tile = typename Codec::Few;
-            using Few  = CausalPromptShape<Tile, kCtas.few_rows / kCausalPromptWarpRows, 1, true>;
-            if (few) { invoke_causal_prompt<Few, G>(last, cache, metadata, grid, blocks, stream); }
+            using Few  = CausalPromptShape<Tile, kFewRows / kCausalPromptWarpRows, 1, true>;
+            if (few && !paired.template operator()<Tile>()) {
+                invoke_causal_prompt<Few, G>(last, cache, metadata, grid, blocks, stream);
+            }
         }
-        if (!few) invoke_causal_prompt<Parallel, G>(last, cache, metadata, grid, blocks, stream);
+        if (!few && !paired.template operator()<Codec>()) {
+            invoke_causal_prompt<Parallel, G>(last, cache, metadata, grid, blocks, stream);
+        }
         if (count == 1) continue;
         const auto merge = [&]<bool Scan>() {
             causal_prompt_merge_kernel<G, Scan, Codec::kRotatedValues>
