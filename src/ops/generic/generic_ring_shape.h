@@ -556,7 +556,7 @@ inline constexpr double kRingHeavyInstructions = 0.3;
 // 3090 the format's.
 //
 // Past six bytes the 16-bit tiles run as many warps as leave a thread the registers its columns
-// ask for: sixteen, of 128 each, to 16 columns, twelve to 32, eight from 40. With 128 a wider tile
+// ask for: sixteen, of 128 each, to 16 columns and eight past them. With 128 a wider tile
 // reads up to 13 values a unit back from its frame, which are not in L1 beside its stages: five of
 // them made a SwiGLU call of Q2_K at 20 tokens 31 % longer (RTX 3090). The calls whose tile an SM
 // has room for four of (24 columns) or two of (from 40), formats of one to four bits, 4096x3840
@@ -566,10 +566,15 @@ inline constexpr double kRingHeavyInstructions = 0.3;
 //   40          7         -18.8   -2.7                -11.9   +6.8
 //   48          4         -20.1  -11.6                -14.2   -3.9
 //   56          1         -23.6  -17.3                -12.7   -7.3
+// And of 32 columns, 64 rows of one superblock, an SM has room for three in six formats to 112
+// bytes a row. Two are faster (DECISIONS 452), 17408x5120, 5120x17408 and 4096x4096, percent:
+//   formats                     RTX 3090         RTX 3060
+//   IQ1_S, IQ2_XXS              -1 to -12         +3 to -29
+//   Q2_K, IQ3_XXS, Q3_K         -5 to -18         -1 to -33
 [[nodiscard]] constexpr int ring_fed_warps(const RingCodec& codec, const RingWork& work,
                                            const RingTile& tile, double bytes_a_clock) noexcept {
     if (bytes_a_clock <= 0.0 || bytes_a_clock > kRingRichBytes) {
-        return tile.planes == 1 || tile.columns <= 16 ? 16 : tile.columns <= 32 ? 12 : 8;
+        return tile.planes == 1 || tile.columns <= 16 ? 16 : 8;
     }
     return ring_instructions_a_byte(codec, work, tile) > kRingHeavyInstructions ? 8 : 12;
 }
