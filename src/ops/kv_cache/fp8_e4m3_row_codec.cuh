@@ -3,6 +3,7 @@
 // E4M3FN row-scaled D256 KV-cache codec shared by standalone append and causal Attention.
 // Persistent scales cross one FP16 represented-value boundary before codes are formed.
 
+#include "ops/common/e4m3_encode.cuh"
 #include "ops/common/fp8_e4m3.cuh"
 #include "ops/kernel/paged_kv_address.cuh"
 
@@ -57,7 +58,7 @@ __device__ __forceinline__ KVCacheFp8QuantParams kv_cache_fp8_quant_params(float
 
 __device__ __forceinline__ std::uint8_t kv_cache_fp8_quant_code(float x, float inverse_scale) {
     if (inverse_scale == 0.0F) { return 0; }
-    return __nv_cvt_float_to_fp8(x * inverse_scale, __NV_SATFINITE, __NV_E4M3);
+    return ::ninferno::ops::detail::float_to_e4m3(x * inverse_scale);
 }
 
 __device__ __forceinline__ __half2 kv_cache_fp8_code2_to_half2(std::uint16_t storage) {
