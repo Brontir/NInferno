@@ -168,8 +168,9 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a,
     };
 
     // What this thread fetches: of a slot 32 bytes of codes of one row of its activation, 32 bytes
-    // of a weight row, and the four scales of a weight row's 64 values. An NVFP4 plane keeps those
-    // of rows r, r + 32, r + 64 and r + 96 together, so a warp takes such rows.
+    // of a weight row, and the four scales of a weight row's 64 values. The copies go past L1, so
+    // the lanes of one of them take whole sectors together: neighbours the two halves of one, and
+    // for the scales a warp the rows r, r + 32, r + 64 and r + 96 that an NVFP4 plane keeps in one.
     const int slot = tid >> 2, term = (tid >> 1) & 1, a_half = tid & 1;
     const bool slot_ok     = slot < count;
     const std::int64_t src = !slot_ok ? 0 : kFirst ? a.packed_token[col0 + slot] : col0 + slot;
@@ -183,11 +184,11 @@ __global__ __launch_bounds__(kThreads, 1) void moe_a4x2_kernel(GemmArgs a,
     const auto stage       = [&](Tile& to, int step) {
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
-            cp_async_zfill<16>(&to.a[term][slot][placed(slot, a_half * 2 + i)],
-                               x + step * kCodeBytes + a_half * 32 + i * 16, slot_ok ? 16 : 0);
-            cp_async_zfill<16>(&to.b[b_tile][placed(b_tile, b_half * 2 + i)],
+            cp_async_zfill<16>(&to.a[term][slot][placed(slot, i * 2 + a_half)],
+                               x + step * kCodeBytes + i * 32 + a_half * 16, slot_ok ? 16 : 0);
+            cp_async_zfill<16>(&to.b[b_tile][placed(b_tile, i * 2 + b_half)],
                                w.codes + static_cast<std::int64_t>(max(b_from, 0)) * (w.k / 2) +
-                                   step * kCodeBytes + b_half * 32 + i * 16,
+                                   step * kCodeBytes + i * 32 + b_half * 16,
                                b_from >= 0 ? 16 : 0);
         }
         if ((tid & 3) == 0) {
