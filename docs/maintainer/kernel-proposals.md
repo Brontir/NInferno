@@ -8717,3 +8717,20 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+### A prompt's router with x staged once a CTA
+
+- Regime. The BF16 router of a wide call whose sums go through K in one order (the prefill
+  schedule): 256 or 128 experts, 9 to 512 tokens, every board with BF16 tensor cores. The next
+  turn of a chat is such a call in each of 40 layers.
+- Law. A step of this router is 32 values, so a K of 2,048 is 64 steps. Its weights were asked for
+  sixteen steps ahead, x in the step that used it. Each step waited a round trip to memory of
+  about 0.5 us: 33 to 40 us a call however narrow it was.
+- Prediction, written before the bench. Copy the 8 or 16 columns of a CTA over the whole K into
+  shared memory first and ask for weights eight steps ahead: 6 us at 32 tokens on an RTX 4090 and
+  4070 Ti SUPER, and 40 percent less on a full chunk. Required: the register MMA's bytes at every
+  width.
+- Result. The bytes are the same. At 32 tokens 14 to 16 us, so the prediction was too good by a
+  factor of two and a half. On a full chunk it loses, since a narrower tile reads every weight more
+  often. Kept while the grid is one wave of the board's SMs (8 columns) or two (16 columns), which
+  holds for both shapes on three boards (decision 411).
