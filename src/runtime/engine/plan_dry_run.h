@@ -779,6 +779,11 @@ void set_plan_prefill_route_query(PlanPrefillRouteQuery query);
 // and their row index, rounded up.
 inline constexpr std::uint64_t kDiskTableStagingBytes = std::uint64_t(16) << 20;
 
+// Whether a start leaves the model's host table in its file: asked (--host-table disk), or by
+// default where the host cannot pin it now (#1373). False for a model without one.
+[[nodiscard]] bool host_table_on_disk(const PlanModelFacts& model, const PlanDeviceFacts& device,
+                                      HostTablePlacement asked) noexcept;
+
 struct DryRunRung {
     PlanRung rung;
     PlanRungBytes bytes;

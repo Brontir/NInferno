@@ -1875,6 +1875,8 @@ struct PlanSummary {
     // What this model's rounds said at an earlier start of the tile that the weight walk's
     // companion reads ahead for (--round-tiles), one sentence each with both times.
     std::vector<std::string> route_verdicts;
+    // Where the kernel ranking's races timed other kernels than this build's; empty otherwise.
+    std::string kernel_ranking;
     // Every rung, top first: filled by the dry run (ninferno-serve --plan) only.
     std::vector<PlanRungSummary> ladder;
     // The chosen rung's text prefill arena region by region, in the order a chunk takes them, as
@@ -2072,6 +2074,10 @@ struct RuntimeStats {
     std::uint64_t expert_cache_prefill_call_experts = 0;
     std::uint64_t expert_cache_prefill_pcie_experts = 0;
     std::uint64_t expert_cache_prefill_cpu_experts  = 0;
+    // Of the decode calls above, those of a drafter's own layer (an MTP block's).
+    std::uint64_t expert_cache_drafter_staged_calls = 0;
+    std::uint64_t expert_cache_drafter_call_experts = 0;
+    std::uint64_t expert_cache_drafter_pcie_experts = 0;
 
     // The companions of decode graphs (core/weight_walk.h) that gave up, 70 to 100 ms after they
     // began: the replays they ran beside, which took that long or waited for them, and the graphs
@@ -2235,9 +2241,11 @@ struct LoadSummary {
     std::vector<std::string> moe_tune;
     // The route pins given (--prefill-route, --decode-route, --moe-path): one line per pin, with
     // what the startup's calls in its band took (ops/route_pins.h), and a line for a
-    // --route-policy other than the release's or a ranking fit that is stale or aged. Empty
+    // --route-policy other than the release's or a ranking fit that is stale or due. Empty
     // without either.
     std::vector<std::string> route_pins;
+    // What of the routes only the debug log says: an aged ranking whose change was reviewed.
+    std::vector<std::string> route_notes;
     // A speculative drafter's load notes (the dense decoder's DFlash feature projection: split by
     // tap, or whole and why); empty without one.
     std::string drafter;

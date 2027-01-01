@@ -432,6 +432,7 @@ int run_profile(std::string_view label, const Profile& profile,
                     !test::workspace_query_holds(
                         workspace.peak_used(), exact,
                         test::qx_query_covers_prefill_a8(profile.qtype, tokens) ||
+                            test::fp8_query_covers_tiles(profile.qtype, tokens) ||
                             test::query_covers_duel({profile.qtype, policy,
                                                      profile.gate_up_rows / 2, profile.input_rows,
                                                      ops::detail::generic::Epilogue::SwiGlu},

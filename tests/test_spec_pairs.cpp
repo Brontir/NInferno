@@ -957,6 +957,18 @@ int main() {
                    "a pair's profile keeps the model's published floors: " + resolved.basis);
             expect(resolved.drafters.contains("dflash") && resolved.drafters.contains("mtp"),
                    "every measured drafter is attached, not only the chosen one's");
+            // A start that can run no DFlash drafter (a host table read from the disk): the model
+            // is resolved as one without it, over MTP.
+            sp::GpuKey disk     = gpu;
+            disk.block_drafters = false;
+            const auto left =
+                sp::resolve_planned_speculation(std::nullopt, entry, {"mtp", "dflash"}, disk,
+                                                "planned", ada_q4.target, "Q4_K_M", "qwen3_5");
+            expect(left.found() && !left.drafters.contains("dflash") &&
+                       left.drafters.contains("mtp") &&
+                       !sp::drafting_modes(left.profile).contains(sp::Mode::DFlash),
+                   "a start without block drafters is offered one: " +
+                       left.profile.overall.config.label());
             // A target no pair measured (other weights, another bit class: no sibling): the plan's
             // load facts are this model's own pair's (its repo in any case, any commit), never
             // another model's (#1315 review).

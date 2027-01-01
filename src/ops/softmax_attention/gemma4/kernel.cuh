@@ -536,7 +536,13 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     const int G          = group.size();
     const int tokens     = args.tokens;
     const int rows_total = tokens * G;
-    const int window     = args.window;
+    // tall_same_bytes admits 256 rows only on a full layer. gemma4_attention
+    // requires every visible row in this cache and forbids call_rows there.
+    // The chained byte tile is faster with the original addressing.
+    constexpr bool FullPage = Ring && WR == detail::kGemma4TallerWarpRows && Geo::Pow2 &&
+                              (Br >> Geo::GLog2) <= Bc &&
+                              Bc == (1 << detail::kGemma4PageTokensLog2) && !(Chain && Fp8);
+    const int window     = FullPage ? 0 : args.window;
     const int capacity   = args.capacity;
     // Prefill row blocks hold whole tokens: Br / G of them, Br rows for a power-of-two group, and
     // the rows past block_rows of the CTA (fewer than G) are idle for any other group. Decode row
@@ -797,6 +803,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     [[maybe_unused]] float ring_scales[2][Ring && Fp8 ? RingIters : 1];
     const auto stage = [&](bool value_plane, int k0, int dead_rows) {
         const int valid_rows = min(Bc, range_hi - k0);
+        // Here k0 is an absolute page boundary and the tile fits on this page.
+        const int page = FullPage && table != nullptr ? detail::gemma4_kv_page_slot(table, k0) : k0;
         // The tile's rows from this one on are the call's own, in their own storage.
         const int own_from  = !Partial && args.call_k != nullptr ? p0 - k0 : Bc;
         // A decode tile spans at most two pages. Resolve its two
@@ -823,6 +831,9 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         // A row's elements in the storage it lies in: `ring` and `own` are the two planes' starts.
         const std::int64_t own_plane = static_cast<std::int64_t>(kv_head) * args.call_capacity * D;
         const auto row_at            = [&](const auto* ring, const auto* own, int row, int width) {
+            if constexpr (FullPage) {
+                return ring + plane / (D / width) + static_cast<std::int64_t>(page + row) * width;
+            }
             return (row >= own_from ? own + own_plane / (D / width) : ring + plane / (D / width)) +
                    static_cast<std::int64_t>(slot_of(row)) * width;
         };
@@ -1260,7 +1271,15 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 s[nt][2 + j]  = sees[1](key) ? s[nt][2 + j] : NegInf;
             }
         };
-        if constexpr (Ring) {
+        if constexpr (FullPage && (Fp8 || Chain)) {
+            // The absolute query block divides and aligns within a page. Every
+            // preceding page is visible to the entire block. Keep individual tests
+            // on its final page and on both incomplete ends of the query grid.
+            if (range_hi - k0 <= Bc || row_base < 0 || row_end - row_base < block_rows) {
+#pragma unroll
+                for (int nt = 0; nt < QKN; ++nt) mask_pair(nt);
+            }
+        } else if constexpr (Ring) {
             const int low  = max(sees[0].lo, sees[1].lo);
             const int high = min(sees[0].hi, sees[1].hi) - (Bc - 1);
             if (__any_sync(0xffffffffu, k0 < low || k0 > high)) {

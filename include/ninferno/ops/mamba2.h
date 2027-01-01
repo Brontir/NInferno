@@ -50,9 +50,9 @@ struct Mamba2Geometry {
 /**
  * The selective state scan. xbc is the convolution's output, contiguous BF16 [H*P + 2*G*N, T]:
  * rows [0, H*P) are x, then G blocks of N rows of B, then G blocks of N rows of C. dt is BF16
- * [H, T] (strided columns allowed); dt_bias, a_log and d are FP32 [H]; states FP32 or BF16 [N, P, H, S] (BF16: the
- * recurrence still runs in FP32 and the state is rounded once when stored).
- * Per token t of a row, per head h (group g), in FP32:
+ * [H, T] (strided columns allowed); dt_bias, a_log and d are FP32 [H]; states FP32 or BF16 [N, P,
+ * H, S] (BF16: the recurrence still runs in FP32 and the state is rounded once when stored). Per
+ * token t of a row, per head h (group g), in FP32:
  *
  *   dt      = clamp(softplus(dt[h,t] + dt_bias[h]), dt_min, dt_max)
  *   s[n,p]  = s[n,p] * exp(-dt * exp(a_log[h])) + dt * B[g,n,t] * x[h,p,t]
@@ -62,11 +62,15 @@ struct Mamba2Geometry {
  *
  * A speculative verify pass passes store_state = false (the slots' states are only read) and a
  * dt_record (contiguous BF16 [H, T]), which receives dt[h,t] as read.
+ *
+ * Only set join_previous after the input convolution. The scan can then read its
+ * state, slots and constants before the convolution completes. Consecutive scans
+ * of the same state require the default stream ordering.
  */
 void mamba2_scan(const Tensor& xbc, const Tensor& dt, const Tensor& dt_bias, const Tensor& a_log,
                  const Tensor& d, Tensor& states, const Tensor& slots, std::int32_t batch,
                  const Mamba2Geometry& geometry, Tensor& y, cudaStream_t stream,
-                 bool store_state = true, Tensor* dt_record = nullptr);
+                 bool store_state = true, Tensor* dt_record = nullptr, bool join_previous = false);
 
 /// One row of a verify pass to commit: its state is read from source_slot, and the state after
 /// its first `commit` recorded columns is written to dest_slot.
