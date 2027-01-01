@@ -898,32 +898,6 @@ void test_drafter_kind_under_offload() {
         check(pr::plan_model(moe, inputs).speculation.joint_scale == priced,
               "the plan reports the prices that its start runs by");
     }
-
-    // A plan from a repository's name knows a drafter in a file of its own by its size alone, and
-    // a start uploads it beside the target: the cache gives it that room (#2599).
-    pr::SpeculationSubject beside = subject;
-    beside.attached_drafters      = {spec::DrafterDecl{.name = "dflash", .kind = "dflash"}};
-    inputs.subject                = &beside;
-    inputs.options.expert_offload = ninferno::ExpertOffload::Auto;
-    const auto held_with          = [&](std::uint64_t bytes) {
-        inputs.drafter_bytes = bytes;
-        const auto price     = pr::offload_price_of(moe, inputs);
-        if (!price || !price->first.drafter_fraction.contains("dflash")) { return -1.0; }
-        return price->first.drafter_fraction.at("dflash");
-    };
-    const double unknown = held_with(0), known = held_with(std::uint64_t{1} << 30);
-    std::cout << "35B offloaded: DFlash's start holds " << unknown << " of the experts, " << known
-              << " with a drafter of 1 GiB beside it\n";
-    check(known > 0 && known < unknown, "a separate drafter's weights leave the cache less room");
-
-    // The prompts of a start are priced on the kernels of its quantization, which a plan from a
-    // repository's name knows by the label alone.
-    const auto planned = pr::plan_model(moe, inputs);
-    const auto as_q3   = pr::start_seconds(moe, inputs, planned, "UD-Q3_K_S");
-    const auto as_none = pr::start_seconds(moe, inputs, planned, "");
-    std::cout << "35B offloaded: the mix takes " << as_q3.value_or(0) << " s as Q3_K_S, "
-              << as_none.value_or(0) << " without a label\n";
-    check(as_q3 && as_none && *as_q3 < *as_none, "the label tells the prompts' kernels");
 }
 
 // A target not converted yet is priced at the draft head rows its conversion will keep

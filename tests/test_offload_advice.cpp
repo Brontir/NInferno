@@ -3,8 +3,11 @@
 // sparse file, on named boards: no GPU and no weights.
 
 #include "convert/ggml_quants.h"
+#include "convert/gguf_headers.h"
 #include "convert_native/gguf_writer.h"
 #include "product/plan/plan_choice.h"
+#include "product/plan/plan_facts.h"
+#include "product/plan/plan_quants.h"
 #include "serve/plan_offline.h"
 #include "serve/serve_options.h"
 
@@ -194,6 +197,52 @@ int main() {
     other.every_expert_held   = false;
     other.pinned_expert_bytes = 0;
     check(pr::offload_for_room(whole_plan, other).empty(), "a host that cannot pin the experts");
+
+    // What a plan from a repository's name knows of the same start (#2599): the size of a drafter
+    // in a file of its own, which takes its room from the cache, and the label in place of each
+    // matrix's format, which tells the kernels of its prompts.
+    std::string error;
+    const auto device = pr::plan_device_of_board("4060 Ti 16GB,linux,headless", &error);
+    check(device.has_value(), "RTX 4060 Ti: " + error);
+    pr::PlanSourceFacts facts =
+        pr::plan_facts_of_gguf(ninferno::convert::read_gguf_header(moe), fs::file_size(moe));
+    for (auto& linear : facts.model.linears) { linear.format.clear(); }
+    facts.shape.quant_label.clear();
+    facts.shape.base_models = {"Qwen/Qwen3.6-35B-A3B"};
+    pr::DryRunInputs inputs;
+    inputs.device = *device;
+    inputs.gpu    = pr::gpu_key_of(*device);
+    pr::SpeculationSubject subject =
+        pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+                                              .facts         = facts,
+                                              .gguf          = true,
+                                              .with_drafters = true,
+                                              .quant         = "UD-IQ3_XXS",
+                                              .commit = "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d"},
+                            inputs.gpu);
+    subject.attached_drafters           = {{.name = "dflash", .kind = "dflash"}};
+    inputs.subject                      = &subject;
+    inputs.ask.per_request_from_profile = true;
+    inputs.options.max_concurrency      = 4;
+    inputs.options.max_context          = 8192;
+    inputs.options.expert_offload       = ninferno::ExpertOffload::Auto;
+    const auto held_with                = [&](std::uint64_t bytes) {
+        inputs.drafter_bytes = bytes;
+        const auto price     = pr::offload_price_of(facts, inputs);
+        if (!price || !price->first.drafter_fraction.contains("dflash")) { return -1.0; }
+        return price->first.drafter_fraction.at("dflash");
+    };
+    const double alone = held_with(0), beside = held_with(std::uint64_t{1} << 30);
+    std::cout << "a start with DFlash holds " << alone << " of the experts, " << beside
+              << " with the drafter's 1 GiB beside them\n";
+    check(beside > 0 && beside < alone - 0.03,
+          "a separate drafter's weights take the cache's room");
+    const auto planned  = pr::plan_model(facts, inputs);
+    const auto labelled = pr::start_seconds(facts, inputs, planned, "UD-Q3_K_S");
+    const auto unnamed  = pr::start_seconds(facts, inputs, planned, "");
+    std::cout << "the mix takes " << labelled.value_or(0) << " s with its label, "
+              << unnamed.value_or(0) << " without\n";
+    check(labelled && unnamed && *labelled < *unnamed, "the label tells the prompts' kernels");
 
     fs::remove_all(dir);
     if (failures == 0) { std::cout << "offload advice OK\n"; }
