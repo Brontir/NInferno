@@ -64,38 +64,6 @@ Entries A-F and M come from the candidates table of #619 (section 4), G from #84
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
 ### Mixed IQ2 experts on the eight-slot exact tile
-### Compact parity on eight-slot IQ2_XXS Down
-
-- **Regime.** Exact register MMA, native BF16. K512, single eight-slot subtile,
-  unit row step and complete rows. W4×1 keeps the ordinary K order and W1×4
-  the invariant split. At T1–32 the first screen used Qwen4 35B-A3B UD-IQ1_S
-  blk.8. Of the 40 trunk banks, 32 use this Down encoding.
-- **Count.** 8,448 unique weight bytes per W4×1 CTA. Four steps, two
-  rows per lane, eight groups and 128 threads give 8,192 signed lookups.
-  W1×4 has 2,048 lookups. Each CTA precomputes the 128 parity patterns
-  once and reads a single 256-word level table. Expand one half on use.
-  Apply the sign with the two byte permutations that produce BF16.
-- **Frozen estimate.** 1.15–1.40× over the existing decoder, 1.04–1.09× over
-  simple transfers from #2445 and #2471. Require byte equality and 1.05×
-  on multiple devices. Confirmation predicted at least 1.20× and 1.08×
-  on rotating direct W4×1 and W1×4 after the screen. Keep the planner.
-- **A/B.** Against d95532225, alternating ABBA/BAAB graph replay. Screen
-  on RTX 3070, 3090, 4090, 5080 with seven quartets gave 1.419×
-  and 1.130×. The first route exceeded the forecast and the
-  second missed it. The split CTA amortizes its table over fewer groups.
-  No Nsight Compute counter attribution. Held-out UD-IQ1_M blk.6,
-  eleven quartets per case, 3090, 4060 Ti, 4090, 5080
-  at T1–64. Rotating direct gave 1.396× and 1.127×.
-  Including hot and relocated jobs gave 1.366× and 1.114×. Against the
-  strongest transferred control per case the ratios were 1.033×
-  and 1.047×. Against the faster of both old reduction orders
-  W4×1 gave 1.302×. No output mismatches in 14,512
-  comparisons. These are isolated kernel timings with real weights and
-  generated BF16 inputs and top-8 assignments.
-- **Decision.** Proposed for both existing eight-slot orders. R8, prefill,
-  other codecs and uncovered shapes keep their implementation.
-
-### IQ2_S paired index bytes for exact expert steps
 
 **Regime.** Decision 313 splits mixed experts into two A16 launches. At K2048, T1–32,
 schedule 0, each half still uses the generic path after decision 377. Pinned Qwen4 35B-A3B
@@ -8299,41 +8267,6 @@ The Linux pre-wait audit found no undeclared loads in 116 kernels.
   to 4352 on 16-row tiles. No change to plan selection or A8. The
   timings cover one A16 stage only. On 360 additional real-bank cases,
   the minimum against the faster of stock 8 and 32 slots was 1.157×.
-
-### Pair IQ4_NL code loads in the unsplit MoE Down schedule
-
-- **Regime.** The short MoE gap next to the split-K entry below. Gemma 4
-  26B UD-IQ3_XXS uses IQ4_NL Down in 29/30 banks. The speed profile
-  chooses four warps over rows at K704, six K visits in the stock decoder.
-  One job of up to eight slots, direct aligned experts, native BF16.
-- **Count.** 64 × 22 × 18 = 25,344 unique weight bytes per active CTA.
-  The generic loader sees the half-step tail on every visit. Issue eleven
-  complete pairs instead. An aligned 64-bit load per lane covers a whole
-  32-byte sector per quad. Two 32-bit instructions touch that sector
-  twice. Exchange one word with the XOR-1 partner per row and pair. Keep
-  two m16n8k16 instructions per scale and the original 22 FP32 FMAs per
-  element. This changes load requests and issue cost, no DRAM byte claim.
-- **Frozen forecasts.** 1.10–1.35× against the generic schedule, 1.05×
-  against the faster of both existing schedules. The paired preload
-  screen expected 5–12% on Ada over its two-visit predecessor. That
-  prediction failed. Its full register unroll Q measured
-  0.944× against current on a 4090. A shared table Z gave
-  1.226× on a 3090. Require identical bytes and at least 5% over
-  the stronger production timing on multiple boards. Preserve the split
-  schedule's different order. No schedule choice by timing.
-- **Test.** Real UD-IQ3_S layer 22, H2816, 128 experts, synthetic top-8
-  jobs and activations, T1–64, eleven alternating ABBA/BAAB samples per
-  cell. Four SM86 boards (3060/70/80/90). The Z confirmation expected
-  1.10–1.22×. It gave 1.206× across direct cases. Q instead gave
-  1.304×, with 1.281× over current for rotating spread and uniform,
-  1.161× over the faster stock median, 98/104 at least 1.05×.
-  Recheck Q's integrated guard on 3070/90, repeat on 3090 and add a 3060. Forecast
-  1.10–1.30× rotating. Actual 1.281×, 1.131× against
-  the faster order. No byte mismatches. No end-to-end speed claim.
-- **Scope.** The existing native BF16 paired-step architecture range
-  only. The 5080 lacked a 5% lead over faster stock in its screen.
-  Other widths, stages and geometries retain their implementations.
-
 ### Exact IQ4_NL grouped Down over two 32-value blocks at a time
 
 - Regime. A16 Down in the narrow invariant route. One eight-slot job,
@@ -9644,3 +9577,71 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
   GateUp alone with generated inputs.
 - On our boards (decision 418): kept on RTX 50. Served with decision 414: +1.4 % with one chat and
   +1.2 % with two, `fast`, Qwen4 35B UD-IQ2_XXS on an RTX 5070 Ti.
+
+### Compact parity on eight-slot IQ2_XXS Down
+
+- **Regime.** Exact register MMA, native BF16. K512, single eight-slot subtile,
+  unit row step and complete rows. W4×1 keeps the ordinary K order and W1×4
+  the invariant split. At T1–32 the first screen used Qwen4 35B-A3B UD-IQ1_S
+  blk.8. Of the 40 trunk banks, 32 use this Down encoding.
+- **Count.** 8,448 unique weight bytes per W4×1 CTA. Four steps, two
+  rows per lane, eight groups and 128 threads give 8,192 signed lookups.
+  W1×4 has 2,048 lookups. Each CTA precomputes the 128 parity patterns
+  once and reads a single 256-word level table. Expand one half on use.
+  Apply the sign with the two byte permutations that produce BF16.
+- **Frozen estimate.** 1.15–1.40× over the existing decoder, 1.04–1.09× over
+  simple transfers from #2445 and #2471. Require byte equality and 1.05×
+  on multiple devices. Confirmation predicted at least 1.20× and 1.08×
+  on rotating direct W4×1 and W1×4 after the screen. Keep the planner.
+- **A/B.** Against d95532225, alternating ABBA/BAAB graph replay. Screen
+  on RTX 3070, 3090, 4090, 5080 with seven quartets gave 1.419×
+  and 1.130×. The first route exceeded the forecast and the
+  second missed it. The split CTA amortizes its table over fewer groups.
+  No Nsight Compute counter attribution. Held-out UD-IQ1_M blk.6,
+  eleven quartets per case, 3090, 4060 Ti, 4090, 5080
+  at T1–64. Rotating direct gave 1.396× and 1.127×.
+  Including hot and relocated jobs gave 1.366× and 1.114×. Against the
+  strongest transferred control per case the ratios were 1.033×
+  and 1.047×. Against the faster of both old reduction orders
+  W4×1 gave 1.302×. No output mismatches in 14,512
+  comparisons. These are isolated kernel timings with real weights and
+  generated BF16 inputs and top-8 assignments.
+- **Decision.** Proposed for both existing eight-slot orders. R8, prefill,
+  other codecs and uncovered shapes keep their implementation.
+
+### Pair IQ4_NL code loads in the unsplit MoE Down schedule
+
+- **Regime.** The short MoE gap next to the split-K entry below. Gemma 4
+  26B UD-IQ3_XXS uses IQ4_NL Down in 29/30 banks. The speed profile
+  chooses four warps over rows at K704, six K visits in the stock decoder.
+  One job of up to eight slots, direct aligned experts, native BF16.
+- **Count.** 64 × 22 × 18 = 25,344 unique weight bytes per active CTA.
+  The generic loader sees the half-step tail on every visit. Issue eleven
+  complete pairs instead. An aligned 64-bit load per lane covers a whole
+  32-byte sector per quad. Two 32-bit instructions touch that sector
+  twice. Exchange one word with the XOR-1 partner per row and pair. Keep
+  two m16n8k16 instructions per scale and the original 22 FP32 FMAs per
+  element. This changes load requests and issue cost, no DRAM byte claim.
+- **Frozen forecasts.** 1.10–1.35× against the generic schedule, 1.05×
+  against the faster of both existing schedules. The paired preload
+  screen expected 5–12% on Ada over its two-visit predecessor. That
+  prediction failed. Its full register unroll Q measured
+  0.944× against current on a 4090. A shared table Z gave
+  1.226× on a 3090. Require identical bytes and at least 5% over
+  the stronger production timing on multiple boards. Preserve the split
+  schedule's different order. No schedule choice by timing.
+- **Test.** Real UD-IQ3_S layer 22, H2816, 128 experts, synthetic top-8
+  jobs and activations, T1–64, eleven alternating ABBA/BAAB samples per
+  cell. Four SM86 boards (3060/70/80/90). The Z confirmation expected
+  1.10–1.22×. It gave 1.206× across direct cases. Q instead gave
+  1.304×, with 1.281× over current for rotating spread and uniform,
+  1.161× over the faster stock median, 98/104 at least 1.05×.
+  Recheck Q's integrated guard on 3070/90, repeat on 3090 and add a 3060. Forecast
+  1.10–1.30× rotating. Actual 1.281×, 1.131× against
+  the faster order. No byte mismatches. No end-to-end speed claim.
+- **Scope.** The existing native BF16 paired-step architecture range
+  only. The 5080 lacked a 5% lead over faster stock in its screen.
+  Other widths, stages and geometries retain their implementations.
+
+On our boards (decision 430): kept on RTX 30. Gemma 4 26B UD-IQ3_XXS in `fast` on an RTX 3090 gains
+1.7 % with one chat and 4.8 % with four.
