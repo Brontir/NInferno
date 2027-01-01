@@ -741,11 +741,16 @@ void test_neutral_prefill_frontier() {
            "a frontier before the first static one has no grid point");
     expect(rs::neutral_prefill_frontier(16, 20, turn) == std::optional<std::uint32_t>(14),
            "a frontier inside an off-grid segment moves to its static start");
-    // A long prompt: a segment that starts off the grid admits only its start; one on the grid
-    // admits grid points.
+    // A long prompt: each segment's grid is counted from its start, wherever that lies.
     const std::vector<std::uint32_t> history{1000, 1003, 2048, 2051};
-    expect(rs::neutral_prefill_frontier(1900, 4000, history) == std::optional<std::uint32_t>(1003),
-           "an off-grid segment start is the only neutral point of its segment");
+    expect(rs::neutral_prefill_frontier(1900, 4000, history) ==
+               std::optional<std::uint32_t>(1003 + 896),
+           "a segment that starts off the grid has one of its own");
+    expect(rs::neutral_prefill_frontier(1060, 4000, history) == std::optional<std::uint32_t>(1003),
+           "the first tokens of a segment have its start alone");
+    expect(rs::neutral_prefill_frontier(2047, 4000, history) ==
+               std::optional<std::uint32_t>(1003 + 960),
+           "a grid point of its own stays 17 tokens before the next static frontier");
     expect(rs::neutral_prefill_frontier(900, 4000, history) == std::optional<std::uint32_t>(896),
            "the first segment admits grid points");
     expect(rs::neutral_prefill_frontier(990, 4000, history) == std::optional<std::uint32_t>(960),
