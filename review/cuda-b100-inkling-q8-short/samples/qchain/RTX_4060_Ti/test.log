@@ -1,0 +1,33 @@
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_9Q8DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_9Q8DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 58 registers, used 1 barriers, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 39.329 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_9Q8DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_9Q8DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 58 registers, used 1 barriers, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 34.994 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_9Q8DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_9Q8DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 35.843 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_9Q8DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_9Q8DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 34.380 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic14q8_short_storeENS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic14q8_short_storeENS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 7680 bytes smem, 560 bytes cmem[0]
+ptxas info    : Compile time = 21.601 ms
+dependency=0
+PASS checks=397 cpu_values=47896 worst=0.030910648
