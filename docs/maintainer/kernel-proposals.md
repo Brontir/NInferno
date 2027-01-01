@@ -11367,3 +11367,14 @@ increase the spills.
   No new plan, price input, workspace or launch. R8 and wide jobs keep
   their routes. Served in `exact`: +0.7 to +1.8 % on an
   RTX 3090 and a 4070 Ti SUPER. Decision 457.
+
+## Gather across chunks in a short single-query depth mix
+
+- **Seen.** With nine chunks per token, every output block read 60 floats per chunk even when
+  only the squares and the dot products for two to six states were live.
+- **Idea.** Pack these two groups. Let one warp read multiple chunks per instruction, then
+  recover the same order of FP32 additions with shuffles while the block reads the states.
+- **Prediction.** More than 5% against the two existing ways of evaluating short mixes.
+- **Measured.** Across seven runs on five boards, 315/315 direct cases cleared 5% over the
+  faster control, with a 1.155x geometric mean. Including RMS the mean was 1.106x.
+  Combining the two kernels of the tail instead had cost 2.5% in an earlier screen.
