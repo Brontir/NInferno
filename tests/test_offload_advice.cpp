@@ -206,8 +206,6 @@ int main() {
     check(device.has_value(), "RTX 4060 Ti: " + error);
     pr::PlanSourceFacts facts =
         pr::plan_facts_of_gguf(ninferno::convert::read_gguf_header(moe), fs::file_size(moe));
-    for (auto& linear : facts.model.linears) { linear.format.clear(); }
-    facts.shape.quant_label.clear();
     facts.shape.base_models = {"Qwen/Qwen3.6-35B-A3B"};
     pr::DryRunInputs inputs;
     inputs.device = *device;
@@ -237,6 +235,8 @@ int main() {
               << " with the drafter's 1 GiB beside them\n";
     check(beside > 0 && beside < alone - 0.03,
           "a separate drafter's weights take the cache's room");
+    for (auto& linear : facts.model.linears) { linear.format.clear(); }
+    facts.shape.quant_label.clear();
     const auto planned  = pr::plan_model(facts, inputs);
     const auto labelled = pr::start_seconds(facts, inputs, planned, "UD-Q3_K_S");
     const auto unnamed  = pr::start_seconds(facts, inputs, planned, "");
