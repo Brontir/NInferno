@@ -63,6 +63,55 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Let the Inkling 2 prompt warps walk bias, scores and values without meeting
+
+Before measuring at 67c01e161 (#2493 and #2510). A CTA on a wide
+Inkling 2 Mini prefill meets four times over 64 keys, including
+conversion of both BF16 cache rows where they land. Read a pair
+directly and write it once as halves in alternate buffers. The
+warps can then score and use the current pair with one meeting at
+the turn. A full-width distance strip beside both pairs needs
+100 KiB. Try two half strips or omit the columns which the grouped
+rows cannot address. Try reading either one or two steps ahead.
+Predict a gain of 8 to 20% on global attention with 16K keys,
+0 to 10% on the sliding window, for prompt chunks up to 4096.
+Large register and shared memory footprints are the risks.
+
+Compare complete D128 calls against #2493 at 24/8, including both
+available 64- and 128-row schedules. The rounded products, ordered
+FP32 recurrence, bias, sink, mask and output must agree bytewise
+before timing. Use the actual 1024x16 FP32 biases from sliding
+layer zero and global layer 17 of Mini. Report the 40 sliding
+and 8 global visits separately and together. Use a simple split
+only if it wins in practice, with no board or model lookup.
+
+Result. Keep two half strips and the extra register read on the
+existing eight-warp launch. Shared storage rises by 16 KiB to
+84 KiB (88 KiB for one query head per KV head). Converting at the
+register-to-shared write removes a second pass over both planes.
+The four-warp launch and the invariant reference keep their work.
+
+The first final-source series used RTX 4070 Ti, 4080 SUPER, 5070 Ti
+and 5080, 11 shuffled turns and sliding bias 14 held out from the
+pilot. Across 72 cells at ratios 1 through 4, every median paired
+speedup over the faster current shape exceeded 5%, median +15.29%.
+For Mini, global attention gained 6.88 to 16.04% and sliding gained
+16.58 to 23.03%, more than expected. On the 5080, 4096 global
+queries after 28672 keys took 14649 then 13702 us at the low end.
+On the 4070 Ti, 4096 sliding queries from empty took 799 then
+649 us at the high end. On the 4080 SUPER the 64-row control won
+the sliding baseline for 1024 queries after 5001, 231 to 199 us.
+Times are medians. Speedups use paired ratios.
+
+A separate forward then reverse order with both controls gained
+7.51 to 23.94% in 24 Mini cells at 4096 queries on RTX 3090,
+4060 Ti, 4080 SUPER and 5080. All measured kernels matched the
+original output bytes. The timings cover a complete attention
+call with generated Q/K/V and public FP32 distance weights.
+The 48-visit estimate excludes cache construction and the rest of
+the model. The relative cost of global attention grows with prior
+length, so the sliding gain alone would overstate the benefit.
+
 ### Stage an adjacent KV pair before reducing the current pair in Inkling 2 attention
 
 - **Regime.** D128 grouped decode, three Q heads per KV head. Inkling 2
