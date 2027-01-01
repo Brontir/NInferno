@@ -1797,7 +1797,9 @@ private:
             round_waits_since_ = unit_started;
         } else if (!scheduler_.concurrent_prefill()) {
             for (const auto& waiting : slots_) {
-                if (waiting && waiting->is_decode_ready()) { waiting->held_by_prompts_ns += unit_ns; }
+                if (waiting && waiting->is_decode_ready()) {
+                    waiting->held_by_prompts_ns += unit_ns;
+                }
             }
         }
         // Nothing is owed after a prompt's last chunk: its request decodes with the rest.
