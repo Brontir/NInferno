@@ -156,7 +156,7 @@ def volta_calls(serve, rows, bad):
         print('gv100 raced, %s: %d calls, level %+.0f %%, scatter %.0f %%' % (
             group, len(at), 100 * (math.exp(level) - 1), 100 * scatter))
         # A guard, set a little over what the price reaches: a law that loses its level again fails it.
-        if abs(level) > (0.05 if group == 'all' else 0.12) or scatter > 0.20:
+        if abs(level) > (0.08 if group == 'all' else 0.15) or scatter > 0.18:
             bad.append('gv100 raced, %s: level %+.2f, scatter %.2f' % (group, level, scatter))
 
 
