@@ -226,8 +226,15 @@ bool wide_prefill(std::int32_t tokens, std::int32_t window, bool fp8) {
     return (!fp8 || kFp8Hardware) && tokens >= kWidePrefillMinTokens;
 }
 
-// Whether a call of `tokens` tokens that the tall tile takes has it at 256 rows.
-bool gemma4_taller(std::int32_t tokens) {
+// Whether a call of `tokens` tokens that the tall tile takes has it at 256 rows. The bytes are
+// those of 128 rows, so a prompt's cut may change it, where both heights fold the same key tiles
+// for a row: in a layer without a window (the tiles of one begin with the block of rows) whose
+// 256 rows are no more tokens than a tile has keys (kSpanBlock in kernel.cuh).
+bool gemma4_taller(std::int32_t tokens, int group, std::int32_t window) {
+    if (window != 0 || group < 1 || (group & (group - 1)) != 0 ||
+        16 * kGemma4TallerWarpRows / group > kGemma4TallKeys) {
+        return false;
+    }
     const Gemma4PrefillSlices slices = g_prefill_slices.load(std::memory_order_relaxed);
     if (slices != Gemma4PrefillSlices::Auto) { return slices == Gemma4PrefillSlices::Wide; }
     return tokens >= kGemma4TallerTokens;
@@ -722,7 +729,7 @@ bool gemma4_attention_prefill_wide(std::int32_t head_dim, std::int32_t q_heads,
                                  (Geo::Parts == 1 && gemma4_taller_tile(kGemma4BuildArch) &&
                                   kGemma4Fp16Full<Geo, kGemma4BuildArch> &&
                                   gemma4_tall_window(window) && !invariant_routes_active() &&
-                                  gemma4_taller(tokens));
+                                  gemma4_taller(tokens, q_heads / kv_heads, window));
                       });
     return wide;
 }
@@ -778,7 +785,7 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
                 if (gemma4_tall_window(args.window) &&
                     (kGemma4VoltaHmma || !invariant_routes_active())) {
                     if constexpr (gemma4_taller_tile(kGemma4BuildArch)) {
-                        if (gemma4_taller(args.tokens)) {
+                        if (gemma4_taller(args.tokens, group, args.window)) {
                             full.template operator()<kGemma4TallerWarpRows, kGemma4TallKeys>();
                             return;
                         }
