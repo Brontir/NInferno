@@ -1,0 +1,7 @@
+RTX_4060_Ti sm_89
+Cuda compilation tools, release 12.8, V12.8.93
+S regs=63 local=0 shared=21080
+B regs=63 local=0 shared=21080
+H regs=64 local=0 shared=21080
+N regs=63 local=0 shared=21076
+PASS checks=1496 seed=66157 reps=9

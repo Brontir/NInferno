@@ -1,0 +1,178 @@
+[
+  {
+    "run": "lph018",
+    "gpu": "RTX_3090",
+    "kit": "lp978",
+    "arch": "86",
+    "seed": 66157,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 438,
+    "arms": [
+      "B",
+      "H",
+      "N"
+    ],
+    "pass": "PASS checks=1496 seed=66157 reps=9"
+  },
+  {
+    "run": "lph018",
+    "gpu": "RTX_5060_Ti",
+    "kit": "lp978",
+    "arch": "120a",
+    "seed": 66157,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 438,
+    "arms": [
+      "B",
+      "H",
+      "N"
+    ],
+    "pass": "PASS checks=1496 seed=66157 reps=9"
+  },
+  {
+    "run": "lph018",
+    "gpu": "RTX_5070_Ti",
+    "kit": "lp978",
+    "arch": "120a",
+    "seed": 66157,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 438,
+    "arms": [
+      "B",
+      "H",
+      "N"
+    ],
+    "pass": "PASS checks=1496 seed=66157 reps=9"
+  },
+  {
+    "run": "lph018",
+    "gpu": "RTX_5080",
+    "kit": "lp978",
+    "arch": "120a",
+    "seed": 66157,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 438,
+    "arms": [
+      "B",
+      "H",
+      "N"
+    ],
+    "pass": "PASS checks=1496 seed=66157 reps=9"
+  },
+  {
+    "run": "lph019",
+    "gpu": "RTX_3070",
+    "kit": "lp978",
+    "arch": "86",
+    "seed": 66157,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 438,
+    "arms": [
+      "B",
+      "H",
+      "N"
+    ],
+    "pass": "PASS checks=1496 seed=66157 reps=9"
+  },
+  {
+    "run": "lph019",
+    "gpu": "RTX_3090",
+    "kit": "lp978",
+    "arch": "86",
+    "seed": 66157,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 438,
+    "arms": [
+      "B",
+      "H",
+      "N"
+    ],
+    "pass": "PASS checks=1496 seed=66157 reps=9"
+  },
+  {
+    "run": "lph019",
+    "gpu": "RTX_4060_Ti",
+    "kit": "lp978",
+    "arch": "89",
+    "seed": 66157,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 438,
+    "arms": [
+      "B",
+      "H",
+      "N"
+    ],
+    "pass": "PASS checks=1496 seed=66157 reps=9"
+  },
+  {
+    "run": "lph019",
+    "gpu": "RTX_4080S",
+    "kit": "lp978",
+    "arch": "89",
+    "seed": 66157,
+    "rounds": 9,
+    "keys": [
+      "n",
+      "top",
+      "rows",
+      "mode",
+      "arm"
+    ],
+    "cells": 438,
+    "arms": [
+      "B",
+      "H",
+      "N"
+    ],
+    "pass": "PASS checks=1496 seed=66157 reps=9"
+  }
+]
