@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -716,11 +717,14 @@ int many_lanes_distribution_contract() {
 
 // A wide list with its winners interleaved across two full groups and a one-token final group.
 // Invalid ranks in the final partial must not contribute, including when cap is odd.
-int uneven_groups_contract() {
-    constexpr int vocab = 32769;
+int uneven_groups_contract(int vocab) {
     std::vector<float> column(vocab + 1, -32.0f);
     for (int i = 0; i < 64; ++i) { column[512 * i] = 0.125f * (i % 5); }
     column[vocab - 1] = 1.0f;
+    if (vocab > 65536) {
+        // Equal negative winners above and below the 16-bit id boundary.
+        for (int i = 0; i < vocab; i += 512) column[i] = -0.5f;
+    }
     column[vocab]     = 100.0f;
     ops::SamplingConfig config;
     config.temperature = 0.75f;
@@ -946,6 +950,27 @@ int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_w
         std::cerr << "token_logprobs(" << what << ")\n";
         ++failures;
     };
+    // The same row as a request's own columns, without its settings on the device.
+    for (int row = 0; row < batch; ++row) {
+        if (wanted[row] < 0) { continue; }
+        const std::size_t at = static_cast<std::size_t>(row);
+        Tensor column(static_cast<std::uint16_t*>(device_logits.p) + at * physical_rows,
+                      DType::BF16, {physical_rows, 1});
+        Tensor token(static_cast<std::int32_t*>(device_sampled.p) + row, DType::I32, {1});
+        DeviceBuffer device_one = to_device(std::vector<ops::TokenLogprobs>(1));
+        ops::token_logprobs(column, token, token_domain, wanted[row],
+                            static_cast<ops::TokenLogprobs*>(device_one.p), nullptr);
+        cuda_synchronize();
+        const ops::TokenLogprobs one    = from_device<ops::TokenLogprobs>(device_one, 1)[0];
+        const ops::TokenLogprobs& other = got[at];
+        const auto count                = static_cast<std::size_t>(std::max(one.count, 0));
+        if (one.count != other.count ||
+            std::memcmp(&one.sampled, &other.sampled, sizeof(float)) != 0 ||
+            std::memcmp(one.ids, other.ids, count * sizeof(std::int32_t)) != 0 ||
+            std::memcmp(one.values, other.values, count * sizeof(float)) != 0) {
+            fail("row " + std::to_string(row) + " as a request's column: another record");
+        }
+    }
     for (int row = 0; row < batch; ++row) {
         const ops::TokenLogprobs& result = got[static_cast<std::size_t>(row)];
         const std::string label = "domain " + std::to_string(token_domain) + " row " + std::to_string(row);
@@ -1503,7 +1528,8 @@ int main() {
     failures += tied_shortlist_contract();
     failures += capped_distribution_contract();
     failures += many_lanes_distribution_contract();
-    failures += uneven_groups_contract();
+    failures += uneven_groups_contract(32769);
+    failures += uneven_groups_contract(66049);
     failures += real_shape_distribution_contract();
     failures += rng_key_contract();
     failures += last_greedy_partial_contract();

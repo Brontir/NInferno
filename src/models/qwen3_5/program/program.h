@@ -690,7 +690,7 @@ public:
 
     [[nodiscard]] std::uint32_t row_stride() const noexcept { return row_stride_; }
 
-    // Per row, as runtime::GeneratedRound::logprobs (empty: no row asked).
+    // Beside the tokens, as runtime::GeneratedRound::logprobs (empty: no row asked).
     [[nodiscard]] std::span<const ops::TokenLogprobs> logprobs() const noexcept {
         return logprobs_;
     }
