@@ -1,0 +1,109 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.91.07, P1, 2700 MHz, 44, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main4altU16attention_kernelILi3ELb1EEEvNS1_10AttnParamsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main4altU16attention_kernelILi3ELb1EEEvNS1_10AttnParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 6240 bytes smem
+ptxas info    : Compile time = 36.800 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main4altP16attention_kernelILi3ELb1EEEvNS1_10AttnParamsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main4altP16attention_kernelILi3ELb1EEEvNS1_10AttnParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 6240 bytes smem
+ptxas info    : Compile time = 35.050 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main4altB16attention_kernelILi3ELb1EEEvNS1_10AttnParamsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main4altB16attention_kernelILi3ELb1EEEvNS1_10AttnParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 6240 bytes smem
+ptxas info    : Compile time = 34.589 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi16EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi16EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 18.751 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi15EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi15EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 18.402 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi14EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi14EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 17.874 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi13EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi13EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 17.361 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi12EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi12EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 17.112 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi11EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi11EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 15.492 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi10EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi10EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 15.230 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi9EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi9EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 14.348 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi8EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi8EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 13.792 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi7EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi7EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 13.236 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi6EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi6EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 12.720 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi5EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi5EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 12.226 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi4EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi4EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers
+ptxas info    : Compile time = 11.801 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi3EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi3EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 33 registers, used 0 barriers
+ptxas info    : Compile time = 11.287 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi2EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main26attention_join_wide_kernelILi2EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 25 registers, used 0 barriers
+ptxas info    : Compile time = 10.827 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main16attention_kernelILi3ELb1EEEvNS1_10AttnParamsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35_GLOBAL__N__2a56810e_7_main_cu_main16attention_kernelILi3ELb1EEEvNS1_10AttnParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 6240 bytes smem
+ptxas info    : Compile time = 36.785 ms
+BODY ink U 1484 SHFL=54 FADD=69 MOV=147 WARPSYNC=28 CALL=4 FFMA=176 MUFU=25
+BODY ink P 1484 SHFL=54 FADD=69 MOV=147 WARPSYNC=28 CALL=4 FFMA=176 MUFU=25
+BODY ink B 1431 SHFL=48 FADD=69 MOV=143 WARPSYNC=25 CALL=4 FFMA=176 MUFU=25
+BODY ink A 1507 SHFL=60 FADD=92 MOV=166 WARPSYNC=31 CALL=4 FFMA=176 MUFU=25
+PASS groups=127 checks=681 cpu_values=16256 worst=0.0016558743
