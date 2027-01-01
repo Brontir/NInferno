@@ -129,10 +129,12 @@ void launch_r8_gemm(generic::WeightCodec codec, bool frag, Stage stage, int sche
 
 namespace {
 
-// The two route choices tests compare against their alternatives (set_mx8, set_fused_combine).
+// The route choices tests compare against their alternatives (set_mx8, set_fused_combine,
+// set_staged_router).
 std::atomic<bool> g_mx8{true};
 std::atomic<bool> g_fused_combine{true};
 std::atomic<int> g_mx8_wide_slots{kMoeMx8WideSlots};
+std::atomic<bool> g_staged_router{true};
 std::atomic<int> g_w4a8_ctas{-1}; // a sweep's (set_w4a8_ctas)
 
 } // namespace
@@ -1587,6 +1589,12 @@ void launch_wide_router(MoeRouterKernel router, const MoeWeights& w, const Geome
                               stream);
         return;
     }
+    if (p.router_schedule == kPrefillSchedule &&
+        generic::codec_of(w.router) == generic::WeightCodec::Bf16 &&
+        g_staged_router.load(std::memory_order_relaxed) &&
+        launch_router_staged(args, device_class().sms, stream)) {
+        return;
+    }
     const int tile      = router_tile(g, p.router_schedule, t);
     const auto schedule = schedule_info(tile);
     launch_gemm(
@@ -2257,6 +2265,8 @@ void set_mx8(bool enabled) { g_mx8.store(enabled, std::memory_order_relaxed); }
 void set_mx8_wide_slots(int slots) { g_mx8_wide_slots.store(slots, std::memory_order_relaxed); }
 
 void set_fused_combine(bool enabled) { g_fused_combine.store(enabled, std::memory_order_relaxed); }
+
+void set_staged_router(bool enabled) { g_staged_router.store(enabled, std::memory_order_relaxed); }
 
 void set_w4a8_ctas(int ctas) { g_w4a8_ctas.store(ctas, std::memory_order_relaxed); }
 

@@ -928,18 +928,25 @@ static_assert(arena_tickets::kMoeCombine + kCombineTickets <= arena_tickets::kMo
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
                         const SelectArgs* select = nullptr, const PlanArgs* plan = nullptr);
 
+// The BF16 router of a wide call whose plan sums K in one order (kPrefillSchedule): the register
+// MMA's bytes with x staged in shared memory, for the calls that fill a board of `sms` SMs at most
+// twice. False: not a call for it, nothing launched.
+[[nodiscard]] bool launch_router_staged(const GemmArgs& args, int sms, cudaStream_t stream);
+
 // The caller's BF16 [E, T] logits as FP32 (MoeConfig::router_input_logits), and the R8 activations
 // the router quantizes beside its own work where the gate/up needs them.
 void launch_projected_router(const GemmArgs& args, cudaStream_t stream);
 
 // Route choices the test compares with their alternatives, process-wide: the MXFP4 banks'
 // block-scaled MMA against MXFP8 activations (sm_120a family builds; the int8 W4A8 otherwise) and
-// the R8 down stage's fused combine. Both are on by default.
+// the R8 down stage's fused combine, and the staged router (launch_router_staged) against the
+// register MMA's. All are on by default.
 void set_mx8(bool enabled);
 // The slots an expert has on average from which MXFP4 banks take the tile of 128
 // (kMoeMx8WideSlots); either tile gives the same bytes.
 void set_mx8_wide_slots(int slots);
 void set_fused_combine(bool enabled);
+void set_staged_router(bool enabled);
 // The CTAs of a W4A8 tile an SM holds in the launches from here on (moe_bench --ctas), -1:
 // moe_w4a8_ctas's.
 void set_w4a8_ctas(int ctas);
