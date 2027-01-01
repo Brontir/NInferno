@@ -714,9 +714,14 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
     spec::SelectOptions options;
     options.portable_within = 0;
     options.served          = subject.support;
-    const auto rate         = spec::start_rate(subject.resolved->profile, *rounds,
-                                               spec::card_rates(inputs.gpu), price, drafts, options);
-    if (!rate) { return std::nullopt; }
+    const spec::CardRates rates = spec::card_rates(inputs.gpu);
+    const auto rate =
+        spec::start_rate(subject.resolved->profile, *rounds, rates, price, drafts, options);
+    // A plain step of these requests by the price that rounds have, which servers under load are
+    // held against (tests/test_spec_step_exam.cpp). The choice's estimate ranks the formats of one
+    // model; beside the same servers it is 20 % short to 28 % long (#2599).
+    const auto step = spec::StepPrices(*rounds, rates).plain(streams);
+    if (!rate || !step) { return std::nullopt; }
 
     choice::ModelFacts model = choice_model_of(facts);
     with_moe_routes(model, facts, inputs.device);
@@ -742,12 +747,17 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
                               : 0;
     const auto seconds  = [&](std::uint32_t prompt) {
         const double all = choice::single_request_seconds(model, card, quant, plain, task, prompt);
-        const double answer =
-            task.answer / choice::speed_of(model, card, quant, plain, task.concurrency,
-                                            prompt + task.answer / 2.0, prompt)
-                              .decode_per_stream;
-        const double calls = std::ceil(static_cast<double>(prompt) / plain.chunk);
-        return all - answer + calls * copies + answer / *rate;
+        const auto estimated = [&](double context) {
+            return 1 /
+                   choice::speed_of(model, card, quant, plain, task.concurrency, context, prompt)
+                       .decode_per_stream;
+        };
+        // Those servers had short contexts: what the keys of this one add is the estimate's.
+        const double deep    = estimated(prompt + task.answer / 2.0);
+        const double token   = *step + deep - estimated(task.answer / 2.0);
+        const double calls   = std::ceil(static_cast<double>(prompt) / plain.chunk);
+        const double prompts = all - task.answer * deep + calls * copies;
+        return prompts + task.answer * token / *rate;
     };
     double out = std::log(seconds(task.prompt));
     if (const std::uint32_t prompt = task.long_prompt(); prompt != 0) {
