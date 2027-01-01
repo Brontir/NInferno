@@ -1,6 +1,7 @@
 // The Inkling 2 family Ops (ninferno/ops/inkling2.h) against FP64 oracles of their stated
 // mathematics, evaluated from the represented (BF16 / FP32) inputs.
 #include "core/device.h"
+#include "core/device_class.h"
 #include "ninferno/ops/inkling2.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -571,6 +572,39 @@ int append_columns_case(int tokens) {
     return 0;
 }
 
+int sink_case(int n, int k, int t) {
+    const ops::ScopedInvariantRoutes invariant;
+    auto values = to_device_bf16(bf16_values(k * t, 370u, -2, 2));
+    auto matrix = to_device_bf16(bf16_values(n * k, 371u, -1, 1));
+    Weight w{};
+    w.qtype  = QType::BF16;
+    w.layout = QuantLayout::Contiguous;
+    w.qdata = w.payload = matrix.p;
+    w.payload_bytes     = std::size_t(n) * k * 2;
+    w.n = w.shape[0] = w.padded_shape[0] = n;
+    w.k = w.shape[1] = w.padded_shape[1] = k;
+    w.ndim                               = 2;
+    DeviceBuffer result(2 * n * t), ref(2 * n * t);
+    Tensor x(values.p, DType::BF16, {k, t}), y(result.p, DType::BF16, {n, t}),
+        expected(ref.p, DType::BF16, {n, t});
+    DeviceArena work(4U << 20);
+    DeviceContext device;
+    const auto run = [&](Tensor& output) {
+        return ops::try_inkling2_sink(x, w, output, work, device.stream);
+    };
+    if (t > 8 || n % 8 || k % 32 || !device_class().features.mma_bf16_native) return run(y) ? 1 : 0;
+    Tensor alias(x.data, DType::BF16, {n, t});
+    if (run(alias)) return 1;
+    --w.payload_bytes;
+    if (run(y)) return 1;
+    ++w.payload_bytes;
+    ops::linear(x, w, expected, ops::LinearPolicy::A16Only, work, device.stream);
+    if (!run(y)) return 1;
+    cuda_synchronize(device.stream);
+    return verify_exact("inkling2_sink", from_device<std::uint16_t>(ref, n * t),
+                        from_device<std::uint16_t>(result, n * t));
+}
+
 enum class KvLayout { Ring, Images, Paged };
 
 // Per batch row b: keys 0..last_b appended in calls of `chunk` (gemma4_kv_append through the row's
@@ -863,6 +897,11 @@ int main() {
     failures += prepare_case(false, 91u);
     failures += append_columns_case(64);
     failures += append_columns_case(65);
+    for (int t : {1, 3, 4, 8, 9}) failures += sink_case(24, 2304, t);
+    failures += sink_case(8, 1024, 4);
+    failures += sink_case(64, 4096, 3);
+    failures += sink_case(17, 2304, 4);
+    failures += sink_case(24, 2248, 4);
     failures += attention_case(0, 16, 101u, KvLayout::Ring);  // the bias ends below the context
     failures += attention_case(8, 8, 111u, KvLayout::Ring);   // a ring of window + chunk - 1 slots
     failures += attention_case(0, 128, 121u, KvLayout::Ring); // every distance biased

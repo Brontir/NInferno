@@ -10383,3 +10383,23 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+### Half tiles for Inkling 2 sink projections
+
+- **Count.** With 24 query heads, one of two 16-row register MMA blocks
+  masks half its output. Three eight-row CTAs use the same BF16 steps,
+  retain two accumulator components per lane and exchange half as many
+  FP32 partials per block. Preserve both eight and sixteen K-warp folds.
+- **Prediction.** Exceed 1.10× at K2304, N24, T1–8. Compare against
+  plain and latency RMMA on the same reduction order. Screen fixed K,
+  narrower tiles, packed handoff and a transpose as separate controls.
+- **Measured.** On Inkling 2 Mini UD-IQ3_XXS block 9 the dynamic
+  eight-row form measured 1.715×. A fixed-width four-row transpose
+  was 1.068× as fast as that form. Keep K dynamic. On block 18,
+  nine paired rounds, RTX 3090, 4060 Ti, 4080 S, 5060 Ti and 5080,
+  generated inputs, one and 24 addresses, 1.727× over the best
+  same-order control and 1.548× over the best of either K partition.
+  The latter includes a different rounding order as a timing control.
+  All 160 isolated real-weight cells cleared 1.05×. The selected
+  partition's bytes match exactly. A profile capture on SM89 replaced
+  48 sink projections at T1, 3, 4 and 8 with no further grid changes.
