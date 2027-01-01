@@ -1,0 +1,32 @@
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE1ELi256ELi6ELb1ELi0ELb1ELb0ELb0ELb1EEEvPK14__nv_bfloat162S5_S5_PS3_ilf' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE1ELi256ELi6ELb1ELi0ELb1ELb0ELb0ELb1EEEvPK14__nv_bfloat162S5_S5_PS3_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 15.558 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE1ELi256ELi5ELb1ELi0ELb1ELb0ELb0ELb1EEEvPK14__nv_bfloat162S5_S5_PS3_ilf' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE1ELi256ELi5ELb1ELi0ELb1ELb0ELb0ELb1EEEvPK14__nv_bfloat162S5_S5_PS3_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 14.169 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27rmsnorm_ragged_short_kernelILi6EEEvPK5uint2S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops27rmsnorm_ragged_short_kernelILi6EEEvPK5uint2S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 70 registers, used 1 barriers, 384 bytes cmem[0]
+ptxas info    : Compile time = 17.656 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27rmsnorm_ragged_short_kernelILi5EEEvPK5uint2S4_PS2_if' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops27rmsnorm_ragged_short_kernelILi5EEEvPK5uint2S4_PS2_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 1 barriers, 384 bytes cmem[0]
+ptxas info    : Compile time = 15.900 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE1ELi256ELi6ELb1ELi0ELb1ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops25rmsnorm_cta_bf16x2_kernelILNS0_11RmsEpilogueE1ELi256ELi6ELb1ELi0ELb1ELb0ELb0ELb0EEEvPK14__nv_bfloat162S5_S5_PS3_ilf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 404 bytes cmem[0]
+ptxas info    : Compile time = 17.159 ms
+PASS checks=414
