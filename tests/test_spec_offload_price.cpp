@@ -297,8 +297,8 @@ int main() {
             assistant.rows        = 1;
             assistant.per_draft   = true;
             dense.drafters["mtp"] = assistant;
-            // The law's gains of two and three drafts: 1.447 and 1.439 at one request, 1.12 and
-            // 1.11 at four, 1.12 and 1.16 at eight.
+            // The law's gains of two and three drafts: 1.465 and 1.462 at one request, 1.141 and
+            // 1.136 at four, 1.137 and 1.183 at eight.
             const auto depth = [&](std::int32_t streams, double held = 0.5, double three = 0.95,
                                    double rise = 0.12, double prose = 1) {
                 Profile p = profile_of();
@@ -326,7 +326,7 @@ int main() {
             expect(one == 2 && eight == 3,
                    "a server for one and one for eight choose depths of their own; got " +
                        std::to_string(one) + " and " + std::to_string(eight));
-            // Two drafts lead by 3.5 % at one request and by 5.5 % at two, and lose 1.4 % to three
+            // Two drafts lead by 3.2 % at one request and by 5.5 % at two, and lose 2.0 % to three
             // at four: a server for four takes three, whatever two win below (DECISIONS 352).
             const int four = depth(4, 0.35, 1.0, 0.4), alone = depth(1, 0.35, 1.0, 0.4);
             expect(four == 3 && alone == 2,
