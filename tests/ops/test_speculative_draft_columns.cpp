@@ -467,11 +467,26 @@ int main() {
     // A single free column forces the first chain draft only without a competing copy.
     // Include a non-power-of-two choice count and launch the full fifteen warps.
     for (bool copies : {false, true}) { failures += run_columns(5, 15, 2, 9, copies, seed++); }
+    // One draft evaluates competing choices in one warp. Wider
+    // rows can split the work, including the 271-slot upper bound.
+    for (int k : {1, 2, 7, 15}) {
+        for (int width : {17, 18, 32}) {
+            failures += run_columns(16, k, width, 9, true, seed++, true);
+        }
+    }
+    // A matched prefix needs no slot for an alternative copy.
+    // Test copies shorter than, equal to and longer than the draft.
+    std::uint32_t matched_seed = 17001;
+    for (int k : {1, 3, 7}) {
+        for (int width : {2, 4, 8}) {
+            failures += run_columns(8, k, width, 9, true, matched_seed++, true);
+        }
+    }
     // Nine ranks make the winning slot cross warp boundaries between successive places.
     // The full output width exercises repeated maximum and minimum reductions.
     for (bool copies : {false, true}) { failures += run_columns(9, 7, 32, 9, copies, seed++); }
     // Hit the 32-, 64- and 128-entry stripe boundaries, their first overflow
-    // and a 255-entry draft. A longer copy may take the shared scan above 256.
+    // and a 255-entry draft. The final register stripe covers a longer copy.
     for (bool copies : {false, true}) {
         for (const int k : {2, 4, 8}) {
             failures += run_columns(15, k, 32, 9, copies, seed++);
@@ -479,14 +494,14 @@ int main() {
         }
         failures += run_columns(16, 15, 32, 9, copies, seed++);
     }
-    // Place recovery uses ranks, or ranks + 1 with a copy. Include every legal width.
+    // Place recovery uses ranks, or ranks + 1 at a fork. Include every legal width.
     for (int ranks = 2; ranks <= 16; ++ranks) {
         failures += run_columns(ranks, 15, 32, 9, true, seed++);
         failures += run_columns(ranks, 15, 32, 9, false, seed++);
     }
     // Every legal prefix length, including ties and zero-share places.
     for (int k = 1; k <= 15; ++k) { failures += run_columns(7, k, 32, 9, false, seed++); }
-    // Force more than 256 slots. Test conflicts at place zero and copies that
+    // Test conflicts at place zero and copies that
     // agree throughout the draft prefix and run beyond its last place.
     failures += run_columns(16, 15, 17, 9, true, seed++, true);
     failures += run_columns(8, 4, 32, 9, true, seed++, true);

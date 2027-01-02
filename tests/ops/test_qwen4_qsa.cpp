@@ -639,16 +639,19 @@ struct Fixture {
                 if (nv > oq::kTopPools) {
                     ++selections;
                     const double t = oq::threshold_score(oscores);
+                    // BF16 rounds a key and its query by 2^-9 each, so a score is up to 1/256 off,
+                    // and a swap has that twice: its pool's and the threshold's.
+                    const double near = std::max(2e-2, t / 128);
                     std::set<int> so(sel_o.begin(), sel_o.end()), sk(sel_k.begin(), sel_k.end());
                     for (int j : so)
                         if (!sk.count(j)) {
                             ++near_tie_swaps;
-                            check(std::abs(oscores[j] - t) <= 2e-2,
+                            check(std::abs(oscores[j] - t) <= near,
                                   label + ": oracle pool dropped far from the threshold");
                         }
                     for (int j : sk)
                         if (!so.count(j))
-                            check(std::abs(oscores[j] - t) <= 2e-2,
+                            check(std::abs(oscores[j] - t) <= near,
                                   label + ": pool taken far from the threshold");
                 }
                 // FP64 attention over J(r) of the kernel's selection.
@@ -1621,6 +1624,18 @@ int main(int argc, char** argv) {
             h.seed     = 5050 + total;
             cases.push_back(h);
         }
+        // Six MMA columns of head pairs. Test both sides of the
+        // shortened panel and an incomplete final pool in each row.
+        for (int width : {9, 10, 11, 12, 13}) {
+            Case h;
+            h.name     = "medium_score_grid_" + std::to_string(width);
+            h.width    = width;
+            h.contexts = {4101, 2705};
+            h.valid    = {width, width - 3};
+            h.heads    = 24;
+            h.seed     = 4810 + width;
+            cases.push_back(h);
+        }
         // A short tile split into pairs or groups of four can end inside either group.
         for (const int width : {2, 3, 4, 5, 7, 8}) {
             Case h;
@@ -1630,6 +1645,18 @@ int main(int argc, char** argv) {
             h.valid    = {width, width - 1};
             h.heads    = 24;
             h.seed     = 2050 + width;
+            cases.push_back(h);
+        }
+        // A ragged score walk spanning noncontiguous pages. The
+        // final stage does not have keys for every warp.
+        {
+            Case h;
+            h.name     = "wide_score_walk";
+            h.width    = 65;
+            h.contexts = {33041, 3685};
+            h.valid    = {65, 33};
+            h.heads    = 24;
+            h.seed     = 4872;
             cases.push_back(h);
         }
         // Decode scores across the two-way and four-way head split.

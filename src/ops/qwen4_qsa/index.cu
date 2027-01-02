@@ -257,7 +257,7 @@ inline constexpr int kScorePools = 64; // pools a step
 // one order, so a score's bytes follow its row and pool alone. Grid (ceil(blocks / (64 Steps)),
 // ceil(W / R), B): a CTA scores R rows against Steps tiles of 64 pools, one tile ahead in flight;
 // a warp takes 16 pools of a tile. The keys are the MMA's rows, two rows' four heads its columns.
-template <int R, bool Split = false>
+template <int R, bool Split = false, bool Slab = false>
 __global__ void __launch_bounds__(kScorePools * 2)
     qsa_score_kernel(const float* __restrict__ query, RowsView rows, CacheView cache,
                      SelectionView sel, int steps) {
@@ -291,11 +291,33 @@ __global__ void __launch_bounds__(kScorePools * 2)
     const int end             = min(visible, j0 + steps * kScorePools);
     const std::int32_t* table = table_of(cache, rows.table_rows[b]);
     // The rows of an ldmatrix fragment on the eight 16-byte columns of the banks.
-    const auto issue = [&](int stage, int from) {
-        for (int e = tid; e < kScorePools * (kDim / 8); e += kScorePools * 2) {
-            const int p = e / (kDim / 8), c = e % (kDim / 8);
-            cp_async<16>(&ks[stage][p][c ^ (p & 7)],
-                         cache.pooled + pooled_row(table, min(from + p, end - 1)) + c * 8);
+    // Eight steps of four pages fit in one warp. Clamp the table
+    // addresses even for lanes outside a partial final stage.
+    int page_base = 0;
+    if constexpr (Slab) page_base = table[min(j0 / kPagePools + lane, (end - 1) / kPagePools)];
+    const int initial = j0;
+    const auto issue  = [&](int stage, int from) {
+        if constexpr (Slab) {
+            const int first_pool = from + warp * kPagePools;
+            // A trailing warp may have no live pools. Keep the table access
+            // inside the live prefix and finish the page with its last key.
+            const int physical =
+                __shfl_sync(0xffffffffU, page_base, (first_pool - initial) / kPagePools);
+            const auto* page =
+                cache.pooled + static_cast<std::int64_t>(physical) * kPagePools * kDim;
+            const int last = max(0, end - 1 - first_pool);
+#    pragma unroll
+            for (int i = 0; i < kPagePools / 2; ++i) {
+                const int p = 2 * i + (lane >> 4), c = lane & 15;
+                cp_async<16>(&ks[stage][warp * kPagePools + p][c ^ (p & 7)],
+                             page + min(p, last) * kDim + c * 8);
+            }
+        } else {
+            for (int e = tid; e < kScorePools * (kDim / 8); e += kScorePools * 2) {
+                const int p = e / (kDim / 8), c = e % (kDim / 8);
+                cp_async<16>(&ks[stage][p][c ^ (p & 7)],
+                             cache.pooled + pooled_row(table, min(from + p, end - 1)) + c * 8);
+            }
         }
     };
     if constexpr (single) {
@@ -385,8 +407,14 @@ void launch_score(const float* query, RowsView rows, CacheView cache, SelectionV
         std::int64_t(tiles) * groups * rows.batch / (2 * std::max(device_class().sms, 1));
     const int steps = R > 8 ? static_cast<int>(std::clamp<std::int64_t>(waves, 1, 8)) : 1;
     const dim3 grid((tiles + steps - 1) / steps, groups, rows.batch);
-    qsa_score_kernel<R, Split>
-        <<<grid, kScorePools * 2, 0, stream>>>(query, rows, cache, sel, steps);
+    auto kernel = qsa_score_kernel<R, Split>;
+#    if NINFERNO_BUILD_ARCH == 89
+    // On Ada the table prefetch pays off with at least half the lanes used.
+    if constexpr (R == 16) {
+        if (steps >= 4 && tile > 12) kernel = qsa_score_kernel<R, Split, true>;
+    }
+#    endif
+    kernel<<<grid, kScorePools * 2, 0, stream>>>(query, rows, cache, sel, steps);
     CUDA_CHECK(cudaGetLastError());
 }
 #else
@@ -1132,6 +1160,11 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
 #    else
             launch_score<8>(q, r, c, s, stream);
 #    endif
+        } else if (tile <= 12 && std::int64_t((s.blocks + kScorePools - 1) / kScorePools) * batch <=
+                                     device_class().wave(2)) {
+            // Both schedules fit this grid in two resident CTAs
+            // per SM. A single step only needs six MMA fragments.
+            launch_score<12>(q, r, c, s, stream);
         } else {
             launch_score<16>(q, r, c, s, stream);
         }

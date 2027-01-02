@@ -60,6 +60,15 @@ __global__ __launch_bounds__(kEightWarps * 32) void select_eight_kernel(SelectAr
     select_token_lanes<PerLane, true>(a, token, threadIdx.x & 31);
 }
 
+// Use one staged score row per warp. A standalone call does not
+// need the fused planner's assignment words.
+__global__ __launch_bounds__(kEightWarps * 32) void select_score_kernel(SelectArgs a) {
+    const int warp  = threadIdx.x / 32;
+    const int token = blockIdx.x * kEightWarps + warp;
+    if (token >= a.tokens) return;
+    __shared__ unsigned row[kEightWarps][kWideExperts];
+    select_token_lanes<16, true, true>(a, token, threadIdx.x & 31, nullptr, row[warp]);
+}
 template <bool Distributed>
 __global__ __launch_bounds__(kPlanWarps * 32) void plan_kernel(PlanArgs a) {
     extern __shared__ int plan_smem[];
@@ -554,6 +563,14 @@ __global__ void combine_pairs_kernel(CombineArgs a) {
 } // namespace
 
 void launch_select(const SelectArgs& args, cudaStream_t stream) {
+    if (args.experts > 256 && args.experts <= kWideExperts && args.top_k >= 8 &&
+        args.tokens > kPlanWarps && args.tokens <= (kSelectWarps / 4) * device_class().sms) {
+        const unsigned blocks =
+            static_cast<unsigned>((args.tokens + kEightWarps - 1) / kEightWarps);
+        select_score_kernel<<<blocks, kEightWarps * 32, 0, stream>>>(args);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     if (args.tokens > kPlanWarps && args.top_k == 8 &&
         (args.experts == 128 || args.experts == 256)) {
         const unsigned blocks =

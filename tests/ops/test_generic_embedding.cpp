@@ -71,6 +71,12 @@ int main() {
         return 77;
     }
     int errors = 0;
+    for (QType q : {QType::GGML_IQ4_NL, QType::GGML_IQ4_XS}) {
+        errors += gather(q, 2048, 127);
+        errors += gather(q, 2048, 128);
+        errors += gather(q, 2816, 192);
+        errors += gather(q, 4096, 128, 2);
+    }
     for (const auto& f : kFormatFacts) {
         // BF16, Q6, Q8 and row-BF16 FP8 have dedicated embedding routes.
         if (!f.codec || f.q == QType::BF16 || f.q == QType::Q6_G64_FP16 ||
@@ -79,7 +85,20 @@ int main() {
         errors += gather(f.q, 768, 1);
         errors += gather(f.q, 768, 342);
     }
+    for (QType q : {QType::Q3_G64_FP16, QType::Q3_G128_FP16}) {
+        errors += gather(q, 2048, 127);
+        errors += gather(q, 2048, 128);
+        errors += gather(q, 2816, 192);
+        errors += gather(q, 4096, 128, 4);
+        errors += gather(q, 2048, 128, 2);
+    }
     errors += gather(QType::GGML_Q4_K, 5120, 7, 1);
+    for (QType q : {QType::GGML_IQ3_XXS, QType::GGML_IQ3_S}) {
+        errors += gather(q, 2048, 127);
+        errors += gather(q, 2048, 128);
+        errors += gather(q, 2816, 192);
+        errors += gather(q, 4096, 128, 2);
+    }
     errors += gather(QType::GGML_IQ2_XS, 2048, 128, 2);
     for (QType q : {QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_S}) {
         errors += gather(q, 2048, 127);
@@ -88,8 +107,37 @@ int main() {
         errors += gather(q, 4096, 128, 4);
     }
     errors += gather(QType::Q3_G64_FP16, 130, 23);
+    for (QType q : {QType::GGML_Q2_K, QType::GGML_Q3_K}) {
+        errors += gather(q, 2048, 511);
+        errors += gather(q, 2048, 512);
+        errors += gather(q, 2816, 384);
+        errors += gather(q, 4096, 256, 2);
+    }
     errors += gather(QType::Q5_G64_FP16, 319, 3);
+    for (QType q : {QType::Q4_G64_FP16, QType::Q5_G64_FP16, QType::U4_G32_ZP_FP16,
+                    QType::U4_G64_ZP_FP16, QType::U4_G128_ZP_FP16}) {
+        errors += gather(q, 2048, 511);
+        errors += gather(q, 2048, 512);
+        errors += gather(q, 2816, 384);
+        errors += gather(q, 4096, 256, 4);
+        errors += gather(q, 2048, 512, 2);
+    }
     errors += gather(QType::Q4_G64_FP16, 8, 65536);
+    for (QType q : {QType::GGML_Q4_0, QType::GGML_Q4_1, QType::GGML_Q5_0, QType::GGML_Q5_1}) {
+        errors += gather(q, 2048, 127);
+        errors += gather(q, 2048, 128);
+        errors += gather(q, 2816, 192);
+        errors += gather(q, 4096, 128, 2);
+        // Whole blocks per row decide the cutoff. The 2816-wide
+        // row has two full blocks and a partial one, so even 187
+        // rows exceeding 524288 values do not qualify.
+        for (int d : {2048, 2816}) {
+            errors += gather(q, d, 255);
+            errors += gather(q, d, 256);
+            errors += gather(q, d, 257);
+        }
+        errors += gather(q, 2816, 187);
+    }
     std::cout << (errors ? "FAIL" : "OK") << " generic embedding\n";
     return errors ? 1 : 0;
 }
