@@ -1983,6 +1983,24 @@ __global__ void __launch_bounds__(kNormThreads)
 // amortize the eight accumulators' reductions over at least 16 FMAs each.
 bool tile_inject(int K, int tokens, int sms) { return K >= 16 * kNormThreads && tokens >= 2 * sms; }
 
+// One channel per thread doubles the number of blocks on small grids.
+__global__ void gate_lane_kernel(const float* res, const float* rstd, const float* gamma,
+                                 const __nv_bfloat16* gate, int hidden, __nv_bfloat16* out) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int c = (blockIdx.x * blockDim.x + threadIdx.x), t = blockIdx.y;
+    if (c >= hidden) { return; }
+    const long long base = static_cast<long long>(t) * S * hidden;
+    float m              = 0;
+#pragma unroll
+    for (int s = 0; s < S; ++s) {
+        const long long at = base + s * hidden + c;
+        m                  = fmaf(res[at] * rstd[t * S + s] * gamma[s * hidden + c],
+                                  sigmoidf_(__bfloat162float(gate[at])), m);
+    }
+    out[static_cast<long long>(t) * hidden + c] = __float2bfloat16_rn(m * (1.0F / S));
+}
+
 // mixed[c, t] = 1/4 sum_s R'[sH + c, t] rstd[s, t] gamma[sH + c] sigmoid(gate[sH + c, t]).
 __global__ void gate_mix_kernel(const float* res, const float* rstd, const float* gamma,
                                 const __nv_bfloat16* gate, int hidden, __nv_bfloat16* out) {
@@ -2757,8 +2775,11 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         }
     }
     linear(lo, weights.up, gate, policy, workspace, stream);
-    CUDA_CHECK(pdl::launch_dependent({dim3((hidden + 255) / 256, tokens), dim3(128), 0, stream},
-                                     gate_mix_kernel, static_cast<const float*>(out.residual.data),
+    const bool scalar  = static_cast<std::int64_t>(hidden) * tokens <= 256 * device_class().wave();
+    const int columns  = scalar ? 128 : 256;
+    const auto gate_fn = scalar ? gate_lane_kernel : gate_mix_kernel;
+    CUDA_CHECK(pdl::launch_dependent({dim3(hidden / columns, tokens), dim3(128), 0, stream},
+                                     gate_fn, static_cast<const float*>(out.residual.data),
                                      static_cast<const float*>(rstd), gamma,
                                      static_cast<const __nv_bfloat16*>(gate.data), hidden,
                                      static_cast<__nv_bfloat16*>(out.mixed.data)));
