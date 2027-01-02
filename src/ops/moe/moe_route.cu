@@ -149,6 +149,159 @@ __global__ __launch_bounds__(Threads) void vote_plan(PlanArgs a) {
     }
 }
 
+// A 64-way partition smaller than the long plan's 2048-word floor.
+// Preserve 17-bit positions but store the relative job coordinate
+// instead of four absolute bases. At top eight each tile owns at
+// least 512 inverse-map words, exactly two per expert.
+__device__ __forceinline__ int compact_start(int n, int part) { return n * part / 64; }
+
+__global__ __launch_bounds__(256) void count_compact_tiles(PlanArgs a) {
+    __shared__ int hist[256];
+    const int tid   = threadIdx.x;
+    const int first = compact_start(a.assignments, blockIdx.x);
+    const int after = compact_start(a.assignments, blockIdx.x + 1);
+    hist[tid]       = 0;
+    __syncthreads();
+#pragma unroll
+    for (int i = 0; i < 2048; i += 256) {
+        const int row = first + i + tid;
+        if (row < after) atomicAdd(hist + a.ids[row], 1);
+    }
+    __syncthreads();
+    a.slot_of[first + tid] = hist[tid];
+    for (int i = blockIdx.x * 256 + tid; i < a.zero_count; i += 64 * 256) a.zero_tickets[i] = 0;
+}
+
+// Each of four lanes per expert loads 16 tile counts. All inputs
+// are consumed before that storage is reused for job coordinates.
+__global__ __launch_bounds__(1024) void compact_prefix(PlanArgs a) {
+    __shared__ int counts[4][256];
+    __shared__ int2 sums[8];
+    const int tid = threadIdx.x, e = tid % 256, part = tid / 256;
+    const int lane = e % 32, warp = e / 32;
+    const int width = a.job_columns;
+    int positions[16], before[16];
+    int running = 0;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        positions[i] = compact_start(a.assignments, 16 * part + i) + e;
+        before[i]    = running;
+        running += a.slot_of[positions[i]];
+    }
+    counts[part][e] = running;
+    __syncthreads();
+    int total = 0, prior = 0;
+#pragma unroll
+    for (int p = 0; p < 4; ++p) {
+        const int n = counts[p][e];
+        total += n;
+        if (p < part) prior += n;
+    }
+    const int jobs = (total + width - 1) >> (__ffs(width) - 1);
+    int slots = total, tasks = jobs;
+#pragma unroll
+    for (int d = 1; d < 32; d *= 2) {
+        const int x = __shfl_up_sync(0xffffffffu, slots, d);
+        const int y = __shfl_up_sync(0xffffffffu, tasks, d);
+        if (lane >= d) {
+            slots += x;
+            tasks += y;
+        }
+    }
+    if (part == 0 && lane == 31) sums[warp] = {slots, tasks};
+    __syncthreads();
+    slots -= total;
+    tasks -= jobs;
+#pragma unroll
+    for (int w = 0; w < 7; ++w) {
+        if (w < warp) {
+            slots += sums[w].x;
+            tasks += sums[w].y;
+        }
+    }
+    if (tid == 255) *a.job_total = tasks + jobs;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        const int prefix = prior + before[i];
+        // At most 131071 slots and 16640 jobs, including partial
+        // jobs. Keep the remaining count in full even for repeated IDs.
+        const unsigned job            = tasks + (prefix >> (__ffs(width) - 1));
+        a.slot_of[positions[i]]       = static_cast<int>((job << 17) | (slots + prefix));
+        a.slot_of[positions[i] + 256] = ((total - prefix) << 6) | (prefix & (width - 1));
+    }
+}
+
+template <int Rounds>
+__global__ __launch_bounds__(512) void emit_compact_tiles(PlanArgs a) {
+    __shared__ unsigned short ranks[16][256];
+    __shared__ int2 metadata[256];
+    const int tid = threadIdx.x, lane = tid % 32, warp = tid / 32;
+    const int start = compact_start(a.assignments, blockIdx.x);
+    const int after = compact_start(a.assignments, blockIdx.x + 1);
+    const int begin = start + warp * (Rounds * 32);
+    if (tid < 256) metadata[tid] = {a.slot_of[start + tid], a.slot_of[start + tid + 256]};
+#pragma unroll
+    for (int i = lane; i < 256; i += 32) ranks[warp][i] = 0;
+    __syncwarp();
+    int ids[Rounds], positions[Rounds];
+#pragma unroll
+    for (int j = 0; j < Rounds; ++j) {
+        const int pos   = begin + 32 * j + lane;
+        const int e     = pos < after ? a.ids[pos] : -1;
+        ids[j]          = e;
+        const auto mask = __match_any_sync(0xffffffffu, e);
+        const int rank  = __popc(mask & ((1u << lane) - 1));
+        const int local = e >= 0 ? ranks[warp][e] : 0;
+        __syncwarp();
+        if (e >= 0 && !rank) ranks[warp][e] = local + __popc(mask);
+        positions[j] = local + rank;
+        __syncwarp();
+    }
+    __syncthreads();
+    if (tid < 256) {
+        int base = 0;
+#pragma unroll
+        for (int w = 0; w < 16; ++w) {
+            const int count = ranks[w][tid];
+            ranks[w][tid]   = base;
+            base += count;
+        }
+    }
+    __syncthreads();
+    const int width = a.job_columns;
+#pragma unroll
+    for (int j = 0; j < Rounds; ++j) {
+        const int e = ids[j];
+        if (e < 0) continue;
+        const int row   = begin + 32 * j + lane;
+        const int local = ranks[warp][e] + positions[j];
+        const int2 v    = metadata[e];
+        const int slot  = (v.x & 131071) + local;
+        const int col   = (v.y & 63) + local;
+        if (!(col & (width - 1))) {
+            const int job     = (static_cast<unsigned>(v.x) >> 17) + (col >> (__ffs(width) - 1));
+            a.job_expert[job] = e;
+            a.job_begin[job]  = slot;
+            a.job_count[job]  = min(width, (v.y >> 6) - local);
+        }
+        a.packed_token[slot] = row / 8;
+        a.slot_of[row]       = slot;
+    }
+}
+
+void launch_compact_tiles(const PlanArgs& a, cudaStream_t s) {
+    count_compact_tiles<<<64, 256, 0, s>>>(a);
+    CUDA_CHECK(cudaGetLastError());
+    compact_prefix<<<1, 1024, 0, s>>>(a);
+    CUDA_CHECK(cudaGetLastError());
+    if (a.assignments <= 65536) {
+        emit_compact_tiles<2><<<64, 512, 0, s>>>(a);
+    } else {
+        emit_compact_tiles<4><<<64, 512, 0, s>>>(a);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
 bool vote_plan_fits(const PlanArgs& a) {
     return a.assignments > 0 && a.assignments <= 512 && a.experts <= 512;
 }
@@ -1008,6 +1161,12 @@ void launch_plan(const PlanArgs& args, cudaStream_t stream) {
     // grid would require another round, where the expert counters still
     // fit without opting into extra shared memory.
     constexpr int lanes = 32 * (kPlanWarps / 2);
+    if (args.experts == 256 && args.top_k == 8 && args.assignments > 32768 &&
+        args.assignments < 131072 &&
+        (args.job_columns == 8 || args.job_columns == 16 || args.job_columns == 32 ||
+         args.job_columns == 64))
+        return launch_compact_tiles(args, stream);
+
     if (args.assignments >= 8 * lanes && args.assignments <= std::numeric_limits<int>::max() / 2 &&
         args.experts <= 2 * lanes) {
         if (vote_window_fits(args)) return launch_vote_window(args, stream);

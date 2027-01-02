@@ -17,6 +17,61 @@ namespace moe = ninferno::ops::detail::moe;
 
 namespace {
 
+// All jobs of one dominant expert straddle several 64-way tile
+// boundaries. The remaining experts have short and incomplete jobs.
+void check_compact_boundaries(DeviceContext& device, int tokens, int width) {
+    constexpr int k = 8, experts = 256;
+    const int n        = tokens * k;
+    const int capacity = moe::max_jobs(n, experts, width);
+    std::vector<int> ids(n);
+    std::vector<std::vector<int>> by_id(experts);
+    for (int i = 0; i < n; ++i) {
+        const int id = i % k == 0 ? 255 : (i * 13 + i / k) % 249;
+        ids[i]       = id;
+        by_id[id].push_back(i);
+    }
+    auto input            = to_device(ids);
+    constexpr int tickets = 513;
+    const int words       = 2 * n + 3 * capacity + 1 + tickets;
+    DeviceBuffer data(words * sizeof(int));
+    data.fill(0xff);
+    moe::PlanArgs a;
+    a.ids          = static_cast<int*>(input.p);
+    a.experts      = experts;
+    a.assignments  = n;
+    a.top_k        = k;
+    a.job_columns  = width;
+    a.slot_of      = static_cast<int*>(data.p);
+    a.packed_token = a.slot_of + n;
+    a.job_expert   = a.packed_token + n;
+    a.job_begin    = a.job_expert + capacity;
+    a.job_count    = a.job_begin + capacity;
+    a.job_total    = a.job_count + capacity;
+    a.zero_tickets = a.job_total + 1;
+    a.zero_count   = tickets;
+    moe::launch_plan(a, device.stream);
+    device.synchronize();
+    std::vector<int> expected(words, -1);
+    int slot = 0, jobs = 0;
+    for (int e = 0; e < experts; ++e) {
+        int begin = slot;
+        for (int i : by_id[e]) {
+            expected[i]          = slot;
+            expected[n + slot++] = i / k;
+        }
+        for (int b = begin; b < slot; b += width) {
+            expected[2 * n + jobs]                = e;
+            expected[2 * n + capacity + jobs]     = b;
+            expected[2 * n + 2 * capacity + jobs] = std::min(width, slot - b);
+            ++jobs;
+        }
+    }
+    expected[2 * n + 3 * capacity] = jobs;
+    std::fill_n(expected.end() - tickets, tickets, 0);
+    if (from_device<int>(data, words) != expected)
+        throw std::runtime_error("incorrect compact expert offsets or jobs");
+}
+
 // All products and partial sums below are exact in FP32.
 void check_router_packets(DeviceContext& device) {
     if (!build_features().mma_bf16_native) return;
@@ -390,6 +445,10 @@ int main() {
         if (cuda_unavailable()) return 77;
         DeviceContext device;
         check_router_packets(device);
+        check_compact_boundaries(device, 4097, 8);
+        check_compact_boundaries(device, 8192, 16);
+        check_compact_boundaries(device, 8193, 32);
+        check_compact_boundaries(device, 16383, 64);
         for (bool mx : {false, true}) {
             check_short_pack(device, 512, 512, 3, mx);
             check_short_pack(device, 704, 728, 5, mx);
