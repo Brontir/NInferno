@@ -63,6 +63,28 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Spread short BF16 batch appends below half a wave
+
+- **Regime.** D256 BF16 batch append, >=8 token heads per sequence and <=1 per SM across the batch. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  kv_cache/append/launch.cu at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** At two rows per SM, two independent tests found losses near
+  one full wave of two-warp CTAs. Cap the total rows at the SM count to
+  leave at least half the machine for partial final CTAs and uneven warp
+  completion. Keep the eight-warp fallback without changing quantized paths.
+- **Prediction.** 0.83 to 0.95 of the original kernel time on the short-grid regime. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 986 target cases, median stage time moved from
+  1.1708 to 1.0727 us. The geometric mean paired speedup was 1.110x.
+  The confirmation ranged from 1.059x to 1.146x per GPU.
+  893 cases cleared 1.05x, 0 lost and the weakest reached 1.019x.
+  Both arms passed the independent reference and byte checks.
+
 ### Exchange a strip of physical expert results across short rows
 
 - **Regime.** Separate BF16 MoE combine at T2-4, K9-16. Qwen3.8
