@@ -37,7 +37,7 @@ __device__ __forceinline__ float silu(float v) { return v / (1.0F + __expf(-v));
 // from the immutable projection. Only tile zero touches the persistent window,
 // so no CTA has to wait on another CTA.
 
-template <int Tile, bool Strip = false>
+template <int Tile, bool Strip = false, int Columns = 0>
 __global__ void
 conv_kernel(const __nv_bfloat16* x, std::int64_t ldx, const __nv_bfloat16* __restrict__ w,
             const __nv_bfloat16* __restrict__ bias, __nv_bfloat16* __restrict__ states,
@@ -57,7 +57,19 @@ conv_kernel(const __nv_bfloat16* x, std::int64_t ldx, const __nv_bfloat16* __res
         u1 = bf(window[channels]);
         u2 = bf(window[2 * channels]);
     }
-    const float w0 = bf(w[4 * c]), w1 = bf(w[4 * c + 1]), w2 = bf(w[4 * c + 2]), w3 = bf(w[4 * c + 3]);
+    float w0, w1, w2, w3;
+    if constexpr (Columns) {
+        const auto packet = reinterpret_cast<const uint2*>(w)[c];
+        w0                = __uint_as_float(packet.x << 16);
+        w1                = __uint_as_float(packet.x & 0xffff0000u);
+        w2                = __uint_as_float(packet.y << 16);
+        w3                = __uint_as_float(packet.y & 0xffff0000u);
+    } else {
+        w0 = bf(w[4 * c]);
+        w1 = bf(w[4 * c + 1]);
+        w2 = bf(w[4 * c + 2]);
+        w3 = bf(w[4 * c + 3]);
+    }
     const float b0 = bias != nullptr ? bf(bias[c]) : 0.0F;
     // Launched as a programmatic dependent of the input projection (mamba2_conv's join_previous),
     // which writes x: the window (the previous token's) and the weights are read before the wait.
@@ -85,18 +97,28 @@ conv_kernel(const __nv_bfloat16* x, std::int64_t ldx, const __nv_bfloat16* __res
         u2 = u3;
     };
     int j = first;
-    if constexpr (Strip) {
-        // Fetch a strip of raw columns in parallel, then use the same ordered
-        // four FMAs and shift register as the scalar tail.
-        for (; j + 4 <= end; j += 4) {
-            __nv_bfloat16 raw[4];
+    if constexpr (Columns) {
+        // A short row fits in one stencil. Issue all independent raw
+        // loads before the ordered FMAs, including an incomplete strip.
+        __nv_bfloat16 raw[Columns];
+#pragma unroll
+        for (int i = 0; i < Columns; ++i) raw[i] = x[(start + i) * ldx + c];
+#pragma unroll
+        for (int i = 0; i < Columns; ++i) step(i, raw[i]);
+    } else {
+        if constexpr (Strip) {
+            // Fetch a strip of raw columns in parallel, then use the same ordered
+            // four FMAs and shift register as the scalar tail.
+            for (; j + 4 <= end; j += 4) {
+                __nv_bfloat16 raw[4];
 #pragma unroll
             for (int i = 0; i < 4; i++) raw[i] = x[(start + j + i) * ldx + c];
 #pragma unroll
             for (int i = 0; i < 4; i++) step(j + i, raw[i]);
+            }
         }
-    }
     for (; j < end; ++j) step(j, x[(start + j) * ldx + c]);
+    }
     if (record != nullptr) return; // verify: the window stays the source's
     if constexpr (Tile != 0) {
         if (first != 0) return;
@@ -630,9 +652,10 @@ void mamba2_conv(const Tensor& x, const Tensor& weight, const Tensor& bias, Tens
     // inputs, accounting for the projection's full stride between columns.
     const std::size_t span =
         static_cast<std::size_t>(t - 1) * x.nb[1] + static_cast<std::size_t>(c) * 2;
-    const bool strip =
-        length >= 4 && length <= 65535 * kTile && !overlaps(x.data, span, out.data, out.bytes()) &&
+    const bool immutable =
+        !overlaps(x.data, span, out.data, out.bytes()) &&
         (!input_record || !overlaps(x.data, span, input_record->data, input_record->bytes()));
+    const bool strip = length >= 4 && length <= 65535 * kTile && immutable;
     const bool tiled = strip && length >= 2 * kTile;
     const dim3 grid((c + 127) / 128, static_cast<unsigned>(batch),
                     tiled ? (length + kTile - 1) / kTile : 1);
@@ -646,8 +669,20 @@ void mamba2_conv(const Tensor& x, const Tensor& weight, const Tensor& bias, Tens
     // A partial tile cannot amortize the extra strip loop. Recording also
     // issues a raw store per position and competes for bandwidth at scale.
     const bool full   = tiled && length % kTile == 0 && !input_record;
-    const auto kernel = tiled ? (full ? conv_kernel<kTile, true> : conv_kernel<kTile>)
+    auto kernel       = tiled ? (full ? conv_kernel<kTile, true> : conv_kernel<kTile>)
                               : (strip ? conv_kernel<0, true> : conv_kernel<0>);
+    // Only the immutable, packet-aligned input path. Larger prompts
+    // use the existing time tiles. Keep the PDL launch and wait intact.
+    if (immutable && length > 0 && length < 2 * kTile &&
+        (reinterpret_cast<std::uintptr_t>(wp) % alignof(uint2)) == 0) {
+        static constexpr decltype(kernel) short_rows[] = {
+            conv_kernel<0, false, 1>,  conv_kernel<0, false, 2>,  conv_kernel<0, false, 3>,
+            conv_kernel<0, false, 4>,  conv_kernel<0, false, 5>,  conv_kernel<0, false, 6>,
+            conv_kernel<0, false, 7>,  conv_kernel<0, false, 8>,  conv_kernel<0, false, 9>,
+            conv_kernel<0, false, 10>, conv_kernel<0, false, 11>, conv_kernel<0, false, 12>,
+            conv_kernel<0, false, 13>, conv_kernel<0, false, 14>, conv_kernel<0, false, 15>};
+        kernel = short_rows[length - 1];
+    }
     // join_previous: the kernel before is a projection that released this one (ops::
     // linear_release_next); the conv waits for it before it reads x.
     CUDA_CHECK(pdl::launch({grid, dim3(128), 0, stream},

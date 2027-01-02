@@ -712,6 +712,12 @@ int main() {
                 failures += check_case(Case{g, batch, l}, seed += 10);
             }
         }
+        // Compare every short recording stencil with repeated one-column
+        // calls, including the state and raw values used by the fold.
+        for (int n = 1; n < 16; n++) {
+            failures += check_fold(geometries[1], 2, n, seed += 10);
+            failures += check_case(Case{geometries[1], 2, n}, seed += 10);
+        }
         failures += check_fold(geometries[1], 3, 19, seed += 10);
         failures += check_fold(geometries[0], 1, 16, seed += 10);
         failures += check_fold(geometries[0], 3, 8, seed += 10);
