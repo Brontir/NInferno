@@ -3,6 +3,7 @@
 #include "core/device.h"
 #include "ops/gdn_input_proj/gdn_conv.cuh"
 #include "ops/gdn_input_proj/gdn_conv_output.cuh"
+#include "ops/gdn_input_proj/gdn_projected_conv.h"
 
 #include <cuda_bf16.h>
 
@@ -136,6 +137,15 @@ void nvfp4_gdn_snapshot_post_launch(const Tensor& projected, const Tensor& conv_
                                     const Tensor& initial_slot, const Tensor& snapshot_base_slot,
                                     Tensor& query, Tensor& key, Tensor& value,
                                     cudaStream_t stream) {
+    // Each of the 32 warps covers eight tokens. With at most
+    // four active warps use the projected channel tiles that
+    // already publish the same BF16 history for batched calls.
+    if (projected.ne[1] <= 32) {
+        gdn_projected_conv_snapshot_launch(projected, conv_weight, conv_states, valid_columns,
+                                           initial_slot, snapshot_base_slot, query, key, value,
+                                           stream);
+        return;
+    }
     launch(projected, conv_weight, conv_states, valid_columns, initial_slot, query, key, value,
            SnapshotHistoryPublish{static_cast<__nv_bfloat16*>(conv_states.data),
                                   static_cast<const std::int32_t*>(snapshot_base_slot.data),
