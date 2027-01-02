@@ -682,6 +682,46 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
     }
 }
 
+// Four warps each collapse eight lists of up to eight keys.
+// Every group of eight lanes holds a complete descending run.
+__device__ __forceinline__ void
+speculative_merge_short(SamplingWorkspace workspace, int col, int begin, int count, int cap,
+                        SamplingMergeScratch& storage,
+                        unsigned long long (&keys)[kSamplerGroupItemsPerThread]) {
+    static_assert(kSamplerPartialsPerGroup == 32);
+    const int lane    = threadIdx.x & 31;
+    const int warp    = threadIdx.x >> 5;
+    const int j       = lane & 7;
+    const auto finish = [&](unsigned long long key) {
+#pragma unroll
+        for (int d = 4; d; d /= 2) {
+            const auto v = __shfl_xor_sync(0xffffffffu, key, d);
+            key          = (j & d) ? min(v, key) : max(v, key);
+        }
+        return key;
+    };
+    const auto reduce = [&](unsigned long long x) {
+        x = finish(max(x, __shfl_xor_sync(0xffffffffu, x, 15)));
+        return finish(max(x, __shfl_xor_sync(0xffffffffu, x, 31)));
+    };
+    if (warp < 4) {
+        const auto read = [&](int p, int rank) {
+            return p < count && rank < cap
+                       ? workspace
+                             .partial_keys[sampling_partial_offset(workspace, col, begin + p, rank)]
+                       : 0ull;
+        };
+        const int p  = warp * 8 + 2 * (lane >> 3);
+        const auto v = reduce(finish(max(read(p, j), read(p + 1, 7 - j))));
+        if (lane < 8) storage.keys[warp * 8 + lane] = v;
+    }
+    __syncthreads();
+    if (warp == 0) {
+        keys[0] = reduce(storage.keys[lane]);
+        keys[1] = 0;
+    }
+}
+
 template <bool SparseProposal, bool ByColumn = false>
 __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group_finalize_kernel(
     const std::int32_t* target_tokens, const std::int32_t* drafts,
@@ -771,8 +811,12 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
         keys[0] = sampling_block_max_key(best, sort_storage.keys);
         keys[1] = 0ull;
     } else {
-        sampling_merge_group<true>(workspace, col, group_begin, group_partials, cap, sort_storage,
-                                   keys);
+        if (cap <= 8)
+            speculative_merge_short(workspace, col, group_begin, group_partials, cap, sort_storage,
+                                    keys);
+        else
+            sampling_merge_group<true>(workspace, col, group_begin, group_partials, cap,
+                                       sort_storage, keys);
         sampling_store_group_topk(keys, cap, workspace, col, partial_blocks + group);
         __syncthreads();
 
@@ -784,8 +828,12 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
         __syncthreads();
         if (!is_last_group) { return; }
 
-        sampling_merge_group<true>(workspace, col, partial_blocks, group_count, cap, sort_storage,
-                                   keys);
+        if (cap <= 8)
+            speculative_merge_short(workspace, col, partial_blocks, group_count, cap, sort_storage,
+                                    keys);
+        else
+            sampling_merge_group<true>(workspace, col, partial_blocks, group_count, cap,
+                                       sort_storage, keys);
     }
 #pragma unroll
     for (int item = 0; item < kSamplerGroupItemsPerThread; ++item) {
