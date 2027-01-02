@@ -106,6 +106,7 @@ __global__ __launch_bounds__(Joint ? 256 : kDim) void index_keys_kernel(
 
 // A warp owns four consecutive D32 slices. Each butterfly and the order of its
 // four partial sums match the block reduction above. No cross-warp scratch.
+template <bool Quarters>
 __global__ __launch_bounds__(128) void index_keys_warp_kernel(
     const __nv_bfloat16* k_raw, const __nv_bfloat16* weight, const __nv_bfloat16* bias, float eps,
     const std::int32_t* positions, int width, Gemma4KvAddress a, __nv_bfloat16* keys, int tokens) {
@@ -113,20 +114,40 @@ __global__ __launch_bounds__(128) void index_keys_warp_kernel(
     if (t >= tokens) return;
     const int b = t / width, j = t % width;
     if (!gemma4_kv_stores(a, b, j)) return;
+    // Each XOR butterfly duplicates the partials. After the first
+    // step each half can finish two of the four independent stripes.
+    const auto total = [&](float a, float b, float c, float d) {
+        if constexpr (!Quarters) { return warp_sum(a) + warp_sum(b) + warp_sum(c) + warp_sum(d); }
+        const auto step = [](float x, int bit) {
+            return x + __shfl_xor_sync(kFullWarpMask, x, bit);
+        };
+        a        = step(a, 16);
+        b        = step(b, 16);
+        c        = step(c, 16);
+        d        = step(d, 16);
+        float lo = step(lane < 16 ? a : c, 8);
+        float hi = step(lane < 16 ? b : d, 8);
+        float v  = (lane & 8) ? hi : lo;
+        v        = step(v, 4);
+        v        = step(v, 2);
+        v        = step(v, 1);
+        return __shfl_sync(kFullWarpMask, v, 0) + __shfl_sync(kFullWarpMask, v, 8) +
+               __shfl_sync(kFullWarpMask, v, 16) + __shfl_sync(kFullWarpMask, v, 24);
+    };
     float x[4], m[4];
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
         const auto offset = static_cast<std::int64_t>(t) * kDim + i * 32 + lane;
         x[i]              = __bfloat162float(k_raw[offset]);
-        m[i]              = warp_sum(x[i]);
+        m[i]              = x[i];
     }
-    const float mean = (m[0] + m[1] + m[2] + m[3]) / kDim;
+    const float mean = total(m[0], m[1], m[2], m[3]) / kDim;
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
         x[i] -= mean;
-        m[i] = warp_sum(x[i] * x[i]);
+        m[i] = x[i] * x[i];
     }
-    const float var    = (m[0] + m[1] + m[2] + m[3]) / kDim;
+    const float var    = total(m[0], m[1], m[2], m[3]) / kDim;
     const int binding  = gemma4_kv_binding(a, b);
     __nv_bfloat16* row = keys + gemma4_kv_plane_offset(a, binding) +
                          static_cast<std::int64_t>(gemma4_kv_slot(a, binding, positions[t])) * kDim;
@@ -1182,7 +1203,11 @@ void dsa_index_keys(const Tensor& k_raw, const Tensor& norm_weight, const Tensor
     if (binding.fp8) fail(op, "the index cache is BF16");
     // Keep four warps per key until there are at least 512 independent blocks.
     if (t >= 2048) {
-        index_keys_warp_kernel<<<(t - 1) / 4 + 1, 128, 0, stream>>>(
+        // The extra broadcasts pay off with at least 32 active
+        // warps per SM. One warp stores one key.
+        const auto kernel =
+            t / 32 >= device_sms() ? index_keys_warp_kernel<true> : index_keys_warp_kernel<false>;
+        kernel<<<(t - 1) / 4 + 1, 128, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(k_raw.data),
             static_cast<const __nv_bfloat16*>(norm_weight.data),
             static_cast<const __nv_bfloat16*>(norm_bias.data), eps,
