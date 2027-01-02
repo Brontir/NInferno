@@ -1664,6 +1664,19 @@ int main(int argc, char** argv) {
                 h.seed    = seed++;
                 cases.push_back(h);
             }
+        // A full score plane uses compact mask CTAs while the fixture's
+        // tiled replay uses three rows at a time. Compare all mask words,
+        // including a tied boundary, inactive rows and partial pools.
+        for (int context : {3023, 5209}) {
+            Case h;
+            h.name     = "wide_pool_mask_" + std::to_string(context);
+            h.width    = 513;
+            h.contexts = {context};
+            h.valid    = {487};
+            h.ties     = context > 4096;
+            h.seed     = 7409 + context;
+            cases.push_back(h);
+        }
         // A complete set of 512 pools and a partial final word, plus a short row.
         // Cross the last accepted capacity in the same fixture.
         for (const int total : {2048, 2051, 2052}) {
