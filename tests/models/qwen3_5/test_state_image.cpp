@@ -505,11 +505,11 @@ struct PagedRings {
     q36::StateImageDevicePool pool;
     ninferno::DeviceContext& device;
 
-    static PlannedPool plan(bool fp8, std::uint32_t pool_pages) {
+    static PlannedPool plan(bool fp8, std::uint32_t pool_pages, std::uint32_t rows) {
         q36::StateImageSpec spec{.linear = {.layers = 0, .slot_count = kSlots},
                                  .hidden = 7,
                                  .rings  = {{.layers       = 2,
-                                             .capacity     = kRows,
+                                             .capacity     = rows,
                                              .kv_heads     = 2,
                                              .head_dim     = 8,
                                              .fp8          = fp8,
@@ -522,8 +522,9 @@ struct PagedRings {
         return {.layout = std::move(layout), .bytes = builder.finish(256)};
     }
 
-    PagedRings(ninferno::DeviceContext& context, bool fp8, std::uint32_t pool_pages)
-        : planned(plan(fp8, pool_pages)), arena(planned.bytes),
+    PagedRings(ninferno::DeviceContext& context, bool fp8, std::uint32_t pool_pages,
+               std::uint32_t rows = kRows)
+        : planned(plan(fp8, pool_pages, rows)), arena(planned.bytes),
           pool({arena.base(), arena.capacity()}, planned.layout), device(context) {
         pool.zero_all(device.stream);
         pool.write_tables_on(device.stream);
@@ -607,6 +608,27 @@ struct PagedRings {
                                std::to_string(first));
     }
 };
+
+void test_scattered_pages(ninferno::DeviceContext& device, bool fp8) {
+    PagedRings rings(device, fp8, 12, 256);
+    for (std::uint32_t n = 1; n <= 4; ++n)
+        for (int slot = 0; slot < 3; slot++) {
+            expect(rings.pool.resize_rings(slot, n), "interleaved pages for all three slots");
+        }
+    rings.write(0, 0, 256);
+    rings.write(1, 0, 256, 57);
+    rings.write(2, 0, 256, 93);
+    rings.pool.copy_rings(0, 1, device.stream);
+    rings.expect_held(1, 0, 256, "all transferred pages");
+    rings.pool.fill_slot(1, 0xa7, device.stream);
+    bool filled = true;
+    rings.visit(1, 0, 256, false, [&](std::uint32_t, unsigned, unsigned char* at, std::size_t n) {
+        for (std::size_t i = 0; i < n; ++i) filled = filled && at[i] == 0xa7;
+    });
+    expect(filled, "every held code and scale byte set");
+    rings.expect_held(0, 0, 256, "other pages after reset");
+    rings.expect_held(2, 0, 256, "neighbour of each written page", 93);
+}
 
 void test_paged_rings(ninferno::DeviceContext& device, bool fp8) {
     PagedRings rings(device, fp8, 9);
@@ -905,6 +927,8 @@ int main() {
     test_shared_rings(device, false);
     test_paged_rings(device, true);
     test_shared_rings(device, true);
+    test_scattered_pages(device, false);
+    test_scattered_pages(device, true);
 
     return failures == 0 ? 0 : 1;
 }
