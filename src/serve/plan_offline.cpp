@@ -698,8 +698,8 @@ struct OffloadWeighed {
 
 // Without --expert-offload, whether the start planned by `inputs` keeps the experts in system RAM:
 // `options` and `inputs` are then that start's. The cheap questions come first: whether the offload
-// is one at all, then the room of the whole model at its least memory. Only the price needs the
-// whole model's own choice, which a start that stays whole makes anyway.
+// is one at all, then the room of the whole model at its least memory. Only a price needs the whole
+// model's own choice, which a start that stays whole makes anyway.
 OffloadWeighed take_offload(ServeOptions& options, const product::PlanSourceFacts& facts,
                             product::DryRunInputs& inputs, const std::string& label) {
     OffloadWeighed out;
@@ -726,13 +726,18 @@ OffloadWeighed take_offload(ServeOptions& options, const product::PlanSourceFact
         const auto there =
             product::start_plan(facts, other, product::plan_model(facts, other), label);
         if (there.pinned_expert_bytes == 0 || there.every_expert_held) { return out; }
-        out.why =
-            product::offload_for_room(product::start_at_least_memory(facts, inputs, pins), there);
+        std::optional<product::StartPlan> own;
+        const auto whole = [&] {
+            if (!own) {
+                own = product::start_plan(
+                    facts, inputs, planned(inputs, product::plan_model(facts, inputs)), label);
+            }
+            return *own;
+        };
+        out.why = product::offload_for_room(product::start_at_least_memory(facts, inputs, pins),
+                                            there, whole);
         if (out.why.empty()) {
-            out.why = product::offload_for_price(
-                product::start_plan(facts, inputs,
-                                    planned(inputs, product::plan_model(facts, inputs)), label),
-                there);
+            out.why  = product::offload_for_price(whole(), there);
             out.made = out.why.empty();
         }
         if (!out.why.empty()) {
