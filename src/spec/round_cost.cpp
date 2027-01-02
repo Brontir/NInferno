@@ -500,9 +500,9 @@ struct StepPrices::Impl {
                joint_seconds(chain, router.work + routed.work, shared.seconds, shared.work);
     }
 
-    // Whether the experts run on the grouped kernels of Gemma 4 26B, which are made for these shapes
-    // in NVFP4 and for calls past its decode rounds (ops/gemma4_moe: kSmallTMax, kJobColumns). They
-    // read an expert once for all of its rows in the call.
+    // Whether the experts run on the grouped kernels of Gemma 4 26B, which are made for these
+    // shapes in NVFP4 and for calls past its decode rounds (ops/gemma4_moe: kSmallTMax,
+    // kJobColumns). They read an expert once for all of its rows in the call.
     [[nodiscard]] static bool grouped_experts(const PassFacts& pass, std::int32_t rows) {
         if (rows <= 16 || pass.experts != 128 || pass.experts_used != 8) { return false; }
         bool any = false;
