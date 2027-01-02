@@ -268,10 +268,9 @@ int tiled_inject_case(const Pair& w, std::uint32_t seed) {
     const auto in         = make_inputs(Qwen4HcEntry::Combine, T, rms(w.down.dense), seed);
     DeviceBuffer residual = to_device_f32(in.residual), block = to_device_bf16(in.block);
     DeviceBuffer base = to_device_f32(in.inject), gamma = to_device_f32(in.gamma),
-                 apart = w.apart.empty() ? DeviceBuffer(256) : to_device_f32(w.apart);
-    const ops::Qwen4HcMixWeights weights{
-        Tensor(gamma.p, DType::FP32, {K}), w.down.weight, w.up.weight,
-        w.apart.empty() ? Tensor{} : Tensor(apart.p, DType::FP32, {K, S})};
+                 apart = to_device_f32(w.apart);
+    const ops::Qwen4HcMixWeights weights{Tensor(gamma.p, DType::FP32, {K}), w.down.weight,
+                                         w.up.weight, Tensor(apart.p, DType::FP32, {K, S})};
     constexpr auto policy = ops::LinearPolicy::A16Only;
     const auto run        = [&](std::initializer_list<int> calls) {
         DeviceBuffer inject(std::size_t(S) * T * 4);
@@ -296,7 +295,7 @@ int tiled_inject_case(const Pair& w, std::uint32_t seed) {
         return from_device<std::uint32_t>(inject, std::size_t(S) * T);
     };
     if (run({T}) == run({T / 2, T - T / 2})) { return 0; }
-    std::cerr << "FAIL: qwen4_hc_mix: splitting the prompt changed injection bits\n";
+    std::cerr << "FAIL: qwen4_hc_mix: splitting the prompt changed separate injection bits\n";
     return 1;
 }
 
@@ -843,8 +842,10 @@ int main() {
         Pair merged{make_weight(QType::Q8_G32_FP16, R + S, K, seed + 7),
                     make_weight(QType::Q8_G32_FP16, K, R, seed + 8)};
         failures += mix_case(merged, Qwen4HcEntry::Combine, 7, 9450, true, Form::Unfused);
-        // A joined rank-320 projection above and below two SM waves.
-        failures += tiled_inject_case(merged, 9451);
+        // A joined rank-320 projection past two blocks an SM. Its inject rows are the projection's,
+        // whose kernel changes with the width, so they are held to the reference and not to bits.
+        failures += mix_case(merged, Qwen4HcEntry::Combine, 2 * device_class().sms + 3, 9451, true,
+                             Form::Unfused);
         Pair q8{make_weight(QType::Q8_G32_FP16, Lr, K, seed + 4),
                 make_weight(QType::Q8_G32_FP16, K, Lr, seed + 5), flash.apart};
         failures += refusal_cases(q8);

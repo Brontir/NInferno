@@ -1347,14 +1347,16 @@ int main(int argc, char** argv) {
 
     std::vector<Case> cases;
     std::uint32_t seed = 11;
-    // All pools selected. Cross the eight-word boundary with a masked
-    // second sequence and leave the last CTA only one row to fill.
-    for (const int context : {1023, 1024}) {
+    // All pools selected, on both sides of the eight-word boundary; the last CTA has one row to
+    // fill. A call of more than 16 columns takes one sequence (causal_domain_refusal), so the one
+    // that ends early is its own call.
+    for (const auto& [context, valid] :
+         {std::pair{1023, 129}, std::pair{1024, 129}, std::pair{383, 123}}) {
         Case mask;
         mask.name     = "pool_mask_ctx" + std::to_string(context);
         mask.width    = 129;
-        mask.contexts = {context, 383};
-        mask.valid    = {129, 123};
+        mask.contexts = {context};
+        mask.valid    = {valid};
         mask.seed     = 8200 + context;
         cases.push_back(mask);
     }
