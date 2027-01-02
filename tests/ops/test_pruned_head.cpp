@@ -706,8 +706,8 @@ int rests(const Head& head) {
 int heard(const Head& head) {
     WeightWalk walk(WeightWalkShape{.blocks = 1, .warps = 1, .ahead_bytes = 1});
     walk.begin(nullptr);
-    (void)pruned_logits(head, normal_values(static_cast<std::size_t>(kWidth) * 2, 71, 1.0F), {.lane_columns = 2},
-                        ops::detail::SumOrder{});
+    (void)pruned_logits(head, normal_values(static_cast<std::size_t>(kWidth) * 2, 71, 1.0F),
+                        {.lane_columns = 2}, ops::detail::SumOrder{});
     const auto bytes = WeightWalk::passed(nullptr);
     walk.abandon();
     if (bytes >= ops::head_bound_bytes(kRows, kWidth).copy / 2) { return 0; }
