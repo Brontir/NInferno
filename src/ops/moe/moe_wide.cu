@@ -497,7 +497,7 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
 // these two share sectors, and between two of them L1 has lost the line: IQ2_S took 481 us run by
 // run and 371 at once (RTX 4070 Ti SUPER, 135 tokens). The loads of the others at once hold up the
 // reads of shared memory and the products: 1,152 and 1,018 us in NVFP4 (RTX 3060).
-// The gate and up of IQ3_S on RTX 50 want it too (RTX 5090, 32 tokens: 136 and 117 us).
+// The gate and up of IQ3_S on RTX 50 want it too (RTX 5090, 32 tokens: 134 and 104 us).
 template <class C, Stage S>
 inline constexpr bool kAtOnce =
     std::is_same_v<C, Iq2SFrag> || std::is_same_v<C, Iq2SPublished> ||
