@@ -434,14 +434,12 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // likeliest places of the chain and beside it (detail::choose_draft_columns), over the whole chain
 // alone, as a share of the chain's breaks:
 //
-//     1 - (1 + 0.047 (depth - 1)^1.5 + (0.11 + 0.89 / depth) sides)^-0.69,
+//     1 - (1 + 0.047 (depth - 1)^1.5 + (0.11 + 0.89 / depth) sides)^-0.86,
 //
 // also with no more columns: the chain's last places are often less likely than a side draft at
-// its first ones. Fitted on 92,000 rounds of greedy chats, 200 each, whose drafters' choices were
-// recorded: Qwen3.5 9B at mtp:4, Qwen3.8 27B at mtp:5 (two quantizations) and with DFlash2 at 7
-// and 15 drafts, Gemma 4 12B at mtp:5 and 26B-A4B at mtp:3, at depths to 10 and 15 columns. It
-// gives the tokens of a round within 0.7 % (rms), where one drafter differs from the mean of the
-// others by 0.8; the easy and the hard half of the chats lie within 0.04 of one curve.
+// its first ones. The form is of 92,000 rounds of greedy chats whose drafters' choices were
+// recorded, seven drafters at depths to 10 and 15 columns; the power, 0.69 there, of rounds served
+// as chats are, sampled at the model's own temperature (decision 533).
 [[nodiscard]] double mended_share(std::int32_t sides, std::int32_t depth) noexcept;
 
 // The columns a server gives a round of `config` at `streams` requests (priced_side_drafts' count
