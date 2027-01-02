@@ -162,9 +162,8 @@ __device__ __forceinline__ void stage_softmax(const SelectArgs& s, int tid, int*
     }
 }
 
-template <int Warps, bool SigmoidWindow = false, int ScoreWarps = 0, typename... Projected>
-__global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs s, PlanArgs p,
-                                                                      Projected... projected) {
+template <int Warps, bool SigmoidWindow, int ScoreWarps, typename... Projected>
+__device__ __forceinline__ void wide_plan_body(SelectArgs s, PlanArgs p, Projected... projected) {
     static_assert(Warps >= kPlanShortWarps);
     constexpr bool Prepared = ScoreWarps != 0;
     static_assert(sizeof...(Projected) == 1 ? SigmoidWindow : !(Prepared && SigmoidWindow));
@@ -212,6 +211,41 @@ __global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs
         plan_short<2>(p, warp, lane, plan_smem, workspace);
     } else {
         plan_short<kPlanShortWarps>(p, warp, lane, plan_smem, workspace);
+    }
+}
+
+template <int Warps, bool SigmoidWindow = false, int ScoreWarps = 0, typename... Projected>
+__global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs s, PlanArgs p,
+                                                                      Projected... projected) {
+
+    wide_plan_body<Warps, SigmoidWindow, ScoreWarps>(s, p, projected...);
+}
+
+// Block zero reads the projected logits and writes the expert plan.
+// The other CTAs only pack the (different) expert input. There is
+// no cross-CTA communication. Each path waits for the input producer
+// and neither path signals completion ahead of its final stores.
+struct ProjectedPack {
+    const __nv_bfloat16* input;
+    std::int8_t* codes;
+    float* scales;
+    float* sums;
+    int ldx, k, ld, lanes, group;
+};
+
+template <int Warps, int ScoreWarps>
+__global__ __launch_bounds__(Warps * 32) void packed_plan(SelectArgs s, PlanArgs p,
+                                                          const __nv_bfloat16* scores,
+                                                          ProjectedPack q) {
+    if (blockIdx.x == 0) {
+        wide_plan_body<Warps, true, ScoreWarps>(s, p, scores);
+        return;
+    }
+    pdl::wait_for_dependencies();
+    const auto task = static_cast<std::int64_t>(blockIdx.x - 1) * blockDim.x + threadIdx.x;
+    if (task < static_cast<std::int64_t>(s.tokens) * (q.ld / 32)) {
+        quantize_x_task(q.input, q.ldx, q.k, q.ld, task, q.codes, q.scales, q.sums, q.lanes,
+                        q.group);
     }
 }
 
@@ -636,6 +670,37 @@ void launch_plan(const PlanArgs& args, cudaStream_t stream) {
         plan_kernel<false><<<1, kPlanWarps * 32, smem, stream>>>(args);
     }
     CUDA_CHECK(cudaGetLastError());
+}
+
+bool try_packed_plan(const SelectArgs& select, const PlanArgs& plan, const GemmArgs& a,
+                     cudaStream_t stream, bool pdl) {
+    if (a.xq == nullptr || !select.sigmoid || select.tokens > kPlanWarps || select.experts <= 256 ||
+        select.experts > kWideExperts || plan.assignments > kPlanShortWarps * 32) {
+        return false;
+    }
+
+    const ProjectedPack q{static_cast<const __nv_bfloat16*>(a.xq),
+                          a.xq_codes,
+                          a.xq_scales,
+                          a.xq_sums,
+                          a.xq_ldx,
+                          a.xq_k,
+                          a.xq_ld,
+                          a.xq_lanes,
+                          a.xq_group};
+    constexpr int per_lane = 4;
+    const bool share       = select.tokens * kWideExperts <= per_lane * kPlanWarps * 32;
+    const bool narrow      = !share && select.tokens <= kSelectWarps;
+    const auto kernel      = share    ? packed_plan<kPlanWarps, kPlanWarps>
+                             : narrow ? packed_plan<kSelectWarps, 0>
+                                      : packed_plan<kPlanWarps, 0>;
+    const unsigned threads = 32 * (narrow ? kSelectWarps : kPlanWarps);
+    const auto tasks       = static_cast<std::int64_t>(select.tokens) * (q.ld / 32);
+    const auto blocks      = 1 + static_cast<unsigned>((tasks + threads - 1) / threads);
+    CUDA_CHECK(pdl::launch({dim3(blocks), dim3(threads), wide_shared_bytes(select.tokens), stream},
+                           pdl, true, kernel, select, plan, static_cast<const __nv_bfloat16*>(a.x),
+                           q));
+    return true;
 }
 
 bool try_projected_plan(const SelectArgs& select, const PlanArgs& plan, const void* input,

@@ -191,7 +191,7 @@ void check_fused(DeviceContext& device, int experts, int tokens, int k, bool sig
     auto bf = to_device_bf16(logits);
     auto x = to_device(logits), b = to_device(bias), g = to_device(scale);
     DeviceBuffer output(words * sizeof(int));
-    const auto run = [&](bool fused) {
+    const auto run = [&](bool fused, bool pack = false) {
         CUDA_CHECK(cudaMemsetAsync(output.p, 0xa5, output.bytes, device.stream));
         auto* ids = static_cast<int*>(output.p) + 1;
         moe::SelectArgs a;
@@ -220,7 +220,49 @@ void check_fused(DeviceContext& device, int experts, int tokens, int k, bool sig
         p.job_total    = p.job_count + jobs;
         p.zero_tickets = p.job_total + 1;
         p.zero_count   = tickets;
-        if (fused && projected) {
+        if (fused && projected && pack) {
+            // All live blocks quantize to 127 with scale one. The final
+            // block can contain padding and the final row can straddle CTAs.
+            constexpr int live = 736, ld = 768;
+            const auto tasks = tokens * ld / 32;
+            std::vector<std::uint16_t> h(tokens * live, f32_to_bf16(127.0F));
+            DeviceBuffer input(h.size() * 2), codes(tokens * ld), planes(2 * tasks * sizeof(float));
+            CUDA_CHECK(cudaMemcpyAsync(input.p, h.data(), input.bytes, cudaMemcpyHostToDevice,
+                                       device.stream));
+            moe::GemmArgs q{};
+            q.x      = bf.p;
+            q.xq     = input.p;
+            q.xq_ldx = q.xq_k = live;
+            q.xq_ld           = ld;
+            q.xq_lanes        = 8;
+            q.xq_group        = 1;
+            q.xq_codes        = static_cast<std::int8_t*>(codes.p);
+            q.xq_scales       = static_cast<float*>(planes.p);
+            q.xq_sums         = q.xq_scales + tasks;
+            const bool hit    = moe::try_packed_plan(a, p, q, device.stream, false);
+            if (hit != (sigmoid && experts > 256 && experts <= 512 && n <= 128)) {
+                throw std::runtime_error("incorrect R8 route eligibility");
+            }
+            if (!hit) {
+                moe::launch_select_plan(a, p, device.stream);
+                CUDA_CHECK(cudaStreamSynchronize(device.stream));
+            } else {
+                std::vector<float> stats(2 * tasks);
+                std::vector<std::int8_t> bytes(tokens * ld);
+                CUDA_CHECK(cudaMemcpyAsync(stats.data(), planes.p, planes.bytes,
+                                           cudaMemcpyDeviceToHost, device.stream));
+                CUDA_CHECK(cudaMemcpyAsync(bytes.data(), codes.p, codes.bytes,
+                                           cudaMemcpyDeviceToHost, device.stream));
+                CUDA_CHECK(cudaStreamSynchronize(device.stream));
+                for (int j = 0; j < tasks; ++j) {
+                    const int v = (j % (ld / 32) < live / 32) ? 127 : 0;
+                    if (stats[j] != (v ? 1.f : 0.f) || stats[tasks + j] != 32 * v ||
+                        !std::all_of(bytes.begin() + 32 * j, bytes.begin() + 32 * (j + 1),
+                                     [v](int b) { return b == v; }))
+                        throw std::runtime_error("incorrect R8 activation");
+                }
+            }
+        } else if (fused && projected) {
             const bool hit = moe::try_projected_plan(a, p, bf.p, device.stream, false);
             if (hit != (sigmoid && experts > 256 && experts <= 512 && n <= 128)) {
                 throw std::runtime_error("incorrect projected route eligibility");
@@ -240,6 +282,9 @@ void check_fused(DeviceContext& device, int experts, int tokens, int k, bool sig
     };
     const auto reference = run(false);
     if (run(true) != reference) { throw std::runtime_error("incorrect fused MoE route"); }
+    if (projected && run(true, true) != reference) {
+        throw std::runtime_error("incorrect fused R8 plan");
+    }
 }
 
 void check_plan(DeviceContext& device, int experts, int tokens) {
