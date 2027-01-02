@@ -1,5 +1,6 @@
 #include "core/weight.h"
 #include "ops/sparse_moe/prefill/sparse_moe_prefill.h"
+#include "ops/sparse_moe/prefill/sparse_moe_q8_warp.cuh"
 
 #include "core/device.h"
 #include "ops/common/math.cuh"
@@ -1013,6 +1014,29 @@ __device__ __forceinline__ void expand_q8_expert_tile(__nv_bfloat16* dest,
     }
 }
 
+// Use the original schedule beyond one column tile or eight
+// independent warp tiles per SM.
+bool short_shared_gate(int tokens, int sms) {
+    return NINFERNO_BUILD_ARCH >= 80 && tokens <= 64 && 4 * ((tokens + 7) / 8) <= sms;
+}
+
+__global__ __launch_bounds__(32) void shared_gate_packet(const __nv_bfloat16* __restrict__ input,
+                                                         int tokens,
+                                                         const std::uint8_t* __restrict__ codes,
+                                                         const std::uint8_t* __restrict__ scales,
+                                                         __nv_bfloat16* __restrict__ activation) {
+    const int row0 = 16 * blockIdx.x;
+    float a[2][4]  = {};
+    q8_warp_pair<kHidden, kIntermediate, 1, 4>(input, tokens, codes, scales, row0, a);
+    const int m = threadIdx.x / 4, p = threadIdx.x % 4;
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+        const int c = blockIdx.y * 8 + 2 * p + (i & 1);
+        if (c < tokens)
+            activation[c * kIntermediate + row0 + m + (i / 2) * 8] =
+                __float2bfloat16_rn(silu(a[0][i]) * a[1][i]);
+    }
+}
 template <bool Routed, bool Adaptive = false>
 __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_q8_gate_up_kernel(
     const __nv_bfloat16* __restrict__ input, const int* __restrict__ expert_offsets,
@@ -2529,6 +2553,9 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
                 <<<shared_gate_grid, kExpertThreads, 0, stream>>>(
                     input, nullptr, shared_gate_codes, shared_gate_scales, shared_activation,
                     tokens, route_job_count);
+        } else if (short_shared_gate(tokens, execution.multiprocessor_count)) {
+            shared_gate_packet<<<dim3(kIntermediate / 16, (tokens + 7) / 8), 32, 0, stream>>>(
+                input, tokens, shared_gate_codes, shared_gate_scales, shared_activation);
         } else {
             sparse_moe_prefill_q8_gate_up_kernel<false, false>
                 <<<shared_gate_grid, kExpertThreads, 0, stream>>>(
