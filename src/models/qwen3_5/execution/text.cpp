@@ -1545,25 +1545,41 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
             *active_linear_state_destination_slots_, out_rows, s);
     } else if (!recorded) {
         const auto layer   = static_cast<std::uint32_t>(gidx);
-        Tensor state;
-        std::int32_t begin = 0;
-        for (const PrefillPart& piece : prefill_parts_) {
-            if (piece.source >= 0) { state = state_.recurrent_slot(layer, piece.source); }
-            const auto part = [&](const Tensor& t, int columns) {
-                return t.slice(columns, begin, piece.end - begin);
-            };
-            Tensor next = piece.state < 0 ? state_.recurrent_slot(layer, piece.destination)
-                                          : passed_states_->recurrent_slot(layer, piece.state);
-            Tensor out  = part(o, 2);
-            // The launch before a later part's wrote the state it reads; a sequence's first part
-            // reads one that no launch of this call writes.
-            DeviceExecutionView execution = ctx_.execution_view();
-            execution.state_loads_early   = piece.source >= 0;
-            ops::gated_delta_net(part(q_recurrent, 2), part(k_recurrent, 2), part(vv, 2),
-                                 part(g, 1), part(beta, 1), scale, /*normalize_qk=*/true, work_,
-                                 state, next, out, execution);
-            state = next;
-            begin = piece.end;
+        const auto joint_recurrence = [&] {
+            if (!config_.qwen4 || prefill_parts_.size() < 4 || prefill_parts_.size() > 8)
+                return false;
+            ops::GdnPrompt prompts[8]{};
+            for (std::size_t i = 0; i < prefill_parts_.size(); i++) {
+                const auto& part = prefill_parts_[i];
+                if (part.source < 0 || part.state >= 0 || part.destination < 0) return false;
+                prompts[i] = {state_.recurrent_slot(layer, part.source),
+                              state_.recurrent_slot(layer, part.destination), part.end};
+            }
+            return ops::try_gated_delta_net_prompts(q_recurrent, k_recurrent, vv, g, beta, scale,
+                                                    {prompts, prefill_parts_.size()}, work_, o,
+                                                    ctx_.execution_view());
+        };
+        if (!joint_recurrence()) {
+            Tensor state;
+            std::int32_t begin = 0;
+            for (const PrefillPart& piece : prefill_parts_) {
+                if (piece.source >= 0) { state = state_.recurrent_slot(layer, piece.source); }
+                const auto part = [&](const Tensor& t, int columns) {
+                    return t.slice(columns, begin, piece.end - begin);
+                };
+                Tensor next = piece.state < 0 ? state_.recurrent_slot(layer, piece.destination)
+                                              : passed_states_->recurrent_slot(layer, piece.state);
+                Tensor out  = part(o, 2);
+                // The launch before a later part's wrote the state it reads; a sequence's first
+                // part reads one that no launch of this call writes.
+                DeviceExecutionView execution = ctx_.execution_view();
+                execution.state_loads_early   = piece.source >= 0;
+                ops::gated_delta_net(part(q_recurrent, 2), part(k_recurrent, 2), part(vv, 2),
+                                     part(g, 1), part(beta, 1), scale, /*normalize_qk=*/true, work_,
+                                     state, next, out, execution);
+                state = next;
+                begin = piece.end;
+            }
         }
     }
 

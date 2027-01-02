@@ -273,6 +273,62 @@ void gated_delta_net(const Tensor& q, const Tensor& k, const Tensor& v, const Te
     chunked::launch_recurrence(args, qk, control, execution);
 }
 
+bool try_gated_delta_net_prompts(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& g,
+                                 const Tensor& beta, float scale, std::span<const GdnPrompt> rows,
+                                 WorkspaceArena& ws, Tensor& out, DeviceExecutionView execution) {
+    namespace chunked = detail::gated_delta_net::chunked;
+    if (takes_recurrent_path(1) || rows.size() < 4 || rows.size() > 8 || q.ne[1] != 16 ||
+        v.ne[1] != 32 || rows.back().end != q.ne[2] ||
+        execution.multiprocessor_count < v.ne[1] * 4 ||
+        chunked::value_tile(v.ne[1], execution.multiprocessor_count) != 32)
+        return false;
+
+    const auto layout =
+        chunked::workspace_layout(q.ne[1], v.ne[1], int(rows.size()) * chunked::kChunkSize);
+    const auto available = ws.capacity() - ws.used();
+    const auto padding   = (-ws.used()) & std::size_t(255);
+    if (padding > available || layout.total_bytes > available - padding) return false;
+    // Every row is padded independently to one packet. No cut may alter token order
+    // or make a later row consume an earlier row's updated state.
+    chunked::PromptRows prompts{};
+    int begin = 0;
+    for (std::size_t i = 0; i < rows.size(); i++) {
+        const auto& row = rows[i];
+        if (row.end <= begin || row.end > q.ne[2] || row.end - begin > chunked::kChunkSize ||
+            row.destination.dtype != rows.front().destination.dtype)
+            return false;
+        validate_chunked(q, k, v, g, beta, scale, row.source, row.destination, out);
+        for (const auto& other : rows) {
+            if (&row == &other && row.destination.data == row.source.data) continue;
+            if (overlaps(row.destination, other.source) ||
+                (&row != &other && overlaps(row.destination, other.destination)))
+                return false;
+        }
+        const auto offset = begin * v.ne[1];
+        prompts.rows[i]   = {static_cast<const __nv_bfloat16*>(q.data) + begin * q.ne[1] * 128,
+                             static_cast<const __nv_bfloat16*>(k.data) + begin * q.ne[1] * 128,
+                             static_cast<const __nv_bfloat16*>(v.data) + offset * 128,
+                             static_cast<const float*>(g.data) + offset,
+                             static_cast<const float*>(beta.data) + offset,
+                             row.source.data,
+                             row.destination.data,
+                             static_cast<__nv_bfloat16*>(out.data) + offset * 128,
+                             q.ne[1],
+                             v.ne[1],
+                             row.end - begin,
+                             scale,
+                             row.destination.dtype};
+        begin             = row.end;
+    }
+    auto scope         = ws.scope();
+    const auto backing = ws.alloc_bytes(layout.total_bytes);
+    auto* qk           = static_cast<chunked::QkChunk*>(layout.qk.bind(backing).data);
+    auto* control      = static_cast<chunked::ControlChunk*>(layout.control.bind(backing).data);
+    chunked::prepare_prompts(prompts, int(rows.size()), qk, control, execution.stream);
+    chunked::advance_prompts(prompts, int(rows.size()), qk, control, execution.stream);
+    return true;
+}
+
 namespace {
 
 bool gdp_tensor(const Tensor& x, DType dtype, int d, int n = 1, int t = 1, int b = 1) {
