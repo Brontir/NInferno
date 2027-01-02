@@ -975,11 +975,13 @@ void Gemma4Execution::prefill_joint(std::span<program::JointPrefillRow> rows) co
             pass_.forward(core.work, call.ids, call.positions,
                           {.outputs = outputs, .output_layers = output_layers, .parts = parts},
                           {.max_visible_keys = call.max_visible_keys, .max_tokens = column});
+        program::PromptColumns landing{};
         for (std::size_t r = 0; r < outputs.size(); ++r) {
             const Tensor from = normed.slice(1, static_cast<std::int32_t>(r), 1);
-            CUDA_CHECK(cudaMemcpyAsync(hidden.slice(1, outputs[r], 1).data, from.data, from.bytes(),
-                                       cudaMemcpyDeviceToDevice, s));
+            landing.columns[r] = {from.data, hidden.slice(1, outputs[r], 1).data};
         }
+        program::submit_prompt_columns(landing, static_cast<int>(outputs.size()),
+                                       normed.slice(1, 0, 1).bytes(), s);
     }
     program::finish_joint_prefill(
         rows, hidden, traits_.public_tokens,

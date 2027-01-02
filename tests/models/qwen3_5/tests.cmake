@@ -171,6 +171,11 @@ set_tests_properties(
   ninferno_qwen3_5_engine_ahead_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+ninferno_add_test(ninferno_prompt_columns_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_prompt_columns.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_prompt_columns_test PROPERTIES SKIP_RETURN_CODE 77)
+
 # Prompts of several requests read in one call: who is read with whom, the answers, and a request
 # that is dropped while its result waits. The same engine, no artifact.
 ninferno_add_test(ninferno_qwen3_5_engine_joint_prompts_test LABELS gpu
