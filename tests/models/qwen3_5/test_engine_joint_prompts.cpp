@@ -152,6 +152,10 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
         for (std::size_t i = 0; i < round->size(); ++i) {
             const Ask& ask   = (*round)[i];
             const auto alone = engine.run(ask.text, ask.tokens, false, options_of(ask));
+            // What each kept inside its prompt is there for the next, which shares 66 tokens.
+            check(round == &asks || i % 2 != 0 || together[i].reused_prompt_tokens == 64,
+                  name + ": prompt " + std::to_string(i) + " goes on from " +
+                      std::to_string(together[i].reused_prompt_tokens) + " tokens, not 64");
             check(same_answer(together[i], alone),
                   name + ": prompt " + std::to_string(i) + " has another answer than alone: '" +
                       together[i].content + "', not '" + alone.content + "' " + together[i].constraint.violation);

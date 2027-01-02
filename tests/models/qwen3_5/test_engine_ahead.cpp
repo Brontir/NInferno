@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -128,6 +129,8 @@ void test_cancel_ahead() {
         if (rounds != 0 && --rounds == 0) { gate.exchange(nullptr)->arrive(); }
     };
     auto beside = engine.submit(prompt(1000, 40), 1500);
+    // Two prompts at once would share a call, which passes no capture.
+    while (engine.stats().decode_rounds == 0) { std::this_thread::yield(); }
     std::array<std::uint32_t, 4> kept{};
     for (std::uint32_t round = 0; round < 24; ++round) {
         const auto text = prompt(2000 + round, 600, {384, 448});
