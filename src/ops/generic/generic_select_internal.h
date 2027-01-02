@@ -161,7 +161,8 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
 bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, std::int32_t tokens,
                      int lanes);
 // The ring schedule of a call: the int8 one (heuristic_ring) where the policy has int8
-// activations, else the 16-bit one.
+// activations, else the 16-bit one. The int4 weights with zero points keep 16 bits to
+// kRingU4ZpExactTokens tokens under either.
 int ring_call_schedule(const Problem& problem, std::int32_t tokens);
 // The ring tile's schedule where a verify's width lies in the band of its format, of
 // ring_verify_min_tokens to a pass of the tile, whatever the call's work.
