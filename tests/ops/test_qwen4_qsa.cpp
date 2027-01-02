@@ -1842,6 +1842,20 @@ int main(int argc, char** argv) {
             h.seed     = ties ? 4301 : 4302;
             cases.push_back(h);
         }
+        // Long, single-sequence sparse unions. Check both codecs and
+        // both ends of a live group, including an inactive tail.
+        for (auto storage : {KvCacheStorage::BFloat16, KvCacheStorage::Fp8E4M3Row256}) {
+            Case h;
+            h.storage      = storage;
+            const bool fp8 = storage == KvCacheStorage::Fp8E4M3Row256;
+            h.name         = fp8 ? "union_fp8_131073" : "union_bf16_131072";
+            h.width        = fp8 ? 8 : 1;
+            h.valid        = {fp8 ? 7 : 1};
+            h.contexts     = {fp8 ? 131073 : 131072};
+            h.gate         = true;
+            h.seed         = fp8 ? 5321 : 5322;
+            cases.push_back(h);
+        }
         // Under the invariant route profile: decode, verify and more rows than one launch takes,
         // with inert rows.
         for (const int heads : {16, 24})
