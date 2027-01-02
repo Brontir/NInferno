@@ -2,6 +2,7 @@
 #include "models/qwen3_5/execution/prefill_cuts.h"
 #include "models/qwen3_5/program/internal.h"
 #include "models/qwen3_5/execution/attention.h"
+#include "models/qwen3_5/program/ple_inputs.h"
 #include "models/qwen3_5/execution/gdn.h"
 #include "models/qwen3_5/execution/ffn.h"
 #include "models/qwen3_5/execution/mtp.h"
@@ -2490,6 +2491,8 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
         cut_prefill_parts(prompt_t0, len);
         nvtx::ScopedRange chunk_range(nvtx::Name::PrefillChunk, nvtx::Category::Prefill,
                                       static_cast<std::uint64_t>(len));
+        bool resident_ple = false;
+        int previous = -1, older = -1;
         if (config_.qwen4) {
             // The n-gram contexts of the chunk's columns from the prompt's tokens (the tokens
             // before the cache base come from the full prompt). --host-table disk starts reading
@@ -2501,13 +2504,26 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             const long long origin =
                 multimodal != nullptr || text_prefill != nullptr ? base_i + t0 : t0;
             const int ngram = parameters_.qwen4->ple_hash.ngram;
-            ple_context_host.assign(static_cast<std::size_t>(ngram) * len, -1);
-            for (int j = 0; j < len; ++j) {
-                for (int back = 0; back < ngram; ++back) {
-                    const long long at = origin + j - back;
-                    if (at >= 0 && at < static_cast<long long>(all.size())) {
-                        ple_context_host[static_cast<std::size_t>(ngram) * j + back] =
-                            all[static_cast<std::size_t>(at)];
+            // The host stage reads the whole table, and a cut reads its boundary words.
+            // A plain chunk only needs its two predecessors and the already uploaded IDs.
+            resident_ple = (ngram == 2 || ngram == 3) && q4_state_ && !q4_state_->engram &&
+                           all.data() + origin == ids.data() + t0 &&
+                           std::none_of(prefill_parts_.begin(), prefill_parts_.end(),
+                                        [](const PrefillPart& p) { return p.state >= 0; });
+            if (resident_ple) {
+                previous          = origin ? all[origin - 1] : -1;
+                older             = origin > 1 ? all[origin - 2] : -1;
+                ple_token_tail[0] = all[origin + len - 1];
+                ple_token_tail[1] = len > 1 ? all[origin + len - 2] : previous;
+            } else {
+                ple_context_host.assign(static_cast<std::size_t>(ngram) * len, -1);
+                for (int j = 0; j < len; ++j) {
+                    for (int back = 0; back < ngram; ++back) {
+                        const long long at = origin + j - back;
+                        if (at >= 0 && at < static_cast<long long>(all.size())) {
+                            ple_context_host[static_cast<std::size_t>(ngram) * j + back] =
+                                all[static_cast<std::size_t>(at)];
+                        }
                     }
                 }
             }
@@ -2608,7 +2624,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             if (config_.qwen4) {
                 const int ngram = parameters_.qwen4->ple_hash.ngram;
                 Tensor context  = work_.alloc(DType::I32, {ngram * len});
-                copy_from_host(ple_context_host.data(), context, s);
+                if (!resident_ple) { copy_from_host(ple_context_host.data(), context, s); }
                 auto& q4state = q4_state();
                 if (q4state.conv_history.data == nullptr) {
                     throw std::logic_error("Qwen4 PLE state is not bound to this program");
@@ -2626,7 +2642,16 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 // The sequence's token history and QSA tails from its slot (a restored or
                 // continued state brings its own), back after the chunk's commit.
                 Tensor state_slot = work_.alloc(DType::I32, {1});
-                ops::set_i32_scalar(state_slot, linear_state_destination_slot_, s);
+                Tensor committed;
+                if (resident_ple) {
+                    committed = work_.alloc(DType::I32, {1});
+                    launch_ple_inputs(
+                        static_cast<const int*>(ids_device.data), len, ngram, previous, older,
+                        linear_state_destination_slot_, static_cast<int*>(context.data),
+                        static_cast<int*>(state_slot.data), static_cast<int*>(committed.data), s);
+                } else {
+                    ops::set_i32_scalar(state_slot, linear_state_destination_slot_, s);
+                }
                 const auto state_rows = qwen4_qsa_rows(len);
                 const auto* slot_ptr  = static_cast<const std::int32_t*>(state_slot.data);
                 qwen4_state_load(q4_state(), slot_ptr, state_rows.rows.table_rows, 1, s);
@@ -2642,13 +2667,17 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 call.state.slot_stride = stride;
                 call.rows_per_sequence = len;
                 call.sequences         = 1;
-                ple_committed_host     = len;
-                Tensor committed       = work_.alloc(DType::I32, {1});
-                copy_from_host(&ple_committed_host, committed, s);
+                if (!resident_ple) {
+                    ple_committed_host = len;
+                    committed          = work_.alloc(DType::I32, {1});
+                    copy_from_host(&ple_committed_host, committed, s);
+                }
                 qwen4_forward(x, Phase::Prefill, tap, call, xh, &xf, &committed);
-                const std::size_t last = static_cast<std::size_t>(ngram) * (len - 1);
-                ple_token_tail[0]      = ple_context_host[last];
-                ple_token_tail[1]      = ngram > 1 ? ple_context_host[last + 1] : -1;
+                if (!resident_ple) {
+                    const std::size_t last = static_cast<std::size_t>(ngram) * (len - 1);
+                    ple_token_tail[0]      = ple_context_host[last];
+                    ple_token_tail[1]      = ngram > 1 ? ple_context_host[last + 1] : -1;
+                }
                 CUDA_CHECK(cudaMemcpyAsync(hist + 2 * linear_state_destination_slot_,
                                            ple_token_tail, sizeof(ple_token_tail),
                                            cudaMemcpyHostToDevice, s));
