@@ -1,0 +1,9 @@
+phase,gpu,cuda,log
+screen,RTX_3080,12.8.93,verify audits passed
+screen,RTX_4060_Ti,12.8.93,verify audits passed
+screen,RTX_5080,12.8.93,verify audits passed
+screen,RTX_5090,12.8.93,verify audits passed
+confirm,RTX_3060,12.8.93,verify audits passed
+confirm,RTX_3080,12.8.93,verify audits passed
+confirm,RTX_4060_Ti,12.8.93,verify audits passed
+confirm,RTX_5080,12.8.93,verify audits passed
