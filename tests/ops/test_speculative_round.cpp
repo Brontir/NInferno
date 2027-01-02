@@ -1597,6 +1597,10 @@ int main(int argc, char** argv) {
         failures += deterministic_wide_topk_case(cap);
         failures += deterministic_wide_topk_case(cap, true);
     }
+    for (const int cap : {3, 4}) {
+        failures += deterministic_wide_topk_case(cap);
+        failures += deterministic_wide_topk_case(cap, true);
+    }
     failures += deterministic_wide_topk_case(1, true, true);
     failures += deterministic_wide_topk_case(0);
     failures += deterministic_wide_topk_case(40);

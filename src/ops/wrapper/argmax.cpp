@@ -2,6 +2,7 @@
 #include "ninferno/ops/argmax.h"
 
 #include "ops/common/tensor_checks.h"
+#include "ops/launcher/speculative_round.h"
 #include "ops/launcher/argmax.h" // detail::argmax_launch
 
 #include <cstdint>
@@ -11,6 +12,11 @@
 
 namespace ninferno::ops {
 void argmax(const Tensor& logits, Tensor& out, std::int32_t valid_rows, cudaStream_t stream) {
+    argmax(logits, out, valid_rows, nullptr, stream);
+}
+
+void argmax(const Tensor& logits, Tensor& out, std::int32_t valid_rows, const std::int32_t* id_map,
+            cudaStream_t stream) {
     if (logits.dtype != DType::BF16) { throw std::invalid_argument("argmax: logits must be BF16"); }
     if (out.dtype != DType::I32) { throw std::invalid_argument("argmax: out must be I32"); }
 
@@ -41,7 +47,9 @@ void argmax(const Tensor& logits, Tensor& out, std::int32_t valid_rows, cudaStre
         throw std::invalid_argument("argmax: logits/out data must be non-null");
     }
 
+    if (id_map && detail::argmax_mapped_launch(logits, out, valid_rows, id_map, stream)) return;
     detail::argmax_launch(logits, out, valid_rows, stream);
+    if (id_map) detail::proposal_remap_token_ids_launch(out, id_map, valid_rows, stream);
 }
 
 } // namespace ninferno::ops

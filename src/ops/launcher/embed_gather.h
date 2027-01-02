@@ -41,6 +41,6 @@ void embed_gather_q8_2048_launch(const Tensor& ids, const Weight& table, Tensor&
 
 void embed_norm_concat_launch(const Tensor& ids, const Weight& table, const Tensor& wa,
                               const Tensor& hidden, const Tensor& wb, float eps, Tensor& out,
-                              cudaStream_t stream);
+                              bool offset, cudaStream_t stream);
 
 } // namespace ninferno::ops::detail
