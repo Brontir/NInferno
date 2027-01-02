@@ -70,6 +70,26 @@ int scatter_case(std::int32_t rows, const std::vector<std::int32_t>& indices,
     failures += device_source.verify_guards((label + " source").c_str());
     failures += device_indices.verify_guards((label + " indices").c_str());
     failures += device_destination.verify_guards((label + " destination").c_str());
+    device_destination.copy_from_host(destination.data(),
+                                      destination.size() * sizeof(std::uint16_t));
+    GuardedDeviceBuffer saved(source.size() * sizeof(std::uint16_t));
+    Tensor frame(saved.data(), DType::BF16, {rows, source_columns});
+    if (ops::try_scatter_copy(source_tensor, indices_tensor, destination_tensor, source_tensor,
+                              nullptr))
+        return 1;
+    const bool joined =
+        ops::try_scatter_copy(source_tensor, indices_tensor, destination_tensor, frame, nullptr);
+    if (joined != (rows % 8 == 0)) return 1;
+    cuda_synchronize();
+    if (joined)
+        failures += verify_exact("decode frame",
+                                 from_device<std::uint16_t>(saved.data(), source.size()), source);
+    failures +=
+        verify_exact("continuation bank",
+                     from_device<std::uint16_t>(device_destination.data(), destination.size()),
+                     joined ? expected : destination);
+    failures += device_destination.verify_guards("continuation bank");
+    failures += saved.verify_guards("decode frame");
     return failures;
 }
 
@@ -243,6 +263,7 @@ int main() {
     failures += scatter_case(2048, {5, 1, 3}, 7);
     failures += scatter_case(1032, {3, 2, 0}, 4);
     failures += scatter_case(1024, {0, 2, 1}, 4);
+    failures += scatter_case(1023, {0, 2, 1}, 4);
     // Exercise partial final packets at the one-tile boundary, and
     // mapped layers on either side of the column and payload limits.
     for (int rows : {1024, 1032, 1272, 1280, 2816, 5376}) {

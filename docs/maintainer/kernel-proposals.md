@@ -1545,6 +1545,29 @@ kernel applies on this capture under both guards.
 - **Measured.** Final operator comparison across 5 boards in the selected regime,
   1.276x, 407/420 at 1.05x or better, 5 below 1.0x, minimum 0.955x. The weakest cell was RTX 5090 CTA K=1024, rows=4.
 
+### Fork the ordinary decode hidden to frame and continuation in one tiled copy
+
+- **Regime.** Shared ordinary decode with contiguous BF16 normed states, 16-byte alignment,
+  widths divisible by eight and short decode batches. Check incomplete packets and offset views
+  as controls.
+- **Counted law.** The Program copies hidden for the head and later reads those bytes again to
+  save each row in the continuation bank. Read each 16-byte packet once and store both the frame
+  and the corresponding bank packet on one stream before the head. No scratch, permutations, or
+  reduction.
+- **Prediction.** Expect more than fifty percent from eliminating a copy node and an extra
+  source read. The candidate must beat the D2D graph node plus the incumbent scatter, including
+  small rows.
+- **Check.** Bitwise host verification of both outputs, untouched destinations and sentinels.
+  Check indexed permutations, disjoint rows, BF16 payloads and activation boundaries. The cost
+  of the head is excluded from both arms. Require exact results and a conservative gain of 5%
+  across the primary grid on at least two GPUs. Reject repeatable control regressions above 2%
+  in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 1.764 to 1.075 us, 1.641x paired and 1.631x
+  against the faster stock repeat. 720/720 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.430x on RTX 5080 at `8192_0_32_0_0`. Other confirmation groups
+  include offset 1.000x paired and 0.998x strict (73/96 slower, minimum 0.987x), tail 1.000x
+  paired and 0.997x strict (34/48 slower, minimum 0.985x).
+
 ### C. Turing int8 tile: dense `w4a8_kernel` and MoE `moe_w4a8` (#619 steps 7-8)
 - Regime: int8 prefill on sm_75: 30-34 SM clocks per K, against 12 on Ada. MMQ Q4_K reaches 22 % of
   peak there, against 37 % on Ada.
