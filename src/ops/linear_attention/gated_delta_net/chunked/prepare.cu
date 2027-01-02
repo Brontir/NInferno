@@ -130,11 +130,16 @@ struct PrepareShared {
     float lower[kChunkSize * kChunkSize];
 };
 
-template <bool Normalize>
+template <bool Normalize, class Inputs = Arguments>
 __global__
 __launch_bounds__(256, (NINFERNO_FMA_MMA || NINFERNO_SM75_MMA ? 4 : 5)) void prepare_kernel(
-    Arguments args, QkChunk* __restrict__ qk_workspace,
+    const __grid_constant__ Inputs inputs, QkChunk* __restrict__ qk_workspace,
     ControlChunk* __restrict__ control_workspace) {
+    const auto& args = chunk_input(inputs);
+    if constexpr (std::is_same_v<Inputs, PromptRows>) {
+        qk_workspace += blockIdx.y * args.qk_heads;
+        control_workspace += blockIdx.y * args.value_heads;
+    }
     __shared__ PrepareShared sm;
     const int tid = threadIdx.x, lane = tid & 31;
     const int head = blockIdx.x % args.value_heads, chunk = blockIdx.x / args.value_heads;
@@ -286,4 +291,12 @@ void launch_prepare(const Arguments& args, QkChunk* qk, ControlChunk* control, b
         launch.template operator()<false>();
     CUDA_CHECK(cudaGetLastError());
 }
+
+void prepare_prompts(const PromptRows& batch, int count, QkChunk* qk, ControlChunk* control,
+                     cudaStream_t stream) {
+    prepare_kernel<true>
+        <<<dim3(batch.rows[0].value_heads, count), 256, 0, stream>>>(batch, qk, control);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail::gated_delta_net::chunked

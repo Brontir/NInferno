@@ -6048,6 +6048,44 @@ On DFlash and DFlash2, full or clipped proposals, batch 1 to 8, the anchor looku
 
 Measured against 4f786813b on generated inputs. All / 1.350 / 1.212 / 1.114× / 6974/7920 / 345 / 0.870× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Reuse alone did not clear the multi-GPU threshold in screening. Cycling 16 addresses varies locality without guaranteeing cold cache. The extra CTA can cost more than it saves on individual shapes. The controls and slow cases are retained.
 
+### Make Qwen4 single-chunk GDN controls and transitions across short prompts
+
+- **Regime.** Qwen4-35B-A3B speed-profile joint prompts on RTX 5090, four to eight
+  independent rows up to 16 columns each, BF16 Q/K/V with 16/32 heads. The launch gaps
+  are outside the gap map. At aeca5ceaa, each row produces a separate 32-block prepare
+  and 128-block recurrence at 170 SMs. Neither operation fills one wave.
+- **Law.** A single chunk uses 16 × 8192 + 32 × 2304 bytes of controls per client.
+  The preparation solves one triangle per value head with no cross-head dependency.
+  Batch these packets in one grid, preserving individual normalization and padding.
+  The following grid can consume all the packets at once. Its FP32 state traffic is
+  at least 4 MiB per client so the 1792 GB/s data floor will cap the latter gain.
+  Consider the existing 32/64-wide private warp forms as controls against the ordinary
+  DV32 public form. No new approximation is allowed.
+- **Prediction.** 0.13–0.32 of serial preparation time and 0.25–0.65 of total time
+  for both passes. Record both. The gain for the first pass cannot be advertised for
+  the combined operation. Require bit-for-bit equivalence on packets, BF16 outputs and
+  state for FP32, BF16 and FP16 storage. Accept at least 1.05x aggregate combined and
+  reject any repeatable regression of more than 5%. Leave exact mode and unsupported
+  geometries on their original dispatch.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 3919, 4471, 7331. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 34.344 | 12.792 | 2.686 | 2.684 | 162/162 | 0 | 2.105 |
+| Seed 3919 | 29.088 | 11.896 | 2.445 | 2.445 | 54/54 | 0 | 2.129 |
+| Seed 4471 | 47.417 | 14.482 | 3.275 | 3.274 | 54/54 | 0 | 2.644 |
+| Seed 7331 | 29.370 | 12.150 | 2.419 | 2.416 | 54/54 | 0 | 2.105 |
+| Prepare only | 16.160 | 3.267 | 4.949 | 4.945 | 162/162 | 0 | 3.311 |
+| Four rows | 23.899 | 10.414 | 2.296 | 2.295 | 54/54 | 0 | 2.105 |
+| Eight rows | 47.500 | 15.114 | 3.143 | 3.142 | 54/54 | 0 | 2.734 |
+| Two-row control | 12.122 | 7.527 | 1.610 | 1.609 | 54/54 | 0 | 1.517 |
+| Graph replay, 8 rows | 40.436 | 15.622 | 2.589 | 2.588 | 54/54 | 0 | 2.479 |
+| private32 controls | 34.418 | 12.827 | 2.683 | 2.682 | 162/162 | 0 | 2.056 |
+| private64 controls | 34.416 | 12.793 | 2.690 | 2.689 | 162/162 | 0 | 2.148 |
+
+The two-grid operation took 0.372 of the serial time, inside the predicted 0.25–0.65 interval. Its 2.684× strict gain is below 3×. Preparation alone took 0.202 of serial, within the predicted 0.13–0.32. The 4.945× figure applies only to preparation. The private alternatives do not justify another arithmetic path.
+
 ### Advance short GDP prompts directly in the selected FP32 slot
 
 On row-major NemoChonk prefill the ordinary recurrence reads and writes a temporary 128 x 128 FP32 matrix for each head. For a short recurrent tail, try selecting the slot inside the transition and publishing only token-end readouts. Preserve row order, including repeated slots. Predict at least 1.05x over both vectorized transfers and the actual recurrence. Require bitwise agreement on consumed BF16 positions and the entire FP32 pool. Test wider rows against the actual staged or lanes dispatch before extending the gate.

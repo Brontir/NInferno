@@ -58,6 +58,23 @@ __host__ __device__ constexpr int square_index(int row, int col) {
     return row * kChunkSize + (col ^ (((row >> 1) & 3) * 4));
 }
 
+struct PromptRows {
+    Arguments rows[8];
+};
+
+#if defined(__CUDACC__)
+__device__ __forceinline__ const Arguments& chunk_input(const Arguments& args) { return args; }
+
+__device__ __forceinline__ const Arguments& chunk_input(const PromptRows& batch) {
+    return batch.rows[blockIdx.y];
+}
+#endif
+
+void prepare_prompts(const PromptRows& batch, int count, QkChunk* qk, ControlChunk* control,
+                     cudaStream_t stream);
+void advance_prompts(const PromptRows& batch, int count, const QkChunk* qk,
+                     const ControlChunk* control, cudaStream_t stream);
+
 struct WorkspaceLayout {
     TensorRegion qk;
     TensorRegion control;
