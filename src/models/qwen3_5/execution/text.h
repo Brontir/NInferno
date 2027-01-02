@@ -66,6 +66,7 @@ struct PrefillRow {
     std::int32_t state_destination_slot     = 0;
     std::int32_t rope_delta                 = 0;
     std::int32_t kv_table_row               = 0;
+    std::int32_t backend_kv_table_row       = 0; // Qwen4's MTP block's
     qwen3_5::PagedKVCacheView mtp_kv;
     const ops::SamplingConfig* sampling = nullptr;
 
@@ -276,6 +277,11 @@ private:
     void append_row_parts(const PrefillRow& row, std::int32_t column);
     template <class Tap>
     void prefill_rows_impl(std::span<const PrefillRow> rows, bool propose, Tap& tap);
+    // Its layers for Qwen4: `hidden` [H, T] for the head, `carried` the final residual.
+    template <class Tap>
+    void qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x, Tap& tap, Tensor& hidden,
+                            Tensor& carried, const Tensor& table_rows);
+    struct AttendedRow;
     void mlp_tail(const BlockParameters& weights, Tensor& x, Phase phase,
                   const ops::SparseMoeHints& hints);
     [[nodiscard]] ops::SparseMoeHints next_projection_hints(int layer) const;
@@ -297,6 +303,7 @@ private:
                           const Tensor& positions, const Tensor& rope_positions);
     // The call's QSA rows: the trunk's KV rows, or the MTP block's (`mtp`).
     [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns, bool mtp = false) const;
+    [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(const AttendedRow& row) const;
     [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,
                                                           std::int32_t axes) const;
     [[nodiscard]] const Qwen4IndexerParameters* qwen4_indexer(bool mtp) const;
@@ -306,8 +313,15 @@ private:
                              const Tensor& hidden, std::int32_t dense, const Tensor& qn,
                              const Tensor& kn, const Tensor& v, const Tensor& gate, Tensor& a,
                              Phase phase);
-    // Update all trunk QSA tails from I32 [B] counts in the specified units.
+    void qwen4_qsa_attend(const Qwen4IndexerParameters& indexer, std::int32_t fidx, bool mtp,
+                          const Qwen4QsaRowsView& view, std::int32_t dense, const Tensor& queries,
+                          const Tensor& keys, const Tensor& qn, const Tensor& kn, const Tensor& v,
+                          const Tensor& gate, Tensor& a, Phase phase);
+    // Update all trunk QSA tails from I32 [B] counts in the specified units; `begin`: the first of
+    // the call's columns that `view` holds.
     void qwen4_qsa_commit(std::int32_t columns, const Tensor& committed, ops::Qwen4QsaCount count);
+    void qwen4_qsa_commit(const Qwen4QsaRowsView& view, std::int32_t begin, const Tensor& committed,
+                          ops::Qwen4QsaCount count);
     // The decode / verify PLE call of `ids` [W, B] (chain form over the token history).
     [[nodiscard]] Qwen4PleCall qwen4_chain_call(const Tensor& ids, std::int32_t width,
                                                 std::int32_t batch, const Tensor& slots,
@@ -409,6 +423,8 @@ private:
         std::int32_t count = 0;
         Tensor table_row; // I32 [1]
         ops::CausalAttentionExecutionEnvelope envelope;
+        std::int32_t dense      = 0; // of them, those the dense kernels take (qwen4_dense_rows)
+        std::int32_t state_slot = 0;
     };
 
     std::vector<AttendedRow> attended_rows_; // empty: the call is one sequence's

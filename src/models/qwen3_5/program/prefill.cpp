@@ -115,6 +115,7 @@ void prefill_joint(std::span<JointPrefillRow> rows) {
                      first.execution.io, first.execution.prefill_hidden,
                      first.execution.prefill_chunk, first.text_kv_base, first.mtp_kv,
                      &first.text_cache, first.mtp_cache);
+    card.bind_qwen4_state(first.execution.qwen4_state);
     configure_text_card(card, first.execution, first.sampling, first.state_source_slot,
                         first.state_destination_slot, first.mtp_proposal_extent);
     std::vector<PrefillRow> columns;
@@ -131,6 +132,7 @@ void prefill_joint(std::span<JointPrefillRow> rows) {
                            .state_destination_slot = row.state.state_destination_slot,
                            .rope_delta             = row.state.rope_delta,
                            .kv_table_row           = row.state.text_kv_table_row,
+                           .backend_kv_table_row   = row.state.dflash_kv_table_row,
                            .mtp_kv                 = row.state.mtp_kv,
                            .sampling               = row.state.sampling});
         propose = propose || row.state.mtp_proposal_extent != 0;
@@ -1304,7 +1306,10 @@ std::uint32_t ProgramImpl::shared_with_prefilling(const PreparedPromptData& prom
 }
 
 std::uint32_t ProgramImpl::joint_prefill_tokens(SequenceHandle handle) const {
-    if (!model.traits().joint_prompts || !io.ordinary || !valid_sequence(handle)) { return 0; }
+    // The host stages the engram rows of one prompt at a time (--host-table disk).
+    if (!model.traits().joint_prompts || !io.ordinary || engram_stage || !valid_sequence(handle)) {
+        return 0;
+    }
     const RequestControl& request = requests[ContractAccess::lane(handle).value];
     if (request.lifecycle != Lifecycle::Prefilling || !request.prefill) { return 0; }
     const RequestControl::Prefill& staged = *request.prefill;
