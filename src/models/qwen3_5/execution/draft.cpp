@@ -900,6 +900,7 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                                      .selected_hidden = selected_hidden,
                                      .replay_records  = state.execution.replay_records,
                                      .sampling        = frame.sampling,
+                                     .raw_columns     = frame.raw_columns,
                                      .feature_sink    = &sink,
                                      .side_drafts     = side_drafts ? &sides : nullptr,
                                      .chain_columns   = chain_columns,

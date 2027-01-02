@@ -111,13 +111,28 @@ struct SpeculativeSideDrafts {
     Tensor moved_to;
 };
 
+/// Number of raw winners consumed by this request. Compute after
+/// installing its final mask. The live bound includes all side columns.
+inline int raw_winner_columns(const SamplingConfig& config, int live) {
+    const bool adjusted = config.presence_penalty != 0.0F || config.frequency_penalty != 0.0F ||
+                          config.repetition_penalty != 1.0F || config.logit_bias ||
+                          config.token_mask;
+    return config.temperature > 0.0F || adjusted ? 0 : live;
+}
+
 /// Prepare raw winners only as scratch for speculative_accept_greedy_drafts.
 /// Contiguous BF16 [physical_rows,width*batch] and disjoint I32 [width*batch].
 /// Configs has one device entry per request and is unchanged through acceptance.
 /// Null configs means all greedy. Positive-temperature requests have unspecified
 /// output cells, since their acceptance uses the sampling lists instead.
+/// With raw_columns, supply an immutable device int per request,
+/// computed by raw_winner_columns from the same configs and an upper
+/// bound on every column read by acceptance. Entries outside that
+/// prefix may also remain untouched. Smaller grids may still write
+/// every id. Without configs all entries are defined.
 void speculative_argmax(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
-                        std::int32_t width, const SamplingConfig* configs, cudaStream_t stream);
+                        std::int32_t width, const SamplingConfig* configs, cudaStream_t stream,
+                        const std::int32_t* raw_columns = nullptr);
 
 /**
  * Op: speculative_accept_greedy_drafts
