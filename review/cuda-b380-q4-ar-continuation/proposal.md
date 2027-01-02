@@ -1,0 +1,3 @@
+### Qwen4 in-place autoregressive prefill continuation
+
+Autoregressive prefill after the first proposal currently advances host-issued scalar operations between steps and recopies each BF16 hidden carry (4 streams of 2048). Use idle draft input scratch to stage all cache and rotary positions at once. The combined HC output may write the next hidden over its already-consumed input. Predict 5–20× on the complete between-step handoff including the initial scalar and terminal position across all lengths 2–15. Primary at every length before any MTP arithmetic, include a second comparison with a real copy producer and active observation of every previous carry and position. Exact word and canary checks. No change to speculative decode rounds or other families.
