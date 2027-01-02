@@ -1,0 +1,19 @@
+./ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh(981): warning #549-D: variable "values" is used before its value is set
+          return make_uint4(pack_f16x2(values[0], values[1]), pack_f16x2(values[2], values[3]),
+                                       ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+bench.cu(9): warning #177-D: variable "ninferno::ops::detail::qsa::kMaxCommitLayers" was declared but never referenced
+  constexpr int kMaxCommitLayers = 16;
+                ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+bench.cu(9): warning #177-D: variable "ninferno::ops::detail::qsa::kMaxCommitLayers" was declared but never referenced
+  constexpr int kMaxCommitLayers = 16;
+                ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+GPU=NVIDIA GeForce RTX 5090 SM=170 runtime=12080 seed=173 rounds=5
