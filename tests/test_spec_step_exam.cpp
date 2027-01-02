@@ -34,6 +34,7 @@
 #include "core/fitted_holdouts.h"
 #include "core/format_facts.h"
 #include "core/machine_facts.h"
+#include "ninferno/ops/head_copy_price.h"
 #include "spec/analyzer_price.h"
 #include "spec/offload_price.h"
 #include "spec/pairs.h"
@@ -63,6 +64,7 @@
 #include <vector>
 
 namespace sp = ninferno::spec;
+namespace nops = ninferno::ops;
 
 namespace {
 
@@ -917,6 +919,115 @@ void exam_spread(bool full) {
            "core/fitted_holdouts.h)");
 }
 
+// The kernel of an output head's copy (tests/fixtures/round_cost/head_copy.json), against
+// ninferno/ops/head_copy_price.h: a law for each of its token tiles.
+struct CopyCell {
+    std::uint32_t board = 0;
+    double n = 0, k = 0, us = 0;
+    std::int32_t columns = 0;
+
+    // The price over the measurement, less one.
+    [[nodiscard]] double off(const nops::HeadCopyLaw& law, const sp::CardRates& card) const {
+        return 1e6 *
+                   nops::head_copy_seconds(law, n, k, columns, card.sms, card.clock_hz,
+                                           card.dram_bytes_per_s) /
+                   us -
+               1;
+    }
+};
+
+double rms(const std::vector<CopyCell>& cells, const nops::HeadCopyLaw& law) {
+    static std::map<std::uint32_t, sp::CardRates> cards;
+    double sum = 0;
+    for (const auto& c : cells) {
+        const auto [card, fresh] = cards.try_emplace(c.board);
+        if (fresh) { card->second = sp::card_rates_of_board(c.board); }
+        const double off = c.off(law, card->second);
+        sum += off * off;
+    }
+    return cells.empty() ? 0 : 100 * std::sqrt(sum / double(cells.size()));
+}
+
+// Downhill from `law`, a constant at a time, by steps that halve where none helps. A constant of
+// nought stays one: the law's form is not refitted.
+nops::HeadCopyLaw fit_copies(const std::vector<CopyCell>& cells, nops::HeadCopyLaw law) {
+    constexpr double kLeastGain = 1e-4; // of a percent
+    double least                = rms(cells, law);
+    for (double step = 0.1; step > 1e-4;) {
+        bool better = false;
+        for (double nops::HeadCopyLaw::* of :
+             {&nops::HeadCopyLaw::store, &nops::HeadCopyLaw::power, &nops::HeadCopyLaw::base,
+              &nops::HeadCopyLaw::column, &nops::HeadCopyLaw::crowd}) {
+            for (const double by : {1 + step, 1 / (1 + step)}) {
+                nops::HeadCopyLaw trial = law;
+                trial.*of *= by;
+                if (const double off = rms(cells, trial); off < least - kLeastGain) {
+                    least  = off;
+                    law    = trial;
+                    better = true;
+                }
+            }
+        }
+        if (!better) { step /= 2; }
+    }
+    return law;
+}
+
+void exam_head_copy(bool full) {
+    const auto measured = fixture("head_copy.json");
+    std::map<int, std::vector<CopyCell>> by_tiles;
+    for (const auto& row : measured.at("rows")) {
+        for (const auto& at : row.at("us")) {
+            const auto columns = at.at(0).get<std::int32_t>();
+            by_tiles[nops::head_copy_tile(columns, 0, 0, 0).token_tiles].push_back(
+                {.board = static_cast<std::uint32_t>(
+                     std::stoul(row.at("board").get<std::string>(), nullptr, 16)),
+                 .n       = row.at("n").get<double>(),
+                 .k       = row.at("k").get<double>(),
+                 .us      = at.at(1).get<double>(),
+                 .columns = columns});
+        }
+    }
+    double unseen     = 0;
+    std::size_t count = 0;
+    std::string said;
+    for (const auto& [tiles, cells] : by_tiles) {
+        const nops::HeadCopyLaw& law = nops::head_copy_law(cells.front().columns);
+        const double shipped = rms(cells, law), refit = rms(cells, fit_copies(cells, law));
+        std::set<std::uint32_t> boards;
+        for (const auto& c : cells) { boards.insert(c.board); }
+        double out = 0;
+        for (const auto board : boards) {
+            std::vector<CopyCell> own, others;
+            for (const auto& c : cells) { (c.board == board ? own : others).push_back(c); }
+            const double off = rms(own, fit_copies(others, law));
+            out += off * off * double(own.size());
+            if (full) {
+                std::printf("  %-44s %2zu copies by %d tiles: %.1f %% off, %.1f %% at the other "
+                            "boards' fit\n",
+                            board_name(board).c_str(), own.size(), tiles, rms(own, law), off);
+            }
+        }
+        unseen += out;
+        count += cells.size();
+        char text[120];
+        std::snprintf(text, sizeof text, "; to %d columns %.1f %%, %.1f %%, %.1f %%", 8 * tiles,
+                      shipped, refit, std::sqrt(out / double(cells.size())));
+        said += text;
+        expect(shipped - refit < kRefitGain,
+               "the constants of ninferno/ops/head_copy_price.h are not these copies' fit, " +
+                   std::to_string(tiles) + " tiles");
+    }
+    unseen = std::sqrt(unseen / double(count));
+    std::printf("an output head's copy, %zu calls, off, at a refit and for a board left out of "
+                "it: %.1f %% for the last%s\n",
+                count, unseen, said.c_str());
+    const double recorded = std::atof(std::string(ninferno::fitted::h_head_copy.error).c_str());
+    expect(std::abs(unseen - recorded) < kHoldoutDrift,
+           "the holdout record of a head's copy states another error (h_head_copy, "
+           "core/fitted_holdouts.h)");
+}
+
 // The share of a call's experts the offload's cache misses
 // (tests/fixtures/round_cost/expert_misses.json), against spec/offload_price.h: what the cache
 // lacks to a power, a factor, a power, the growth with the requests and the factor of a drafter's
@@ -1631,6 +1742,7 @@ int main(int argc, char** argv) {
     print_depths(begun.depth_of_stopped);
     exam_launches(full);
     exam_spread(full);
+    exam_head_copy(full);
     exam_side_rows();
     exam_side_misses();
     exam_misses(full);
