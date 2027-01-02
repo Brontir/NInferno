@@ -341,6 +341,34 @@ int conv_add_case(int tokens, bool in_place, int rows) {
            sb.verify("inkling2_conv add state");
 }
 
+// A partial final time tile and a wrapping ring. Follow with
+// a single step so the last history records are consumed.
+int conv_strip_case() {
+    constexpr int channels = 2304;
+    std::vector<float> weight(4 * channels);
+    fill_uniform(weight, 137u, -0.8f, 0.8f);
+    const auto weights = to_device_f32(weight);
+    const Tensor tw(weights.p, DType::FP32, {4, channels});
+    ConvRings rings(channels, 8, 1, 138u);
+    int base = 5, errors = 0;
+    for (int count : {517, 1}) {
+        const auto x  = bf16_values(std::size_t(channels) * count, 139u + count, -2.f, 2.f);
+        const auto dx = to_device_bf16(x), pos = conv_positions({base}, count);
+        DeviceBuffer output(x.size() * 2);
+        Tensor tx(dx.p, DType::BF16, {channels, count}),
+            out(output.p, DType::BF16, {channels, count});
+        ops::inkling2_conv(tx, tw, {}, 1, rings.state(pos), out, nullptr);
+        cuda_synchronize();
+        const auto ref = conv_expected(rings, 0, base, count, 1, weight, x.data(), nullptr);
+        rings.advance(0, base, count, count, x.data());
+        errors += verify_pointwise("inkling2_conv strip", from_device_bf16(output, ref.size()), ref,
+                                   kBf16Out);
+        errors += rings.verify("inkling2_conv strip history");
+        base += count;
+    }
+    return errors;
+}
+
 int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
     constexpr int heads = 8, batch = 3;
     const int n = tokens * channels * batch;
@@ -1386,6 +1414,7 @@ int main() {
         failures += conv_pair_case(t, false, 512);
     }
     failures += conv_pair_case(33, true, 520);
+    failures += conv_strip_case();
     for (bool common : {false, true}) {
         for (const int t : {1, 4, 7, 8, 9}) failures += message_pairs_case(2304, t, common);
         // Long resident message rows and both neighboring widths.

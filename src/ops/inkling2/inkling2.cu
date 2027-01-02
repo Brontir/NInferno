@@ -1969,7 +1969,9 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
     const int channels = x.ne[0], tokens = x.ne[1], batch = x.ne[2];
     const bool dynamic = taps.data != nullptr;
     const float scale  = 1.0F / std::sqrt(4.0F * (dynamic ? 2.0F : 1.0F) + 1.0F);
-    const int threads  = conv_threads(dynamic, tokens);
+    const bool tiles_over_time =
+        !dynamic && !residual && inkling2_conv_tiles(channels, tokens, batch) && !overlaps(x, out);
+    const int threads  = tiles_over_time ? 128 : conv_threads(dynamic, tokens);
     const auto launch  = [&](auto kernel, int tiles = 1) {
         kernel<<<dim3((channels + threads - 1) / threads, batch, tiles), threads, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(x.data), static_cast<const float*>(weight.data),
@@ -1977,7 +1979,12 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
             state, static_cast<__nv_bfloat16*>(out.data), channels, tokens, scale,
             residual ? static_cast<const __nv_bfloat16*>(residual->data) : nullptr);
     };
-    if (residual) {
+    if (tiles_over_time) {
+        // Three overlapping source samples per strip. The first strip
+        // alone owns a wrapping ring, as for the residual specialization.
+        constexpr int tile = 16;
+        launch(conv_kernel<tile, false, false, true>, (tokens + tile - 1) / tile);
+    } else if (residual) {
         constexpr int tile = 4;
         if (tokens >= 8 && tokens <= tile * 65535 && !overlaps(x, out)) {
             launch(conv_kernel<tile, false, true, true>, (tokens + tile - 1) / tile);

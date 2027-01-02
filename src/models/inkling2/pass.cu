@@ -481,9 +481,14 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         project(context, L.output, attn, work, s);
         see("node_84", attn);
         const bool start = v.layer % c_.block_size == 0;
-        Tensor x         = start ? attn : P(kX);
+        // A new block never reads the old kX. Keep attn immutable
+        // so every time strip can fetch its preceding three samples.
+        const bool split =
+            start && !observe && whole &&
+            ops::inkling2_conv_tiles(H, spans.front().row_tokens, n / spans.front().row_tokens);
+        Tensor x         = start && !split ? attn : P(kX);
         const bool add   = !start && !observe;
-        filter(attn, L.output_conv, v.slot, 2 * KV, add ? x : attn, add ? &cur : nullptr);
+        filter(attn, L.output_conv, v.slot, 2 * KV, add || split ? x : attn, add ? &cur : nullptr);
         see("ffn_inp-0", attn);
 
         // A block starts a new stream. Outside a block boundary the filter

@@ -3708,6 +3708,26 @@ Measured against 81784a18b on generated inputs. All / 3.446 / 3.050 / 1.130× / 
   offset 1.384x paired and 1.374x strict (0/84 slower, minimum 1.048x), short 1.306x paired
   and 1.297x strict (0/264 slower, minimum 1.091x).
 
+### Retire serial Inkling block-start frames with a borrowed output plane
+
+- **Regime.** Single-piece unobserved prompt block starts. From 512 samples, at least 1024 channels divisible by a warp, bound the two single-request BF16 planes to a combined 16 MiB. Test wrapped, routed and stored history and the boundaries including longer prompts. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Compare against the newer in-place frame from the previous series. The earlier unconstrained two-plane screen lost 21% at 4096 by 2304. Bound the total activation footprint, replacing one 32-channel CTA over all time with independent 128-channel by 16-token strips over immutable inputs. Reuse an existing residual plane and the existing residual tile without the residual. No ring copy or extra launch.
+- **Prediction.** 0.25 to 0.8 of frame time. Aim for 3x on narrow 1024-channel, 2048+ token strips where only 32 CTAs would run. Include the 2304-channel caller and wider controls in the aggregate. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 655 target cases, median stage time moved from
+  17.7920 to 8.7040 us. The geometric mean paired speedup was 1.903x.
+  The confirmation ranged from 1.641x to 2.243x per GPU.
+  647 cases cleared 1.05x, 0 lost and the weakest reached 1.000x.
+  Both arms passed the independent reference and byte checks.
+  On inkling 2 at 2304 channels the confirmation measured 1.714x over 125 cases.
+
 ### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
 - **Process breach, stated first.** The tile was built and timed before this entry existed (codex
   review of #1263). One prediction was written in the session notes before the first A/B (below);
