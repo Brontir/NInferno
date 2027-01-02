@@ -86,8 +86,8 @@ constexpr void portfolio_add_uses(std::uint64_t& value, std::uint64_t increment,
 
 // What one of the requests to come saves before and after a transition: by the prefixes of others,
 // and by the checkpoints of its own conversation, each as often as a turn goes on from it. Those
-// stand in for the prefixes, and count for no more than the best of them would save: the rest is
-// the owner's private loss or gain.
+// stand in for the prefixes, and count for no more than the best of them would save. What they save
+// their owner is its private loss or gain, and that counts whole.
 struct PortfolioDemandSavings {
     struct Best {
         std::uint64_t others = 0, own = 0;
@@ -120,8 +120,9 @@ private:
 // gain. Pressure only ever lowers an existing owner's saving, so gains come from new publications
 // and losses from their victims. Both count once for every use expected of the owner. The next
 // turns of its conversation may go on from the prefixes of others too: there the owner's own
-// checkpoints stand in for them, and count for no more than those would save, the rest being the
-// private loss and gain.
+// checkpoints stand in for them, and count for no more than those would save, beside the private
+// loss and gain. Those count whole: with only what the prefixes of others do not save, a mix of
+// sessions and one-time requests computed 2 to 8 % more tokens (DECISIONS 528).
 class ContextPortfolioValue {
 public:
     ContextPortfolioValue() { owner_scratch_.reserve(32U); }
