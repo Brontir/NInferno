@@ -945,12 +945,16 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
 // CTA does, into the state the launch before left in partial `state` (`first`: none did), and
 // leaves it there again or writes the row out (`last`).
 // Rotated: the partials are in the cache's Hadamard basis, and the row is turned back.
-template <class G, bool Scan = false, bool Rotated = false>
+// Panel: an entire parallel row fits the four-block lookahead.
+// There is no state to resume or spill, and no second group.
+template <class G, bool Scan = false, bool Rotated = false, int Panel = 0>
 __global__ __launch_bounds__(256) void causal_prompt_merge_kernel(
     CausalPromptPartials partial, CausalPromptMetadata metadata, std::int32_t width,
     std::int32_t blocks, std::int32_t state, bool first, bool last, float scale,
     __nv_bfloat16* __restrict__ out) {
-    constexpr int kAhead = 4; // blocks whose values are in flight together
+    static_assert(Panel == 0 || (!Scan && Panel >= 2 && Panel <= 4));
+    if constexpr (Panel) blocks = Panel;
+    constexpr int kAhead = Panel ? Panel : 4; // blocks whose values are in flight together
     const int lane       = threadIdx.x & 31;
     const int row        = static_cast<int>(blockIdx.x) * 8 + static_cast<int>(threadIdx.x >> 5);
     const int head       = row % G::QHeads;
@@ -977,12 +981,13 @@ __global__ __launch_bounds__(256) void causal_prompt_merge_kernel(
         return make_uint4(pack_f16x2(values[0], values[1]), pack_f16x2(values[2], values[3]),
                           pack_f16x2(values[4], values[5]), pack_f16x2(values[6], values[7]));
     };
-    unpack(first ? make_uint4(0U, 0U, 0U, 0U) : load_vec<uint4>(pairs_of(state)), values);
-    const float2 before =
-        first ? make_float2(-CUDART_INF_F, 0.0f) : load_vec<float2>(&partial.stats[state_stat]);
+    unpack((Panel || first) ? make_uint4(0U, 0U, 0U, 0U) : load_vec<uint4>(pairs_of(state)),
+           values);
+    const float2 before = (Panel || first) ? make_float2(-CUDART_INF_F, 0.0f)
+                                           : load_vec<float2>(&partial.stats[state_stat]);
     float maximum = before.x;
     float sum     = before.y;
-    for (int from = 0; valid && from < blocks; from += 32) {
+    for (int from = 0; valid && from < (Panel ? 1 : blocks); from += 32) {
         const auto stat     = causal_stat_index<G>(head, token, from + lane, width);
         const float2 own    = from + lane < blocks ? load_vec<float2>(&partial.stats[stat])
                                                    : make_float2(-CUDART_INF_F, 0.0f);
@@ -1046,7 +1051,7 @@ __global__ __launch_bounds__(256) void causal_prompt_merge_kernel(
         } else {
             const float lanes_m = own.x;
             const float lanes_l = own.y;
-            for (int i = 0; i < 32 && from + i < blocks; i += kAhead) {
+            for (int i = 0; i < (Panel ? kAhead : 32) && from + i < blocks; i += kAhead) {
                 uint4 part[kAhead];
 #pragma unroll
                 for (int j = 0; j < kAhead; ++j) {
@@ -1058,6 +1063,19 @@ __global__ __launch_bounds__(256) void causal_prompt_merge_kernel(
                     const float block_maximum = __shfl_sync(0xffffffffu, lanes_m, i + j);
                     const float block_sum     = __shfl_sync(0xffffffffu, lanes_l, i + j);
                     if (block_maximum == -CUDART_INF_F) { continue; } // past the row's last key
+                    if constexpr (Panel) {
+                        if (j == 0) {
+                            // The block mean was already rounded to FP16.
+                            // The initial fold multiplies it by one and
+                            // adds positive zero, including for -0 inputs.
+                            maximum = fmaxf(-CUDART_INF_F, block_maximum);
+                            sum     = __fadd_rn(0.f, block_sum);
+                            unpack(part[j], values);
+#pragma unroll
+                            for (float& x : values) x = __fadd_rn(0.f, x);
+                            continue;
+                        }
+                    }
                     const auto fold =
                         causal_prompt_fold(maximum, sum, block_maximum, block_sum, scale_l2);
                     maximum = fold.maximum;
@@ -1071,7 +1089,7 @@ __global__ __launch_bounds__(256) void causal_prompt_merge_kernel(
             }
         }
     }
-    if (last) {
+    if (Panel || last) {
         if constexpr (Rotated) normalized_hadamard_d256_inplace(values, lane);
 #pragma unroll
         for (int k = 0; k < 8; ++k) values[k] *= kCausalPromptStateUnit;

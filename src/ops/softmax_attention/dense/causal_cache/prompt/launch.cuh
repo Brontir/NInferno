@@ -121,15 +121,22 @@ void launch_causal_prompt(const CausalAttentionOperands& p, typename Codec::Cach
             invoke_causal_prompt<Parallel, G>(last, cache, metadata, grid, blocks, stream);
         }
         if (count == 1) continue;
-        const auto merge = [&]<bool Scan>() {
-            causal_prompt_merge_kernel<G, Scan, Codec::kRotatedValues>
+        const auto merge = [&]<bool Scan, int Panel = 0>() {
+            causal_prompt_merge_kernel<G, Scan, Codec::kRotatedValues, Panel>
                 <<<div_up(rest * G::QHeads, 8), 256, 0, stream>>>(
                     blocks.partial, metadata, rest, part, schedule.at_once, blocks.first == 0,
                     blocks.first + part == count, p.scale, last.out);
         };
-        // At most 32 CTAs. Overlap the serial sum with precomputed rescaling
-        // factors when at least half a warp of statistics will be consumed.
-        if (part >= 16 && rest * G::QHeads <= 256)
+        // A complete short row needs no cross-launch state.
+        // For long rows, overlap rescaling with the serial fold
+        // only if at least half the statistics warp is consumed.
+        if (part == count && part == 2)
+            merge.template operator()<false, 2>();
+        else if (part == count && part == 3)
+            merge.template operator()<false, 3>();
+        else if (part == count && part == 4)
+            merge.template operator()<false, 4>();
+        else if (part >= 16 && rest * G::QHeads <= 256)
             merge.template operator()<true>();
         else
             merge.template operator()<false>();
