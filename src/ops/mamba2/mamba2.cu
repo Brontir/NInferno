@@ -445,6 +445,51 @@ __global__ void gated_norm_kernel(const __nv_bfloat16* __restrict__ y, const __n
     }
 }
 
+// Larger groups miss the 16-byte warp path. Keep each product
+// through the same CTA reduction, avoiding the second SiLU and reload.
+// Bound each lane to twelve live products to limit register pressure.
+template <int Runs>
+__global__ void gated_norm_retain_kernel(const __nv_bfloat16* __restrict__ y,
+                                         const __nv_bfloat16* __restrict__ z, std::int64_t ldz,
+                                         const __nv_bfloat16* __restrict__ w, int rows, int group,
+                                         float eps, __nv_bfloat16* __restrict__ out) {
+    // A programmatic dependent (the mixer's output projection at decode) may launch now: it waits
+    // for this kernel before it reads, and streams its weights meanwhile.
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const int gi           = static_cast<int>(blockIdx.x);
+    const std::int64_t col = blockIdx.y;
+    const int r0           = gi * group;
+    float sum              = 0.0F;
+    float saved[Runs];
+#pragma unroll
+    for (int j = 0; j < Runs; ++j) {
+        const int i = threadIdx.x + 256 * j;
+        if (i >= group) continue;
+        const float v = bf(y[col * rows + r0 + i]) * silu(bf(z[col * ldz + r0 + i]));
+        saved[j]      = v;
+        sum           = fmaf(v, v, sum);
+    }
+    __shared__ float part[32];
+    for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffU, sum, off);
+    if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = sum;
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        float v = threadIdx.x < (blockDim.x + 31) / 32 ? part[threadIdx.x] : 0.0F;
+        for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffU, v, off);
+        if (threadIdx.x == 0) part[0] = v;
+    }
+    __syncthreads();
+    const float inv = rsqrtf(part[0] / static_cast<float>(group) + eps);
+#pragma unroll
+    for (int j = 0; j < Runs; ++j) {
+        const int i = threadIdx.x + 256 * j;
+        if (i >= group) continue;
+        const float v            = saved[j];
+        const float n            = __bfloat162float(__float2bfloat16_rn(v * inv));
+        out[col * rows + r0 + i] = __float2bfloat16_rn(bf(w[r0 + i]) * n);
+    }
+}
+
 struct GroupedInput {
     const __nv_bfloat16* ptr;
     std::int64_t group_stride;
@@ -891,7 +936,14 @@ void mamba2_gated_norm(const Tensor& y, const Tensor& z, const Tensor& weight, s
         return;
     }
     const int threads = group >= 256 ? 256 : ((group + 31) / 32) * 32;
-    gated_norm_kernel<<<grid, threads, 0, stream>>>(yp, zp, ldz, wp, rows, group, eps, op);
+    if (group > 1024 && group <= 3072) {
+        const auto kernel = group <= 1536   ? gated_norm_retain_kernel<6>
+                            : group <= 2048 ? gated_norm_retain_kernel<8>
+                                            : gated_norm_retain_kernel<12>;
+        kernel<<<grid, 256, 0, stream>>>(yp, zp, ldz, wp, rows, group, eps, op);
+    } else {
+        gated_norm_kernel<<<grid, threads, 0, stream>>>(yp, zp, ldz, wp, rows, group, eps, op);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
