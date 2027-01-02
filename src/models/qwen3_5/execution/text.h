@@ -295,7 +295,7 @@ private:
     // Its layers for Qwen4: `hidden` [H, T] for the head, `carried` the final residual.
     template <class Tap>
     void qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x, Tap& tap, Tensor& hidden,
-                            Tensor& carried, const Tensor& table_rows);
+                            Tensor& carried, const Tensor& table_rows, const Tensor& ids);
     struct AttendedRow;
     void mlp_tail(const BlockParameters& weights, Tensor& x, Phase phase,
                   const ops::SparseMoeHints& hints);
@@ -319,9 +319,10 @@ private:
     // The call's QSA rows: the trunk's KV rows, or the MTP block's (`mtp`).
     [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns, bool mtp = false) const;
     [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(const AttendedRow& row) const;
-    // prefill_parts_ as pieces of states; `context`: the n-gram tokens of every column.
+    // State pieces take their n-gram tails from a host context array or the original prompts.
     struct Qwen4Piece;
-    void cut_qwen4_pieces(std::span<const std::int32_t> context);
+    void cut_qwen4_pieces(std::span<const std::int32_t> context,
+                          std::span<const PrefillRow> prompts = {});
     void qwen4_store_piece(const Qwen4Piece& piece, const Tensor& table_row, std::int32_t axes,
                            bool mtp);
     [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,

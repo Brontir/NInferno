@@ -15,6 +15,19 @@
 
 namespace ninferno::models::qwen3_5::execution {
 
+// A Qwen4 joint prompt is already packed on the device. Only the two
+// predecessors of each row need to come from its original host span.
+struct Qwen4PromptBorders {
+    struct Border {
+        int begin, end, previous, older, slot;
+    };
+
+    Border rows[8];
+};
+
+void qwen4_prompt_windows(const Qwen4PromptBorders& borders, int count, int columns, const int* ids,
+                          int* context, int* slots, cudaStream_t stream);
+
 class Qwen4EngramStage; // qwen4_engram.h
 
 // The per-sequence state, by linear-state slot, in the StateImage pool's history plane (FP32

@@ -338,6 +338,34 @@ Measured with the same dispatch above. The separate fill result is recorded in t
   744 cases cleared 1.05x, 0 lost and the weakest reached 1.014x.
   Both arms passed the independent reference and byte checks.
 
+### Build independent Qwen4 n-gram windows at joint prompt boundaries
+
+- **Regime.** Qwen4-35B-A3B joint prefill, 2–8 clients, 3-grams on RTX 5090. The earlier
+  unsplit PLE proposal never handles this path. No isolated gap-map row. At aeca5ceaa
+  qwen4_prefill_rows loops over every column and uploads the result and slots separately.
+- **Law.** For T columns, n = 3 and B clients, replace 3T host insertions plus two H2D
+  copies of 12T + 4B bytes with O(B) border words, one grid on resident IDs and O(1)
+  host work per checkpoint. Keep the two tail words available to the checkpoint consumer.
+- **Prediction.** 0.08–0.33 of current preparation time for T >= 512 and 0.2–0.8 for
+  short inputs. Compare complete context/slot creation including host work and extraction
+  of piece tails. Also time an optimistic upload with the host windows prepared.
+- **Acceptance.** Require exact windows, slots and tails, including resumed sequences,
+  ragged pieces and missing predecessors. At least 1.05x aggregate on valid joint calls.
+  No change to other n-grams, the disk stage or a single-prompt input.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 3919, 8663. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 3.271 | 1.439 | 2.275 | 2.270 | 360/360 | 0 | 1.485 |
+| Seed 3919 | 3.177 | 1.430 | 2.225 | 2.220 | 180/180 | 0 | 1.592 |
+| Seed 8663 | 3.368 | 1.448 | 2.327 | 2.321 | 180/180 | 0 | 1.485 |
+| T ≥ 512 | 4.203 | 1.476 | 2.851 | 2.843 | 200/200 | 0 | 1.875 |
+| T < 512 | 2.392 | 1.394 | 1.716 | 1.713 | 160/160 | 0 | 1.485 |
+| Prebuilt host control | 2.496 | 1.437 | 1.739 | 1.735 | 360/360 | 0 | 1.436 |
+
+The long-input aggregate falls short of the prediction of at most 0.33 of baseline time. The short group lands inside the forecast. This passes the 1.05× acceptance rule but stays outside the 3× primary set.
+
 ### Double-buffer unsaturated 64-row Inkling 2 prompt CTAs
 
 - **Regime.** D128/G3 prompt calls where at most one four-warp CTA is needed per SM and two tile buffers fit. The gap map has no isolated row for this attention-side
