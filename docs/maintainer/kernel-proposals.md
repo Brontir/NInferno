@@ -2495,6 +2495,28 @@ from instruction-cache footprint or register spills. Reject
 regressions on mixed or disjoint rows. Inspect ptxas and verify
 all activation words and guards on both SM120 boards.
 
+### Double-buffer partitioned DSA score CTAs in the resident two-wave band
+
+- **Regime.** DSA BF16 score, H4/H8 narrow panels using eight pages with more than one and up to two CTAs per SM. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/dsa/dsa.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The unguarded double buffer cost a third CTA of residency. Keep the
+  full-page staging only when two buffers still admit the entire grid
+  in two CTAs per SM. For no more than one CTA per SM the separate
+  shorter-grid experiment was faster. Neither relies on the other.
+- **Prediction.** 0.55 to 0.88 of current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 396 target cases, median stage time moved from
+  25.9840 to 17.8133 us. The geometric mean paired speedup was 1.517x.
+  The confirmation ranged from 1.453x to 1.685x per GPU.
+  393 cases cleared 1.05x, 3 lost and the weakest reached 0.988x.
+  Both arms passed the independent reference and byte checks.
+
 ### Keep the S3 working set in registers with two resident blocks
 
 The SM120a compiler spills 36 bytes each way per lane with the
