@@ -3631,30 +3631,6 @@ shapes per board plus 100 correctness cases.
   cache has room for it (a fixed cache, or one already holding every expert), and layer-major
   prefill (one staging a layer a prompt).
 
-### Store a masked tile using BF16 order through the final vote
-
-- **Regime.** Partial sampling for ordinary decode and speculative verification, mask-only
-  columns with half the bits set or a full mask. Support 5 through 64 and 131072 through 262144
-  logits.
-- **Counted law.** A pure mask cannot change any score except to minus infinity. Keep the
-  existing compact BF16 order at all support sizes. An earlier multi-rank-only variant slowed
-  the singleton control by 5% on one GPU. For a singleton use a 32-bit block vote on the same
-  pair of keys as the unmasked ordinary sampler instead of widening to FP32 keys.
-- **Prediction.** Expect 15 to 35% lower time on dense masks. Independently test singletons,
-  sparse masks, bias and no mask. The empty-tile path is independent of this change.
-- **Check.** Check every active key against the original and a host partial sort, including both
-  NaN signs, signed zero, incomplete tiles and padding bits, counters and workspace boundaries.
-  Test both samplers separately and with the preceding empty-tile patch. Require exact results
-  and a conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
-  control regressions above 2% in the aggregate. Report slower cells and controls separately.
-- **Measured.** Confirmation on 3 GPUs gave 40.549 to 24.111 us, 1.682x paired and 1.676x
-  against the faster stock repeat. 540/540 primary cells reached 1.05x, 0 were slower. The
-  lowest primary ratio was 1.270x on RTX 5070 Ti at `248077_0_1_4_20`. Other confirmation
-  groups include biased 0.995x paired and 0.991x strict (421/540 slower, minimum 0.915x),
-  plain 1.003x paired and 0.997x strict (140/270 slower, minimum 0.897x), singleton 1.090x
-  paired and 1.081x strict (134/576 slower, minimum 0.857x), sparse 1.781x paired and 1.775x
-  strict (0/810 slower, minimum 1.325x).
-
 ### Publish rounded DFlash2 prefix keys and FP16 values directly to a BF16 ring
 
 In Qwen3.8 27B traces on five boards, the per-layer context path for
@@ -4498,6 +4474,30 @@ took 38 to 45% of that chain. The whole chain gained 6.84 to 10.77%
 on four cards. At 121000 keys selection dominates and the chain gained
 only 0.32 to 3.19%. No model throughput estimate follows from these runs.
 Keep the coded path and the synchronous fallback unchanged.
+
+### Store a masked tile using BF16 order through the final vote
+
+- **Regime.** Partial sampling for ordinary decode and speculative verification, mask-only
+  columns with half the bits set or a full mask. Support 5 through 64 and 131072 through 262144
+  logits.
+- **Counted law.** A pure mask cannot change any score except to minus infinity. Keep the
+  existing compact BF16 order at all support sizes. An earlier multi-rank-only variant slowed
+  the singleton control by 5% on one GPU. For a singleton use a 32-bit block vote on the same
+  pair of keys as the unmasked ordinary sampler instead of widening to FP32 keys.
+- **Prediction.** Expect 15 to 35% lower time on dense masks. Independently test singletons,
+  sparse masks, bias and no mask. The empty-tile path is independent of this change.
+- **Check.** Check every active key against the original and a host partial sort, including both
+  NaN signs, signed zero, incomplete tiles and padding bits, counters and workspace boundaries.
+  Test both samplers separately and with the preceding empty-tile patch. Require exact results
+  and a conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
+  control regressions above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 3 GPUs gave 40.549 to 24.111 us, 1.682x paired and 1.676x
+  against the faster stock repeat. 540/540 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.270x on RTX 5070 Ti at `248077_0_1_4_20`. Other confirmation
+  groups include biased 0.995x paired and 0.991x strict (421/540 slower, minimum 0.915x),
+  plain 1.003x paired and 0.997x strict (140/270 slower, minimum 0.897x), singleton 1.090x
+  paired and 1.081x strict (134/576 slower, minimum 0.857x), sparse 1.781x paired and 1.775x
+  strict (0/810 slower, minimum 1.325x).
 
 ### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
