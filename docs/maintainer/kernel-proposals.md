@@ -139,39 +139,6 @@ Measured against 81784a18b on generated inputs. All / 3.235 / 2.986 / 1.083× / 
 - **Measured.** Final operator comparison across 5 boards in the selected regime,
   1.255x, 3663/3663 at 1.05x or better, 0 below 1.0x, minimum 1.084x. The weakest cell was RTX 5080 active4 K=11008, rows=8.
 
-### Strip single-output MMQ planes across their contiguous dimension
-
-- **Regime.** The current GGML matrix epilogue computes segment,
-  leading dimension and dispatch mode at run time, per four outputs,
-  even for a single contiguous plane. A 1536-row projection wastes a
-  quarter of a 1024-row grid and a 256-row projection three quarters.
-  A gated plane contains a gate and an up span per token instead.
-- **Prediction.** Fold adjacent tokens into the grid for plain stores
-  and residuals. For gates, advance by the known up-plane stride and
-  remove dynamic output segment resolution. Compare four- and eight-
-  value work assignments. Expect 10–30% faster for short prompts.
-  Include outputs above L2, row tails, and control paths.
-- **Acceptance.** Compare against master and a stock repeat. Require a strict
-  geometric mean above 1.05x on multiple GPU families and repeat on unseen
-  inputs. Check the numerical contract independently as well as output bytes.
-  Include regressions, bounds and controls. Claim only the measured stage.
-- **Revision.** Use four outputs per lane. The eight-value variant
-  lost throughput. Retain the original dispatcher for pitched outputs,
-  multiple segments or when the FP32 plane plus BF16 output exceed L2.
-  Validate both the new branch and adjacent control sizes.
-- **Scope check.** The 128-thread grid slowed large L2-resident stores
-  on the widest GPU. Keep this version within four CTAs per SM, where
-  the saved indexing matters. Use it under the prefill profile alone.
-  Exercise both profiles on a common plane across the grid boundary.
-- **Measured.** Final operator comparison across 5 boards in the selected regime,
-  1.255x, 3663/3663 at 1.05x or better, 0 below 1.0x, minimum 1.084x. The weakest cell was RTX 5080 active4 K=11008, rows=8.
-
-### Use complete rows for Qwen4 GDN fallback gating on filled grids
-
-The 128-thread variant lost on large GPUs. The 256-thread full-row strip was stronger. Retest against the dispatched implementation with a separate seed. Compare a minimal reuse of the short kernel on long inputs with a 64-bit index strip. Admit 16 through 128 heads spaced by eight, for at least 512 outputs per SM. Check neighbors, unknown heads, the existing short route and ragged final stripes. FP32 equality on both outputs, expect 5 to 10% on three GPU generations.
-
-Measured against 81784a18b on generated inputs. All / 3.235 / 2.986 / 1.083× / 987/1380 / 37 / 0.904× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The simpler alternative reuses the 128-thread path with a 256-thread budget. It scored 1.064× overall with a minimum 0.837×. The strip hoists the two per-head parameters and uses one common 64-bit index. Raw traces contain both experiments. The table covers only the proposed strip and the unchanged control. On RTX 4090 the isolated gain is below 5%.
-
 ### Exchange a strip of physical expert results across short rows
 
 - **Regime.** Separate BF16 MoE combine at T2-4, K9-16. Qwen3.8
@@ -634,33 +601,6 @@ Measured against 09c65fda6 on generated inputs. All / 1.292 / 1.052 / 1.229× / 
 The materialized Qwen residual is 0.70x at worst when mapped to a narrow grid and 1.29 to 1.73x with at least two blocks per SM at 256 columns. Convert the existing BF16 store to a typed store, reuse the same schedule for FP32, preserve the linear index path for smaller grids. Check separate and aliased results, odd widths and prompt tails. Predict over 1.2x on all generations and require at least 1.05x in aggregate with no losing generation. Screened 2048 through 4096 channels. Confirm on new shapes and seeds.
 
 Measured against 4f786813b on generated inputs. All / 10.119 / 7.069 / 1.431× / 1652/2082 / 109 / 0.911× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The screen explored streams together and separately at several CTA sizes. In an early in-place check the host readback overwrote the next input. Resetting from a separate immutable host copy fixed the comparison. Discarded that run. Small grids lost as much as 30% without the occupancy guard. At large widths the new path can also become bandwidth limited, notably on Ampere. The operator runs once at the PLE boundary. The benchmark uses the FP32 specialization in isolation.
-
-### Strip single-output MMQ planes across their contiguous dimension
-
-- **Regime.** The current GGML matrix epilogue computes segment,
-  leading dimension and dispatch mode at run time, per four outputs,
-  even for a single contiguous plane. A 1536-row projection wastes a
-  quarter of a 1024-row grid and a 256-row projection three quarters.
-  A gated plane contains a gate and an up span per token instead.
-- **Prediction.** Fold adjacent tokens into the grid for plain stores
-  and residuals. For gates, advance by the known up-plane stride and
-  remove dynamic output segment resolution. Compare four- and eight-
-  value work assignments. Expect 10–30% faster for short prompts.
-  Include outputs above L2, row tails, and control paths.
-- **Acceptance.** Compare against master and a stock repeat. Require a strict
-  geometric mean above 1.05x on multiple GPU families and repeat on unseen
-  inputs. Check the numerical contract independently as well as output bytes.
-  Include regressions, bounds and controls. Claim only the measured stage.
-- **Revision.** Use four outputs per lane. The eight-value variant
-  lost throughput. Retain the original dispatcher for pitched outputs,
-  multiple segments or when the FP32 plane plus BF16 output exceed L2.
-  Validate both the new branch and adjacent control sizes.
-- **Scope check.** The 128-thread grid slowed large L2-resident stores
-  on the widest GPU. Keep this version within four CTAs per SM, where
-  the saved indexing matters. Use it under the prefill profile alone.
-  Exercise both profiles on a common plane across the grid boundary.
-- **Measured.** Final operator comparison across 5 boards in the selected regime,
-  1.255x, 3663/3663 at 1.05x or better, 0 below 1.0x, minimum 1.084x. The weakest cell was RTX 5080 active4 K=11008, rows=8.
 
 ### Unpack eight Q6 embedding codes with exact half pairs on bulk prefill
 
