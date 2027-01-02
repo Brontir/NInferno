@@ -7687,6 +7687,27 @@ over 65 calls. At T4096 with 121000 visible keys it gained 7.55 to
 11.77%. The smallest gain was 1.68% at T4096 with 240000 keys on
 4070 Ti. The split path and short resident path stay as they were.
 
+### Bound DFlash2 ranking scratch by 64 partial lists
+
+- **Regime.** Dense draft columns with at least 65536 valid tokens and no more than 32 columns.
+  Small heads, larger batches and arena shortages retain direct selection.
+- **Counted law.** The first wide-range trial cut draft ranking cost but lost at 64 columns on
+  smaller domains. Cap active list storage at 8192 bytes. Halve the parallel range count as the
+  independent columns double. Use one extra kernel and no allocator call outside the existing
+  arena. Each discarded row has at least sixteen winners ahead of it within its own range.
+- **Prediction.** Expect more than twice the speed on large domains in small batches. Keep the
+  aggregate exact across displaced and odd-stride views.
+- **Check.** Verify host top sixteen, cutoff ties, NaN and signed zero payloads, all maxima in
+  one range, padded and displaced views and unchanged score storage. Exercise smaller domains,
+  the active list budget and the arena fallback. Require exact results and a conservative gain
+  of 5% across the primary grid on at least two GPUs. Reject repeatable control regressions
+  above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 34.294 to 10.443 us, 3.284x paired and 3.272x
+  against the faster stock repeat. 1344/1344 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.153x on RTX 3060 at `65536_65536_17_1_0`. Other confirmation
+  groups include large 1.000x paired and 0.997x strict (230/256 slower, minimum 0.987x), short
+  1.000x paired and 0.995x strict (295/352 slower, minimum 0.952x).
+
 ### AL. Top 16 of a logit column for DFlash2's candidate selector (#1617, PR #1625): built before its entry
 - **Regime.** The DFlash2 round of a dense-family target (Muse Glimmer 1.5).
   - The drafter's head writes one BF16 logit column per draft position: V = 202048 rows, k = 7-15

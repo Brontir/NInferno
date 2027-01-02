@@ -880,7 +880,7 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
     Tensor scores      = work.alloc(DType::FP32, {16, depth, batch_size});
     Tensor flat_ids    = candidates.view({16, drafted});
     Tensor flat_scores = scores.view({16, drafted});
-    ops::logits_top16(logits, shape_.public_tokens, flat_ids, flat_scores, s);
+    ops::logits_top16(logits, shape_.public_tokens, flat_ids, flat_scores, work, s);
     Tensor projected = work.alloc(DType::BF16, {rank, drafted});
     project(work, normed, dw.selector->hidden_projection, projected, s);
     Tensor proposal_q = frame.proposal_q.slice(2, 0, batch_size);
