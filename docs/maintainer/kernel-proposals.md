@@ -12287,6 +12287,15 @@ dipped to 0.992× there. The timings cover just the operation.
   In the Down of 512 values, which the general tile of four warps by one takes, 0 to 2 %: not built.
 - **Decision.** Kept on RTX 30: 503.
 
+### MXFP4's packed signs in the step tile
+
+- **Seen.** gpt-oss-20b's experts pass at 650 to 720 GB/s on an RTX 3090, NVFP4's at 820 on the same tile.
+  The tile with its reads alone, at the same blocks an SM: 790 to 820. So 10 to 18 % was its own work, and
+  it spread its signs one by one, as NVFP4's did.
+- **Prediction.** 4 to 6 % of a call on the RTX 3090, 6 to 10 % on an RTX 3060.
+- **Measured.** 6 to 8 % and 8 to 10 %, the same bytes.
+- **Decision.** Kept on RTX 30: 512.
+
 ### Two runs of a Q4_K Down by one load
 
 - **Seen.** Two runs of a chunk lie in 16 bytes in a row, and the FP16 tile of a prompt's experts reads them
