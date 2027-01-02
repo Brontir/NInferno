@@ -280,6 +280,7 @@ void check_ring_round_widths() {
         LinearPolicy policy;
         std::int32_t tokens;
         bool ring;
+        std::int32_t n = 4096, k = 8192;
     };
 
     constexpr auto kA16 = LinearPolicy::A16Only, kA8 = LinearPolicy::AllowA8;
@@ -294,7 +295,16 @@ void check_ring_round_widths() {
                           Case{"rtx5090", QType::GGML_Q4_K, kA8, 96, false},
                           Case{"rtx4090", QType::Q4_G64_FP16, kA16, 56, false},
                           Case{"rtx4090", QType::Q4_G64_FP16, kA16, 72, true},
-                          Case{"rtx4090", QType::GGML_Q6_K, kA16, 96, true}}) {
+                          Case{"rtx4090", QType::GGML_Q6_K, kA16, 96, true},
+                          // A second launch asks for more work (ring_verify_pays), of a byte a
+                          // value most where the other kernels have one tile.
+                          Case{"rtx3060", QType::Q8_G32_FP16, kA16, 48, true, 1024, 8192},
+                          Case{"rtx3060", QType::Q8_G32_FP16, kA16, 56, false, 1024, 8192},
+                          Case{"rtx3060", QType::Q8_G32_FP16, kA16, 64, true, 1024, 8192},
+                          Case{"rtx3060", QType::Q8_G32_FP16, kA16, 72, true, 1024, 8192},
+                          Case{"rtx3090", QType::GGML_Q4_K, kA16, 56, false, 2048, 4096},
+                          Case{"rtx3090", QType::GGML_Q4_K, kA16, 72, false, 2048, 4096},
+                          Case{"rtx3090", QType::GGML_Q4_K, kA16, 96, true, 2048, 4096}}) {
         const std::string at = std::string(c.board) + " " + std::to_string(int(c.format)) +
                                " T=" + std::to_string(c.tokens);
         const auto board =
@@ -304,9 +314,8 @@ void check_ring_round_widths() {
             fail("ring round widths: no board " + at);
             continue;
         }
-        const auto answer =
-            generic::route_answer_query(board_class(*board), c.format, c.policy,
-                                        generic::Epilogue::Store, 4096, 8192, c.tokens);
+        const auto answer = generic::route_answer_query(
+            board_class(*board), c.format, c.policy, generic::Epilogue::Store, c.n, c.k, c.tokens);
         if (!answer || (answer->route.family == generic::Family::RingMma) != c.ring) {
             fail("ring round widths: " + at + (c.ring ? " is not the tile's" : " is the tile's"));
         }
