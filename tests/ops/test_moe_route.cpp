@@ -358,6 +358,11 @@ int main() {
             check_short_pack(device, 128, 128, 1, mx);
             check_short_pack(device, 2048, 2048, 65, mx);
         }
+        // A 1536-feature row uses three wide CTAs per token.
+        // T=32 sits exactly at the paired cutoff.
+        for (int k : {8, 10, 16, 17}) {
+            for (int t : {32, 33, 64}) check_strip_combine(device, t, k, 1536);
+        }
         for (int k = 8; k <= 17; ++k) {
             for (int t : {1, 2, 3, 4, 5}) {
                 check_strip_combine(device, t, k, 520);
