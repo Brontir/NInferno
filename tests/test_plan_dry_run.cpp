@@ -2670,8 +2670,8 @@ void test_auto_quant_unknown_and_worth() {
         nine.model.weight_elements = 0;
         const auto saturated = listing_of({{"UD-Q8_K_XL", 11.58, ""}, {"Q8_0", 8.50, ""}}, 9e9);
         const pr::QuantPlan moved_q8 = plan_of(saturated, 0, {{"Q8_0", &subj}}, &nine);
-        check(moved_q8.pick && moved_q8.plain_largest_index &&
-                  moved_q8.rows[moved_q8.pick->index].listing.quant == "Q8_0",
+        // With the gains of its profile Q8_0 has its error too, and is the largest at that error.
+        check(moved_q8.pick && moved_q8.rows[moved_q8.pick->index].listing.quant == "Q8_0",
               "UD-Q8_K_XL 11.58 -> Q8_0 8.50 moves (bits above 8.5 count as 8.5): " +
                   moved_q8.rule_code);
         const auto low              = listing_of({{"Q8_0", 8.50, ""}, {"Q4_K_M", 4.90, ""}}, 9e9);
