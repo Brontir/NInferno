@@ -34,3 +34,7 @@ inputs:120 3ba81722fc326921939104c070afa6fbc5e0ce7b7c38ea7308c68182f9b14b8a  The
 86 7b5f02f8454c6b6a5fba5b51d511dc7d3d8b6b22b398cf5d9386793ac2f7f27f  The FP8 block packer and the FP8 row packer above, together (drafts 2789 and 2790).
 89 ab2ef3cdf8148b64106f404609cd3074b563322a99faee098bee31ee6a86c086  The FP8 block packer and the FP8 row packer above, together (drafts 2789 and 2790).
 120 fb292fdf624a1e8e6d56217ae3d478163b1b8be12e400d9a3c92c6c1ec5ee735  The FP8 block packer and the FP8 row packer above, together (drafts 2789 and 2790).
+75 d816614db52a22a7cfec7fe62eafca4e50bb82e2e12e12cd0a27c0ca01bd8803  Same ranking as 28bb079d7222 above. The short single-output MMQ epilogue is restricted to Profile::Prefill, which relative_selector.cpp excludes.
+86 702dc61ed0c2ebc722c1d3e1b77e3650c3c43d2d31d78c0d9f2b06ba1c340027  Same ranking as 7b5f02f8454c above. The short single-output MMQ epilogue is restricted to Profile::Prefill, which relative_selector.cpp excludes.
+89 19ab60d7aac3b74773931adc90e78e76f27e9a3385f1371486280cf486ca1da2  Same ranking as ab2ef3cdf814 above. The short single-output MMQ epilogue is restricted to Profile::Prefill, which relative_selector.cpp excludes.
+120 cb27929be15bd73d74188f261beba97ea185a3b5313f94df60d7fb44a7621e69  Same ranking as fb292fdf624a above. The short single-output MMQ epilogue is restricted to Profile::Prefill, which relative_selector.cpp excludes.
