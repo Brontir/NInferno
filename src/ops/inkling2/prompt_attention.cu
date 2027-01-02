@@ -99,12 +99,13 @@ __device__ __forceinline__ unsigned fragment(const __nv_bfloat16 (&tile)[kKeys][
     return smem_addr(&tile[row][swizzle_128(row, column)]);
 }
 
-template <int G, int Warps, bool Ring = Warps == 8>
+template <int G, int Warps, bool Ring = Warps == 8, bool DeepFirst = false>
 __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2PromptArgs p) {
     constexpr int kRows = Warps * 16;
     extern __shared__ __align__(16) char storage[];
     auto& tile  = *reinterpret_cast<PromptTile<G, Warps, Ring>*>(storage);
-    const int g = blockIdx.x, b = blockIdx.z, first = blockIdx.y * kRows;
+    const int g = blockIdx.x, b = blockIdx.z;
+    const int first = (DeepFirst ? gridDim.y - 1 - blockIdx.y : blockIdx.y) * kRows;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, quad = lane >> 2, t = lane & 3;
     const int rows                = min(kRows, p.tokens * G - first);
     const std::int32_t* positions = p.positions + static_cast<std::int64_t>(b) * p.tokens;
@@ -398,8 +399,8 @@ bool inkling2_prompt_takes(std::int32_t head_dim, std::int32_t relative_dim, std
 
 void inkling2_prompt_attention(const Inkling2PromptArgs& args, std::int32_t batch,
                                cudaStream_t stream) {
-    const auto run = [&]<int G, int Warps, bool Ring = Warps == 8>() {
-        constexpr auto kernel = inkling2_prompt_kernel<G, Warps, Ring>;
+    const auto run = [&]<int G, int Warps, bool Ring = Warps == 8, bool DeepFirst = false>() {
+        constexpr auto kernel = inkling2_prompt_kernel<G, Warps, Ring, DeepFirst>;
         static ::ninferno::PerDevice<bool> raised;
         ::ninferno::allow_dynamic_smem(raised, kernel, sizeof(PromptTile<G, Warps, Ring>));
         const dim3 grid(args.kv_heads, (args.tokens * G + Warps * 16 - 1) / (Warps * 16), batch);
@@ -411,6 +412,13 @@ void inkling2_prompt_attention(const Inkling2PromptArgs& args, std::int32_t batc
     const auto launch = [&]<int G>() {
         const int wide = args.kv_heads * ((args.tokens * G + 127) / 128) * batch;
         if constexpr (sizeof(PromptTile<G, 8>) <= kMaxSharedBytesPerBlock) {
+            // On a single full prompt the last query tiles walk the most keys.
+            // Issue them first to leave shorter work on the final wave. A sliding
+            // window caps this imbalance and multiple requests start new walks.
+            if constexpr (G == 3) {
+                if (batch == 1 && !args.window && wide > device_class().sms)
+                    return run.template operator()<G, 8, true, true>();
+            }
             if (wide >= device_class().sms) { return run.template operator()<G, 8>(); }
         }
         // The extra planes allow only one CTA per SM on most cards.
