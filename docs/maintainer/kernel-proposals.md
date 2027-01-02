@@ -7611,6 +7611,35 @@ on the main stream can hide this operation completely.
     | 240,000 | 1 | 281 → 139 | 622 → 282 |
     | 240,000 | 8 | 426 → 221 | 1212 → 569 |
     | 240,000 | 16 | 454 → 348 | 1333 → 1128 |
+### Prefetch both operands in warp-private router registers
+
+- **Regime.** The staged BF16 prompt router buffers all K activation
+  values before its first MMA. For 256 experts, Qwen-scale short
+  prompts expose only four 64-row CTAs per token tile.
+- **Prediction.** One warp per 16 experts and eight tokens with
+  both operands in registers should overlap X latency with weights.
+  Expect at least 20% shorter isolated logits time below one wave
+  with K divisible by 512, then regressions as X traffic increases.
+  Try two, four or eight outstanding steps per turn, and one or two
+  warps per CTA. Exclude routers also producing quantized X.
+- **Controls.** Compare against the staged kernel and the dispatch
+  when staging is disabled. Preserve the FP32 MMA order at all K,
+  padded strides and partial last expert and token blocks.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Revision.** Use eight shared-memory-free steps and a single
+  warp per block through half an SM wave of the original 64-row
+  grid. This matches the narrow router's existing saturation check.
+  Exclude partial 16-row groups and incomplete pairs of 256-value
+  turns. Check both bias types, pitched inputs and the exact boundary
+  from 512 to 6144 features. Include small, medium and wide routers.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  1.690x, 2906/2934 at 1.05x or better, 11 below 1.0x, minimum 0.955x. The weakest cell was RTX 5090 activen1e384p1 K=5120, rows=111.
+- **Scope.** Above the ordinary eight-token SIMT range, selected
+  logits gave 1.665x, 2393/2421 at 1.05x or better, 11 below 1.0x, minimum 0.955x. Include the register MMA in the controls.
+
 ### Short K partitions in BF16 register MMA
 
 RTX 4090, Gemma 4 E4B Q4_K_M T1. The 42 PLE gate projections [256,2560] take 163 µs
