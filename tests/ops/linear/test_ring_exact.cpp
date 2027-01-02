@@ -648,7 +648,7 @@ constexpr std::uint64_t kPromisedNvfp4 = 0x41E1DDB9E08EECA3U;
 // Q4_G64's, and those of the formats before it.
 constexpr std::uint64_t kPromisedQ4 = 0x35E0FD91527C0D5BU;
 // The two of U4 with zero points, and those of the formats before them.
-constexpr std::uint64_t kPromisedU4Zp = 0x0U;
+constexpr std::uint64_t kPromisedU4Zp = 0xDCE3B95E880B3393U;
 
 void check_promise() {
     constexpr int kTokens = 4, kRows = 48, kWidth = 5 * kStage;

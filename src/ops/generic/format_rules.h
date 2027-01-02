@@ -420,6 +420,9 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "the RTX 4060 Ti +3 at 24; at 5 to 8 tokens -4 to -49 % on the RTX 3090, -1 to -26 on the "
      "5070 Ti, -8 to +3 on the 4060 Ti. The int8 tile's against the int8 pick's: -64 to +1. A "
      "matrix of 1024 rows is 2 to 15 % slower at 5 to 8 tokens: by its work"},
+    {Rule::RingVerify, Basis::Measured, FormatSet{Q::U4_G32_ZP_FP16, Q::U4_G128_ZP_FP16}, 9,
+     "ga102:82sm, ad102:128sm", "RTX 3090, RTX 4090", Evidence::TwoCards,
+     "route-tune --measure-only", "2027-01-02", "TO WRITE"},
     {Rule::RingVerify, Basis::Measured, FormatSet{Q::NVFP4}, 9, "ad102:128sm, gb202:170sm",
      "RTX 4090, RTX 5090", Evidence::TwoCards,
      "route-tune of every route for the matrices of Muse Glimmer 1.5 30B (RTX 5090) and Gemma 4 "
@@ -434,7 +437,8 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
     // --- ring_verify_by_work: the formats whose band asks the tile's work from its first width ---
     {Rule::RingVerifyByWork, Basis::Measured,
      FormatSet{Q::GGML_Q2_K, Q::GGML_IQ2_XXS, Q::GGML_IQ2_XS, Q::GGML_IQ2_S, Q::GGML_IQ1_S,
-               Q::GGML_IQ1_M, Q::GGML_Q4_0, Q::Q8_G32_FP16, Q::NVFP4, Q::Q4_G64_FP16},
+               Q::GGML_IQ1_M, Q::GGML_Q4_0, Q::Q8_G32_FP16, Q::NVFP4, Q::Q4_G64_FP16,
+               Q::U4_G32_ZP_FP16, Q::U4_G128_ZP_FP16},
      0,
      "ga106:28sm, ga102:82sm, ad106:34sm, ad104:60sm, ad103:66sm, ad102:128sm, gb203:70sm, "
      "gb202:170sm",

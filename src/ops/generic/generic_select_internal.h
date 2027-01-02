@@ -184,6 +184,11 @@ std::optional<Route> ring_verify_route(const Problem& problem, const Weight& wei
 // wider one is the wide tile's (generic_wide.h).
 std::optional<Route> ring_prefill_route(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens);
+// Whether the exact profile, which needs one kernel's sums at every width, takes the tile's 16-bit
+// schedule for a format. Not for NVFP4, whose long prompts the register MMA reads whole and not in
+// passes of 48 tokens, and not for the int4 weights with zero points, whose calls of 1 to 8 tokens
+// it makes up to 31 % longer (DECISIONS 497).
+bool ring_exact_profile(QType qtype);
 // Whether the dispatch can give a call of the width to the schedule, on a device that has the
 // tile's instructions: under the invariant profile
 // the 16-bit one at every width; in a prefill the one of ring_prefill_route; else the one of
