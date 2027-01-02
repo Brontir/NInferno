@@ -4845,6 +4845,28 @@ round ratios ranged from 0.9971x to 1.0016x. A separate singleton
 experiment is deliberately excluded. Combining it without further
 work harmed small adjusted supports on the oldest device.
 
+### Commit a one-candidate speculative draw at rank zero
+
+- **Regime.** BF16 speculative group finalization, WS23d geometry in the December register, 1 or
+  4 rows of 2 to 16 columns. The launch uses 512 or 1024 threads. Test the complete non-sparse
+  group and conditional emission kernel on SM80 through SM120. Positive temperature and support
+  one, including adjusted rows.
+- **Counted law.** One available token always occupies rank zero. The non-sparse branch still
+  runs the singleton exponential normalization, the indexed random draw, division and warp
+  election. The RNG is position-keyed without state. Hand the rank directly to the existing
+  commit path.
+- **Prediction.** Expect 6 to 20% off the full finalizer for a single retained candidate. Keep
+  larger supports and sparse acceptance unchanged.
+- **Check.** Independently rank all groups on CPU, including ties above 65536, and compare all
+  stored ranks, counter resets and emitted state against the shipping binary. Check the
+  singleton, adjusted and wide controls. Require exact results and a conservative gain of 5%
+  across the primary grid on at least two GPUs. Reject repeatable control regressions above 2%
+  in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 5.301 to 4.723 us, 1.122x paired and 1.105x
+  against the faster stock repeat. 390/400 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.005x on RTX 5090 at `248320_4_7_1_1`. Other confirmation groups
+  include wide 0.999x paired and 0.992x strict (1945/2480 slower, minimum 0.952x).
+
 ### Singleton stochastic supports within a partial tile
 
 Prediction. A nonzero temperature still routes a one-key support

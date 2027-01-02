@@ -1184,7 +1184,7 @@ int greedy_penalty_case(int token_domain) {
 
 // A verify column of NaN logits (a numerically failed forward) still selects an id of the domain:
 // NaN ranks as -inf, so the correction is id 0 and the count it increments stays in its buffer.
-int greedy_nan_column_case(int token_domain) {
+int greedy_nan_column_case(int token_domain, bool sampled = false) {
     constexpr int k = 2;
     const std::vector<std::int32_t> drafts{1, 1};
     const std::vector<std::int32_t> raw_targets{1, 1, 3};
@@ -1192,13 +1192,14 @@ int greedy_nan_column_case(int token_domain) {
                                     f32_to_bf16(-20.0F));
     std::fill(bits.begin(), bits.begin() + token_domain, std::uint16_t{0x7fc0u});
     ops::SamplingConfig config{};
-    config.temperature      = 0.0F;
+    config.temperature = sampled ? 0.75f : 0.0f;
+    if (sampled) config.top_k = 1;
     config.presence_penalty = 1.0F;
     const std::vector<std::int32_t> counts(static_cast<std::size_t>(token_domain), 0);
     const auto expected = accept_state_oracle(drafts, 0, 0, 100);
     return execute_accept_case(
-        "speculative greedy NaN column token-domain=" + std::to_string(token_domain), raw_targets,
-        bits, token_domain, drafts, 100, token_domain, config, counts, expected);
+        "speculative NaN column token-domain=" + std::to_string(token_domain), raw_targets, bits,
+        token_domain, drafts, 100, token_domain, config, counts, expected);
 }
 
 // Per-column allowed-token masks on the verify columns. The raw target argmax is deliberately
@@ -1557,6 +1558,9 @@ int main(int argc, char** argv) {
     failures += greedy_penalty_case(257);
     failures += greedy_nan_column_case(64);
     failures += greedy_nan_column_case(257);
+    // A one-candidate stochastic column must emit its only id even
+    // when the score and the former normalization are nonfinite.
+    failures += greedy_nan_column_case(248077, true);
     failures += deterministic_sampling_case();
     failures += deterministic_sampling_case(31, 31);
     failures += deterministic_sampling_case(63, 50);
