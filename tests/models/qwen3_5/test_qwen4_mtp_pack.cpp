@@ -60,6 +60,22 @@ int main() {
     for (int h : {1022, 1024, 1030, 2050, 2562, 3074, 4094, 4096, 4098}) {
         failures += pack_case(h, 7, 4);
     }
+    {
+        using namespace ninferno::models::qwen3_5::execution;
+        auto raw     = to_device_i32({11, 12, 9, 44, 51, 52});
+        auto draws   = to_device_i32({83, 87});
+        auto shifted = to_device_i32(std::vector<int>(10, -1));
+        Qwen4Shift spec{};
+        spec.ends[0] = {1, 0, 0, 39};
+        spec.ends[1] = {2, -1, 18, 19};
+        spec.ends[2] = {5, 1, 0, 22};
+        auto* out    = static_cast<int*>(shifted.p);
+        qwen4_prepare_backend(spec, 3, 6, static_cast<const int*>(raw.p),
+                              static_cast<const int*>(draws.p), out, out + 6, nullptr);
+        cuda_synchronize();
+        const std::vector<int> expected{12, 83, 18, 51, 52, 87, 39, 19, 22, -1};
+        if (from_device_i32(shifted, 10) != expected) ++failures;
+    }
     failures += pack_case(2560, 3, 2);
     failures += pack_case(1536, 8, 3);
     failures += pack_case(2304, 33, 2);
