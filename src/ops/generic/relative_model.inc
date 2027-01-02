@@ -36,8 +36,8 @@
 // Inputs of SM89 SHA-256 928c27c5776bc891697d7f85efbd9e1a3d4863482f8e3733066907b04a437422
 // Inputs of SM120 SHA-256 fa1d61681dbfc102459978be34336f321f102f3b399cc61ee47bb0a1fd03ade1
 // Build architecture, the kernels the races timed, the feature exporter of the fit. SM75's exporter
-// is that of decision 520: one of the calls it is told by is in IQ4_XS, whose register MMA got faster
-// there. The trees are the same (relative_fit_aged.txt, inputs:75).
+// is that of decision 520: one of the calls it is told by is in IQ4_XS, whose register MMA got
+// faster there. The trees are the same (relative_fit_aged.txt, inputs:75).
 constexpr FitIdentity kFitIdentities[] = {
     {75, "670d2c5e2de91411ff38f9d505077f6d6775ec1c3b20674f3eae1d176927f307",
      "75b6b8cbf5feacf4a34c013728f43e89fd3038a3aa158062590747bea01c133b"},

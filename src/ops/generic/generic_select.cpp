@@ -470,8 +470,7 @@ bool ring_exact_profile(QType qtype) { return qtype != QType::NVFP4; }
 
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (!ring_on_device()) return false;
-    if (invariant_routes_active())
-        return schedule == kRingExact && ring_exact_profile(p.qtype);
+    if (invariant_routes_active()) return schedule == kRingExact && ring_exact_profile(p.qtype);
     if (prefill_routes_active()) return schedule == ring_prefill_schedule(p, tokens);
     const bool followed = weight_walk_rule(device_class()).has_value();
     if (const auto whole = ring_verify_schedule(p, tokens, followed)) return schedule == *whole;
