@@ -148,7 +148,7 @@ std::size_t registered_workspace_bytes(const Problem& asked, std::int32_t min_to
     if (!every && !ring && !duel && !allows_a8(problem.policy)) return 0;
     std::int32_t widest = kR8DecodeTokens;
     if (every || owned_bf16_emulated(problem.qtype)) widest = max_tokens;
-    if (ring) widest = std::max(widest, kRingMaxColumns);
+    if (ring) widest = std::max(widest, kRingRoundTokens);
     if (duel) widest = std::max(widest, kRingContestedTokens);
     if (route_policy() == RoutePolicy::Relative) {
         // Where the ranking holds no race of the format, a start times the shape's kernel against
