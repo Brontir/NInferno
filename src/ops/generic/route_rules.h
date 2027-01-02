@@ -210,6 +210,19 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "on the RTX 3090 by 2 %; at 12 to 32 on none of five (RTX 3060, 4070 Ti). Nothing timed at 9 "
      "to 11. No choice of a route: the widths a duel is held at under the rule",
      ""},
+    {"kHalvesApart", Basis::Measured, "generic_select.cpp",
+     "constexpr std::uint64_t kHalvesApart = 24ULL << 20;", 24 << 20, "ad102:128sm", "RTX 4090",
+     "#2685 and #2690: the ring tile on gates and ups with the halves together and 64 rows apart. "
+     "Halves 24 and 48 MiB apart gain 2 to 18 % in ten cells of format and shape, seven other "
+     "distances at most 2 %. No choice of a route: the calls whose duel has another kernel beside "
+     "the tile",
+     ""},
+    {"kHalvesTokens", Basis::Measured, "generic_select.cpp",
+     "constexpr std::int32_t kHalvesTokens = 16;", 16, "ad102:128sm", "RTX 4090",
+     "#2690: IQ4_XS and Q4_0 of 12288 x 4096 by the int8 tile and the best other kernel: at 8 to "
+     "16 "
+     "tokens the tile is 4 to 24 % behind, at 24 and 32 it is 14 % ahead",
+     ""},
     {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
      "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",
      "the widest tile the kernel is compiled for, one CTA of 256 threads an SM: a lane's sums of "
