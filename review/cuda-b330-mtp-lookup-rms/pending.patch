@@ -1,0 +1,174 @@
+--- a/src/ops/kernel/embed_gather.cuh
++++ b/src/ops/kernel/embed_gather.cuh
+@@ -293,6 +293,38 @@
+     *reinterpret_cast<Values*>(dest) = values;
+ }
+ 
++// A signed eight-code packet stays inside one 32-value group.
++__global__ void embed_gather_q8_octets(const std::int32_t* ids, const std::uint8_t* codes,
++                                       const std::uint8_t* scales, __nv_bfloat16* out, int width,
++                                       int stride) {
++    const int k = (blockIdx.x * blockDim.x + threadIdx.x) * 8;
++    if (k >= width) return;
++    const auto offset = static_cast<std::int64_t>(ids[blockIdx.y]) * stride + k;
++    const auto group  = offset / 32;
++    const auto bits = static_cast<std::uint16_t>(scales[2 * group] | (scales[2 * group + 1] << 8));
++    const float scale = __half2float(__ushort_as_half(bits));
++
++    struct alignas(16) Values {
++        __nv_bfloat162 pairs[4];
++    };
++
++    Values values;
++    const auto w = reinterpret_cast<const uint2*>(codes)[offset / 8];
++#pragma unroll
++    for (int p = 0; p < 4; ++p) {
++        // Toggle the sign bit before adding the half exponent. At
++        // 1024 the interval between consecutive half values is one.
++        const unsigned u = (p < 2 ? w.x : w.y) ^ 0x80808080u;
++        const auto pair  = __byte_perm(u, 0x64646464u, 0x4140u + 514u * (p & 1));
++        const auto v =
++            __halves2half2(__ushort_as_half(pair & 0xffffu), __ushort_as_half(pair >> 16));
++        const auto f    = __half22float2(__hsub2(v, __float2half2_rn(1152.f)));
++        values.pairs[p] = __floats2bfloat162_rn(f.x * scale, f.y * scale);
++    }
++    auto* dest                       = out + static_cast<std::int64_t>(blockIdx.y) * width + k;
++    *reinterpret_cast<Values*>(dest) = values;
++}
++
+ // Ordered groups of four never straddle a scale. Q6 stores their
+ // two high bits in the same byte, Q8 stores four signed bytes inline.
+ template <bool Six>
+--- a/src/ops/launcher/embed_gather.cu
++++ b/src/ops/launcher/embed_gather.cu
+@@ -52,7 +52,10 @@
+     // One quartet consumes a halfword of Q6 nibbles or a full Q8 word.
+     // The high plane and scale are byte-addressed even for packed stores.
+     constexpr int code_alignment = Six ? 2 : 4;
+-    if (T <= 0 || T > kMaxGridYZ || d < 2048 || d % 4 != 0 ||
++    // Below 2048 features, only pack when the prompt still supplies
++    // at least 512 full blocks. Ignore partial blocks in that estimate.
++    const bool narrow = d < 2048 && static_cast<std::int64_t>(d / (4 * kBlock)) * T < 512;
++    if (T <= 0 || T > kMaxGridYZ || narrow || d % 4 != 0 ||
+         reinterpret_cast<std::uintptr_t>(table.qdata) % code_alignment != 0 ||
+         reinterpret_cast<std::uintptr_t>(out.data) % 8 != 0)
+         return false;
+@@ -206,6 +209,18 @@
+         return;
+     }
+ 
++    // Keep at least 4 MiB of output in complete 1024-value groups.
++    if (d > 2048 && d % 8 == 0 && T <= kMaxGridYZ && table.padded_shape[1] % 32 == 0 &&
++        static_cast<std::int64_t>(d / (8 * kBlock)) * T >= 2048 &&
++        reinterpret_cast<std::uintptr_t>(codes) % 8 == 0 &&
++        reinterpret_cast<std::uintptr_t>(out.data) % 16 == 0) {
++        const dim3 grid(div_up(d / 8, kBlock), T);
++        embed_gather_q8_octets<<<grid, kBlock, 0, stream>>>(
++            static_cast<const std::int32_t*>(ids.data), codes, scales,
++            static_cast<__nv_bfloat16*>(out.data), d, table.padded_shape[1]);
++        CUDA_CHECK(cudaGetLastError());
++        return;
++    }
+     if (launch_quartets<false>(ids, table, out, stream)) return;
+     const std::int64_t n = static_cast<std::int64_t>(d) * T;
+     embed_gather_q8_kernel<<<grid_for(n), kBlock, 0, stream>>>(
+--- a/src/ops/kernel/mtp_pack.cuh
++++ b/src/ops/kernel/mtp_pack.cuh
+@@ -59,13 +59,14 @@
+ // Even blocks produce the normalized embedding, odd blocks produce
+ // the normalized hidden. Keep the offset RMSNorm pair order so the
+ // projection consumes the same rounded BF16 inputs.
+-template <int Block, int Passes>
++template <int Block, int Passes, bool Full>
+ __launch_bounds__(Block) __global__
+     void mtp_norm_pack_kernel(const __nv_bfloat162* embedding, const __nv_bfloat162* hidden,
+                               const __nv_bfloat162* e_gain, const __nv_bfloat162* h_gain,
+                               __nv_bfloat162* out, int d, float eps) {
+     const bool second = blockIdx.x & 1;
+     const auto row    = blockIdx.x / 2;
++    if constexpr (Full) d = 2 * Block * Passes;
+     const int pairs   = d / 2;
+     const auto* x     = (second ? hidden : embedding) + std::int64_t(row) * pairs;
+     const auto* gain  = second ? h_gain : e_gain;
+@@ -82,12 +83,25 @@
+             sum += a.x * a.x + a.y * a.y;
+         }
+     }
+-    __shared__ float warp_sums[Block / kWarpSize];
+-    __shared__ float inv_shared;
+-    const float block_sum = block_reduce_sum<Block>(sum, warp_sums);
+-    if (threadIdx.x == 0) inv_shared = rsqrtf(block_sum / static_cast<float>(d) + eps);
+-    __syncthreads();
+-    const float inv = inv_shared;
++    float inv;
++    if constexpr (Full) {
++        // Each warp reads the same row of partial sums. The XOR tree pairs
++        // the same addends as lane zero of the original downward reduction.
++        constexpr int warps = Block / kWarpSize;
++        __shared__ float warp_sums[warps];
++        sum = warp_reduce_sum(sum);
++        if (threadIdx.x % kWarpSize == 0) warp_sums[threadIdx.x / kWarpSize] = sum;
++        __syncthreads();
++        const float block_sum = warp_sum<warps>(warp_sums[threadIdx.x % warps]);
++        inv                   = rsqrtf(block_sum / static_cast<float>(d) + eps);
++    } else {
++        __shared__ float warp_sums[Block / kWarpSize];
++        __shared__ float inv_shared;
++        const float block_sum = block_reduce_sum<Block>(sum, warp_sums);
++        if (threadIdx.x == 0) inv_shared = rsqrtf(block_sum / static_cast<float>(d) + eps);
++        __syncthreads();
++        inv = inv_shared;
++    }
+ #pragma unroll
+     for (int k = 0; k < Passes; ++k) {
+         const int c = threadIdx.x + k * Block;
+--- a/src/ops/launcher/mtp_pack.cu
++++ b/src/ops/launcher/mtp_pack.cu
+@@ -43,20 +43,39 @@
+ void mtp_norm_pack_launch(const Tensor& embedding, const Tensor& hidden, const Tensor& e_gain,
+                           const Tensor& h_gain, float eps, Tensor& out, cudaStream_t stream) {
+     const int d    = embedding.ne[0];
+-    const auto run = [&]<int Block, int Passes>() {
+-        mtp_norm_pack_kernel<Block, Passes><<<2u * embedding.ne[1], Block, 0, stream>>>(
++    const auto run = [&]<int Block, int Passes, bool Full>() {
++        mtp_norm_pack_kernel<Block, Passes, Full><<<2u * embedding.ne[1], Block, 0, stream>>>(
+             static_cast<const __nv_bfloat162*>(embedding.data),
+             static_cast<const __nv_bfloat162*>(hidden.data),
+             static_cast<const __nv_bfloat162*>(e_gain.data),
+             static_cast<const __nv_bfloat162*>(h_gain.data), static_cast<__nv_bfloat162*>(out.data),
+             d, eps);
+     };
+-    if (d == 5120)
+-        run.template operator()<256, 10>();
+-    else if (d <= 3072)
+-        run.template operator()<256, 6>();
+-    else
+-        run.template operator()<512, 8>();
++    // Two CTAs per column. Exchanging a barrier for redundant warp work
++    // targets a single latency-bound wave. Keep long packs on the original reduction.
++    const int width = 2 * embedding.ne[1] <= device_class().wave() ? d : 0;
++    switch (width) {
++    case 1024:
++        run.template operator()<256, 2, true>();
++        break;
++    case 2048:
++        run.template operator()<256, 4, true>();
++        break;
++    case 4096:
++        run.template operator()<512, 4, true>();
++        break;
++    case 8192:
++        run.template operator()<512, 8, true>();
++        break;
++    default:
++        if (d == 5120)
++            run.template operator()<256, 10, false>();
++        else if (d <= 3072)
++            run.template operator()<256, 6, false>();
++        else
++            run.template operator()<512, 8, false>();
++        break;
++    }
+     CUDA_CHECK(cudaGetLastError());
+ }
+ 
