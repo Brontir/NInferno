@@ -6,11 +6,13 @@
 
 #include "core/device.h"
 #include "core/pdl.cuh"
+#include "ninferno/ops/prefill_routes.h"
 
 #include <cuda_bf16.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 
 namespace ninferno::ops::detail::generic {
 namespace {
@@ -63,10 +65,9 @@ __global__ void mmq_epilogue_kernel(GemmArgs a, Epilogue epilogue, const float* 
             if (epilogue == Epilogue::SwiGlu) {
                 u = *reinterpret_cast<const float4*>(column + a.rows + r);
             }
-            float v[4] = {epilogue_value(a, epilogue, g.x, u.x),
-                          epilogue_value(a, epilogue, g.y, u.y),
-                          epilogue_value(a, epilogue, g.z, u.z),
-                          epilogue_value(a, epilogue, g.w, u.w)};
+            float v[4] = {
+                epilogue_value(a, epilogue, g.x, u.x), epilogue_value(a, epilogue, g.y, u.y),
+                epilogue_value(a, epilogue, g.z, u.z), epilogue_value(a, epilogue, g.w, u.w)};
             if (epilogue == Epilogue::AddResidual) {
                 const uint2 old = *reinterpret_cast<const uint2*>(out);
                 const float2 lo =
@@ -81,8 +82,8 @@ __global__ void mmq_epilogue_kernel(GemmArgs a, Epilogue epilogue, const float* 
             const __nv_bfloat162 lo = __floats2bfloat162_rn(v[0], v[1]);
             const __nv_bfloat162 hi = __floats2bfloat162_rn(v[2], v[3]);
             uint2 word;
-            word.x                           = *reinterpret_cast<const unsigned*>(&lo);
-            word.y                           = *reinterpret_cast<const unsigned*>(&hi);
+            word.x                         = *reinterpret_cast<const unsigned*>(&lo);
+            word.y                         = *reinterpret_cast<const unsigned*>(&hi);
             *reinterpret_cast<uint2*>(out) = word;
         }
     }
@@ -127,14 +128,82 @@ bool four_rows(const GemmArgs& a, int plane_rows) {
     return true;
 }
 
+// For a single continuous plane use one address per packet of four
+// rows. Only the gated layout still needs a token index.
+template <Epilogue E>
+__global__ void compact_plane(const float* __restrict__ from, __nv_bfloat16* dst, int width,
+                              bool kind) {
+    pdl::wait_for_dependencies();
+    const int row = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
+    if (row >= width) return;
+    const auto at = static_cast<std::int64_t>(width) * blockIdx.y + row;
+    const auto source =
+        E == Epilogue::SwiGlu ? at + static_cast<std::int64_t>(width) * blockIdx.y : at;
+    auto* out      = dst + at;
+    const float4 g = *reinterpret_cast<const float4*>(from + source);
+    float v[4]     = {g.x, g.y, g.z, g.w};
+    if constexpr (E == Epilogue::SwiGlu) {
+        const float4 up  = *reinterpret_cast<const float4*>(from + source + width);
+        const float u[4] = {up.x, up.y, up.z, up.w};
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+            v[j] = (kind ? gelu_tanh(v[j]) : v[j] / (1.f + __expf(-v[j]))) * u[j];
+    } else if (kind) {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            float z = fmaxf(v[j], 0.f);
+            v[j]    = z * z;
+        }
+    }
+    if constexpr (E == Epilogue::AddResidual) {
+        const auto old = *reinterpret_cast<const uint2*>(out);
+        const auto lo  = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&old.x));
+        const auto hi  = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&old.y));
+        v[0] += lo.x;
+        v[1] += lo.y;
+        v[2] += hi.x;
+        v[3] += hi.y;
+    }
+    const auto lo = __floats2bfloat162_rn(v[0], v[1]), hi = __floats2bfloat162_rn(v[2], v[3]);
+    *reinterpret_cast<uint2*>(out) = make_uint2(load_vec<unsigned>(&lo), load_vec<unsigned>(&hi));
+}
+
+bool compact_layout(Epilogue e, const GemmArgs& a, int plane_rows) {
+    if (!prefill_routes_active() || a.segments != 1 || a.tokens > kMaxGridYZ || a.ld[0] != a.rows)
+        return false;
+    const bool gated = e == Epilogue::SwiGlu;
+    const auto n     = static_cast<std::int64_t>(a.tokens) * a.rows;
+    if (n > std::numeric_limits<int>::max() - 512 || plane_rows != a.rows * (gated ? 2LL : 1LL))
+        return false;
+    // Above four 128-thread blocks per SM, keep the original
+    // bandwidth-oriented grid even when the working set fits in L2.
+    const auto blocks = gated ? ((a.rows + 511LL) / 512) * a.tokens : (n + 511) / 512;
+    return blocks <= 4LL * device_class().sms;
+}
+
 } // namespace
 
 void launch_mmq_epilogue(Epilogue epilogue, const GemmArgs& args, const float* plane,
                          int plane_rows, cudaStream_t stream) {
     constexpr int kThreads = 256;
-    const bool four        = four_rows(args, plane_rows) &&
-                      (reinterpret_cast<std::uintptr_t>(plane) % 16) == 0;
-    const int per_block    = kThreads * (four ? 4 : 1);
+    const bool four =
+        four_rows(args, plane_rows) && (reinterpret_cast<std::uintptr_t>(plane) % 16) == 0;
+
+    if (four && compact_layout(epilogue, args, plane_rows)) {
+        const bool gated      = epilogue == Epilogue::SwiGlu;
+        const int width       = gated ? args.rows : args.rows * args.tokens;
+        const auto kernel     = gated ? compact_plane<Epilogue::SwiGlu>
+                                : epilogue == Epilogue::AddResidual
+                                    ? compact_plane<Epilogue::AddResidual>
+                                    : compact_plane<Epilogue::Store>;
+        constexpr int threads = 128;
+        const dim3 strip((width + threads * 4 - 1) / (threads * 4), gated ? args.tokens : 1);
+        CUDA_CHECK(pdl::launch_dependent({strip, dim3(threads), 0, stream}, kernel, plane,
+                                         static_cast<__nv_bfloat16*>(args.out[0]), width,
+                                         gated ? args.gelu_gate != 0 : args.relu2 != 0));
+        return;
+    }
+    const int per_block = kThreads * (four ? 4 : 1);
     const dim3 grid((args.rows + per_block - 1) / per_block, std::min(args.tokens, kMaxGridYZ));
     // The short-grid scatter is for independent linear projections only.
     // Keep the original kernel for larger, bandwidth-bound stores.
@@ -155,13 +224,11 @@ void launch_mmq_epilogue(Epilogue epilogue, const GemmArgs& args, const float* p
         }
     }
     if (four) {
-        CUDA_CHECK(pdl::launch_dependent({grid, dim3(kThreads), 0, stream},
-                                         mmq_epilogue_kernel<4>, args, epilogue, plane,
-                                         plane_rows));
+        CUDA_CHECK(pdl::launch_dependent({grid, dim3(kThreads), 0, stream}, mmq_epilogue_kernel<4>,
+                                         args, epilogue, plane, plane_rows));
     } else {
-        CUDA_CHECK(pdl::launch_dependent({grid, dim3(kThreads), 0, stream},
-                                         mmq_epilogue_kernel<1>, args, epilogue, plane,
-                                         plane_rows));
+        CUDA_CHECK(pdl::launch_dependent({grid, dim3(kThreads), 0, stream}, mmq_epilogue_kernel<1>,
+                                         args, epilogue, plane, plane_rows));
     }
 }
 

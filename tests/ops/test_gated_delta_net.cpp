@@ -1353,6 +1353,7 @@ int main() {
                          InputPattern::WeakDecay, true, {1024, 1024, 1024, 1024, 1});
     failures += run_case({"raw uneven continuation", 5, 15, 1025, false}, 14125U,
                          InputPattern::ZeroDecay, false, {15, 17, 992, 1});
+    failures += run_case({"equal heads prefill", 16, 16, 385, true}, 17723U);
     failures += run_case({"near-zero normalization", 1, 3, 17, true, true}, 14017U);
     for (bool normalize : {false, true}) {
         failures += run_case({"zero query", 1, 3, 17, normalize}, 14317U, InputPattern::ZeroQuery);
@@ -1382,6 +1383,12 @@ int main() {
     for (const DType dtype : {DType::FP16, DType::BF16}) {
         failures +=
             rounded_state_oracle_case({"27b", 16, 48, 0, true}, 17101U, {1024, 1024, 17}, dtype);
+        // One control per Q/K head, a final single row, and a
+        // shorter subsequent update of the same state.
+        failures +=
+            rounded_state_oracle_case({"equal heads", 16, 16, 0, true}, 17721U, {385, 17}, dtype);
+        failures += rounded_state_oracle_case({"equal heads raw", 16, 16, 0, false}, 17722U,
+                                              {397, 16}, dtype);
         failures += rounded_state_oracle_case({"warp transpose", 8, 40, 0, true}, 17713U,
                                               {32, 137, 17}, dtype);
         failures += rounded_state_oracle_case({"35b-a3b", 16, 32, 0, true}, 17102U, {2048}, dtype);

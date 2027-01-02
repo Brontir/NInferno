@@ -102,6 +102,54 @@ __global__ void embed_gather_iq3(const std::int32_t* ids, generic::GemmArgs a, _
 
 namespace {
 
+// Each aligned packet lies within one scale group.
+template <WeightCodec Codec>
+__global__ void embed_gather_fp4_packets(const int* ids, generic::GemmArgs a, __nv_bfloat16* out) {
+    constexpr int width = 8;
+    const int k         = (blockIdx.x * blockDim.x + threadIdx.x) * width;
+    if (k >= a.k) return;
+    const auto t     = static_cast<std::int64_t>(blockIdx.y);
+    const int row    = ids[t];
+    const auto index = static_cast<std::int64_t>(row) * a.k + k;
+
+    struct alignas(2 * width) Packet {
+        __nv_bfloat162 pairs[width / 2];
+    };
+
+    Packet value;
+    const unsigned word = reinterpret_cast<const unsigned*>(a.codes)[index / 8];
+    float scale, gain = 1.f;
+    if constexpr (Codec == WeightCodec::Nvfp4) {
+        scale = generic::e4m3_value(a.scales[generic::nvfp4_scale_offset(a, row, k / 16)]);
+        gain  = generic::Nvfp4Decoder::row_scale(a, row);
+    } else {
+        scale = generic::e8m0_value(a.scales[index / 32]);
+    }
+    // Produce doubled E2M1 values using integer byte permutations.
+    // Halving a member of this finite alphabet is exact in FP32.
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        unsigned x, y;
+        generic::e2m1x2_bf16(word >> (16 * j), x, y);
+#pragma unroll
+        for (int p = 0; p < 2; ++p) {
+            const auto v = p ? y : x;
+            if constexpr (Codec == WeightCodec::Mxfp4) {
+                // One half of an E8M0 power of two fits in BF16.
+                const auto raw         = __halves2bfloat162(__ushort_as_bfloat16(v & 65535u),
+                                                            __ushort_as_bfloat16(v >> 16));
+                value.pairs[2 * j + p] = __hmul2(raw, __float2bfloat162_rn(.5f * scale));
+                continue;
+            }
+            const auto a0 = __bfloat162float(__ushort_as_bfloat16(v & 65535u));
+            const auto a1 = __bfloat162float(__ushort_as_bfloat16(v >> 16));
+            value.pairs[2 * j + p] =
+                __floats2bfloat162_rn((.5f * a0) * scale * gain, (.5f * a1) * scale * gain);
+        }
+    }
+    *reinterpret_cast<Packet*>(out + t * a.k + k) = value;
+}
+
 // A lane decodes a complete IQ2 grid entry. All magnitudes fit
 // one byte, so they are exact mantissas in a half at 1024.
 template <WeightCodec Codec>
@@ -336,6 +384,17 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
                    __nv_bfloat16* out, int tokens, cudaStream_t stream, std::index_sequence<I...>) {
     const auto address = reinterpret_cast<std::uintptr_t>(out);
     if (tokens > kMaxGridYZ || a.k % 2 != 0 || address % alignof(__nv_bfloat162) != 0) return false;
+    if ((codec == WeightCodec::Nvfp4 || codec == WeightCodec::Mxfp4) && a.k % 8 == 0 &&
+        static_cast<std::int64_t>(a.k / 1024) * tokens >= 1024 && address % 16 == 0 &&
+        reinterpret_cast<std::uintptr_t>(a.codes) % 4 == 0) {
+        constexpr int lanes = 128;
+        const dim3 grid((a.k / 8 + lanes - 1) / lanes, tokens);
+        if (codec == WeightCodec::Nvfp4)
+            embed_gather_fp4_packets<WeightCodec::Nvfp4><<<grid, lanes, 0, stream>>>(ids, a, out);
+        else
+            embed_gather_fp4_packets<WeightCodec::Mxfp4><<<grid, lanes, 0, stream>>>(ids, a, out);
+        return true;
+    }
     constexpr int threads = 128;
     // Keep two values per lane on small grids. Switch to four when at
     // least 512 full CTAs remain, to reuse more metadata at prefill.

@@ -2072,8 +2072,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.xq_group  = r8_x_group(w.gate_up);
         }
         if (c.router_input_logits) {
-            // R8 needs the projected router's separate activation packing.
-            planned = args.xq == nullptr && try_projected_plan(select, plan, args.x, stream, pdl);
+            planned = args.xq != nullptr ? try_packed_plan(select, plan, args, stream, pdl)
+                                         : try_projected_plan(select, plan, args.x, stream, pdl);
             if (!planned) { launch_projected_router(args, stream); }
         } else if (router_simt) {
             if (route_in_router && page == nullptr) {

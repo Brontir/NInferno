@@ -50,8 +50,8 @@ bool check(int e, int k, bool tied) {
 } // namespace
 
 int main() {
-    for (int e : {1, 31, 32, 33, 256, 511, 512, 513, 1025, 2048}) {
-        for (int k : {1, 6, 16, 17}) {
+    for (int e : {1, 15, 16, 17, 31, 32, 33, 255, 256, 257, 383, 384, 511, 512, 513, 1025, 2048}) {
+        for (int k : {1, 2, 6, 15, 16, 17}) {
             if (k <= e && (!check(e, k, true) || !check(e, k, false))) {
                 std::cerr << "route_topk failed for E=" << e << " k=" << k << '\n';
                 return 1;

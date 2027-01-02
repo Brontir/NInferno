@@ -3316,6 +3316,15 @@ int main() {
             const std::int64_t blocks = (3 * sms + 31) / 32 - (under ? 1 : 0);
             return static_cast<std::int32_t>(128 * std::max<std::int64_t>(blocks, 1));
         };
+        // A 16-block row crosses the single-CTA boundary at token 17.
+        if (w4a8 && f.qtype == QType::GGML_Q4_K && generic::w4a8_fits(0, f.qtype)) {
+            const ops::ScopedPrefillRoutes prefill;
+            const generic::Route route{generic::Family::W4a8Mma, 0};
+            for (const int tokens : {16, 17}) {
+                failures += check_case(f, Op::Linear, 256, 512, tokens, ops::LinearPolicy::AllowA8,
+                                       193U, &route, ActivationCompute::A8);
+            }
+        }
         if (w4a8) {
             const auto& d  = device_class();
             const bool ada = d.major == 8 && d.minor == 9;
@@ -3421,6 +3430,11 @@ int main() {
             if (generic::i8_fits(i, f.qtype)) {
                 i8.push_back({generic::Family::I8Mma, static_cast<std::uint8_t>(i)});
             }
+        }
+        // A wide row, a partial slab and one complete scale group at the tail.
+        if (!i8.empty() && f.qtype == QType::Q4_G64_FP16) {
+            failures += check_case(f, Op::Linear, 64, 12288, 257, ops::LinearPolicy::AllowA8, 177U,
+                                   &i8.front(), ActivationCompute::A8);
         }
         for (const generic::Route& r : i8) {
             for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {

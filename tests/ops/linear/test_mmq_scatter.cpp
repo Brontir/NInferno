@@ -2,6 +2,7 @@
 // dimensions and offsets can differ, including views of a larger tensor.
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/op_tester.h"
+#include "ninferno/ops/prefill_routes.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -59,11 +60,50 @@ int scatter(std::vector<int> rows, int tokens, int pad, int offset, bool relu2) 
            input.verify_guards(name) + out.verify_guards(name);
 }
 
+int one_output() {
+    constexpr int n = 1536, t = 17;
+    std::vector<float> p(2 * n * t);
+    for (std::size_t j = 0; j < p.size(); ++j) p[j] = float(int((j * 709) % 1009) - 504) / 128.f;
+    DeviceBuffer input(p.size() * sizeof(float)), out(n * t * 2);
+    cudaStream_t s = nullptr;
+    cuda_check(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "create");
+    cuda_check(cudaMemcpyAsync(input.p, p.data(), input.bytes, cudaMemcpyHostToDevice, s),
+               "upload");
+    g::GemmArgs a{};
+    a.rows           = n;
+    a.tokens         = t;
+    a.ld[0]          = n;
+    a.out[0]         = out.p;
+    a.segments       = 1;
+    a.segment_end[0] = n;
+    int errors       = 0;
+    for (int kind = 0; kind < 5; ++kind) {
+        std::vector<std::uint16_t> ref(n * t), got(n * t);
+        a.gelu_gate  = kind == 4;
+        a.relu2      = kind == 2;
+        const auto e = kind >= 3   ? g::Epilogue::SwiGlu
+                       : kind == 1 ? g::Epilogue::AddResidual
+                                   : g::Epilogue::Store;
+        for (bool active : {false, true}) {
+            const ops::ScopedPrefillRoutes prefill(active);
+            cuda_check(cudaMemsetAsync(out.p, 0x3f, out.bytes, s), "residual");
+            g::launch_mmq_epilogue(e, a, static_cast<const float*>(input.p), kind >= 3 ? 2 * n : n,
+                                   s);
+            auto& target = active ? got : ref;
+            cuda_check(cudaMemcpyAsync(target.data(), out.p, out.bytes, cudaMemcpyDeviceToHost, s),
+                       "read");
+        }
+        cuda_synchronize(s);
+        errors += verify_exact("MMQ single output", got, ref);
+    }
+    cuda_check(cudaStreamDestroy(s), "destroy");
+    return errors;
+}
 } // namespace
 
 int main() {
     if (cuda_unavailable()) return 77;
-    int errors = 0;
+    int errors = one_output();
     for (int t : {1, 5, 8, 16, 17, 31, 32, 33, 64, 65}) {
         errors += scatter({768, 1280}, t, 0, 0, false);
         errors += scatter({2816, 512, 512}, t, 12, 0, false);
