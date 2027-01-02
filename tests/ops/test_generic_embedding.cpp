@@ -81,6 +81,12 @@ int main() {
     }
     errors += gather(QType::GGML_Q4_K, 5120, 7, 1);
     errors += gather(QType::GGML_IQ2_XS, 2048, 128, 2);
+    for (QType q : {QType::U4_G32_ZP_FP16, QType::U4_G64_ZP_FP16, QType::U4_G128_ZP_FP16}) {
+        errors += gather(q, 4096, 511);
+        errors += gather(q, 4096, 512);
+        errors += gather(q, 2816, 1025);
+        errors += gather(q, 4096, 512, 2);
+    }
     for (QType q : {QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_S}) {
         errors += gather(q, 2048, 127);
         errors += gather(q, 2048, 128);
@@ -90,12 +96,6 @@ int main() {
     errors += gather(QType::Q3_G64_FP16, 130, 23);
     errors += gather(QType::Q5_G64_FP16, 319, 3);
     errors += gather(QType::Q4_G64_FP16, 8, 65536);
-    for (QType q : {QType::U4_G32_ZP_FP16, QType::U4_G64_ZP_FP16, QType::U4_G128_ZP_FP16}) {
-        errors += gather(q, 4096, 511);
-        errors += gather(q, 4096, 512);
-        errors += gather(q, 2816, 1025);
-        errors += gather(q, 4096, 512, 2);
-    }
     std::cout << (errors ? "FAIL" : "OK") << " generic embedding\n";
     return errors ? 1 : 0;
 }
