@@ -161,6 +161,78 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
     }
 }
 
+// An incomplete distinct set split across several offload tiles, with
+// ties for the last staging slot and a missing plane in each bank.
+void check_tiled_copy(DeviceContext& device, int tokens) {
+    constexpr int experts = 256, slots = 13;
+    std::vector<int> ids(tokens * 8), counts(experts);
+    for (int i = 0; i < tokens; ++i) {
+        for (int j = 0; j < 8; ++j) {
+            const int e    = ((i & 1 ? i * 19 : 0) + j) % 191;
+            ids[i * 8 + j] = e;
+            ++counts[e];
+        }
+    }
+    std::vector<Byte> source(experts * kSlot);
+    for (int i = 0; i < experts * kSlot; ++i) source[i] = (i / kSlot + i) & 255;
+    auto input = to_device(ids), original = to_device(source);
+    auto* bytes = static_cast<Entry>(original.p);
+    std::vector<Entry> tables(6 * experts), expected(6 * experts);
+    std::vector<int> order;
+    for (int e = 0; e < experts; ++e) {
+        if (counts[e]) order.push_back(e);
+        for (int row : {0, 3}) {
+            const int at = row * experts + e;
+            tables[at]   = bytes + e * kSlot + row / 3 * 32;
+            if (counts[e]) expected[at] = tables[at];
+        }
+    }
+    std::stable_sort(order.begin(), order.end(),
+                     [&](int a, int b) { return counts[a] > counts[b]; });
+    auto table = to_device(tables);
+    DeviceBuffer output(6 * experts * sizeof(Entry)), staging(slots * kSlot);
+    DeviceBuffer scratch(moe::kStagePlanBytes), stats(8 * sizeof(unsigned long long));
+    output.fill();
+    stats.fill();
+    staging.fill(0xcc);
+    moe::StageArgs a;
+    a.ids           = static_cast<const int*>(input.p);
+    a.experts       = experts;
+    a.top_k         = 8;
+    a.assignments   = int(ids.size());
+    a.plan          = scratch.p;
+    a.stats         = static_cast<unsigned long long*>(stats.p);
+    a.staging       = static_cast<Byte*>(staging.p);
+    a.staging_slots = slots;
+    a.slot_bytes    = kSlot;
+    a.at[3]         = 32;
+    a.chunks[0] = a.chunks[3] = 1;
+    a.chunks_per_expert       = 2;
+    for (int b = 0; b < 2; ++b) {
+        a.tables[b] = static_cast<const Entry*>(table.p) + 3 * b * experts;
+        a.out[b]    = static_cast<Entry*>(output.p) + 3 * b * experts;
+    }
+    moe::launch_stage(a, 4, false, device.stream);
+    device.synchronize();
+    std::vector<Byte> copied(slots * kSlot, 0xcc);
+    for (int i = 0; i < slots; ++i) {
+        const int e = order[i];
+        for (int offset : {0, 32}) {
+            const int dst = i * kSlot + offset;
+            std::copy_n(source.begin() + e * kSlot + offset, 16, copied.begin() + dst);
+            expected[(offset ? 3 * experts : 0) + e] = a.staging + dst;
+        }
+    }
+    std::vector<unsigned long long> counters(8);
+    counters[4] = 1;
+    counters[5] = counters[6] = order.size();
+    if (from_device<Byte>(staging, copied.size()) != copied ||
+        from_device<Entry>(output, expected.size()) != expected ||
+        from_device<unsigned long long>(stats, 8) != counters) {
+        throw std::runtime_error("tiled expert slots, copied planes or counters");
+    }
+}
+
 // Fixed expert frequencies make the mailbox cutoff exact. The assignment permutation
 // forces a compacted range to span several warps, including holes and a partial warp.
 void check_mailbox(DeviceContext& device, int tokens, int top_k, bool skew = false) {
@@ -436,6 +508,7 @@ int main() {
     try {
         if (cuda_unavailable()) { return 77; }
         DeviceContext device;
+        for (int n : {4096, 4097, 8191, 16384, 16385}) check_tiled_copy(device, n);
         for (int n : {1023, 1024, 1025, 8192, 8193, 32768}) check_response(device, n);
         // Publish the partially prestaged bank after a real copy.
         // Include both sides of the larger one-owner CTA boundary.

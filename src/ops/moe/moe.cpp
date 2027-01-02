@@ -1780,6 +1780,7 @@ StagedCall stage_call(const MoeWeights& w, const MoeConfig& c, const Geometry& g
         }
         s.ids         = static_cast<const int*>(ids.data);
         s.assignments = a;
+        s.top_k       = c.top_k;
         s.admits      = call_admits(s.cache, a);
         for (int bank = 0; bank < s.planes / 3; ++bank) {
             s.out[bank] = w.call_tables + static_cast<std::size_t>(3 * bank) * g.experts;
@@ -1804,7 +1805,6 @@ StagedCall stage_call(const MoeWeights& w, const MoeConfig& c, const Geometry& g
             s.pcie_share256  = w.pcie_share256;
             s.cpu_min_misses = w.cpu_min_misses;
             s.layer          = w.cpu_layer;
-            s.top_k          = c.top_k;
             s.tokens         = t;
             s.hidden         = g.hidden;
             s.weights        = static_cast<const float*>(weights.data);
