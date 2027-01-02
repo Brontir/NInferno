@@ -5283,6 +5283,28 @@ A T24 replay on RTX 5070 Ti reached 0.9951×. The original FP32 gates
 can vary between GPU families. Compare every candidate with the baseline on the same board.
 The gdn_gating_proj correctness test passed on 4070 Ti, 4070 Ti Super, 4090, Quadro GV100.
 
+### Issue DFlash context partials ahead of their weights on small grids
+
+- **Regime.** Plain and windowed drafter attention, D64 and D128, a 32-slot panel on grids up to three CTAs per SM. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  common/context_query.cuh at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The unbounded prefetch increased register pressure in the fallback
+  and lost 18% on loaded D128 grids. Keep its extra registers out
+  of the original kernel and use the panel instance only below three
+  CTAs per SM. Check a short active context inside the panel as well.
+- **Prediction.** 0.72 to 0.90 of the existing merge time on full panels. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 192 target cases, median stage time moved from
+  2.1892 to 1.7409 us. The geometric mean paired speedup was 1.293x.
+  The confirmation ranged from 1.228x to 1.336x per GPU.
+  189 cases cleared 1.05x, 0 lost and the weakest reached 1.043x.
+  Both arms passed the independent reference and byte checks.
+
 ### AO. A Gated DeltaNet's control over a prompt's call: K split among CTAs (DECISIONS 152): built before its entry
 - **Regime.** The norm, two matrices of a row a head (32 x 4096, 48 x 5120, BF16 or Q8_0) and the two
   gates over a prompt's call of up to 4 096 tokens, every board.

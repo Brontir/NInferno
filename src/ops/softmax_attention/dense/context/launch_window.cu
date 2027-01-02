@@ -1,3 +1,4 @@
+#include "core/device_class.h"
 #include "ops/softmax_attention/dense/context/launch_common.cuh"
 #include "ops/softmax_attention/dense/context/window.cuh"
 
@@ -23,7 +24,14 @@ void window_launch_profile(const ContextCall& c, std::int32_t window,
                                                std::int8_t>>(c, plan, window, partial_acc,
                                                              partial_m, partial_l, stream);
             const dim3 reduce_grid(Geo::Hq, Tokens, c.q.ne[3]);
-            context_window_reduce_kernel<Geo, Tokens, KeyBlock><<<reduce_grid, 128, 0, stream>>>(
+            // The prefetched panel needs more registers. Keep it
+            // separate from the original kernel on larger grids.
+            const bool panel =
+                plan.split_capacity == 32 &&
+                static_cast<std::int64_t>(Geo::Hq) * Tokens * c.q.ne[3] <= 3LL * device_class().sms;
+            const auto reduce = panel ? context_window_reduce_kernel<Geo, Tokens, KeyBlock, true>
+                                      : context_window_reduce_kernel<Geo, Tokens, KeyBlock>;
+            reduce<<<reduce_grid, 128, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(partial_acc.data),
                 static_cast<const float*>(partial_m.data),
                 static_cast<const float*>(partial_l.data),
