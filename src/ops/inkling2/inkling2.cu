@@ -605,9 +605,10 @@ struct ExpertFilter {
 
 // A warp owns 64 channels of one token, a block their history for the call.
 // Keep both BF16 boundaries of the separate Store and convolution.
+template <bool Window>
 __global__ void expert_filter_kernel(detail::moe::CombineArgs a, ExpertFilter p) {
     constexpr int width = 64;
-    __shared__ float input[8][width];
+    __shared__ float input[Window ? 19 : 8][width];
     const int t = threadIdx.x / 32, lane = 2 * (threadIdx.x % 32);
     const int b = blockIdx.y, c = blockIdx.x * width + lane;
     const int token   = b * p.tokens + t;
@@ -621,6 +622,16 @@ __global__ void expert_filter_kernel(detail::moe::CombineArgs a, ExpertFilter p)
     for (int j = 0; j < 2; ++j) {
         coeff[j]    = reinterpret_cast<const float4*>(p.weight)[c + j];
         residual[j] = bf(p.residual, offset + j);
+    }
+    // For longer calls stage all three history pairs alongside the rank
+    // loads. The same barrier will protect reads of both the halo and
+    // the gathered rows, even when the tail overwrites the entry ring.
+    constexpr int halo = Window ? 3 : 0;
+    if constexpr (Window) {
+        if (t < halo) {
+            input[t][lane]     = ring.read(t - halo, c);
+            input[t][lane + 1] = ring.read(t - halo, c + 1);
+        }
     }
     int slot[8];
     float weight[8];
@@ -644,8 +655,8 @@ __global__ void expert_filter_kernel(detail::moe::CombineArgs a, ExpertFilter p)
         sum.y        = fmaf(weight[i], v.y, sum.y);
     }
     const float2 pair  = __bfloat1622float2(__floats2bfloat162_rn(sum.x, sum.y));
-    input[t][lane]     = pair.x;
-    input[t][lane + 1] = pair.y;
+    input[halo + t][lane]     = pair.x;
+    input[halo + t][lane + 1] = pair.y;
     __syncthreads();
 #pragma unroll
     for (int j = 0; j < 2; ++j) {
@@ -655,19 +666,22 @@ __global__ void expert_filter_kernel(detail::moe::CombineArgs a, ExpertFilter p)
 #pragma unroll
         for (int i = 0; i < 3; ++i) {
             const int u = t + i - 3;
-            prev[i]     = u < 0 ? ring.read(u, c + j) : input[u][lane + j];
+            if constexpr (Window)
+                prev[i] = input[t + i][lane + j];
+            else
+                prev[i] = u < 0 ? ring.read(u, c + j) : input[u][lane + j];
         }
         const float z     = x + w.x * prev[0] + w.y * prev[1] + w.z * prev[2] + w.w * x;
         const auto v      = __float2bfloat16(z * p.scale);
         p.out[offset + j] = __float2bfloat16(residual[j] + __bfloat162float(v));
     }
     // A four-row ring can wrap onto history another warp is still reading.
-    if (!ring.whole) __syncthreads();
+    if (!Window && !ring.whole) __syncthreads();
     if (ring.whole ? t < ring.stored : t >= p.tokens - 3) {
         ring.write(t, c, pair.x);
         ring.write(t, c + 1, pair.y);
     }
-    if (!ring.whole && p.tokens == 2 && t == 0) {
+    if (!Window && !ring.whole && p.tokens == 2 && t == 0) {
         ring.write(-1, c, ring.read(-1, c));
         ring.write(-1, c + 1, ring.read(-1, c + 1));
     }
@@ -2003,15 +2017,18 @@ void inkling2_moe_conv(const Tensor& x, const MoeWeights& weights, const MoeConf
         &filter, [](const detail::moe::CombineArgs& a, const void* context, cudaStream_t s) {
             const auto& p = *static_cast<const ExpertFilter*>(context);
             if (a.top_k != 8 || a.add_residual || a.shared || a.shared_gate || a.hidden % 64 ||
-                p.tokens < 1 || p.tokens > 8 || a.tokens >= detail::moe::kMoeBandEdgeTokens ||
+                p.tokens < 1 || p.tokens > 16 ||
+                (p.tokens <= 8 && a.tokens >= detail::moe::kMoeBandEdgeTokens) ||
                 reinterpret_cast<std::uintptr_t>(p.weight) % alignof(float4) != 0) {
                 return false;
             }
             const dim3 grid(a.hidden / 64, a.tokens / p.tokens), block(32 * p.tokens);
+            const auto kernel =
+                p.tokens <= 8 ? expert_filter_kernel<false> : expert_filter_kernel<true>;
             if (a.pdl) {
-                CUDA_CHECK(pdl::launch_dependent({grid, block, 0, s}, expert_filter_kernel, a, p));
+                CUDA_CHECK(pdl::launch_dependent({grid, block, 0, s}, kernel, a, p));
             } else {
-                expert_filter_kernel<<<grid, block, 0, s>>>(a, p);
+                kernel<<<grid, block, 0, s>>>(a, p);
                 CUDA_CHECK(cudaGetLastError());
             }
             return true;

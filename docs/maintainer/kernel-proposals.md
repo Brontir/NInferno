@@ -15802,6 +15802,25 @@ buffers against a host reference, including aliases into previous state.
   control with a 1.309x geometric mean. Including RMS the mean was 1.177x. Including input
   normalization and Down as well it was 1.054x, with 106/168 clearing 5%.
 
+### Gather eight Inkling ranks and filter a 9 to 16 token window in one CTA
+
+- **Regime.** Inkling 2 Store epilogue for a single visit of 9 to 16 tokens per sequence. Eight routed ranks, no shared expert and no residual in the MoE op. Compare with the actual pair and wide gather dispatch followed by tiled convolution. Limit new blocks to at most 512 threads to avoid register pressure. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** With three extra rows in the input tile the first three warps stage the halo. A single barrier protects both the gathered input and the original ring samples across wraps. Keep the two BF16 boundaries and all eight FMAs in order. Shorter calls retain their original code path.
+- **Prediction.** 0.5 to 0.8 of the original time. Check against an enlarged version of the short kernel as a further experiment. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 288 target cases, median stage time moved from
+  4.7360 to 2.9653 us. The geometric mean paired speedup was 1.713x.
+  The confirmation ranged from 1.623x to 1.779x per GPU.
+  288 cases cleared 1.05x, 0 lost and the weakest reached 1.163x.
+  Both arms passed the independent reference and byte checks.
+
 ### Feed Inkling 2's FFN filter from the short expert combine
 
 The separate GPU reduction of eight expert slots writes a BF16 row before a static
