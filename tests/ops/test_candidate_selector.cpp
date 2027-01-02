@@ -846,7 +846,7 @@ int main() {
             g_form = form;
             for (int steps : {1, 2, 3, 4, 5}) {
                 kSteps = steps;
-                failures += run(false, true);
+                failures += run(false, steps > 1); // one draft has no predecessor among them
             }
         }
         g_form = CodebookForm::Bf16Tensor;
