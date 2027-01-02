@@ -1322,6 +1322,7 @@ private:
         // The end of an answer whose grammar leaves no choice (RequestConstraint::dictated_end):
         // behind the tokens that the Program commits, and no step computes it.
         std::array<std::vector<TokenId>, kMaximumConcurrency> dictated{};
+        std::array<bool, kMaximumConcurrency> constraint_moved{}; // past the row's tokens already
         // A released row commits nothing and leaves the Program: a cancelled one finishes as
         // Cancelled, a faulted one (its round computed a NaN or an infinity) fails.
         enum class RowRelease : std::uint8_t { None, Cancelled, Faulted };
@@ -1388,42 +1389,57 @@ private:
                     continue;
                 }
                 const std::uint32_t remaining = request->budget->remaining();
-                std::vector<TokenId> ending; // the row's tokens with the dictated ones
-                if (request->constraint && remaining > count &&
-                    request->options.execution.sampling.logprobs < 0) {
-                    dictated[row] =
-                        request->constraint->dictated_end(row_tokens, remaining - count);
-                    if (!dictated[row].empty()) {
-                        ending.assign(row_tokens.begin(), row_tokens.end());
-                        ending.insert(ending.end(), dictated[row].begin(), dictated[row].end());
-                    }
-                }
-                const std::span<const TokenId> offered =
-                    ending.empty() ? row_tokens : std::span<const TokenId>(ending);
                 OutputDecision decision;
-                if (!read_output(*request, [&] {
-                        decision = request->output.preview_model(offered, remaining,
+                const auto preview = [&](std::span<const TokenId> tokens) {
+                    return read_output(*request, [&] {
+                        decision = request->output.preview_model(tokens, remaining,
                                                                  request->budget->limit_reason());
-                    })) {
+                    });
+                };
+                if (!preview(row_tokens)) {
                     releases[row]  = RowRelease::Faulted;
                     decisions[row] = kReleasedRow;
                     continue;
                 }
-                if (decision.accepted_tokens == 0 || decision.accepted_tokens > offered.size() ||
-                    (!decision.finished() &&
-                     (decision.accepted_tokens != count || !ending.empty())) ||
+                if (decision.accepted_tokens == 0 || decision.accepted_tokens > count ||
+                    (!decision.finished() && decision.accepted_tokens != count) ||
                     (decision.finished() && decision.continuation != ContinuationAction::Decode) ||
                     (decision.prefix_execution_split_after &&
                      (*decision.prefix_execution_split_after == 0 ||
                       *decision.prefix_execution_split_after > decision.accepted_tokens))) {
                     throw std::logic_error("output policy returned an invalid licensed prefix");
                 }
-                // A stop string may end the answer before the dictated tokens do.
-                dictated[row].resize(
-                    decision.accepted_tokens > count ? decision.accepted_tokens - count : 0);
-                decision.accepted_tokens = std::min(decision.accepted_tokens, count);
-                if (decision.prefix_execution_split_after > count) {
-                    decision.prefix_execution_split_after.reset();
+                // The row's tokens are all accepted: its constraint moves past them now, and may
+                // leave nothing but one end.
+                if (request->constraint && !decision.finished()) {
+                    request->constraint->commit(row_tokens);
+                    constraint_moved[row] = true;
+                    if (decision.continuation == ContinuationAction::Decode && remaining > count &&
+                        request->options.execution.sampling.logprobs < 0) {
+                        dictated[row] = request->constraint->dictated_end(remaining - count);
+                    }
+                }
+                if (!dictated[row].empty()) {
+                    std::vector<TokenId> ending(row_tokens.begin(), row_tokens.end());
+                    ending.insert(ending.end(), dictated[row].begin(), dictated[row].end());
+                    request->output.discard_preview();
+                    if (!preview(ending)) {
+                        dictated[row].clear();
+                        releases[row]  = RowRelease::Faulted;
+                        decisions[row] = kReleasedRow;
+                        continue;
+                    }
+                    if (!decision.finished() || decision.accepted_tokens <= count ||
+                        decision.accepted_tokens > ending.size() ||
+                        decision.continuation != ContinuationAction::Decode) {
+                        throw std::logic_error("output policy went on past a dictated end");
+                    }
+                    // A stop string may end the answer before the dictated tokens do.
+                    dictated[row].resize(decision.accepted_tokens - count);
+                    decision.accepted_tokens = count;
+                    if (decision.prefix_execution_split_after > count) {
+                        decision.prefix_execution_split_after.reset();
+                    }
                 }
                 decisions[row] = CommitDecision{
                     .accepted_tokens              = decision.accepted_tokens,
@@ -1562,7 +1578,9 @@ private:
                 // and tokens after an accepted stop never reach it.
                 if (request->constraint && accepted != 0) {
                     request->constraint->commit(
-                        std::span<const TokenId>(request->generated).last(accepted));
+                        constraint_moved[row]
+                            ? std::span<const TokenId>(dictated[row])
+                            : std::span<const TokenId>(request->generated).last(accepted));
                 }
                 PublishedOutput published;
                 if (!read_output(*request, [&] { published = request->output.commit_preview(); })) {

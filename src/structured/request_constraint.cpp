@@ -647,7 +647,7 @@ DictatedChain RequestConstraint::dictate(std::span<const TokenId> drafts,
         std::size_t at = 0;
         std::string forced;
         for (; count < chain.size() && !matcher_.terminated(); ++at) {
-            forced = matcher_.forced_text();
+            forced = count == 0 ? forced_here() : matcher_.forced_text();
             if (at == drafts.size()) { break; }
             const std::string_view bytes = view_.presented(drafts[at]);
             // The drafter's own spelling of the dictated text is the likelier one.
@@ -702,61 +702,46 @@ bool RequestConstraint::only_stops(ConstraintMatcher& matcher) {
     return true;
 }
 
-std::vector<TokenId> RequestConstraint::dictated_end(std::span<const TokenId> sampled,
-                                                     std::size_t most) noexcept {
-    if (most == 0 || violated_ || !view_.vocabulary->encode || declares_free_grammar(*compiled_)) {
-        return {};
-    }
-    const auto started = std::chrono::steady_clock::now();
+const std::string& RequestConstraint::forced_here() {
+    if (!forced_) { forced_ = matcher_.forced_text(); }
+    return *forced_;
+}
+
+std::vector<TokenId> RequestConstraint::dictated_end(std::size_t most) noexcept {
+    if (most == 0 || !dictates() || matcher_.terminated()) { return {}; }
     std::vector<TokenId> out;
-    Track track{.matcher = &matcher_, .simulate = true};
-    const auto find = [&] {
-        ConstraintGate gate = gate_;
-        std::string why;
-        for (const TokenId token : sampled) {
-            if (track.matcher->terminated() || !advance(gate, token, track, why)) { return; }
-        }
-        ConstraintMatcher& matcher = *track.matcher;
-        if (gate.mode != ConstraintGate::Mode::Open || matcher.terminated()) { return; }
+    try {
+        // One text, as far as the grammar forces it.
         std::string text;
         std::uint32_t steps = 0;
-        for (std::string forced = matcher.forced_text(); !forced.empty();
-             forced             = matcher.forced_text()) {
-            if (text.size() + forced.size() > most * kDraftBytes || !matcher.accept_bytes(forced)) {
-                matcher.rollback(steps);
-                return;
+        bool ends           = true;
+        for (std::string forced = forced_here(); ends && !forced.empty();) {
+            ends = text.size() + forced.size() <= most * kDraftBytes && matcher_.accept_bytes(forced);
+            if (ends) {
+                ++steps;
+                text += forced;
+                forced = matcher_.forced_text();
             }
-            ++steps;
-            text += forced;
         }
-        const bool ends = only_stops(matcher) && whole_characters(text).size() == text.size();
-        matcher.rollback(steps);
-        if (!ends) { return; }
+        ends = ends && only_stops(matcher_) && whole_characters(text).size() == text.size();
+        matcher_.rollback(steps);
+        if (!ends) { return {}; }
         // The same text as tokens, and the first stop token that the grammar takes behind it.
         std::uint32_t taken = 0;
         const auto take     = [&](TokenId token) {
-            if (!matcher.accept_token(token)) { return false; }
+            if (!matcher_.accept_token(token)) { return false; }
             ++taken;
             out.push_back(token);
             return true;
         };
-        bool whole = true;
         if (!text.empty()) {
-            for (const TokenId token : view_.vocabulary->encode(text)) {
-                whole = whole && take(token);
-            }
+            for (const TokenId token : view_.vocabulary->encode(text)) { ends = ends && take(token); }
         }
         const auto& stops = view_.vocabulary->stop_token_ids;
-        if (!whole || std::none_of(stops.begin(), stops.end(), take) || out.size() > most) {
+        if (!ends || std::none_of(stops.begin(), stops.end(), take) || out.size() > most) {
             out.clear();
         }
-        matcher.rollback(taken);
-    };
-    try {
-        find();
-        matcher_.rollback(
-            static_cast<std::uint32_t>(track.scratch ? track.main_steps : track.steps));
-        scratch_.reset();
+        matcher_.rollback(taken);
     } catch (const std::exception& error) {
         violate(std::string("grammar matcher failed at the end of an answer: ") + error.what());
         return {};
@@ -764,14 +749,11 @@ std::vector<TokenId> RequestConstraint::dictated_end(std::span<const TokenId> sa
         violate("grammar matcher failed at the end of an answer");
         return {};
     }
-    mask_host_ns_ +=
-        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                       std::chrono::steady_clock::now() - started)
-                                       .count());
     return out;
 }
 
 void RequestConstraint::commit(std::span<const TokenId> tokens) noexcept {
+    forced_.reset();
     try {
         std::string why;
         for (const TokenId token : tokens) {

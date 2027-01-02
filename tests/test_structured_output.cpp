@@ -1942,20 +1942,18 @@ void dictated_end_contract() {
     GrammarVocabulary words = vocabulary();
     words.encode            = [](std::string_view text) { return bytes_of(text); };
     const ConstraintCompiler compiler(words);
-    // `text` and the stop token, as the grammar ends the answer behind `written` and the round's
-    // `sampled`; "-" where it leaves a choice.
+    // The text, as the grammar ends the answer behind `written` and the next round's `sampled`; "-" where it leaves a choice.
     const auto ending = [&](const OutputConstraintSpec& spec, std::string_view written,
                             std::string_view sampled, std::size_t most = 64) {
         RequestConstraint request(compiler.compile(spec), false);
         request.commit(bytes_of(written));
-        const auto round                = bytes_of(sampled);
-        const std::vector<TokenId> tail = request.dictated_end(round, most);
-        check(request.dictated_end(round, most) == tail && !request.violated(),
+        (void)request.dictated_end(most);
+        request.commit(bytes_of(sampled));
+        const std::vector<TokenId> tail = request.dictated_end(most);
+        check(request.dictated_end(most) == tail && !request.violated(),
               "dictated end: the request stays where it was");
-        request.commit(round);
         if (tail.empty()) { return std::string("-"); }
         check(tail.back() == kImEnd, "dictated end: the stop token is the last");
-        check(request.dictated_end({}, most) == tail, "dictated end: the same after the commit");
         request.commit(tail);
         check(!request.violated() && request.stats().complete,
               "dictated end: the grammar admits it and is complete");
@@ -1992,7 +1990,8 @@ void dictated_end_contract() {
     check(ending(schema_spec(schema, true), "{\"group\":\"", "s") == "-",
           "dictated end: a text of the model's own follows");
     RequestConstraint silent(ConstraintCompiler(vocabulary()).compile(choice), false);
-    check(silent.dictated_end(bytes_of("n"), 64).empty(), "dictated end: none without a tokenizer");
+    silent.commit(bytes_of("n"));
+    check(silent.dictated_end(64).empty(), "dictated end: none without a tokenizer");
 }
 
 // A mask kept from an earlier place (TokenMaskMemo of the bundled xgrammar) is the one that place
