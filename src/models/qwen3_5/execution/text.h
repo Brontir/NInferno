@@ -255,9 +255,14 @@ public:
                               const Tensor& rope_positions, const Tensor& valid_columns,
                               const Tensor& kv_table_rows, const Tensor* mtp_kv_table_rows,
                               const Tensor& destination_slots, const Tensor& last);
+    // Qwen4 prompt and bridge only. Returns false for a one-token draft or
+    // when the normal step-by-step implementation is needed.
+    bool extend_qwen4_draft(int first, Tensor& logits);
+
     void mtp_forward_ar_step(const Tensor& token, const Tensor& previous_hidden,
                              const Tensor& position, ops::CausalAttentionExecutionEnvelope envelope,
-                             Tensor& mtp_hidden, Tensor& logits, Tensor& draft_token);
+                             Tensor& mtp_hidden, Tensor& logits, Tensor& draft_token,
+                             const Tensor* prepared_rope = nullptr);
 private:
     // Advances the PLE history and the trunk's QSA tails in `destination_slots` by a round's rows
     // up to each sequence's `last`.

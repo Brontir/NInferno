@@ -111,6 +111,12 @@ void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
                           const std::int32_t* destination, std::int32_t sequences,
                           cudaStream_t stream, bool keep = false);
 
+
+// Cache and rotary positions of the steps after proposal zero. Also leave
+// the prefill cursor at the first unconsumed position.
+void qwen4_draft_positions(int first, int steps, const int* delta, int* cursor, int* cache,
+                           int* rope, cudaStream_t stream);
+
 // Row b's slot as its round found it (round_slots) back into destination[b], device I32 [B].
 // Publish the token and trunk tail history for live rows in that same launch.
 void qwen4_return_slots(Qwen4RuntimeState& state, const std::int32_t* destination,
