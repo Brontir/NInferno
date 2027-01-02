@@ -115,7 +115,7 @@ void timing(const char* tag, Graph& a, Graph& b, int loops, size_t audits, Reset
     for (int i = 0; i < trials; i++) {
         int flip = rng() & 1;
         float u[2][2];
-        for (int j = 0; j < 2; j++) {
+        for (int j = 0; j < 4; j++) {
             int arm = flip ^ (j == 1 || j == 2);
             reset();
             if (cold) CK(cudaMemsetAsync(flush, 1 + i + j, 128 << 20, s));
