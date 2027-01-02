@@ -229,6 +229,7 @@ public:
                   .copy_rounds       = qwen3_5::detail::family_copy_rounds(StateFamily::Gemma4),
                   .side_drafts       = qwen3_5::detail::family_side_drafts(StateFamily::Gemma4),
                   .joined_prefill    = family_joins_prefill(StateFamily::Gemma4),
+                  .joint_prompts     = true,
                   .ring_pages =
                       qwen3_5::detail::shared_ring_pages(gemma4::state_shape(c_, public_tokens))} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
@@ -345,7 +346,7 @@ public:
         // plus the sampler of the rows it draws for.
         {
             const ops::ScopedPrefillRoutes prefill(true);
-            out.text_prefill = Target::workspace_bytes(model_, context, chunk, 1, coded) +
+            out.text_prefill = Target::workspace_bytes(model_, context, chunk, batch, coded) +
                                ops::sampling_workspace_capacity_bytes(traits_.public_tokens, 1, 1);
         }
         out.ordinary_round =
@@ -487,6 +488,8 @@ public:
                                                     std::uint32_t end) const override {
         return program::ungridded_call_tokens(chunk, end - cursor);
     }
+
+    void prefill_joint(std::span<program::JointPrefillRow> rows) const override;
 
     [[nodiscard]] program::PrefillChunkResult
     prefill_text_chunk(program::PrefillContext& state, std::span<const TokenId> ids,
@@ -938,6 +941,68 @@ program::PrefillChunkResult Gemma4Execution::run_prefill_call(
     timing.end_wait();
     core.work.reset();
     return {.processed_tokens = len, .finalized = is_last, .timing = timing.finish()};
+}
+
+void Gemma4Execution::prefill_joint(std::span<program::JointPrefillRow> rows) const {
+    const ops::ScopedInvariantRoutes invariant_routes(invariant_);
+    const ops::ScopedPrefillRoutes prefill_routes(true);
+    const program::JointPrefillInputs call = program::begin_joint_prefill(rows);
+    program::ExecutionCore& core           = rows.front().state.execution;
+    const cudaStream_t s                   = core.device.stream;
+
+    const auto& cache    = rows.front().state.text_cache;
+    const Tensor& tables = cache.batch_layer_view(0).block_tables;
+    std::vector<KvPart> parts;
+    std::vector<std::int32_t> outputs; // the last column of each row
+    std::int32_t column = 0;
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+        const auto at               = static_cast<std::int32_t>(r);
+        const program::PrefillContext& state = rows[r].state;
+        parts.push_back(
+            {.layers           = held_by(state, state.state_destination_slot,
+                                         bindings(cache, core.state_images, tables,
+                                                  call.table_rows.slice(0, at, 1),
+                                                  call.state_slots.slice(0, at, 1))),
+             .columns          = static_cast<std::int32_t>(rows[r].tokens),
+             .max_visible_keys = state.text_kv_base + rows[r].tokens});
+        column += parts.back().columns;
+        outputs.push_back(column - 1);
+    }
+    const auto output_layers =
+        bindings(cache, core.state_images, tables, call.table_rows, call.state_slots);
+    Tensor hidden = core.prefill_hidden.slice(1, 0, column);
+    {
+        auto scope          = core.work.scope();
+        const Tensor normed = pass_.forward(
+            core.work, call.ids, call.positions,
+            {.outputs = outputs, .output_layers = output_layers, .parts = parts},
+            {.max_visible_keys = call.max_visible_keys, .max_tokens = column});
+        for (std::size_t r = 0; r < outputs.size(); ++r) {
+            const Tensor from = normed.slice(1, static_cast<std::int32_t>(r), 1);
+            CUDA_CHECK(cudaMemcpyAsync(hidden.slice(1, outputs[r], 1).data, from.data, from.bytes(),
+                                       cudaMemcpyDeviceToDevice, s));
+        }
+    }
+    program::finish_joint_prefill(
+        rows, hidden, traits_.public_tokens,
+        [this](auto& work, const Tensor& x, Tensor& logits) { pass_.head(work, x, logits); });
+
+    // The first draft of each row whose prompt ends here.
+    const ops::ScopedPrefillRoutes speed_routes(false); // a drafter's step, as in a round
+    qwen3_5::OrdinaryDecodeState& out = *core.io.ordinary;
+    std::int32_t taken                = 0;
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+        if (!rows[r].finalizes()) { continue; }
+        if (rows[r].state.mtp_proposal_extent != 0) {
+            propose_one(core, parts[r].layers, out.sampled_tokens.slice(0, taken, 1),
+                        hidden.slice(1, outputs[r], 1),
+                        static_cast<std::int32_t>(rows[r].ids.size()), 1);
+            CUDA_CHECK(cudaMemcpyAsync(out.step_tokens.slice(0, taken, 1).data,
+                                       core.io.mtp->draft_tokens.data, sizeof(std::int32_t),
+                                       cudaMemcpyDeviceToDevice, s));
+        }
+        ++taken;
+    }
 }
 
 void Gemma4Execution::mtp_bridge_and_propose(program::PrefillContext& state,
