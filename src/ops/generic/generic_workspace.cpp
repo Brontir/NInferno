@@ -153,8 +153,7 @@ bool volta_hmma_reads(QType qtype, std::int32_t k) {
 }
 
 // Every width of an interval up to max_tokens runs the HMMA kernel, which reads the quantized
-// weight itself (no FP16 copy): one it reads, at the speed profile's widths (volta_hmma_max_tokens;
-// inside a prefill every call takes the tiled route, prefill_route_tokens).
+// weight itself (no FP16 copy): one it reads, at the profile's widths (volta_hmma_max_tokens).
 bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
     return prefill_route_tokens(max_tokens) <= volta_hmma_max_tokens() &&
            volta_hmma_reads(qtype, k);

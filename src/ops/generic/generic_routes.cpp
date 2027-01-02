@@ -388,13 +388,8 @@ bool volta_speed_profile() noexcept {
     return !prefill_routes_active() && !invariant_routes_active();
 }
 
-// The widest call of a prompt that runs on the HMMA kernel outside the invariant profile. Past it
-// the decoded copy is ahead, whose time hardly grows with the tokens (decision 496).
-constexpr std::int32_t kVoltaHmmaPromptTokens = 64;
-
 std::int32_t volta_hmma_max_tokens(bool speed) noexcept {
-    if (speed) { return kVoltaHmmaMaxTokens; }
-    return invariant_routes_active() ? kPrefillBandMinTokens - 1 : kVoltaHmmaPromptTokens;
+    return speed || !invariant_routes_active() ? kVoltaHmmaMaxTokens : kPrefillBandMinTokens - 1;
 }
 
 bool volta_hmma_takes(WeightCodec codec, const GemmArgs& args) {

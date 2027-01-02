@@ -2447,8 +2447,7 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     // Through kVoltaHmmaMaxTokens a format the HMMA kernel reads keeps it (volta_hmma_route): it
     // reads the quantized weight once, where the tiled route's copy writes and reads it again as
     // f16 (GV100 MTP3 C = 8 verify at T = 32: the copy and its GEMM 82 % of the step, #1260).
-    // A prefill chunk does so to fewer tokens, and the invariant profile not at all from 17 on
-    // (volta_hmma_max_tokens).
+    // The invariant profile does not from 17 tokens on (volta_hmma_max_tokens).
     if (volta_hmma_band(weight, tokens, speed)) return std::nullopt;
     // So does BF16 with the register MMA, through the widths it was timed at (volta_bf16_route).
     if (volta_bf16_band(weight, tokens, speed)) return std::nullopt;
