@@ -127,7 +127,11 @@ struct StateImageDeviceLayout {
     StateImageHostLayout host;
 };
 
-[[nodiscard]] TransferWork state_image_transfer_work(const StateImageHostLayout& layout);
+// `frontier`: the positions the image holds, of which a DFlash local ring moves no more rows;
+// omitted, every row.
+[[nodiscard]] TransferWork
+state_image_transfer_work(const StateImageHostLayout& layout,
+                          std::optional<std::uint64_t> frontier = std::nullopt);
 [[nodiscard]] TransferWork dflash_local_transfer_work(const StateImageHostLayout& layout);
 
 [[nodiscard]] StateImageDeviceLayout plan_state_image_device_pool(LayoutBuilder& builder,
@@ -325,12 +329,16 @@ public:
     // Sets every byte of one slot (linear state, continuation hidden, DFlash local KV) to value.
     void fill_slot(std::int32_t slot, unsigned char value, cudaStream_t stream);
     void zero_all(cudaStream_t stream);
-    void copy_slot(std::int32_t source, std::int32_t destination, cudaStream_t stream);
-    void copy_dflash_local(std::int32_t source, std::int32_t destination,
-                           cudaStream_t stream);
+    // `frontier`, here and below: the positions the source holds (0 .. frontier - 1). Given, the
+    // DFlash local KV moves only their rows, and the destination keeps what it held past them;
+    // omitted, every row.
+    void copy_slot(std::int32_t source, std::int32_t destination, cudaStream_t stream,
+                   std::optional<std::uint64_t> frontier = std::nullopt);
+    void copy_dflash_local(std::int32_t source, std::int32_t destination, cudaStream_t stream,
+                           std::optional<std::uint64_t> frontier = std::nullopt);
     // Copies one slot's rings, every group and layer: of paged ones the blocks the source holds.
     void copy_rings(std::int32_t source, std::int32_t destination, cudaStream_t stream);
-    // `frontier`: the positions the image holds (0 .. frontier - 1). Given, a ring moves only the
+    // Given a frontier, a ring of `rings` too moves only the
     // rows of its last `window` positions (KvRingSpec::window); no call from the frontier on reads
     // the others, which keep what the destination held. Omitted, every row.
     void copy_to_host(std::int32_t source, HostStateImageView destination, cudaStream_t stream,

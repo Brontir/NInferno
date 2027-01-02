@@ -37,7 +37,7 @@ tests/artifact/test_materialization.cpp|14|D2H after materialize, which synchron
 tests/models/qwen3_5/test_dflash_prefill_real.cpp|3|cache and block-table D2H, every prefill synchronizes device.stream first
 tests/models/qwen3_5/test_context_store.cpp|3|block-table and StateImage D2H, every caller synchronizes the stream that wrote them first; test_left_folds zeroes its records before any launch
 tests/models/qwen3_5/test_loading_real.cpp|1|D2H after materialize_model, which synchronizes its transfer stream
-tests/models/qwen3_5/test_state_image.cpp|5|expect_bytes and expect_rows D2H, every caller synchronizes device.stream first; PagedRings reads the table and the planes after device.synchronize() and settles the default stream after it writes them
+tests/models/qwen3_5/test_state_image.cpp|6|expect_bytes and expect_rows D2H, every caller synchronizes device.stream first; PagedRings reads the table and the planes after device.synchronize() and settles the default stream after it writes them
 tests/ops/test_dsa.cpp|3|positions and guard before a replay on a cudaStreamCreate (blocking) stream, idle since the last cuda_synchronize; the timed run fills its keys before any launch
 tests/ops/test_fp8_e4m3.cu|1|D2H after the widening kernel on the same legacy stream; the test makes no other stream
 tests/ops/test_gemma4_attention_fp8.cu|4|zero fills on the legacy stream before the appends and launches on the same stream (stream nullptr)

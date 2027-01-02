@@ -7,6 +7,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <vector>
 
 namespace ninferno {
@@ -86,9 +88,24 @@ public:
 
     [[nodiscard]] CyclicKVCacheLayerView layer_view(std::uint32_t layer) const;
 
-    // Copies one slot's complete fixed state. Source and destination geometry must match.
+    // Bytes of a slot's plane, `height` runs of `width` that begin `pitch` apart.
+    struct Box {
+        std::size_t offset = 0;
+        std::size_t pitch  = 0;
+        std::size_t width  = 0;
+        std::size_t height = 0;
+    };
+
+    // Where the positions below `frontier` lie in a slot's K or V plane, one box for a plane's
+    // codes and one for its scales; the whole plane where they fill the ring, or without a
+    // frontier.
+    [[nodiscard]] std::vector<Box> live_boxes(std::optional<std::uint64_t> frontier) const;
+
+    // Copies one slot: of a sequence that stands at `frontier` the rows it has written, and every
+    // row without one. Source and destination geometry must match.
     void copy_slot_from(const CyclicKVCache& source, std::int32_t source_slot,
-                        std::int32_t destination_slot, cudaStream_t stream);
+                        std::int32_t destination_slot, cudaStream_t stream,
+                        std::optional<std::uint64_t> frontier = std::nullopt);
 
 private:
     std::vector<Tensor> k_;
@@ -100,5 +117,9 @@ private:
     std::int32_t lane_capacity_    = 0;
     bool int8_                     = false;
 };
+
+// Copies the boxes of one plane to where they lie in another of the same geometry.
+void copy_boxes(void* destination, const void* source, std::span<const CyclicKVCache::Box> boxes,
+                cudaMemcpyKind kind, cudaStream_t stream);
 
 } // namespace ninferno

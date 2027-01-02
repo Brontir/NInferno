@@ -72,6 +72,13 @@ class RegistryAdd(unittest.TestCase):
         self.assertTrue(star["load_partial"])
         self.assertNotIn("served", star)
 
+    def test_fallback_carries_the_gain(self):
+        source = published("mtp:6", "mtp:3")
+        gains = {"acceptance": 0.5, "plain_tok_s": 100.0, "speedup": 1.7, "tok_s": 170.0, "tokens_per_round": 2.5}
+        source["portable"]["default"].update(gains)
+        choice = registry_add.fallback_of(source)["default"]
+        self.assertEqual({k: choice.get(k) for k in gains}, gains)
+
     def test_retune_keeps_the_profile_in_its_place(self):
         first = published("mtp:6")
         other = dict(published("mtp:6"), gpu_class="ad102", applies_to=["org/other"])

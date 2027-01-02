@@ -2510,8 +2510,9 @@ bool ProgramImpl::persistent_backfill_safe(
            fits(checked_resource_sum(borrowers, head.final_added), capacity);
 }
 
-TransferWork ProgramImpl::state_copy_work() const noexcept {
-    return state_images ? state_image_transfer_work(state_images->host_layout()) : TransferWork{};
+TransferWork ProgramImpl::state_copy_work(std::optional<std::uint64_t> frontier) const noexcept {
+    return state_images ? state_image_transfer_work(state_images->host_layout(), frontier)
+                        : TransferWork{};
 }
 
 qwen3_5::PhysicalUsageSnapshot ProgramImpl::physical_usage() const noexcept {
