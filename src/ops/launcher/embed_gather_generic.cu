@@ -14,6 +14,45 @@
 #include <stdexcept>
 #include <utility>
 
+namespace ninferno::ops::detail::gg32 {
+// Four adjacent GGML bytes encode two groups of four
+// separated by sixteen features. Both groups use the same
+// metadata. Preserve the explicitly rounded affine operation.
+template <WeightCodec Codec>
+__global__ void embed_gather_gg32(const std::int32_t* ids, generic::GemmArgs a,
+                                  __nv_bfloat16* out) {
+    constexpr bool affine = Codec == WeightCodec::GgmlQ41 || Codec == WeightCodec::GgmlQ51;
+    constexpr bool five   = Codec == WeightCodec::GgmlQ50 || Codec == WeightCodec::GgmlQ51;
+    const int group       = (blockIdx.x * blockDim.x + threadIdx.x) / 4;
+    if (group >= a.k / 32) return;
+    const int offset    = (threadIdx.x & 3) * 4;
+    const auto t        = static_cast<std::int64_t>(blockIdx.y);
+    const auto ix       = static_cast<std::int64_t>(ids[t]) * a.groups_per_row + group;
+    const auto* scales  = reinterpret_cast<const unsigned short*>(a.scales) + ix * (affine ? 2 : 1);
+    const float mul     = generic::half_bits(scales[0]);
+    const unsigned word = *reinterpret_cast<const unsigned*>(a.codes + 16 * ix + offset);
+    const unsigned high = five ? reinterpret_cast<const unsigned*>(a.high)[ix] >> offset : 0;
+#pragma unroll
+    for (int p = 0; p < 2; ++p) {
+        auto value = [&](int j) {
+            const int q = ((word >> (8 * j + 4 * p)) & 15u) | (((high >> (16 * p + j)) & 1u) << 4);
+            if constexpr (affine)
+                return __fadd_rn(__fmul_rn(float(q), mul), generic::half_bits(scales[1]));
+            else
+                return __fmul_rn(float(q - (five ? 16 : 8)), mul);
+        };
+
+        struct alignas(8) Four {
+            __nv_bfloat162 a, b;
+        };
+
+        *reinterpret_cast<Four*>(out + t * a.k + 32 * group + offset + 16 * p) = Four{
+            __floats2bfloat162_rn(value(0), value(1)), __floats2bfloat162_rn(value(2), value(3))};
+    }
+}
+
+} // namespace ninferno::ops::detail::gg32
+
 namespace ninferno::ops::detail {
 namespace {
 
@@ -72,6 +111,16 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
         // TQ1_0 packs five trits across planes of different lengths.
         // Keep its scalar decoder: pairing regressed on short requests.
         if constexpr (entry.has_value() && *entry != WeightCodec::GgmlTq10) {
+            if constexpr ((*entry == WeightCodec::GgmlQ40 || *entry == WeightCodec::GgmlQ41 ||
+                           *entry == WeightCodec::GgmlQ50 || *entry == WeightCodec::GgmlQ51)) {
+                if (codec == *entry && wide && a.k % 32 == 0 &&
+                    reinterpret_cast<std::uintptr_t>(a.codes) % 4 == 0) {
+                    constexpr int size = 128;
+                    const dim3 grid((a.k / 8 + size - 1) / size, tokens);
+                    gg32::embed_gather_gg32<*entry><<<grid, size, 0, stream>>>(ids, a, out);
+                    return true;
+                }
+            }
             if (codec == *entry) {
                 if (wide) {
                     const dim3 grid((a.k / 4 + threads - 1) / threads, tokens);

@@ -84,6 +84,12 @@ int main() {
     errors += gather(QType::Q3_G64_FP16, 130, 23);
     errors += gather(QType::Q5_G64_FP16, 319, 3);
     errors += gather(QType::Q4_G64_FP16, 8, 65536);
+    for (QType q : {QType::GGML_Q4_0, QType::GGML_Q4_1, QType::GGML_Q5_0, QType::GGML_Q5_1}) {
+        errors += gather(q, 2048, 127);
+        errors += gather(q, 2048, 128);
+        errors += gather(q, 2816, 192);
+        errors += gather(q, 4096, 128, 2);
+    }
     std::cout << (errors ? "FAIL" : "OK") << " generic embedding\n";
     return errors ? 1 : 0;
 }

@@ -5134,6 +5134,28 @@ model and short prompts only.
     the mean. The depth it ranks first is 0.2 % slower than the fastest on the mean and 4.4 at worst,
     the former price's 1.8 and 14.5 (DECISIONS 126).
 
+### Share GGML affine and symmetric metadata across both nibble planes
+
+- **Regime.** Generic prefill embeddings on 2048 through 6144 features, 262144 or more outputs
+  and an aligned destination. GGML Q4_0, Q4_1, Q5_0 and Q5_1.
+- **Counted law.** In GGML 32-value blocks, two groups of four consecutive values sixteen
+  positions apart share one low word and the same FP16 metadata. A Q5 high word contributes two
+  four-bit slices. Load both halves once. Preserve the explicitly rounded multiplication and
+  addition for affine formats.
+- **Prediction.** Expect 6 to 22% less time per gather on long prompts with full blocks. Compare
+  64 and 128 thread schedules and report all four formats.
+- **Check.** Exercise the original packed dispatcher and compare every BF16 output to an
+  independent scalar host unpack. Use the canonical lookup tables, independently parse each sign
+  bit and group scale and check id and guard integrity. Include random, repeated, short and
+  offset controls. Require exact results and a conservative gain of 5% across the primary grid
+  on at least two GPUs. Reject repeatable control regressions above 2% in the aggregate. Report
+  slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 3.660 to 2.988 us, 1.225x paired and 1.204x
+  against the faster stock repeat. 687/800 primary cells reached 1.05x, 46 were slower. The
+  lowest primary ratio was 0.840x on RTX 3080 at `2048_6_128_1_16`. Other confirmation groups
+  include offset 0.997x paired and 0.985x strict (63/80 slower, minimum 0.899x), short 1.000x
+  paired and 0.986x strict (491/640 slower, minimum 0.876x).
+
 ### Retain converted pairs across the wide RMSNorm reduction
 
 On Qwen3.8 27B the D5120, 256-thread RMSNorm with a unit offset can
