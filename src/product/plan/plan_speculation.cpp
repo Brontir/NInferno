@@ -629,6 +629,14 @@ subject_by_memory(const SpeculationSubject& subject, const runtime::PlanModelFac
         attach_drafter(m, &subject, speculative, drafter_bytes, drafter_state);
         if (runtime::dry_run_plan(m, idle, planned).head_bound_refused) { whole.add(mode); }
     }
+    // Two drafters are compared at the same head: one without room for the bound takes it from the
+    // other's price too. With each at its own, a start of an RTX 4070 Ti for eight requests
+    // (Qwen3.5 9B NVFP4) left DFlash for MTP, priced 2 % ahead and served 6 to 10 % behind at one
+    // to four (DECISIONS 506).
+    constexpr spec::Mode kDrafting[] = {spec::Mode::Mtp, spec::Mode::DFlash, spec::Mode::DFlash2};
+    if (std::ranges::any_of(kDrafting, [&](spec::Mode mode) { return whole.has(mode); })) {
+        for (const spec::Mode mode : kDrafting) { whole.add(mode); }
+    }
     if (whole == spec::ModeSet{}) { return std::nullopt; }
     return subject_of_heads(subject, whole);
 }
