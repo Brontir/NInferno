@@ -1,0 +1,151 @@
+--- a/src/models/qwen3_5/program/speculative/mtp.cpp
++++ b/src/models/qwen3_5/program/speculative/mtp.cpp
+@@ -34,19 +34,23 @@
+                         state.state_destination_slot, state.mtp_proposal_extent);
+ 
+     Tensor position_view = state.execution.io.mtp->target_positions.slice(0, 0, 1);
+-    ops::set_i32_scalar(position_view, position, state.execution.device.stream);
+     Tensor mtp_hidden         = state.execution.io.mtp->ar_hidden;
+     Tensor logits             = state.execution.io.logits.slice(1, 0, 1);
+     Tensor draft0             = state.execution.io.mtp->draft_tokens.slice(0, 0, 1);
+     Tensor rope_position_view = state.execution.work.alloc(DType::I32, {1, 3});
+-    CUDA_CHECK(cudaMemcpyAsync(rope_position_view.data, rope_position.data(),
+-                               rope_position.size_bytes(), cudaMemcpyHostToDevice,
+-                               state.execution.device.stream));
++    const TextContext::BridgeInput input{position, rope_position.data()};
++    const bool packet = static_cast<bool>(qwen3_5::detail::qwen_parameters(state.execution).model.config().text.qwen4);
++    if (!packet) {
++        ops::set_i32_scalar(position_view, position, state.execution.device.stream);
++        CUDA_CHECK(cudaMemcpyAsync(rope_position_view.data, rope_position.data(),
++                                   rope_position.size_bytes(), cudaMemcpyHostToDevice,
++                                   state.execution.device.stream));
++    }
+     const auto bridge_visible = static_cast<std::uint32_t>(position + 1);
+     const ops::CausalAttentionExecutionEnvelope bridge_envelope{bridge_visible, bridge_visible};
+     card.mtp_forward_batch(next_token, previous_hidden, position_view, bridge_envelope, mtp_hidden,
+                            build_proposal ? 0 : -1, build_proposal ? &logits : nullptr,
+-                           build_proposal ? &draft0 : nullptr, &rope_position_view, next_embedding);
++                           build_proposal ? &draft0 : nullptr, &rope_position_view, next_embedding, packet ? &input : nullptr);
+     if (!build_proposal) { return; }
+ 
+     if (state.mtp_proposal_extent == 0 ||
+--- a/src/models/qwen3_5/execution/text.h
++++ b/src/models/qwen3_5/execution/text.h
+@@ -240,11 +240,17 @@
+     // `choices` also takes the step's best tokens.
+     void mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens,
+                            ops::DraftChoices* choices = nullptr);
++    // For a one-column Qwen4 prefix bridge, fill the two position views
++    // alongside the commit count and state slot. Axes live on the host.
++    struct BridgeInput {
++        int position;
++        const int* axes;
++    };
+     void mtp_forward_batch(const Tensor& ids, const Tensor& hidden, const Tensor& positions,
+                            ops::CausalAttentionExecutionEnvelope envelope, Tensor& mtp_hidden,
+                            int logits_column, Tensor* logits, Tensor* draft_token,
+                            const Tensor* explicit_rope_positions = nullptr,
+-                           const Tensor* input_embeddings        = nullptr);
++                           const Tensor* input_embeddings        = nullptr, const BridgeInput* bridge = nullptr);
+     // Qwen4: after a verify round's acceptance, its PLE and QSA state along each sequence's
+     // accepted rows (`accepted` device I32 [B]: the drafts each accepted).
+     void qwen4_commit_round(const Tensor& ids, const Tensor& cache_positions,
+--- a/src/models/qwen3_5/execution/text.cpp
++++ b/src/models/qwen3_5/execution/text.cpp
+@@ -871,7 +871,7 @@
+                                     ops::CausalAttentionExecutionEnvelope envelope,
+                                     Tensor& mtp_hidden, int logits_column, Tensor* logits,
+                                     Tensor* draft_token, const Tensor* explicit_rope_positions,
+-                                    const Tensor* input_embeddings) {
++                                    const Tensor* input_embeddings, const BridgeInput* bridge) {
+     if (batch_mtp_kv_ == nullptr) { throw std::runtime_error("MTP forward is not enabled"); }
+     const int T = ids.ne[0];
+     if (T <= 0 || static_cast<std::uint32_t>(T) > prefill_chunk_) {
+@@ -907,11 +907,21 @@
+     // Qwen4: the bridge's columns are the prompt's last tokens, committed.
+     Tensor committed;
+     Tensor slot;
++    if (bridge && (!config_.qwen4 || T != 1 || !explicit_rope_positions ||
++                      explicit_rope_positions->ne[1] != 3 || !bridge->axes)) {
++        throw std::invalid_argument("Qwen4 bridge requires one column and three axes");
++    }
+     if (config_.qwen4) {
+         committed = work_.alloc(DType::I32, {1});
+-        ops::set_i32_scalar(committed, T, ctx_.stream);
+         slot = work_.alloc(DType::I32, {1});
+-        ops::set_i32_scalar(slot, linear_state_destination_slot_, ctx_.stream);
++        if (bridge) {
++            qwen4_bridge_inputs(bridge->position, bridge->axes, linear_state_destination_slot_,
++                                static_cast<int*>(positions.data), static_cast<int*>(rope_positions->data),
++                                static_cast<int*>(committed.data), static_cast<int*>(slot.data), ctx_.stream);
++        } else {
++            ops::set_i32_scalar(committed, T, ctx_.stream);
++            ops::set_i32_scalar(slot, linear_state_destination_slot_, ctx_.stream);
++        }
+     }
+     ScopedValue<const Tensor*> commit_binding(q4_mtp_committed_,
+                                               config_.qwen4 ? &committed : nullptr);
+--- a/tests/models/qwen3_5/test_qwen4_mtp_pack.cpp
++++ b/tests/models/qwen3_5/test_qwen4_mtp_pack.cpp
+@@ -65,6 +65,17 @@
+     failures += pack_case(2304, 33, 2);
+     failures += pack_case(2048, 128, 3);
+     failures += pack_case(2048, 128, 4);
++    {
++        using namespace ninferno::models::qwen3_5::execution;
++        auto raw = to_device_i32(std::vector<int>(10, -1));
++        auto* p = static_cast<int*>(raw.p);
++        int axes[]{811,12,25};
++        qwen4_bridge_inputs(919, axes, 7, p, p+2, p+6, p+8, nullptr);
++        cuda_synchronize();
++        if (from_device_i32(raw, 10) != std::vector<int>{919,-1,811,12,25,-1,1,-1,7,-1}) {
++            ++failures;
++        }
++    }
+     // Check the two-copy broadcast and both sides of the short-grid limit.
+     const int limit = ninferno::device_class().sms / 6;
+     for (int h : {2048, 2560}) {
+--- a/src/models/qwen3_5/execution/qwen4_kernels.cu
++++ b/src/models/qwen3_5/execution/qwen4_kernels.cu
+@@ -398,6 +398,26 @@
+ }
+ 
+ } // namespace
++
++
++namespace {
++__global__ void bridge_inputs(int position, int x, int y, int z, int slot, int* at,
++                              int* axes, int* count, int* destination) {
++    *at = position;
++    axes[0] = x;
++    axes[1] = y;
++    axes[2] = z;
++    *count = 1;
++    *destination = slot;
++}
++} // namespace
++
++void qwen4_bridge_inputs(int position, const int* rope, int slot, int* at, int* axes,
++                         int* count, int* destination, cudaStream_t stream) {
++    bridge_inputs<<<1, 1, 0, stream>>>(position, rope[0], rope[1], rope[2], slot, at, axes,
++                                      count, destination);
++    CUDA_CHECK(cudaGetLastError());
++}
+ 
+ void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor& enorm,
+                     const Tensor& hnorm, float eps, Tensor& out, cudaStream_t stream) {
+--- a/src/models/qwen3_5/execution/qwen4.h
++++ b/src/models/qwen3_5/execution/qwen4.h
+@@ -121,6 +121,12 @@
+ // out[k, t] = BF16_RNE(residual[k, t]): the FP32 residual as the BF16 hidden the program carries.
+ void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream);
+ 
++
++// The reuse bridge has one column even on an exact prompt hit. Values
++// travel with the launch, so the caller may release its host RoPE triple.
++void qwen4_bridge_inputs(int position, const int* rope, int slot, int* at, int* axes,
++                         int* count, int* destination, cudaStream_t stream);
++
+ // The MTP block's eh_proj input (llama.cpp graph_mtp): for every column t and stream s,
+ //   out[0:H, s, t]  = rmsnorm(embedding[:, t]) * enorm
+ //   out[H:2H, s, t] = rmsnorm(hidden[sH:(s+1)H, t]) * hnorm[sH:(s+1)H]

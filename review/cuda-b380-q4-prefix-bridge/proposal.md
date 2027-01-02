@@ -1,0 +1,3 @@
+### Qwen4 MTP prefix reuse bridge packet
+
+Before measuring on RTX 5090. The private endpoint, rewrite and shared-prefix paths feed one bridge column with a position, three rotary axes, one committed column and the state destination. Supply all six integers by value in one CUDA launch. Predict 3–6× for that complete eager metadata handoff over the existing three scalar launches and short host upload. Compare normal pageable triples and pinned triples with independent position, axes and slot values. Also compare using an already resident one. Reject any word or guard mismatch and report slower cases. The bridge runs at a prefix handoff, not on normal decode iterations. No projection speed prediction.
