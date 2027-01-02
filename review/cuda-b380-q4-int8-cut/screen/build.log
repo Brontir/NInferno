@@ -1,0 +1,29 @@
+bench.cu(81): warning #177-D: variable "kTopPools" was declared but never referenced
+  constexpr int kDim=128,kHeads=4,kPool=4,kTopPools=512,kPagePools=16,kQwen4QsaRotaryDim=64;
+                                          ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+bench.cu(111): warning #177-D: variable "kInvSqrtDim" was declared but never referenced
+  constexpr float kInvSqrtDim = 0.08838834764831845F;
+                  ^
+
+bench.cu(112): warning #177-D: variable "kMaxCommitLayers" was declared but never referenced
+  constexpr int kMaxCommitLayers = 16;
+                ^
+
+bench.cu(81): warning #177-D: variable "kTopPools" was declared but never referenced
+  constexpr int kDim=128,kHeads=4,kPool=4,kTopPools=512,kPagePools=16,kQwen4QsaRotaryDim=64;
+                                          ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+bench.cu(111): warning #177-D: variable "kInvSqrtDim" was declared but never referenced
+  constexpr float kInvSqrtDim = 0.08838834764831845F;
+                  ^
+
+bench.cu(112): warning #177-D: variable "kMaxCommitLayers" was declared but never referenced
+  constexpr int kMaxCommitLayers = 16;
+                ^
+
+GPU=NVIDIA GeForce RTX 5090 SM=170 runtime=12080 seed=173 rounds=5

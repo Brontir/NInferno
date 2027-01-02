@@ -1,0 +1,126 @@
+--- a/src/ops/qwen4_qsa/index.cu
++++ b/src/ops/qwen4_qsa/index.cu
+@@ -228,6 +228,10 @@
+ 
+ constexpr int kPrepareThreads = 32 * kHeads;
+ static_assert(kDim == 128 && kQwen4QsaRotaryDim == 64);
++
++struct SuffixCache : CacheView {
++    int begin;
++};
+ 
+ struct AllPoolsCache : CacheView {
+     SelectionView selection;
+@@ -265,7 +269,8 @@
+             sel.row_blocks[word] = n == 32 ? 0xffffffffU : (1U << n) - 1U;
+         }
+     } else if (block >= groups) {
+-        const int item    = block - groups;
++        int item = block - groups;
++        if constexpr (requires { cache.begin; }) item += cache.begin;
+         const auto row    = static_cast<std::int64_t>(b) * width + item;
+         const auto offset = (row * kHeads + h) * kDim;
+         if (item >= live) {
+@@ -1491,7 +1496,7 @@
+ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
+                              const Qwen4QsaIndexNorms& norms, const Qwen4QsaRows& rows,
+                              const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream,
+-                             const Qwen4QsaSelection* all) {
++                             const Qwen4QsaSelection* all, std::int32_t query_begin) {
+     constexpr const char* op = "qwen4_qsa_index_prepare";
+     const int width = index_k.ne[1], batch = index_k.ne[2];
+     const bool queries = query.data != nullptr || index_q.data != nullptr;
+@@ -1520,6 +1525,21 @@
+     // block. Above half the device thread budget retain the original
+     // balanced grid. Pool-only launches can always use one warp.
+     const int pools = 1 + (width - 1) / kPool;
++    if (query_begin) {
++        if (all || !queries || query_begin < 0 || query_begin >= width || batch != 1 || r.valid)
++            throw std::invalid_argument(std::string(op) + ": invalid query suffix");
++        const SuffixCache suffix{c, query_begin};
++        const int groups = 1 + (pools - 1) / 4;
++        qsa_prepare_warp_kernel<true, SuffixCache>
++            <<<groups + (width - query_begin), kPrepareThreads, 0, stream>>>(
++                static_cast<const __nv_bfloat16*>(index_q.data),
++                static_cast<const __nv_bfloat16*>(index_k.data),
++                static_cast<const float*>(norms.q_norm.data),
++                static_cast<const float*>(norms.k_norm.data), norms.eps, freq, r, suffix,
++                static_cast<float*>(query.data));
++        CUDA_CHECK(cudaGetLastError());
++        return;
++    }
+     if (all) {
+         const auto sel = selection_view(*all, width, batch, op);
+         if (queries || sel.pools > kTopPools || all->row_blocks.dtype != DType::I32)
+--- a/src/models/qwen3_5/execution/text.cpp
++++ b/src/models/qwen3_5/execution/text.cpp
+@@ -1854,8 +1854,14 @@
+                                         config_.rope_parameters->rope_theta};
+     const auto raw = queries.data ? queries.view({dim, heads, view.width, view.batch}) : Tensor{};
+     if (queries.data || dense > 0) {
++        // The INT8 prefill cut passes only the remaining rows to the selector.
++        // Keep the projection width and all raw keys, including any pool that
++        // spans this cut. Reserve the packed grid for long, mostly dense calls.
++        const bool suffix = ph == Phase::Prefill && view.batch == 1 &&
++                            !view.rows.valid_columns.data && dense < view.width &&
++                            view.width >= 1024 && 8LL * dense >= 7LL * view.width;
+         ops::qwen4_qsa_index_prepare(raw, keys.view({dim, view.width, view.batch}), norms,
+-                                     view.rows, cache, query, s);
++                                     view.rows, cache, query, s, nullptr, suffix ? dense : 0);
+     }
+     if (dense == view.width * view.batch) { return; }
+     // The rows past the dense context: all of them, or one sequence's last.
+--- a/include/ninferno/ops/qwen4_qsa.h
++++ b/include/ninferno/ops/qwen4_qsa.h
+@@ -92,6 +92,10 @@
+  * slots of the completed pools are the only cache bytes written; their pages must be
+  * materialized. CUDA Graph capturable for fixed W, B and tensor views; one launch.
+  *
++ * query_begin > 0 restricts query writes to [query_begin, W). This takes
++ * one unpadded sequence, both query tensors, query_begin < W and no bitmap.
++ * All completed pools are still prepared from the original ranks.
++ *
+  * index_q and query both empty: retain the pools without preparing queries. In this case
+  * all may specify an output selection with at most kQwen4QsaTopPools complete pools.
+  * Every visible block is selected: also write its row_blocks, as in index_select.
+@@ -99,7 +103,7 @@
+ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
+                              const Qwen4QsaIndexNorms& norms, const Qwen4QsaRows& rows,
+                              const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream,
+-                             const Qwen4QsaSelection* all = nullptr);
++                             const Qwen4QsaSelection* all = nullptr, std::int32_t query_begin = 0);
+ 
+ /**
+  * The selection of a call, caller-owned device buffers sized by max_keys, the largest r + 1 of a
+--- a/tests/ops/test_qwen4_qsa.cpp
++++ b/tests/ops/test_qwen4_qsa.cpp
+@@ -459,6 +459,29 @@
+         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, batch}),
+                                      Tensor(d_ik.p, DType::BF16, {128, width, batch}), norms(),
+                                      rows, cache, query, stream);
++        if (batch == 1 && all_live && width >= 16) {
++            // The suffix can start inside a pool. Its queries retain the original
++            // ranks and the same call must still produce every completed pool.
++            const int begin = width - 3;
++            DeviceBuffer scratch(std::size_t(width) * 512 * sizeof(float));
++            scratch.fill(0x55);
++            Tensor suffix(scratch.p, DType::FP32, {128, 4, width, 1});
++            cuda_synchronize(stream);
++            auto expected = from_device<std::uint32_t>(query.data, std::size_t(width) * 512);
++            std::fill_n(expected.begin(), std::size_t(begin) * 512, 0x55555555U);
++            const auto full_pools = from_device<std::uint16_t>(d_pooled.p, pool_values);
++            auto reset            = to_device(pools_before);
++            auto copy             = cache;
++            copy.pooled.data      = reset.p;
++            ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, 1}),
++                                         Tensor(d_ik.p, DType::BF16, {128, width, 1}), norms(),
++                                         rows, copy, suffix, stream, nullptr, begin);
++            cuda_synchronize(stream);
++            check(from_device<std::uint32_t>(scratch.p, expected.size()) == expected,
++                  label + ": partial query writes");
++            check(from_device<std::uint16_t>(reset.p, pool_values) == full_pools,
++                  label + ": every pool across a dense cut");
++        }
+         DeviceArena selected(ops::qwen4_qsa_selection_bytes(max_keys, width, batch) + (1 << 20));
+         const auto masked_bytes = [&](int rows_planned) {
+             return ops::qwen4_qsa_masked_attention_workspace_bytes(
