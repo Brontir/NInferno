@@ -2089,6 +2089,8 @@ int main(int argc, char** argv) {
     failures += run_projected_draft_ring(kDFlashWindow);
     failures += run_projected_int8(false, false);
     failures += run_projected_int8(false, true);
+    // Also cover the branch that has no phase exchange at the ring wrap.
+    failures += run_projected_int8(true, false);
     failures += run_projected_int8(true, true);
     failures += run_case(1, 0, kDFlashWindow - 1, true);
     failures += run_case(1, 1, 2 * kDFlashWindow - 1, true);
