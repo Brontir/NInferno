@@ -670,12 +670,6 @@ kernel applies on this capture under both guards.
 - Prototype: `gemma4_attention_bench` on the 3060 at 24K, then `mdecl.sh`.
 - Decision: open. It is a B1 byte class, so the choice must be a fact of the arch.
 
-### Pair adjacent channels only in the two-row Inkling 2 norm
-
-The screen showed no benefit on the existing short full-width path, nor on triplet replication. Keep those, pair the other even, aligned resident two-row calls. Add a twelve-item bucket for 2816..3072. Predict 6 to 16% by halving load and store instructions without changing the order of sums. Require byte parity, >=5% geometric speedup on at least two generations including non-power widths and short sequences. Report slow rows.
-
-Measured against 81784a18b on generated inputs. All / 2.039 / 1.797 / 1.135× / 772/885 / 15 / 0.928× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). At H=2304 above eight tokens the active subset measured 1.192× across 80 cases, minimum 1.001×. The table includes boundary losses. This is a kernel result, with no estimate of hit frequency.
-
 ### Keep two logical workers per lane in Gemma 4 vision residual normalization
 
 - **Prediction before timing on 0d77e5400.** Keep the eight original
@@ -12180,6 +12174,12 @@ filter on synthetic routed rows measured 1.817× over the pair in 240 cells acro
 complete output and state comparisons matched. A paired SM89 graph capture removed
 48 nodes at each of T1–8 in fast and exact. Overlap with Down and whole-model
 throughput require separate measurements.
+
+### Pair adjacent channels only in the two-row Inkling 2 norm
+
+The screen showed no benefit on the existing short full-width path, nor on triplet replication. Keep those, pair the other even, aligned resident two-row calls. Add a twelve-item bucket for 2816..3072. Predict 6 to 16% by halving load and store instructions without changing the order of sums. Require byte parity, >=5% geometric speedup on at least two generations including non-power widths and short sequences. Report slow rows.
+
+Measured against 81784a18b on generated inputs. All / 2.039 / 1.797 / 1.135× / 772/885 / 15 / 0.928× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). At H=2304 above eight tokens the active subset measured 1.192× across 80 cases, minimum 1.001×. The table includes boundary losses. This is a kernel result, with no estimate of hit frequency.
 
 ### Split the paired score tree after the first XOR in Inkling 2 attention
 
