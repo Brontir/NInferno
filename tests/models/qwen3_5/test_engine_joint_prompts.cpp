@@ -145,9 +145,12 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
     std::vector<std::uint32_t> reused;
     {
         Served apart(options_with(drafter));
-        for (const Ask& ask : asks) { (void)apart.run(ask.text, ask.tokens, true, options_of(ask)); }
+        for (const Ask& ask : asks) {
+            (void)apart.run(ask.text, ask.tokens, true, options_of(ask));
+        }
         for (const Ask& ask : next) {
-            reused.push_back(apart.run(ask.text, ask.tokens, true, options_of(ask)).reused_prompt_tokens);
+            reused.push_back(
+                apart.run(ask.text, ask.tokens, true, options_of(ask)).reused_prompt_tokens);
         }
     }
     check(*std::max_element(reused.begin(), reused.end()) == 64, name + ": nothing was kept");
