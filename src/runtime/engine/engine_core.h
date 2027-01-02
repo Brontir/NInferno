@@ -100,6 +100,7 @@ public:
         }
         scheduler_.allow_concurrent_prefill(options.concurrent_prefill);
         scheduler_.allow_joint_prefill(!options.concurrent_prefill && max_concurrency_ > 1);
+        joint_prompts_pay_ = !instance_.program->prompt_states_on_host();
         resources_.set_kept_tokens(options.context_cache.kept_tokens);
         if (!options.context_cache.max_private_continuations ||
             !options.context_cache.max_shared_prefixes) {
@@ -1741,7 +1742,7 @@ private:
     [[nodiscard]] JointPrompts joint_prompts() const {
         JointPrompts out;
         if (scheduler_.concurrent_prefill() || max_concurrency_ == 1 ||
-            !instance_.program->joins_prompts()) {
+            !instance_.program->joins_prompts() || !joint_prompts_pay_) {
             return out;
         }
         bool shared = false;
@@ -1899,6 +1900,11 @@ private:
                                            .count());
         if (progress.work.tokens >= kBesideChunkTokens && progress.work.vision_items == 0) {
             prompt_token_ns_ = unit_ns / progress.work.tokens;
+        }
+        if (beside_it.empty() && progress.work.tokens != 0 && progress.work.vision_items == 0 &&
+            progress.work.tokens <= kShortPromptTokens && instance_.program->prompt_states_on_host()) {
+            joint_prompts_pay_ = joint_prompts_pay(resources_.cost_model(),
+                                                   instance_.program->state_copy_work(), unit_ns);
         }
         // A call's fixed cost hides what the few tokens of a prompt's tail take.
         constexpr std::uint64_t kTailTokens = 64;
@@ -3224,6 +3230,7 @@ private:
     std::uint64_t last_unit_tokens_ = 0;
     std::uint64_t last_unit_ns_     = 0;
     std::optional<std::chrono::steady_clock::time_point> round_waits_since_;
+    bool joint_prompts_pay_ = false; // as the last short prompt read alone told (joint_prompts_pay)
     const std::size_t max_outstanding_;
     const std::chrono::milliseconds pending_timeout_;
     const bool kv_lease_;

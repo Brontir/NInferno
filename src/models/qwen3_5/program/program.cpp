@@ -358,7 +358,9 @@ std::uint32_t Program::shared_with_prefilling(const PreparedPrompt& prompt) cons
     return impl_->shared_with_prefilling(PreparedPromptAccess::view(prompt));
 }
 
-bool Program::joins_prompts() const noexcept { return impl_->joins_prompts; }
+bool Program::joins_prompts() const noexcept { return impl_->model.traits().joint_prompts; }
+
+bool Program::prompt_states_on_host() const noexcept { return impl_->prompt_states_on_host; }
 
 std::uint32_t Program::joint_prefill_tokens(SequenceHandle sequence) const {
     return impl_->joint_prefill_tokens(sequence);

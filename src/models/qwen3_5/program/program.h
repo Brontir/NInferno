@@ -965,11 +965,11 @@ public:
                                                   std::span<const SequenceHandle> beside  = {});
     // The most tokens that `prompt` begins with as the prompt of a sequence now prefilling does.
     [[nodiscard]] std::uint32_t shared_with_prefilling(const PreparedPrompt& prompt) const;
-    // Whether one call may read the prompts of several requests (ModelTraits::joint_prompts): where
-    // the states that prompts go on from and leave are copied within the device. With fewer places
-    // for them than requests (context_cache.device_state_slots) each goes over the bus, 6 ms for
-    // the 76 MB of Qwen3.6 35B at 13 GB/s, and the prompts would wait for one another's.
+    // Whether one call may read the prompts of several requests (ModelTraits::joint_prompts).
     [[nodiscard]] bool joins_prompts() const noexcept;
+    // Whether the states that prompts go on from and leave are kept on the host: a start with fewer
+    // places for them on the device than requests (context_cache.device_state_slots).
+    [[nodiscard]] bool prompt_states_on_host() const noexcept;
     // The tokens a prefilling sequence has left up to where it stops next, a capture or its
     // prompt's end, if one call may read them with those of others; 0: it may not.
     [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;

@@ -176,6 +176,21 @@ inline constexpr std::uint32_t kJointPromptShared = 256;
 // How long admitted prompts wait for the state of one more to be copied in.
 inline constexpr std::uint64_t kJointPromptWaitNs = 5'000'000;
 
+// Whether prompts whose states are kept on the host wait to be read together. Each fetches one and
+// leaves one. A call of one prompt hides the next one's copies behind its own work, and prompts
+// that wait for one another's do not. `call_ns`: what a short prompt's own call last took (0: none
+// was timed), nearly all of it the read of the weights that sharing saves. Twice the copies, for
+// they are a price and the call is a time.
+[[nodiscard]] inline bool joint_prompts_pay(const ContextMachineCostModel& model, TransferWork state,
+                                            std::uint64_t call_ns) noexcept {
+    const std::uint64_t copies = interleave_detail::add(
+        model.transfer_ns(ContextTransferDirection::HostToDevice, state),
+        model.transfer_ns(ContextTransferDirection::DeviceToHost, state));
+    return interleave_detail::mul(copies, 2) <= call_ns;
+}
+// The widest call that tells it, in tokens.
+inline constexpr std::uint32_t kShortPromptTokens = 256;
+
 // Predicted device nanoseconds of a prefill unit of this work.
 [[nodiscard]] inline std::uint64_t prefill_unit_ns(const ContextMachineCostModel& model,
                                                    const PrefillWork& work) noexcept {

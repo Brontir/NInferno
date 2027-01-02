@@ -17,6 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -220,18 +221,33 @@ void test_long_beside_short() {
     check_state(engine, "a long prompt among short ones");
 }
 
-// With fewer places for states on the card than requests each copy of a state goes over the bus,
-// and the prompts do not wait for one another's (Program::joins_prompts).
+// With fewer places for states on the card than requests a prompt's state goes over the bus, and the
+// prompts are read together only where the copies cost little beside a call (joint_prompts_pay).
 void test_states_on_host() {
-    for (const std::uint32_t states : {7U, 8U}) {
+    using namespace std::chrono_literals;
+    namespace rt = ninferno::runtime;
+    struct Case {
+        std::uint32_t states;
+        bool slow_bus;
+        bool joins;
+    };
+    for (const Case& c : {Case{7, false, true}, Case{7, true, false}, Case{8, true, true}}) {
         ninferno::EngineOptions options          = options_with(ninferno::SpeculativeBackend::None);
-        options.context_cache.device_state_slots = states;
-        Served engine(options, 1024); // 4 MB a state
+        options.context_cache.device_state_slots = c.states;
+        rt::ContextMachineCostModel cost         = rt::generic_context_machine_cost_model();
+        if (c.slow_bus) {
+            for (auto& way : cost.transfer) { way.batch_ns = 1'000'000'000; }
+        }
+        Served engine(options, 1024, 0, cost); // 4 MB a state
+        // A short prompt by itself, in a call of 30 ms.
+        engine.model().after_call = [](auto...) { std::this_thread::sleep_for(30ms); };
+        (void)engine.run(prompt(399, 60), 1, false);
         std::vector<Ask> asks;
         for (std::uint32_t i = 0; i < 4; ++i) { asks.push_back({.text = prompt(400 + i, 60 + i)}); }
         const auto together    = burst(engine, 7150, asks);
-        const std::string name = std::to_string(states) + " states on the card";
-        check((engine.model().joint_calls != 0) == (states == 8),
+        const std::string name = std::to_string(c.states) + " states on the card" +
+                                 (c.slow_bus ? " behind a slow bus" : "");
+        check((engine.model().joint_calls != 0) == c.joins,
               name + ": joint calls " + std::to_string(engine.model().joint_calls));
         for (std::size_t i = 0; i < asks.size(); ++i) {
             check(same_answer(together[i],

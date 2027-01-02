@@ -1304,7 +1304,7 @@ std::uint32_t ProgramImpl::shared_with_prefilling(const PreparedPromptData& prom
 }
 
 std::uint32_t ProgramImpl::joint_prefill_tokens(SequenceHandle handle) const {
-    if (!joins_prompts || !io.ordinary || !valid_sequence(handle)) { return 0; }
+    if (!model.traits().joint_prompts || !io.ordinary || !valid_sequence(handle)) { return 0; }
     const RequestControl& request = requests[ContractAccess::lane(handle).value];
     if (request.lifecycle != Lifecycle::Prefilling || !request.prefill) { return 0; }
     const RequestControl::Prefill& staged = *request.prefill;
