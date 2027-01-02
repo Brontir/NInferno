@@ -244,6 +244,58 @@ __global__ void mtp_rows_kernel(const __nv_bfloat16* __restrict__ embedding,
     }
 }
 
+// Adjacent scalar lanes share a BF16 packet and keep separate partial sums.
+template <int Runs>
+__global__ void mtp_channels_kernel(const __nv_bfloat16* embedding, const __nv_bfloat16* hidden,
+                                    const float* enorm, const float* hnorm, float eps, int H, int S,
+                                    __nv_bfloat16* out) {
+    const bool emb         = blockIdx.x == 0;
+    const int s            = emb ? 0 : int(blockIdx.x) - 1;
+    const std::int64_t row = std::int64_t(blockIdx.y) * S + s;
+    const auto* src        = reinterpret_cast<const __nv_bfloat162*>(
+        emb ? embedding + std::int64_t(blockIdx.y) * H : hidden + row * H);
+    const auto* gain = reinterpret_cast<const float2*>(emb ? enorm : hnorm + std::int64_t(s) * H);
+    auto* dst        = reinterpret_cast<__nv_bfloat162*>(out + row * 2 * H);
+    float2 v[Runs], g[Runs];
+    float lo = 0, hi = 0;
+#pragma unroll
+    for (int j = 0; j < Runs; ++j) {
+        const int c = threadIdx.x + 128 * j;
+        if (c < H / 2) {
+            v[j] = __bfloat1622float2(src[c]);
+            g[j] = gain[c];
+            lo += v[j].x * v[j].x;
+            hi += v[j].y * v[j].y;
+        }
+    }
+#pragma unroll
+    for (int d = 8; d > 0; d >>= 1) {
+        lo += __shfl_xor_sync(0xffffffffu, lo, d, 16);
+        hi += __shfl_xor_sync(0xffffffffu, hi, d, 16);
+    }
+    // Each half warp represents one old warp. The final addition
+    // pairs the old even and odd lanes at XOR distance one.
+    __shared__ __align__(16) float red[8];
+    if (threadIdx.x % 16 == 0) red[threadIdx.x / 16] = lo + hi;
+    __syncthreads();
+    const auto a    = reinterpret_cast<const float4*>(red)[0],
+               b    = reinterpret_cast<const float4*>(red)[1];
+    const float sum = ((a.x + b.x) + (a.z + b.z)) + ((a.y + b.y) + (a.w + b.w));
+    const float inv = rsqrtf(sum / float(H) + eps);
+#pragma unroll
+    for (int j = 0; j < Runs; ++j) {
+        const int c = threadIdx.x + 128 * j;
+        if (c < H / 2) {
+            const auto o = __floats2bfloat162_rn(v[j].x * inv * g[j].x, v[j].y * inv * g[j].y);
+            if (emb) {
+#pragma unroll
+                for (int p = 0; p < 4; ++p) dst[p * H + c] = o;
+            } else
+                dst[H / 2 + c] = o;
+        }
+    }
+}
+
 // One block a (column, stream): 2H outputs.
 __global__ void mtp_pack_kernel(const __nv_bfloat16* embedding, const __nv_bfloat16* hidden,
                                 const float* enorm, const float* hnorm, float eps, int H, int S,
@@ -308,11 +360,30 @@ void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor&
         S < 1) {
         throw std::invalid_argument("qwen4_mtp_pack: shapes or dtypes mismatch");
     }
-    // Split only while all six blocks per column fit one block per SM.
-    if (S == kQwen4PackStreams && (H == 2048 || H == 2560) && T > 0 && T <= 256 &&
-        !overlaps(out, embedding) && !overlaps(out, hidden) && !overlaps(out, enorm) &&
-        !overlaps(out, hnorm)) {
-        const bool pairs  = mtp_pack_pairs(T, device_class().sms);
+    const bool four = S == kQwen4PackStreams && T > 0 && T <= 65535 && !overlaps(out, embedding) &&
+                      !overlaps(out, hidden) && !overlaps(out, enorm) && !overlaps(out, hnorm);
+    const bool rows = four && (H == 2048 || H == 2560) && T <= 256;
+    // Keep the existing two-copy split while six blocks per token fit in one wave.
+    const bool pairs = rows && mtp_pack_pairs(T, device_class().sms);
+    if (four && !pairs && H >= 1024 && H <= 4096 && H % 2 == 0 &&
+        reinterpret_cast<std::uintptr_t>(embedding.data) % alignof(__nv_bfloat162) == 0 &&
+        reinterpret_cast<std::uintptr_t>(hidden.data) % alignof(__nv_bfloat162) == 0 &&
+        reinterpret_cast<std::uintptr_t>(out.data) % alignof(__nv_bfloat162) == 0 &&
+        reinterpret_cast<std::uintptr_t>(enorm.data) % alignof(float2) == 0 &&
+        reinterpret_cast<std::uintptr_t>(hnorm.data) % alignof(float2) == 0) {
+        const auto kernel = H <= 2048   ? mtp_channels_kernel<8>
+                            : H <= 2560 ? mtp_channels_kernel<10>
+                            : H <= 3072 ? mtp_channels_kernel<12>
+                                        : mtp_channels_kernel<16>;
+        kernel<<<dim3(S + 1, T), 128, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(embedding.data),
+            static_cast<const __nv_bfloat16*>(hidden.data), static_cast<const float*>(enorm.data),
+            static_cast<const float*>(hnorm.data), eps, H, S,
+            static_cast<__nv_bfloat16*>(out.data));
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    if (rows) {
         const auto kernel = pairs
                                 ? (H == 2048 ? mtp_rows_kernel<8, true> : mtp_rows_kernel<10, true>)
                                 : (H == 2048 ? mtp_rows_kernel<8> : mtp_rows_kernel<10>);
