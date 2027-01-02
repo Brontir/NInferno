@@ -13,7 +13,7 @@ void launch_wide_prepare(WideOrder order, bool short_rows, const GemmArgs& a, in
                          const wide::Activation& x, int flags, bool under, cudaStream_t stream) {
 #if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
     // The orders of wide_short_rows' codecs.
-    const auto kernel =
+    auto kernel =
         short_rows
             ? (order == WideOrder::Nibbles ? wide::wide_prepare_kernel<WideOrder::Nibbles, true>
                : order == WideOrder::Lines ? wide::wide_prepare_kernel<WideOrder::Lines, true>
@@ -27,9 +27,26 @@ void launch_wide_prepare(WideOrder order, bool short_rows, const GemmArgs& a, in
                                        : wide::wide_prepare_kernel<WideOrder::Straight>;
     const int ctas    = wide_prepare_ctas(wide_unit_tokens(a.tokens, columns));
     const auto shared = static_cast<std::size_t>(wide::prepare_shared(a.k));
-    static ::ninferno::PerDevice<wide::AskedSplit> asked[2][kWideOrders];
-    wide::ask_device(asked[short_rows ? 1 : 0][static_cast<int>(order)], kernel, wide::kPrepareMost,
-                     under);
+    // Keep each physical kernel's dynamic-smem request and carveout
+    // separate, even where short and full rows use the same packet loop.
+    int kind        = short_rows ? 1 : 0;
+    const int steps = wide::packet_steps(a.k, ctas, device_class().sms);
+    if (steps) {
+        const auto packet = [order]<int I>() {
+            static_assert(kWideOrders == 7);
+            return order == WideOrder::Halves     ? wide::wide_packet_kernel<WideOrder::Halves, I>
+                   : order == WideOrder::Quarters ? wide::wide_packet_kernel<WideOrder::Quarters, I>
+                   : order == WideOrder::Eighths  ? wide::wide_packet_kernel<WideOrder::Eighths, I>
+                   : order == WideOrder::Nibbles  ? wide::wide_packet_kernel<WideOrder::Nibbles, I>
+                   : order == WideOrder::Pairs    ? wide::wide_packet_kernel<WideOrder::Pairs, I>
+                   : order == WideOrder::Lines    ? wide::wide_packet_kernel<WideOrder::Lines, I>
+                                               : wide::wide_packet_kernel<WideOrder::Straight, I>;
+        };
+        kernel = steps == 2 ? packet.template operator()<2>() : packet.template operator()<4>();
+        kind   = steps == 2 ? 2 : 3;
+    }
+    static ::ninferno::PerDevice<wide::AskedSplit> asked[4][kWideOrders];
+    wide::ask_device(asked[kind][static_cast<int>(order)], kernel, wide::kPrepareMost, under);
     CUDA_CHECK(pdl::launch_dependent(
         {dim3(static_cast<unsigned>(ctas)), dim3(wide::kPrepareThreads), shared, stream}, kernel,
         static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, columns, x, flags, ctas));

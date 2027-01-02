@@ -224,6 +224,96 @@ __global__ void __launch_bounds__(kPrepareThreads)
     }
 }
 
+// One lane gathers the four values that a single product packet
+// needs from each token. Keep those values through the peak reduction.
+// An iteration handles four 256-element superblocks per row.
+#if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
+template <WideOrder Order, int Iter>
+__global__ __launch_bounds__(kPrepareThreads) void wide_packet_kernel(const __nv_bfloat16* x,
+                                                                      int ldx, int k, int tokens,
+                                                                      int columns, Activation out,
+                                                                      int flags, int ctas) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int tid = threadIdx.x;
+    for (int i = blockIdx.x * kPrepareThreads + tid; i < flags; i += ctas * kPrepareThreads)
+        out.flags[i] = 0U;
+    const int first  = wide_prepared_token(blockIdx.x);
+    const int padded = wide_superblocks(k) * kWideStageK;
+    // Each power-of-two step halves the bound exactly.
+    const float half = __uint_as_float(__float_as_uint(.5f * wide_activation_bound(1)) -
+                                       ((32U - __clz(padded - 1)) << 23));
+    uint2 words[2][Iter];
+    const int c = tid & 3, step = tid >> 2;
+    const int part = wide_value(Order, c, step & 15);
+    auto* peaks    = reinterpret_cast<unsigned*>(wide_smem);
+#    pragma unroll
+    for (int r = 0; r < 2; ++r) {
+        const int row = first + 8 * r;
+        auto mx       = __float2bfloat162_rn(0.f);
+#    pragma unroll
+        for (int i = 0; i < Iter; ++i) {
+            const int pos = ((step >> 4) + 4 * i) * kWideStageK + part;
+            uint2 v{};
+            if (row < tokens && pos < k) {
+                const auto* src = x + static_cast<std::int64_t>(row) * ldx + pos;
+                if constexpr (Order == WideOrder::Pairs) {
+                    const auto a = *reinterpret_cast<const unsigned*>(src);
+                    const auto b = *reinterpret_cast<const unsigned*>(src + 16);
+                    v = make_uint2(__byte_perm(a, b, 0x5410U), __byte_perm(a, b, 0x7632U));
+                } else
+                    v = *reinterpret_cast<const uint2*>(src);
+            }
+            words[r][i] = v;
+            mx          = __hmax2(mx, __habs2(*reinterpret_cast<const __nv_bfloat162*>(&v.x)));
+            mx          = __hmax2(mx, __habs2(*reinterpret_cast<const __nv_bfloat162*>(&v.y)));
+        }
+        const float2 pair = __bfloat1622float2(mx);
+        const auto best   = __reduce_max_sync(0xffffffffU, __float_as_uint(fmaxf(pair.x, pair.y)));
+        if ((tid & 31) == 0) peaks[8 * r + (tid >> 5)] = best;
+    }
+    __syncthreads();
+    float by[2];
+#    pragma unroll
+    for (int r = 0; r < 2; ++r) {
+        const int lane   = tid & 31;
+        const auto best  = __reduce_max_sync(0xffffffffU, lane < 8 ? peaks[8 * r + lane] : 0U);
+        const auto power = power_below(fmaxf(kLeast, __uint_as_float(best)));
+        by[r]            = half * inverse_power(power);
+        if (tid == 0 && first + 8 * r < tokens)
+            out.scales[first + 8 * r] = power * inverse_power(half);
+    }
+    const int column = first % columns, rowbytes = wide_step_bytes(columns);
+    auto* dst = reinterpret_cast<uint4*>(
+        out.values + static_cast<std::size_t>(first / columns) * rowbytes * (padded / 16) +
+        column / 16 * 512 + column % 16 * 64);
+#    pragma unroll
+    for (int i = 0; i < Iter; ++i) {
+        const int at = step + i * 64;
+        if (at >= padded / 16) continue;
+        uint2 packet[2];
+#    pragma unroll
+        for (int r = 0; r < 2; ++r) {
+            const int pos = ((step >> 4) + 4 * i) * kWideStageK + part;
+            const auto v  = words[r][i];
+            packet[r] =
+                (first + 8 * r < tokens && pos < k)
+                    ? make_uint2(two_halves(first_value(v.x) * by[r], second_value(v.x) * by[r]),
+                                 two_halves(first_value(v.y) * by[r], second_value(v.y) * by[r]))
+                    : make_uint2(0, 0);
+        }
+        dst[static_cast<std::size_t>(at) * (rowbytes / 16) + c] =
+            make_uint4(packet[0].x, packet[0].y, packet[1].x, packet[1].y);
+    }
+}
+#endif
+
+// Keep the two rows in registers when at least one full pass
+// is useful and at most two waves have to revisit the input.
+inline int packet_steps(int k, int ctas, int sms) {
+    if (k < 4 * kWideStageK || k > 16 * kWideStageK || ctas > 2 * sms) return 0;
+    return k <= 8 * kWideStageK ? 2 : 4;
+}
 // Sixteen rows by eight tokens by sixteen values of K, added to an FP16 each.
 __device__ __forceinline__ void multiply(unsigned (&sum)[2], const unsigned (&w)[4], uint2 x) {
     asm("mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%0,%1}, {%2,%3,%4,%5}, {%6,%7}, "
