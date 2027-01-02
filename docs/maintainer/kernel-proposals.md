@@ -4068,6 +4068,38 @@ The first confirmation found a 0.66x minimum on 170 SMs. Where the old grid has 
 
 Measured against 4f786813b on generated inputs. All / 6.068 / 2.786 / 2.178× / 912/912 / 0 / 1.318× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). An unrestricted screen lost at 9–12 tokens and the initial 25–32 test reached only 0.66× on a 4098-channel RTX 5090 case. The channel-wave guard keeps such cases on master. The table covers only the new dispatch. An earlier harness saw inconsistent state or output twice on a 4070 Ti. Its pageable uploads on the default stream could race a nonblocking test stream. After ordering and synchronizing the uploads, both original seeds passed the replay on 4070 Ti. Only synchronized runs are counted.
 
+### Stage scores only once for standalone prompt selection
+
+- **Regime.** The standalone prompt selector currently gathers each
+  picked score and scale from all of a lane's candidates by shuffle.
+  With 257–512 experts this is 32 warp shuffles after the tournament.
+  The general case also tests expert bounds and may spill live scales.
+- **Prediction.** Stage scores once per warp before rank selection,
+  read the winners by ID and load only their scales. Compare against
+  a direct tournament and the existing short-plan rank helpers on
+  wider rows. Expect 10–30% on full-width rows with bias and scales
+  and allow no change of a rank, tie, sum or weight bit.
+- **Acceptance.** Compare against today's actual standalone dispatcher.
+  Require a 5% improvement on multiple GPU families with a separate
+  seed. Verify equal ranks, near-ties, extreme or invalid logits,
+  optional bias/scales and independent host winners. Include small
+  prompt tails and report any unfavorable regimes.
+- **Revision.** The sorting network won below 257 experts and
+  bucket certification regressed with softmax bias. Retain the full
+  exact tournament at every input and reuse the wide score scratch
+  with no fused planner writes. Limit the new four-row blocks to a
+  single CTA per SM on average and at least eight picks. Verify
+  ties, narrowing spans, extreme values and controls across the
+  grid boundary.
+- **Final grid check.** Near a full first wave of four-row
+  blocks some long sweeps lost up to 6%, and a single point below
+  that on a board with much larger variation in the unchanged
+  controls. Keep the four-row grid only where the previous eight-row
+  grid occupies at most a quarter of the available SMs. Verify both
+  sides of that boundary and repeat with more samples and a new seed.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  1.205x, 6333/6336 at 1.05x or better, 0 below 1.0x, minimum 1.005x. The weakest cell was RTX 5090 activeK8f7m0 K=320, rows=340.
+
 ### AE. MoE router top-k select on four warps at small widths (#1359, PR #1403): built before its entry
 - **Regime.** The generic MoE's SIMT router (`router_simt_kernel`) at T 1-4 (and the fused
   select-and-plan at T up to 8), E 256, k 8: Qwen3.6-35B-A3B and Qwen4-35B-A3B decode and verify

@@ -2375,6 +2375,74 @@ int check_told_bytes() {
     return 1;
 }
 
+// The standalone prompt kernel must agree with selecting each row alone.
+// Include partial lanes, tied scores and both forms of routing.
+int check_staged_scores() {
+    namespace mo = ops::detail::moe;
+    const DeviceContext dev;
+    const auto s         = dev.stream;
+    constexpr int tokens = 23;
+    for (int e : {257, 384, 512}) {
+        DeviceBuffer logits(tokens * e * sizeof(float)), bias(e * sizeof(float)),
+            scales(bias.bytes);
+        std::vector<float> input(tokens * e), b(e), f(e);
+        for (int i = 0; i < tokens * e; ++i)
+            input[i] = static_cast<float>((i * 73) % 41 - 20) / 8.f;
+        for (int i = 0; i < e; ++i) {
+            b[i] = static_cast<float>(i % 5 - 2) / 16.f;
+            f[i] = static_cast<float>(i % 7 + 1) / 4.f;
+        }
+        check(cudaMemcpyAsync(logits.p, input.data(), logits.bytes, cudaMemcpyHostToDevice, s),
+              "logits");
+        check(cudaMemcpyAsync(bias.p, b.data(), bias.bytes, cudaMemcpyHostToDevice, s), "bias");
+        check(cudaMemcpyAsync(scales.p, f.data(), scales.bytes, cudaMemcpyHostToDevice, s),
+              "scale");
+        for (int k : {7, 8, 10, 16, 24, 32})
+            for (int kind = 0; kind < 4; ++kind) {
+                const int count = tokens * k;
+                DeviceBuffer ids(2 * count * sizeof(int)), weights(2 * count * sizeof(float));
+                mo::SelectArgs a{};
+                a.ids         = static_cast<int*>(ids.p);
+                a.weights     = static_cast<float*>(weights.p);
+                a.logits      = static_cast<float*>(logits.p);
+                a.tokens      = tokens;
+                a.top_k       = k;
+                a.experts     = e;
+                a.sigmoid     = kind & 1;
+                a.renormalize = kind < 2;
+                if (kind >= 2) {
+                    a.selection_bias = static_cast<float*>(bias.p);
+                    a.expert_scale   = static_cast<float*>(scales.p);
+                }
+                mo::launch_select(a, s);
+                a.tokens = 1;
+                a.ids += count;
+                a.weights += count;
+                for (int t = 0; t < tokens; ++t) {
+                    mo::launch_select(a, s);
+                    a.logits += e;
+                    a.ids += k;
+                    a.weights += k;
+                }
+                std::vector<int> picks(2 * count);
+                std::vector<float> values(2 * count);
+                check(cudaMemcpyAsync(picks.data(), ids.p, ids.bytes, cudaMemcpyDeviceToHost, s),
+                      "ids");
+                check(cudaMemcpyAsync(values.data(), weights.p, weights.bytes,
+                                      cudaMemcpyDeviceToHost, s),
+                      "weights");
+                check(cudaStreamSynchronize(s), "score exchange");
+                if (std::memcmp(picks.data(), picks.data() + count, ids.bytes / 2) ||
+                    std::memcmp(values.data(), values.data() + count, weights.bytes / 2)) {
+                    std::cerr << "standalone prompt scores changed at E=" << e << " K=" << k
+                              << '\n';
+                    return 1;
+                }
+            }
+    }
+    return 0;
+}
+
 // The selection and plan of a short call in one launch (route_short_kernel up to 256 experts,
 // select_plan_kernel past them) against the separate selection and the CTA plan: the same ids,
 // weights, slots and job list, bit for bit. Ties (logits from a few levels), NaN and infinities
@@ -2383,6 +2451,7 @@ int check_short_plan() {
     if (filtering()) return 0;
     namespace mo = ops::detail::moe;
     int failures = 0;
+    failures += check_staged_scores();
     std::mt19937 rng(20261001U);
     constexpr int kMaxT = 16, kMaxA = kMaxT * 8;
     float* logits = nullptr;
