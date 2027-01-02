@@ -9943,6 +9943,28 @@ on RTX 50, with no D128 narrow measurement). These are kernel
 times on generated tensors. The invariant routes, BF16 cache
 and decode keep their arithmetic.
 
+### Skip the head copy when a reading already needs every logit
+
+- **Regime.** Bounded head in decode or verification. The first request asks for log
+  probabilities, has a token mask or may raise a logit, and its visible domain already exceeds
+  the full-projection cutoff.
+- **Counted law.** One unbounded column contributes the entire visible domain to the union.
+  Above the existing full-projection cutoff this determines both the row count and the choice to
+  compute the entire head. Skip the copy, bar and marking work and publish the same count. Keep
+  the pause and credit update as before.
+- **Prediction.** The Q6 copy alone reads about 0.79 bytes per weight beside the 2-byte BF16
+  head. Expect 20 to 35% less active-round time when all rows are mandatory. The rest schedule
+  still limits how often that round occurs.
+- **Check.** Compare all output logits and all persistent state after complete four-kernel
+  calls. Include unaffected, resting, mixed and small-domain controls. Require exact results and
+  at least 5% paired speedup on multiple GPUs in the stated regime. Report slower cells and
+  controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 2841.041 to 1935.159 us, 1.468x paired and 1.467x
+  against the faster stock repeat. 240/240 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.374x on RTX 5070 Ti at `248320_2048_1_2_0`. Other confirmation
+  groups include common 0.983x (102/120 slower, minimum 0.856x), rest 0.999x (15/20 slower,
+  minimum 0.998x).
+
 ### Reserve the bounded head's row list in smaller blocks
 
 - **Regime.** The BF16 head marks a row when at least one upper
