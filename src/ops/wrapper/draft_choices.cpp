@@ -5,6 +5,7 @@
 #include "ops/launcher/draft_choices.h"
 
 #include <cstdint>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -37,9 +38,9 @@ std::size_t draft_choices_workspace_bytes(std::int32_t rows, std::int32_t batch)
            static_cast<std::size_t>(ops::div_up(rows, detail::kDraftChoiceTile));
 }
 
-void draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
-                   Tensor& next, DraftChoices& choices, WorkspaceArena& workspace,
-                   cudaStream_t stream) {
+namespace {
+void require_choices(const Tensor& logits, std::int32_t rows, const Tensor& next,
+                     const DraftChoices& choices) {
     const std::int32_t batch = logits.ne[1];
     require_rows(rows);
     require(logits, DType::BF16, logits.ne[0], batch, "logits");
@@ -55,6 +56,31 @@ void draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* 
         if (steps < 1 || batch % steps != 0) { fail("the columns are not whole rows of steps"); }
         require(choices.noise.positions, DType::I32, batch / steps, 1, "noise positions");
     }
+}
+} // namespace
+
+bool try_capped_draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
+                              Tensor& next, DraftChoices& choices, WorkspaceArena& workspace,
+                              float cap, float scale, cudaStream_t stream) {
+    require_choices(logits, rows, next, choices);
+    if (!(cap > 0.0F) || !std::isfinite(cap) || !(scale > 0.0F) || !std::isfinite(scale)) {
+        fail("cap and scale must be finite and positive");
+    }
+    const auto full_tiles =
+        static_cast<std::int64_t>(rows / detail::kDraftChoiceTile) * logits.ne[1];
+    if (full_tiles < 512) return false;
+    auto scope    = workspace.scope();
+    void* records = workspace.alloc_bytes(draft_choices_workspace_bytes(rows, logits.ne[1])).data;
+    detail::capped_draft_choices_launch(logits, rows, id_map, next, choices, records, cap, scale,
+                                        stream);
+    return true;
+}
+
+void draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
+                   Tensor& next, DraftChoices& choices, WorkspaceArena& workspace,
+                   cudaStream_t stream) {
+    require_choices(logits, rows, next, choices);
+    const auto batch = logits.ne[1];
     auto scope    = workspace.scope();
     void* records = workspace.alloc_bytes(draft_choices_workspace_bytes(rows, batch)).data;
     detail::draft_choices_launch(logits, rows, id_map, next, choices, records, stream);

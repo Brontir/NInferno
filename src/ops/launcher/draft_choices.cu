@@ -15,6 +15,7 @@
 #include <math_constants.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail {
 namespace {
@@ -24,6 +25,12 @@ constexpr int kWarps         = kBlock / 32;
 constexpr int kRowsPerThread = kDraftChoiceTile / kBlock;
 constexpr int kBest          = kDraftChoices;
 static_assert(kBest == 8 && kRowsPerThread == 2 * kBest && kDraftChoiceMaxTiles <= kBlock);
+
+struct CappedColumns {
+    int steps;
+    float cap;
+    float inverse_cap;
+};
 
 struct TileRecord {
     std::uint32_t keys[kBest]; // descending; 0 past the tile's rows
@@ -167,7 +174,7 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     const __nv_bfloat16* logits, std::int32_t stride, std::int32_t rows, std::int32_t tiles,
     const std::int32_t* id_map, std::int32_t* next, std::int32_t* tokens, float* probabilities,
     std::int32_t* arrived, TileRecord* records, const SamplingConfig* configs,
-    const std::int32_t* positions, std::int32_t offset, float weight, std::int32_t steps) {
+    const std::int32_t* positions, std::int32_t offset, float weight, auto columns) {
     __shared__ Keys lists[kWarps];
     __shared__ float sums[kWarps];
     __shared__ Keys winners;
@@ -194,6 +201,21 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
         for (int i = 0; i < kRowsPerThread; ++i) {
             bits[i] = i < held ? __bfloat16_as_ushort(x[i]) : 0xff80u; // -inf: adds nothing
         }
+    }
+    int steps;
+    if constexpr (std::is_same_v<decltype(columns), CappedColumns>) {
+        steps = columns.steps;
+        // Match the BF16 boundary of the separate logit_softcap.
+#pragma unroll
+        for (int i = 0; i < kRowsPerThread; ++i) {
+            if (i < held) {
+                const float value = __uint_as_float(bits[i] << 16);
+                bits[i]           = __bfloat16_as_ushort(
+                    __float2bfloat16_rn(columns.cap * tanhf(value * columns.inverse_cap)));
+            }
+        }
+    } else {
+        steps = columns;
     }
     Keys best, rest;
 #pragma unroll
@@ -323,6 +345,22 @@ void draft_chain_continue_launch(const Tensor& probabilities, std::int32_t done,
         static_cast<const float*>(probabilities.data), probabilities.ne[1], done, floor, row_floor,
         static_cast<const std::int32_t*>(caps.data), static_cast<const std::int32_t*>(run_all.data),
         static_cast<float*>(held.data), static_cast<std::int32_t*>(extents.data), next);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void capped_draft_choices_launch(const Tensor& logits, std::int32_t rows,
+                                 const std::int32_t* id_map, Tensor& next, DraftChoices& choices,
+                                 void* records, float cap, float scale, cudaStream_t stream) {
+    const std::int32_t tiles = div_up(rows, kDraftChoiceTile);
+    const dim3 grid(static_cast<unsigned int>(tiles), static_cast<unsigned int>(logits.ne[1]));
+    draft_choices_kernel<<<grid, kBlock, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(logits.data), logits.ne[0], rows, tiles, id_map,
+        static_cast<std::int32_t*>(next.data), static_cast<std::int32_t*>(choices.tokens.data),
+        static_cast<float*>(choices.probabilities.data),
+        static_cast<std::int32_t*>(choices.arrived.data), static_cast<TileRecord*>(records),
+        choices.noise.configs, static_cast<const std::int32_t*>(choices.noise.positions.data),
+        choices.noise.offset, choices.noise.weight,
+        CappedColumns{choices.noise.steps, cap, scale / cap});
     CUDA_CHECK(cudaGetLastError());
 }
 

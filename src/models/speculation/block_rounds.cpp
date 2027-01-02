@@ -851,11 +851,8 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
     ops::suppress_tokens(logits, shape_.suppressed_tokens, s);
     if (!dc.dflash2) {
         // Their probabilities are weighed, so they are of the logits the target draws from.
-        if (shape_.softcap > 0.0F) {
-            ops::logit_softcap(logits, shape_.softcap, s, shape_.logit_multiplier);
-        }
         program::block_drafts(logits, shape_.public_tokens, nullptr, frame, depth, batch_size, work,
-                              s);
+                              s, shape_.softcap, shape_.logit_multiplier);
         return;
     }
     Tensor drafts = frame.draft_tokens.slice(1, 0, batch_size).view({drafted});
