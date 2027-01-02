@@ -1276,6 +1276,14 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
             auto score = heads == 4   ? score_mma_kernel<4, 4>
                          : heads == 8 ? score_mma_kernel<8, 4>
                                       : score_mma_kernel<0, 4>;
+            // Spend spare CTAs on shorter key walks. Count the
+            // unexpanded grid, including every query group.
+            const bool spread =
+                (heads == 4 || heads == 8) && max_keys > top_k && grid.x <= sms / grid.y;
+            if (spread && row_columns > (heads == 4 ? 8 : 2)) {
+                grid.x = (max_keys - 1) / (2 * kMmaKeys) + 1;
+                score  = heads == 4 ? score_mma_kernel<4, 4, 2> : score_mma_kernel<8, 4, 2>;
+            }
             // A single 16-row query panel fits. Partition the keys among warps.
             if (max_keys > top_k && row_columns <= 16 / heads) {
                 score = heads == 1   ? score_mma_kernel<1, 1>
@@ -1283,7 +1291,7 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
                         : heads == 4 ? score_mma_kernel<4, 1>
                                      : score_mma_kernel<8, 1>;
                 // Trade query reuse across tiles with parallel CTAs only on small grids.
-                if (grid.x <= 16 / grid.y) {
+                if (spread || grid.x <= 16 / grid.y) {
                     grid.x = (max_keys - 1) / (2 * kMmaKeys) + 1;
                     score  = heads == 1   ? score_mma_kernel<1, 1, 2>
                              : heads == 2 ? score_mma_kernel<2, 1, 2>
@@ -1293,7 +1301,7 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
             } else if (heads == 4 && max_keys > top_k && row_columns <= 32 / heads) {
                 // Two warps a half of the rows, each with half of the keys.
                 score = score_mma_kernel<4, 2>;
-                if (grid.x <= 16 / grid.y) {
+                if (spread || grid.x <= 16 / grid.y) {
                     grid.x = (max_keys - 1) / (2 * kMmaKeys) + 1;
                     score  = score_mma_kernel<4, 2, 2>;
                 }
