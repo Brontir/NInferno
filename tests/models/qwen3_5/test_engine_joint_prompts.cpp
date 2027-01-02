@@ -106,7 +106,7 @@ std::vector<ninferno::GenerationResult> burst(Served& engine, std::uint32_t seed
         if (end != kFirst || std::exchange(held, true)) { return; }
         gate.arrive();
     };
-    auto first = engine.submit(prompt(seed, kFirst), 2, false);
+    auto first = engine.submit(prompt(seed, kFirst), 1, false);
     check(gate.wait(), "the first prompt was not read");
     std::vector<Served::Core::Submission> sent;
     for (const Ask& ask : asks) {
@@ -149,7 +149,8 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
             const Ask& ask   = (*round)[i];
             const auto alone = engine.run(ask.text, ask.tokens, false, options_of(ask));
             check(same_answer(together[i], alone),
-                  name + ": prompt " + std::to_string(i) + " has another answer than alone");
+                  name + ": prompt " + std::to_string(i) + " has another answer than alone: '" +
+                      together[i].content + "', not '" + alone.content + "'");
         }
     }
     check_state(engine, name);
