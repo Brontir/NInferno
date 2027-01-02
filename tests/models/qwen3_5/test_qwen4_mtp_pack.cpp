@@ -69,19 +69,15 @@ int pack_case(int h, int t, int streams) {
 int piece_words_case(int count) {
     using namespace models::qwen3_5::execution;
     Qwen4PieceWords pack{};
-    std::vector<std::int32_t> values(128, -1), expected = values;
-    DeviceBuffer output(values.size() * sizeof(int));
-    CUDA_CHECK(
-        cudaMemcpy(output.p, values.data(), values.size() * sizeof(int), cudaMemcpyHostToDevice));
+    std::vector<int> expected(128, -1);
+    auto output = to_device_i32(expected);
     for (int i = 0; i < count; ++i) {
         const int offset = 5 * i + 2;
         expected[offset] = i * 16384 + 1;
         pack.words[i]    = {static_cast<std::int32_t*>(output.p) + offset, expected[offset]};
     }
     qwen4_write_piece_words(pack, count, nullptr);
-    CUDA_CHECK(
-        cudaMemcpy(values.data(), output.p, values.size() * sizeof(int), cudaMemcpyDeviceToHost));
-    return values == expected ? 0 : 1;
+    return from_device_i32(output, expected.size()) == expected ? 0 : 1;
 }
 } // namespace
 
