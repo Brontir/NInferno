@@ -648,4 +648,48 @@ __global__ void causal_conv1d_short_kernel(const __nv_bfloat16* x, const __nv_bf
     states[c + 2LL * C] = d;
 }
 
+// All windows are independent and one lane owns its entire channel.
+// Loading the three history words before the stores allows exact alias.
+struct CausalConvShortRows {
+    struct Row {
+        const __nv_bfloat16* source;
+        __nv_bfloat16* destination;
+        int begin, length;
+    };
+
+    Row rows[8];
+};
+
+__global__ void
+causal_conv1d_joined_kernel(const __nv_bfloat16* x, const __nv_bfloat16* w,
+                            const __grid_constant__ CausalConvShortRows batch,
+                            detail::CausalConvSplitOutputRuntime<__nv_bfloat16> out) {
+    constexpr int channels = 8192;
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const int c    = blockIdx.x * blockDim.x + threadIdx.x;
+    const auto row = batch.rows[blockIdx.y];
+    auto a = row.source[c], b = row.source[channels + c], d = row.source[2 * channels + c];
+    const auto w0 = w[c], w1 = w[channels + c], w2 = w[2 * channels + c], w3 = w[3 * channels + c];
+    const auto col = out.column(c);
+#pragma unroll
+    for (int i = 0; i < 8; i++) {
+        const int at = row.begin + (i < row.length ? i : 0);
+        const auto v = x[at * channels + c];
+        if (i < row.length) {
+            float f = 0.0f;
+            f += __bfloat162float(w0) * __bfloat162float(a);
+            f += __bfloat162float(w1) * __bfloat162float(b);
+            f += __bfloat162float(w2) * __bfloat162float(d);
+            f += __bfloat162float(w3) * __bfloat162float(v);
+            *col.at(at) = __float2bfloat16_rn(silu(f));
+            a           = b;
+            b           = d;
+            d           = v;
+        }
+    }
+    row.destination[c]                = a;
+    row.destination[channels + c]     = b;
+    row.destination[2 * channels + c] = d;
+}
+
 } // namespace ninferno::ops

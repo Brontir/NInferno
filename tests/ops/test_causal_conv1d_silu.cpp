@@ -297,6 +297,50 @@ int split_rejection_case(std::int32_t T) {
 
 // One registered geometry, one column count, one state form. `offset_pairs` shifts every
 // destination by one BF16 pair, which the contract admits and the arena never produces.
+int short_prompts_case() {
+    constexpr int c = 8192, total = 14;
+    const auto input = make_input(c, total, 491u);
+    auto dx = to_device_bf16(input.x), dw = to_device_bf16(input.weight);
+    Tensor x(dx.p, DType::BF16, {c, total}), w(dw.p, DType::BF16, {c, 4});
+    DeviceBuffer outs(total * c * 2);
+    auto* data = static_cast<std::uint16_t*>(outs.p);
+    Tensor q(data, DType::BF16, {2048, total}), k(data + 2048 * total, DType::BF16, {2048, total}),
+        v(data + 4096 * total, DType::BF16, {4096, total});
+    ops::CausalConvPrompt prompts[4];
+    std::vector<std::vector<float>> histories;
+    std::vector<DeviceBuffer> states;
+    const int lengths[] = {1, 2, 3, 8};
+    for (int i = 0; i < 4; i++) {
+        histories.push_back(make_state(c, 750u + i));
+        states.push_back(to_device_bf16(histories.back()));
+        Tensor h(states.back().p, DType::BF16, {c, 3});
+        prompts[i] = {h, h, lengths[i]};
+    }
+    const auto old    = prompts[1].output;
+    prompts[1].output = prompts[0].input;
+    if (ops::try_causal_conv1d_short_prompts(x, w, prompts, q, k, v, nullptr)) return 1;
+    prompts[1].output = old;
+    if (!ops::try_causal_conv1d_short_prompts(x, w, prompts, q, k, v, nullptr)) return 1;
+    cuda_synchronize();
+    int failures = 0, at = 0;
+    for (int i = 0; i < 4; i++) {
+        const auto begin = input.x.begin() + c * at;
+        const auto n     = lengths[i];
+        const std::vector<float> slice(begin, begin + c * n);
+        const auto oracle = causal_conv_oracle(slice, input.weight, histories[i], c, n, false);
+        failures += verify_bits("joined history", states[i].p, bf16_bits(oracle.final_state));
+        for (auto offset : {0, 2048, 4096}) {
+            const int width = offset == 4096 ? 4096 : 2048;
+            failures +=
+                verify_output("joined convolution",
+                              from_device_bf16(data + offset * total + at * width, n * width),
+                              oracle_slice(oracle.output, c, n, offset, width));
+        }
+        at += n;
+    }
+    return failures;
+}
+
 int split_case(std::int32_t C, std::int32_t q_dim, std::int32_t k_dim, std::int32_t value_dim,
                std::int32_t T, bool alias_state, bool offset_pairs, std::uint32_t seed) {
     const LogicalInput input       = make_input(C, T, seed);
@@ -797,6 +841,7 @@ int main() {
         failures += ordinary_case(1030, t, StateCall::InPlaceEntry, 8300U + t);
     }
     // Argument rejection, on both sides of the route bound.
+    failures += short_prompts_case();
     failures += split_rejection_case(16);
     failures += split_rejection_case(128);
     failures += packed_rejection_case(16);
