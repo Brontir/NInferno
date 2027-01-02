@@ -1,0 +1,21 @@
+### Give an MXFP8 activation one warp of contiguous 32-value blocks
+
+- **Regime.** On gpt-oss-20B the 2,880 BF16 values of each row take 90 blocks and two pad
+  blocks. At fewer than 192 slots per expert, a single thread often quantizes all 32 values.
+  Above that, the 128-slot kernel reads 16 values per thread in two transactions at stride
+  32 bytes, then stores two halves with gaps. Both compute 64-bit row division per thread.
+- **Prediction.** Have an octet read neighbouring quartets and scatter one E4M3 word per
+  lane in the order the selected MMA consumes. A row is tiled explicitly to avoid wide
+  division, including the two zero blocks. Test four and eight lanes. Expect >=15% at
+  128–1,408 tokens, >=10% beyond 1,536.
+- **Acceptance.** Require at least 1.05x geometric mean against the best existing pack for
+  each retained layout on two GPUs, including an independently forced warp pack where
+  available. Check row padding, signed zeros, nonfinite cases, finite scalar E4M3 oracle
+  and guards. Report losses. Only the activation pack is timed.
+
+
+- **Recheck.** The wide order lost the screen. Keep it as it is. The narrow padded order
+  won the three confirmation means, but lost 6–12% on a 5080 for 382 and 388 rows. Verify
+  the two cells with their neighbours on distinct inputs. Leave flat and unpadded calls as
+  they are. Add other padded strides to expose assumptions about the 2,880-wide case. Keep
+  a release block on any repeated loss greater than 5% in the same regime.

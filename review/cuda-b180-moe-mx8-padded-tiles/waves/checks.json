@@ -1,0 +1,17 @@
+{
+  "RTX_5060_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5060 Ti sm120 sms 36",
+    "check": "PASS padded MX8. Guards, poison, CPU."
+  },
+  "RTX_5070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5070 Ti sm120 sms 70",
+    "check": "PASS padded MX8. Guards, poison, CPU."
+  },
+  "RTX_5080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5080 sm120 sms 84",
+    "check": "PASS padded MX8. Guards, poison, CPU."
+  }
+}
