@@ -605,7 +605,18 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
     sampling_acquire_token_mask(cfg);
     const std::uint32_t* stage = nullptr;
     if (cfg.token_mask != nullptr) {
-        sampling_stage_mask_words(cfg, col, tile_start, kSamplerPartialTileItems, mask_stage);
+        if (!sampling_stage_tile_mask(cfg, col, partial, mask_stage)) {
+            // Every in-domain score ties at minus infinity. A missing
+            // tail id is still padding, strictly below any live key.
+            const int rank = threadIdx.x;
+            if (rank < cap) {
+                const int v   = tile_start + rank;
+                const int off = sampling_partial_offset(workspace, col, partial, rank);
+                workspace.partial_keys[off] =
+                    v < token_domain ? sampling_sort_key(-CUDART_INF_F, v) : 0ull;
+            }
+            return;
+        }
         stage = mask_stage;
     }
     // The round's tokens before column col are the first `col` drafts (see accept loop), and in a
