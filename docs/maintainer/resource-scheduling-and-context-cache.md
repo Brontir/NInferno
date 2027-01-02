@@ -606,7 +606,7 @@ expected of that continuation, and the victims are all legal inactive owners (th
 checkpoint and does not need the pressure evidence that shared requires). A turn that goes on from it saves the way from the last checkpoint
 below it that the conversation keeps, or from a shared beginning, not the way from root. Only with a strictly positive gain does it evict/demote; otherwise Skip.
 An anchor of the conversation's own may give up its image as well (`own_replacements`), when the turns expected save more by the new checkpoint
-than the edits expected lose by the old one.
+than the edits expected lose by the old one. Where its image alone makes the room, as on a full Host, it goes before the capture (decision 528).
 Without this path, once the catalog fills all State slots, every new request would skip its own checkpoint, while its endpoint would still evict an old owner
 at finish: the old owner would stay forever and the new checkpoint would never be saved (repeated requests and the next conversation turn
 would all re-prefill from root for a recurrent-state model).
