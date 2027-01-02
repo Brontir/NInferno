@@ -22,6 +22,13 @@ struct SumOrder {
     int ranks   = 1;
 };
 
+// The order in which pruned_head() sums the head at this width: ops::linear's own, but for a route
+// with one warp on all of K past 16 columns, in whose place it takes eight warps. Not so inside the
+// invariant profile, where a token has one order at every width. None where the route's order is
+// none the op has: the call is not its own.
+[[nodiscard]] std::optional<SumOrder> head_order(const Weight& head, std::int32_t columns,
+                                                 const WorkspaceArena& workspace);
+
 // pruned_head() for a head summed in `order`, its copy read by `copy` (null: the board's own form,
 // head_copy_tile).
 void pruned_head_in_order(const Tensor& hidden, const Weight& head, const HeadBound& bound,

@@ -21,29 +21,6 @@
 namespace ninferno::ops {
 namespace {
 
-// The order ops::linear sums the head in at this width: a register-MMA route's K split, or that of
-// the routes that add in the order of one warp. None for another route.
-std::optional<detail::SumOrder> head_order(const Weight& head, std::int32_t columns,
-                                           const WorkspaceArena& workspace) {
-    namespace generic   = detail::generic;
-    const auto decision = detail::linear_decision(head, LinearPolicy::A16Only, columns);
-    if (decision.claim == detail::LinearClaim::Owned) { return std::nullopt; }
-    const generic::Problem problem{head.qtype, decision.policy, head.n, head.k,
-                                   generic::Epilogue::Store};
-    const generic::CallLayout layout{.ldx            = head.k,
-                                     .tokens         = columns,
-                                     .rows           = head.n,
-                                     .workspace_free = workspace.capacity() - workspace.used()};
-    const auto route =
-        generic::launch_answer(problem, head, prefill_routes_active(), layout).executed;
-    if (generic::summation_order(route).kind == generic::SummationOrder::Kind::Register) {
-        return detail::SumOrder{1, 1};
-    }
-    if (route.family != generic::Family::RegisterMma) { return std::nullopt; }
-    const auto schedule = generic::rmma_schedule_info(route.schedule);
-    return detail::SumOrder{schedule.warps_k, schedule.cluster};
-}
-
 // Bytes the memory gives an SM in a clock; 0 where a fact is missing.
 double memory_of_an_sm(const DeviceClass& board) {
     const double clocks = static_cast<double>(board.sms) * board.facts.reference_clock_khz * 1e3;
@@ -55,6 +32,31 @@ void require(bool ok, const char* what) {
 }
 
 } // namespace
+
+std::optional<detail::SumOrder> detail::head_order(const Weight& head, std::int32_t columns,
+                                                   const WorkspaceArena& workspace) {
+    const auto decision = linear_decision(head, LinearPolicy::A16Only, columns);
+    if (decision.claim == LinearClaim::Owned) { return std::nullopt; }
+    const generic::Problem problem{head.qtype, decision.policy, head.n, head.k,
+                                   generic::Epilogue::Store};
+    const generic::CallLayout layout{.ldx            = head.k,
+                                     .tokens         = columns,
+                                     .rows           = head.n,
+                                     .workspace_free = workspace.capacity() - workspace.used()};
+    const auto route =
+        generic::launch_answer(problem, head, prefill_routes_active(), layout).executed;
+    if (generic::summation_order(route).kind == generic::SummationOrder::Kind::Register) {
+        // The staged tiles give one warp all of K and share its rows between them. The kernel here
+        // has no such tile: with one warp a CTA it takes twice their time over all rows, which
+        // every round pays whose bound does not hold, and with eight no more than they
+        // (DECISIONS 511).
+        if (columns > 16 && !invariant_routes_active()) { return SumOrder{8, 1}; }
+        return SumOrder{1, 1};
+    }
+    if (route.family != generic::Family::RegisterMma) { return std::nullopt; }
+    const auto schedule = generic::rmma_schedule_info(route.schedule);
+    return SumOrder{schedule.warps_k, schedule.cluster};
+}
 
 HeadBound head_bound_view(std::int32_t rows, std::int32_t k, DeviceSpan storage) {
     require(head_bound_supports(QType::BF16, rows, k), "this head can have no bound");
@@ -93,7 +95,7 @@ void fill_head_bound(const Weight& head, const HeadBound& bound, cudaStream_t st
 bool pruned_head(const Tensor& hidden, const Weight& head, const HeadBound& bound, Tensor& logits,
                  const HeadReading& reading, const WorkspaceArena& workspace, cudaStream_t stream) {
     if (hidden.ne[1] > kPrunedHeadColumns) { return false; }
-    const auto order = head_order(head, hidden.ne[1], workspace);
+    const auto order = detail::head_order(head, hidden.ne[1], workspace);
     if (order) {
         detail::pruned_head_in_order(hidden, head, bound, logits, reading, *order, stream);
     }
