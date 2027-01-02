@@ -1308,6 +1308,11 @@ int main() {
     failures += conv_pair_case(33, true, 520);
     for (bool common : {false, true}) {
         for (const int t : {1, 4, 7, 8, 9}) failures += message_pairs_case(2304, t, common);
+        // Long resident message rows and both neighboring widths.
+        failures += message_pairs_case(2304, 17, common);
+        failures += message_pairs_case(2304, 43, common);
+        failures += message_pairs_case(2302, 19, common);
+        failures += message_pairs_case(2306, 19, common);
         failures += message_pairs_case(2302, 4, common);
         failures += message_pairs_case(2306, 4, common);
         failures += message_pairs_case(1536, 13, common);
