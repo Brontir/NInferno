@@ -4234,6 +4234,28 @@ excluded. Ten deterministic answer checks matched. The independent
 round ratios range from 0.9995x to 1.0032x. The gain is local to
 the merge and there are losses on some small isolated calls.
 
+### Bound the paired DSA Welford lane count by one query CTA per SM
+
+- **Regime.** DSA paired normalizations of 2048–8192 inputs with up to 64 query columns and at least one SM per query column. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/dsa/dsa.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The unbounded experiment increased register pressure when a second
+  query CTA had to reside on the same SM. Keep the original kernel
+  there. For one resident query CTA per SM reuse the bounded tree,
+  prefetching up to sixteen or thirty-two stripes.
+- **Prediction.** 0.55 to 0.88 of current paired time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 2660 target cases, median stage time moved from
+  5.7475 to 4.3008 us. The geometric mean paired speedup was 1.298x.
+  The confirmation ranged from 1.243x to 1.321x per GPU.
+  2660 cases cleared 1.05x, 0 lost and the weakest reached 1.093x.
+  Both arms passed the independent reference and byte checks.
+
 ### Let the DSA index scorer reuse its query tile as a second key buffer
 
 Before measuring at 19b8d7187. In the 64-row query panels H4/H8,
