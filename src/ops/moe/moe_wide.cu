@@ -69,6 +69,26 @@ struct Q4KFrag : wide::Q45K<4> {
     }
 };
 
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+// Two runs of a chunk are 16 bytes in a row, which one load reads; the second run keeps its half.
+struct Q4KPaired : Q4KFrag {
+    using Run = uint4;
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& before) {
+        if ((u & 1) != 0) return before;
+        return wide::plane_load<uint4>(a.codes, block, kBytes, 16 + 32 * c + 16 * (u >> 1));
+    }
+
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
+                                                   unsigned (&out)[2]) {
+        Q4KFrag::weights((u & 1) != 0 ? make_uint2(r.z, r.w) : make_uint2(r.x, r.y), s, u, step,
+                         out);
+    }
+};
+#endif
+
 // The same values of K a step from a block as ggml stores it, so that a bank gives the same bytes
 // in either layout: a run's two words lie 16 bytes apart.
 struct Q4KPublished : Q4KFrag {
@@ -753,6 +773,10 @@ void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const G
         return a.w.k % generic::kWideStageK == 0 ? with.operator()<wide::Nvfp4<false>>()
                                                  : with.operator()<wide::Nvfp4<true>>();
     case Codec::GgmlQ4K:
+#        if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+        // A Down of 43 to 135 tokens 5 to 8 % shorter on RTX 30, 1 % on an RTX 4090 (#2632).
+        if (frag && stage == Stage::Down) return with.operator()<Q4KPaired>();
+#        endif
         return frag ? with.operator()<Q4KFrag>() : with.operator()<Q4KPublished>();
     case Codec::GgmlQ5K:
         return with.operator()<wide::Q45K<5>>();
