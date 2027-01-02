@@ -516,7 +516,7 @@ apply_conv(const __nv_bfloat16* x, const float* w, const __nv_bfloat16* taps, in
                 out[i] = __float2bfloat16(skip[j] + __bfloat162float(v));
             } else if (filtered) {
                 // A short K/V head is consumed by this block after the BF16 boundary.
-                filtered[t * 128 + threadIdx.x] = __bfloat162float(v);
+                filtered[(t - first) * 128 + threadIdx.x] = __bfloat162float(v);
             } else {
                 out[i] = v;
             }
@@ -1158,6 +1158,44 @@ __global__ void prepare_to_cache_kernel(const __grid_constant__ StripeParams p) 
     if (lane < 16) r[lane] = __float2bfloat16(z * f);
 #pragma unroll
     for (int j = 0; j < 4; j++) q[lane + 32 * j] = __float2bfloat16(values[j] * qr);
+}
+
+// Tile zero reads and updates short history. Every later tile
+// takes its halo from the original projection, which stays immutable.
+template <int Step, bool Dynamic>
+__global__ void filter_cache_kernel(const __grid_constant__ StripeParams p, ConvPlane key,
+                                    ConvPlane value, float scale) {
+    const int row = blockIdx.x, b = blockIdx.y, tokens = p.cache.tokens;
+    const bool v     = row >= p.kv_heads;
+    const int head   = row - (v ? p.kv_heads : 0);
+    const auto plane = v ? value : key;
+    __shared__ float part[Step * 128];
+    apply_conv<Step, Dynamic, false, true>(plane.data, plane.weight, plane.taps, p.kv_heads,
+                                           plane.state, plane.data, p.kv_heads * 128, tokens, scale,
+                                           nullptr, part, head, b);
+    __syncthreads();
+    const auto& a  = p.cache.kv;
+    const int lane = threadIdx.x & 31;
+#pragma unroll
+    for (int j = 0; j < Step; j += 4) {
+        const int i = j + (threadIdx.x >> 5);
+        const int t = blockIdx.z * Step + i;
+        if (t >= tokens || !detail::gemma4_kv_stores(a, b, t)) continue;
+        const int binding = detail::gemma4_kv_binding(a, b);
+        const int slot    = detail::gemma4_kv_slot(a, binding, p.positions[b * tokens + t]);
+        auto* dst = (v ? p.cache.value : p.cache.key) + detail::gemma4_kv_plane_offset(a, binding) +
+                    (std::int64_t(head) * a.capacity + slot) * 128;
+        float z[4], sq = 0.f;
+#pragma unroll
+        for (int d = 0; d < 4; ++d) {
+            z[d] = part[128 * i + 32 * d + lane];
+            sq += z[d] * z[d];
+        }
+        sq                 = warp_sum(sq);
+        const float factor = v ? rsqrtf(sq / 128 + p.eps) : p.qk_clip / fmaxf(sqrtf(sq), p.qk_clip);
+#pragma unroll
+        for (int d = 0; d < 4; ++d) dst[32 * d + lane] = __float2bfloat16(z[d] * factor);
+    }
 }
 
 // One block owns the consecutive inputs of one K or V head. Q and relative
@@ -2232,6 +2270,47 @@ StripeParams prepare_args(Tensor& q, const Tensor& k, const Tensor& v, Tensor& r
     return p;
 }
 } // namespace
+
+// One complete prompt piece. As in inkling2_prepare_to_cache, K and V
+// remain immutable. Filter their projections into the cache and advance
+// both convolution rings. Use the same weights and taps as inkling2_conv_pair.
+void inkling2_filter_to_cache(Tensor& q, const Tensor& k, const Tensor& v, Tensor& r,
+                              const Tensor& q_clip, const Tensor& rel_clip, const Tensor& positions,
+                              const Inkling2PrepareParams& params, const Tensor& key_weight,
+                              const Tensor& value_weight, const Tensor& key_taps,
+                              const Tensor& value_taps, const Inkling2ConvState& key_state,
+                              const Inkling2ConvState& value_state, cudaStream_t stream) {
+    constexpr auto op = "inkling2_filter_to_cache";
+    need(params.append, op, "missing cache");
+    const auto p     = prepare_args(q, k, v, r, q_clip, rel_clip, positions, params);
+    const int tokens = p.cache.tokens, batch = q.ne[2] / tokens;
+    constexpr int step = 4;
+    need(tokens >= step && tokens <= step * 65535 && q.ne[2] <= 65535 && p.q_heads % 4 == 0 &&
+             p.kv_heads >= 2 && p.kv_heads <= 16,
+         op, "a complete prompt with four query rows per block");
+    const auto plane = [&](const Tensor& x, const Tensor& w, const Tensor& taps,
+                           const Inkling2ConvState& st) {
+        const auto rows = x.view({128 * p.kv_heads, tokens, batch});
+        check_conv(rows, w, taps, p.kv_heads, st, rows, nullptr);
+        return ConvPlane{static_cast<__nv_bfloat16*>(x.data), static_cast<const float*>(w.data),
+                         static_cast<const __nv_bfloat16*>(taps.data), st};
+    };
+    const auto key   = plane(k, key_weight, key_taps, key_state);
+    const auto value = plane(v, value_weight, value_taps, value_state);
+    need((key.taps != nullptr) == p.full && (value.taps != nullptr) == p.full &&
+             key_state.rows == value_state.rows && key_state.data != value_state.data &&
+             !overlaps(k, v) && !overlaps(q, k) && !overlaps(q, v) && !overlaps(r, k) &&
+             !overlaps(r, v) && !overlaps(q, r),
+         op, "matched tap modes and disjoint planes");
+    const auto fn     = p.full ? filter_cache_kernel<step, true> : filter_cache_kernel<step, false>;
+    const float scale = 1.f / std::sqrt(p.full ? 9.f : 5.f);
+    fn<<<dim3(2 * p.kv_heads, batch, (tokens + step - 1) / step), 128, 0, stream>>>(p, key, value,
+                                                                                    scale);
+    CUDA_CHECK(cudaGetLastError());
+    // Complete query groups stop exactly at the first key stripe.
+    prepare_to_cache_kernel<<<dim3(p.q_heads / 4, q.ne[2]), 128, 0, stream>>>(p);
+    CUDA_CHECK(cudaGetLastError());
+}
 
 bool try_inkling2_conv_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
                                const Tensor& rel_clip, const Tensor& positions,
