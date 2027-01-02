@@ -146,6 +146,8 @@ std::optional<QType> format_of_facts(std::string_view format) {
         return QType::Q4_G64_FP16;
     } else if (name == "conv:q8") {
         return QType::Q8_G32_FP16;
+    } else if (name == "fp8") { // a checkpoint's, a scale a row or a matrix
+        return QType::FP8_E4M3FN_ROW_BF16;
     }
     return find_format(name);
 }
