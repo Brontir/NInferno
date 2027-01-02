@@ -909,6 +909,26 @@ MoePlan with_wide_tiles(MoePlan plan, const MoeWeights& w, double slots) {
     return plan;
 }
 
+// The slots an expert has on average from which a round's MXFP4 experts take jobs of 16.
+constexpr double kSixteenSlots = 4;
+
+// `plan` with jobs of 16 slots for a round's MXFP4 experts on the tiles of eight columns. An expert
+// of more than eight tokens had two jobs, which read and decoded its weights twice: the step tile
+// takes such a job in one CTA. The sums are the same, and so are a token's bytes. gpt-oss-20b, 32
+// and 64 tokens, RTX 3090: 688 and 857 -> 600 and 640 us. On RTX 30 and 40 alone: without BF16 MMAs
+// the products are what takes long (RTX 2080 Ti, 32 tokens: 3 % slower), and with FP4 ones a job of
+// 16 gained nothing (RTX 5070 Ti: 2 to 3 % slower at every width; DECISIONS 495).
+MoePlan with_sixteens(MoePlan plan, const MoeWeights& w, double slots) {
+    const bool step = build_features().mma_bf16_native && !build_features().mma_mxf4nvf4 &&
+                      !plan.w4a8() && !plan.volta_hmma && plan.gate_up_r8 < 0 && plan.down_r8 < 0 &&
+                      plan.job_columns == 8;
+    if (step && slots >= kSixteenSlots && w.gate_up.qtype == QType::MXFP4 &&
+        w.down.qtype == QType::MXFP4) {
+        plan.job_columns = 16;
+    }
+    return plan;
+}
+
 MoeW4a8Buffers w4a8_buffers(const Tensor& codes, const Tensor& scales, const Tensor& sums) {
     return {static_cast<std::int8_t*>(codes.data), static_cast<float*>(scales.data),
             static_cast<float*>(sums.data), static_cast<int>(codes.ne[0])};
@@ -1538,7 +1558,8 @@ MoePlanQuery walk(const MoeWeights& weights, const MoeConfig& config, std::int32
     for (const NamedMoeAuthority& a : kAuthorities) {
         if (!with_tuner && a.name == "tuner") { continue; }
         if (auto answer = a.answer(call)) {
-            return {answer->plan, answer->label, std::move(answer->evidence)};
+            return {with_sixteens(answer->plan, weights, call.slots()), answer->label,
+                    std::move(answer->evidence)};
         }
     }
     fail("moe: no authority answered"); // the decode authority always answers
