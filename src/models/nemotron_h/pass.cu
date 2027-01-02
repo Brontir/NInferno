@@ -222,13 +222,14 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
     struct Selected {
         Tensor keys, count; // empty: the queries attend to every key
     };
+
     // Of `n` columns from `first` on, which are `rows` batch rows of `index`.
     const auto select = [&](std::int32_t first, std::int32_t n, std::int32_t rows,
                             const ops::DsaIndexCache& index, std::uint32_t visible) {
         const std::int32_t ih = c.indexer_heads, id = c.indexer_dim, top_k = c.indexer_top_k;
-        const Tensor x       = input.slice(1, first, n);
-        const Tensor at      = pos.slice(0, first, n);
-        const auto prepare   = [&](Tensor* normed) {
+        const Tensor x     = input.slice(1, first, n);
+        const Tensor at    = pos.slice(0, first, n);
+        const auto prepare = [&](Tensor* normed) {
             auto key_scope = work.scope();
             Tensor raw     = work.alloc(DType::BF16, {id, n});
             project(x, indexer->key, raw);

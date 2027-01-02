@@ -33,8 +33,8 @@ struct AttentionPart {
     std::uint32_t max_visible_keys = 0;
 };
 
-// Consecutive columns of a prompt whose recurrent states (Mamba2, GDP) end in one slot: a later piece goes on from
-// where the one before it ended, and leaves that as it was.
+// Consecutive columns of a prompt whose recurrent states (Mamba2, GDP) end in one slot: a later
+// piece goes on from where the one before it ended, and leaves that as it was.
 struct MambaPiece {
     LinearAttentionStatePool* pool = nullptr; // one pool layer per recurrent layer
     std::int32_t slot              = 0;

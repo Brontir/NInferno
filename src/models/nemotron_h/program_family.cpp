@@ -676,10 +676,10 @@ void NemotronExecution::prefill_joint(std::span<program::JointPrefillRow> rows) 
                                                  state.state_destination_slot, s);
         }
         const Tensor row = call.table_rows.slice(0, at, 1);
-        parts.push_back({.attention = bindings(cache, tables, row),
-                         .index     = index_bindings(cache, tables, row),
-                         .pieces    = mamba_pieces(state, rows[r].tokens),
-                         .columns   = static_cast<std::int32_t>(rows[r].tokens),
+        parts.push_back({.attention        = bindings(cache, tables, row),
+                         .index            = index_bindings(cache, tables, row),
+                         .pieces           = mamba_pieces(state, rows[r].tokens),
+                         .columns          = static_cast<std::int32_t>(rows[r].tokens),
                          .max_visible_keys = state.text_kv_base + rows[r].tokens});
     }
     const std::int32_t t = call.ids.ne[0];

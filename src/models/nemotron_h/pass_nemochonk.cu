@@ -641,7 +641,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     // states. After the expansion has read q, rows [0, beta_rows + heads) of each value record
     // column take the beta and decay logits (q is not needed to commit): gdp_verify_fold reads k, v
     // and those.
-    const bool verify                        = state.records != nullptr;
+    const bool verify = state.records != nullptr;
     Tensor conv_out, input_record;
     if (verify) {
         const GdnReplayRecordLayer rec =
@@ -764,8 +764,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
         const std::int32_t steps = piece.columns * nh;
         WorkspaceArena ws(work.alloc_bytes(std::max<std::size_t>(
             ops::gated_delta_net_workspace_capacity_bytes(H, H, steps, steps), 256)));
-        const Tensor source =
-            from.pool->recurrent_slot(layer.index, from.slot).view({128, 128, H});
+        const Tensor source = from.pool->recurrent_slot(layer.index, from.slot).view({128, 128, H});
         Tensor destination =
             piece.pool->recurrent_slot(layer.index, piece.slot).view({128, 128, H});
         Tensor o = oe.slice(2, at, steps);
@@ -773,8 +772,8 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
         DeviceExecutionView after = exec;
         after.state_loads_early   = false;
         ops::gated_delta_net(qe.slice(2, at, steps), ke.slice(2, at, steps), ve.slice(2, at, steps),
-                             ge.slice(1, at, steps), be.slice(1, at, steps), scale, true, ws, source,
-                             destination, o, after);
+                             ge.slice(1, at, steps), be.slice(1, at, steps), scale, true, ws,
+                             source, destination, o, after);
     });
     if (verify && !record_in_expand) {
         const int logits = g.beta_rows() + H;
@@ -1077,12 +1076,11 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
                          .max_visible_keys = part.max_visible_keys});
                 }
                 const bool joint = !parts.empty();
-                attention_block(work, c, *layer.attention, in, pos,
-                                joint ? ops::Gemma4KvLayer{} : state.attention[layer.index],
-                                state.batch, envelope, u, s,
-                                layer.indexer ? &*layer.indexer : nullptr,
-                                state.index.empty() ? nullptr : &state.index[layer.index], true,
-                                parts);
+                attention_block(
+                    work, c, *layer.attention, in, pos,
+                    joint ? ops::Gemma4KvLayer{} : state.attention[layer.index], state.batch,
+                    envelope, u, s, layer.indexer ? &*layer.indexer : nullptr,
+                    state.index.empty() ? nullptr : &state.index[layer.index], true, parts);
             }
             pending   = &layer.mixer_port;
             pending_u = &u;
