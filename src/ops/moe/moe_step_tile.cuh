@@ -96,10 +96,11 @@ __device__ __forceinline__ void step_tile(const GemmArgs& a, int job, int count,
             [[maybe_unused]] Runs second;
             load(first, k);
             if constexpr (Paired) load(second, k + kStride);
-            generic::mma_step<Decoder, Eights, kRun / 4, Sets, 1>(acc, first, xcol, k, quad, a.w.k);
+            generic::mma_step<Decoder, Eights, kRun / 4, Sets, 1, false, false, 0, true>(
+                acc, first, xcol, k, quad, a.w.k);
             if constexpr (Paired) {
-                generic::mma_step<Decoder, Eights, kRun / 4, Sets, 1>(acc, second, xcol,
-                                                                      k + kStride, quad, a.w.k);
+                generic::mma_step<Decoder, Eights, kRun / 4, Sets, 1, false, false, 0, true>(
+                    acc, second, xcol, k + kStride, quad, a.w.k);
             }
         }
 

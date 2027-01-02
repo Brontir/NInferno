@@ -2480,8 +2480,9 @@ __device__ __forceinline__ int act_at(int c, int quad) {
 // the lane's token 2 quad + e of tile n (S = kSplits). Plane 2: loaded group by group, group g's
 // from plane_rows[2n + e][g] (the step's part of that token's plane row; null: a token past the
 // call's, sum zero), so the wide tiles hold two of them a token tile instead of the step's 2 S.
+// Unchecked: whether a whole step runs its groups without the check of a group tail (below).
 template <class Decoder, int NT, int J, int Sets, int MT, bool Staged = false, bool Ahead = false,
-          int Plane = 0>
+          int Plane = 0, bool Unchecked = NT == 1>
 __device__ __forceinline__ void
 mma_step(float (&acc)[Sets][MT][NT][4], const typename Decoder::Run (&runs)[Sets][MT][2],
          const __nv_bfloat16* const (&col)[NT], int step_k0, int quad, int k,
@@ -2660,7 +2661,7 @@ mma_step(float (&acc)[Sets][MT][NT][4], const typename Decoder::Run (&runs)[Sets
                 }
             }
         };
-        if constexpr (GroupTailOf<Decoder>::value && NT > 1) {
+        if constexpr (GroupTailOf<Decoder>::value && !Unchecked) {
             groups(std::true_type{});
         } else if constexpr (GroupTailOf<Decoder>::value) {
             if (step_k0 + 16 * G * S > k) {
