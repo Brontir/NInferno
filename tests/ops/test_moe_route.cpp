@@ -322,6 +322,10 @@ int main() {
                 check_strip_combine(device, t, k, edge + 64);
             }
         }
+        // A lane per assignment or expert, including one over capacity.
+        for (int e : {127, 128, 129, 255, 256, 257, 511, 512, 513}) {
+            for (int t : {15, 16, 17, 31, 32, 33, 63, 64, 65}) check_plan(device, e, t);
+        }
         // Cross the first window, the wider CTA and the next round at top-8.
         for (int e : {128, 256, 257, 512}) {
             for (int t : {255, 256, 257, 1023, 1024, 1025, 2049}) check_plan(device, e, t);
