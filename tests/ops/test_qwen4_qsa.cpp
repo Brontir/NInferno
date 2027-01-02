@@ -1803,6 +1803,18 @@ int main(int argc, char** argv) {
                 e.seed    = seed++;
                 cases.push_back(e);
             }
+        // BF16 grouped cache reads with an inert tail. The widest case
+        // crosses from the grouped plan into the full tiled producer.
+        for (int w : {9, 48, 256, 257}) {
+            Case probe;
+            probe.name     = "bf16_grouped_gate_" + std::to_string(w);
+            probe.width    = w;
+            probe.contexts = {2817, 2350};
+            probe.valid    = {w, w - 3};
+            probe.gate     = true;
+            probe.seed     = 15407 + w;
+            cases.push_back(probe);
+        }
         // BF16 masked prefill at the long-call boundary (49,248 mean visible keys) and
         // beyond it. Check an odd last row, a partially live call and the
         // gate. Unwritten lanes of the last pool carry NaNs from the pages' previous owner.

@@ -307,6 +307,25 @@ The 48-visit estimate excludes cache construction and the rest of
 the model. The relative cost of global attention grows with prior
 length, so the sliding gain alone would overstate the benefit.
 
+### Pass the QSA gate to the grouped BF16 causal merger
+
+- **Regime.** Grouped BF16 QSA masked calls when the plan has sufficient partial storage, 16 heads and a separate contiguous BF16 gate. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_qsa/masked_attention.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The grouped CTA and stripe mergers already implement the complete gate contract including the first BF16 rounding and a masked NaN. The masked QSA caller passes a null gate and dispatches a separate full-plane sigmoid multiply. Forward it when the storage is disjoint. Retain the current tiled and sparse routes.
+- **Prediction.** 0.55 to 0.91 of baseline fold plus gate time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1710 target cases, median stage time moved from
+  9.2575 to 7.7731 us. The geometric mean paired speedup was 1.224x.
+  The confirmation ranged from 1.202x to 1.246x per GPU.
+  1710 cases cleared 1.05x, 0 lost and the weakest reached 1.054x.
+  Both arms passed the independent reference and byte checks.
+
 ### Transpose an eight-token BF16 shared gate to hold two K splits in one MMA
 
 - **Regime.** A generic one-row shared gate at 5–32 tokens still maps
