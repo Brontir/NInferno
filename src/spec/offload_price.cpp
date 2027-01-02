@@ -130,18 +130,18 @@ std::optional<PlainStep> plain_step_of(const Profile& p, const RoundFacts& facts
 // Those gains as measurements in plain steps (Profile::in_plain_steps), so that its rounds can be
 // weighed with their misses (#2700). Both kinds of text get both choices' depths and every
 // shallower one: its round takes what the choice's took times this card's price of the one over the
-// other, and its tokens follow from what a draft of that kind is accepted at. Nothing where a plain
-// decode was measured, or a choice does not say what it gained.
-void measure_by_choices(Profile& p) {
+// other, and its tokens follow from what a draft of that kind is accepted at. false, and nothing
+// done, where a plain decode was measured or a choice does not say what it gained.
+bool measure_by_choices(Profile& p) {
     if (std::ranges::any_of(p.measurements,
                             [](const auto& m) { return !m.config.enabled() && m.tokens > 0; })) {
-        return;
+        return false;
     }
     const auto known = [](const Choice& c) {
         return c.config.enabled() && c.plain_tok_s > 0 && c.tok_s > 0 && c.tokens_per_round > 1;
     };
     const std::array<const Choice*, 2> kinds = {&p.non_thinking, &p.thinking};
-    if (!std::ranges::all_of(kinds, [&](const Choice* c) { return known(*c); })) { return; }
+    if (!std::ranges::all_of(kinds, [&](const Choice* c) { return known(*c); })) { return false; }
     std::map<std::string, std::pair<SpecConfig, double>> rounds; // by label, in plain steps
     for (const Choice* const c : kinds) {
         const double own = c->tokens_per_round / c->speedup();
@@ -188,6 +188,7 @@ void measure_by_choices(Profile& p) {
         }
     }
     p.in_plain_steps = true;
+    return true;
 }
 
 // The rate of a start that serves `runs`, under the profile's load bounds, over that of one without
@@ -337,7 +338,7 @@ double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
 bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& card,
                           const OffloadPrice& price, const SelectOptions& options) {
     if (!offload_priced(facts, price)) { return false; }
-    measure_by_choices(p);
+    const bool inferred = measure_by_choices(p);
     // The bounds without the offload cap those with it (Profile::load_cap).
     p.load_asked = 0;
     p.load_cap   = facts_load(p);
@@ -493,9 +494,19 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     served.load_mean  = over_loads.mean;
     served.load_asked = over_loads.asked;
     served.load_tie   = kDepthTie;
+    // Depths that nobody measured on this card: the shallowest close to the best, as the registry's
+    // choices for such cards are taken. Six inferred drafts served 3 % less than five measured.
+    if (inferred) { served.portable_within = SelectOptions{}.portable_within; }
     p.served.reset();
     p.portable.reset();
     select(p, served);
+    if (inferred && p.portable) {
+        p.overall      = p.portable->overall;
+        p.thinking     = p.portable->thinking;
+        p.non_thinking = p.portable->non_thinking;
+        p.served.reset();
+        p.portable.reset();
+    }
     const ServedChoices runs = engine_runs(p);
     p.drafter_start          = 0;
     p.drafter_start_asked    = 0;
