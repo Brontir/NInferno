@@ -772,6 +772,7 @@ public:
     std::size_t captures_inside(const RequestControl::Prefill& staged,
                                 std::span<std::uint32_t> frontiers) const;
     [[nodiscard]] bool passes_captures(const RequestControl::Prefill& staged) const;
+    [[nodiscard]] bool passes_beside(const RequestControl::Prefill& staged) const;
     [[nodiscard]] bool prefill_read_ahead(SequenceHandle sequence) const;
     [[nodiscard]] bool joint_prefill_waits(SequenceHandle sequence) const;
     void settle_forks_by_copy();

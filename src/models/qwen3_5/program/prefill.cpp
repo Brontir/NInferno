@@ -1306,7 +1306,7 @@ std::uint32_t ProgramImpl::joint_prefill_tokens(SequenceHandle handle) const {
         end = std::min(end, staged.capture_groups[staged.next_capture].frontier);
     }
     if (end == staged.cursor) { return 0; } // at a capture that waits for no call
-    return (passes_captures(staged) ? staged.prompt_tokens : end) - staged.cursor;
+    return (passes_beside(staged) ? staged.prompt_tokens : end) - staged.cursor;
 }
 
 std::size_t ProgramImpl::captures_inside(const RequestControl::Prefill& staged,
@@ -1330,15 +1330,21 @@ bool ProgramImpl::passes_captures(const RequestControl::Prefill& staged) const {
                .end == staged.prompt_tokens;
 }
 
+// In a joint call too: rings are lent the pages for it one sequence at a time
+// (StateImageDevicePool::widen_rings).
+bool ProgramImpl::passes_beside(const RequestControl::Prefill& staged) const {
+    return state_images->ring_groups() == 0 && passes_captures(staged);
+}
+
 JointPrefillCalls ProgramImpl::joint_prefill_calls(SequenceHandle handle) const {
     if (joint_prefill_tokens(handle) == 0) { return {}; }
     const RequestControl::Prefill& staged = *requests[ContractAccess::lane(handle).value].prefill;
     const auto stops  = static_cast<std::uint32_t>(captures_inside(staged, {}) + 1);
-    const bool passes = passes_captures(staged);
     // A joint call runs past the captures of as many rows as there are slots for.
     const bool all =
-        passes && prefill_ahead->hidden.ne[1] >= static_cast<std::int32_t>(max_concurrency);
-    return {.joint = all ? 1U : stops, .alone = passes ? 1U : stops};
+        passes_beside(staged) &&
+        prefill_ahead->hidden.ne[1] >= static_cast<std::int32_t>(max_concurrency);
+    return {.joint = all ? 1U : stops, .alone = passes_captures(staged) ? 1U : stops};
 }
 
 bool ProgramImpl::prefill_read_ahead(SequenceHandle handle) const {
@@ -1399,7 +1405,7 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
             }
             const std::size_t inside = captures_inside(staged, passed[r]);
             const auto rest          = static_cast<std::int32_t>(staged.prompt_tokens - end);
-            if (slots && inside != 0 && passes_captures(staged) &&
+            if (slots && inside != 0 && passes_beside(staged) &&
                 slot + static_cast<std::int32_t>(inside) <= prefill_ahead->hidden.ne[1] &&
                 (!is_masked_draft_backend(speculative_backend) ||
                  feature + rest <= prefill_ahead->features.ne[1])) {
