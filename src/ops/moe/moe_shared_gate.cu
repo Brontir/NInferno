@@ -4,6 +4,8 @@
 #include "ops/generic/generic_select_internal.h"
 #include "ops/moe/moe_shared_gate.h"
 
+#include <array>
+
 namespace ninferno::ops::detail::moe {
 
 namespace {
@@ -15,6 +17,65 @@ using generic::store_output;
 constexpr int kWarps = 16;
 constexpr int kStep  = 4 * Bf16Decoder::kRun;
 constexpr int kTurns = 8;
+
+// The first eight MMA rows use K split 2w, the last eight use 2w+1.
+// Columns zero and one hold the corresponding weights. Only accumulator
+// elements 0 and 3 of the first lane in each quad reach the output.
+template <int Turns>
+__global__ __launch_bounds__(32 * kWarps / 2) void paired_gate(generic::GemmArgs a) {
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, group = lane / 4, quad = lane % 4;
+    const int start = blockIdx.y * 8;
+    const int token = start + group;
+    const auto* x   = static_cast<const __nv_bfloat16*>(a.x);
+    __shared__ float2 partial[kWarps / 2][8];
+    pdl::wait_for_dependencies();
+    if (a.pdl_prefetch && threadIdx.x == 0) pdl::trigger_dependents();
+    float c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+#pragma unroll
+    for (int i = 0; i < (Turns > 0 ? Turns : kTurns); ++i) {
+        const int base = (2 * warp + i * kWarps) * kStep;
+        if constexpr (Turns == 0) {
+            if (base >= a.k) break;
+        }
+        const int col = quad * Bf16Decoder::kRun;
+        const auto* row =
+            token < a.tokens ? x + static_cast<std::int64_t>(token) * a.ldx + base + col : nullptr;
+        const auto lo = token < a.tokens ? load_vec<uint4>(row) : make_uint4(0, 0, 0, 0);
+        const auto hi = token < a.tokens ? load_vec<uint4>(row + kStep) : make_uint4(0, 0, 0, 0);
+        const auto w  = group < 2
+                            ? Bf16Decoder::load(a, a.row_begin, base + group * kStep + col).words
+                            : make_uint4(0, 0, 0, 0);
+        mma_bf16(c0, c1, c2, c3, lo.x, hi.x, lo.y, hi.y, w.x, w.y);
+        mma_bf16(c0, c1, c2, c3, lo.z, hi.z, lo.w, hi.w, w.z, w.w);
+    }
+    if (quad == 0) partial[warp][group] = make_float2(c0, c3);
+    __syncthreads();
+    if (threadIdx.x >= 8 || start + lane >= a.tokens) return;
+    const float2 pair = partial[0][lane];
+    float sum         = pair.x + pair.y;
+#pragma unroll
+    for (int i = 1; i < kWarps / 2; ++i) {
+        const auto next = partial[i][lane];
+        sum += next.x;
+        sum += next.y;
+    }
+    store_output<Epilogue::Store>(a, 0, start + lane, sum);
+}
+
+void launch_paired(const generic::GemmArgs& a, cudaStream_t stream) {
+    const dim3 grid(1, (a.tokens + 7) / 8);
+    static_assert(kTurns == 8);
+    auto kernel = paired_gate<0>;
+    if (a.k % (kWarps * kStep) == 0) {
+        constexpr int per = kStep * kWarps;
+        static const auto full =
+            std::array{paired_gate<2>, paired_gate<3>, paired_gate<4>, paired_gate<5>,
+                       paired_gate<6>, paired_gate<7>, paired_gate<8>};
+        kernel = full[a.k / per - 2];
+    }
+    CUDA_CHECK(pdl::launch({grid, dim3(32 * kWarps / 2), 0, stream}, a.pdl_prefetch != 0, false,
+                           kernel, a));
+}
 
 // A warp computes a 16-by-8 fragment. Only its first quad has any live output.
 // Keep all B lanes (one quad per token), but share only the first row of A's
@@ -244,6 +305,12 @@ bool try_single_row_bf16(int schedule, const generic::GemmArgs& a, cudaStream_t 
         return false;
     const auto s = generic::rmma_schedule_info(schedule);
     if (s.warps_m != 1 || s.m_tiles != 1 || s.n_tiles != 1) return false;
+    // Two complete K steps feed the paired form of the one-CTA schedule.
+    if (s.warps_k == kWarps && s.cluster == 1 && a.tokens > 4 && a.k % (2 * kStep) == 0 &&
+        generic::current_features().mma_bf16_native) {
+        launch_paired(a, stream);
+        return true;
+    }
 #ifndef NINFERNO_WITHOUT_NVFP4
     if (s.warps_k == kRankWarps && s.cluster == kRanks && generic::current_features().clusters) {
         if (a.tokens <= 4) {
