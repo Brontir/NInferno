@@ -240,6 +240,11 @@ public:
         return {.count = 1, .ring_pages = device_->ring_pages(*object.device_slot)};
     }
 
+    // What a checkpoint takes of Device, whether it has an image there or not.
+    [[nodiscard]] DeviceImages checkpoint_image(StateImageHandle handle) const {
+        return image_for(pages_of_checkpoint(require(handle)));
+    }
+
     // And on Host.
     [[nodiscard]] std::uint32_t host_images(StateImageHandle handle) const {
         return require(handle).host_slot ? 1U : 0U;
@@ -780,12 +785,10 @@ public:
             has_pending_replica(image)) {
             throw std::logic_error("StateImage is not one that was just restored from Host");
         }
-        const std::optional<std::int32_t> slot =
-            take_device_slot(object.frontier ? paged_positions(*object.frontier)
-                                             : std::numeric_limits<std::uint32_t>::max());
+        const std::optional<std::int32_t> slot = take_device_slot(pages_of_checkpoint(object));
         if (!slot) { return false; }
         try {
-            device_->copy_slot(*image.device_slot, *slot, stream);
+            device_->copy_slot(*image.device_slot, *slot, stream, object.frontier);
         } catch (...) {
             return_device_slot(*slot);
             throw;
@@ -795,7 +798,8 @@ public:
     }
 
     // The same with the image of `oldest`, whose copy ahead has ended, where the Host tier is full:
-    // the two checkpoints change places. Images without rings only.
+    // the two checkpoints change places. The caller has seen that the ring pages are enough
+    // (checkpoint_image).
     void trade_places(StateImageHandle checkpoint, StateImageHandle restored,
                       StateImageHandle oldest, cudaStream_t stream) {
         Object& object      = require(checkpoint);
@@ -808,7 +812,11 @@ public:
             leaving.host_slot || copy == ahead_.end() || !copy->complete) {
             throw std::logic_error("StateImages cannot change places");
         }
-        device_->copy_slot(*image.device_slot, *leaving.device_slot, stream);
+        if (!device_->resize_rings(*leaving.device_slot,
+                                   device_->ring_pages_for(pages_of_checkpoint(object)))) {
+            throw std::logic_error("StateImages change places without the ring pages for it");
+        }
+        device_->copy_slot(*image.device_slot, *leaving.device_slot, stream, object.frontier);
         if (!host_->release(*object.host_slot) || !host_->count_spare(*copy->slot)) {
             throw std::logic_error("StateImage Host slot is not free for the copy made ahead");
         }
@@ -1129,6 +1137,12 @@ private:
         object                    = Object{.generation = object.generation, .role = role};
         object.device_slot        = slot;
         return StateImageHandle(this, index, object.generation);
+    }
+
+    // The pages of positions a checkpoint's rings are for; every page where it has no frontier.
+    [[nodiscard]] static std::uint32_t pages_of_checkpoint(const Object& checkpoint) noexcept {
+        return checkpoint.frontier ? paged_positions(*checkpoint.frontier)
+                                   : std::numeric_limits<std::uint32_t>::max();
     }
 
     // A Device slot and the ring pages for `kv_pages` pages of positions, both or none.

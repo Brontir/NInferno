@@ -989,14 +989,15 @@ void StateImageDevicePool::pass_wide_rings(std::int32_t source, std::int32_t des
 }
 
 void StateImageDevicePool::copy_rings(std::int32_t source, std::int32_t destination,
-                                      cudaStream_t stream) {
+                                      cudaStream_t stream, std::optional<std::uint64_t> frontier) {
     validate_slot(source, slot_count(), "StateImage ring copy source is out of range");
     validate_slot(destination, slot_count(), "StateImage ring copy destination is out of range");
     if (source == destination) { return; }
     for (const RingGroup& ring : rings_) {
-        const std::vector<RowRun> held{{.first = 0, .count = held_rows(ring, source)}};
-        const std::vector<RowCopy> copies =
-            row_copies(pages_of(destination), pages_of(source), held);
+        const std::uint32_t own  = held_rows(ring, source);
+        const std::uint32_t held = frontier ? std::min(own, held_rows(ring, destination)) : own;
+        const std::vector<RowCopy> copies = row_copies(pages_of(destination), pages_of(source),
+                                                       live_rows(ring.spec, frontier, held));
         const std::vector<RingPart> to   = ring_parts(ring.spec, ring.parts(), destination);
         const std::vector<RingPart> from = ring_parts(ring.spec, ring.parts(), source);
         for (std::size_t i = 0; i < to.size(); ++i) {
@@ -1088,7 +1089,7 @@ void StateImageDevicePool::copy_slot(std::int32_t source, std::int32_t destinati
     require_settled(source);
     forget_folds(destination);
     if (linear_) { linear_->copy_slot(source, destination, stream); }
-    copy_rings(source, destination, stream);
+    copy_rings(source, destination, stream, frontier);
     const Tensor source_hidden      = continuation_hidden_slot(source);
     const Tensor destination_hidden = continuation_hidden_slot(destination);
     CUDA_CHECK(cudaMemcpyAsync(destination_hidden.data, source_hidden.data,

@@ -330,14 +330,17 @@ public:
     void fill_slot(std::int32_t slot, unsigned char value, cudaStream_t stream);
     void zero_all(cudaStream_t stream);
     // `frontier`, here and below: the positions the source holds (0 .. frontier - 1). Given, the
-    // DFlash local KV moves only their rows, and the destination keeps what it held past them;
-    // omitted, every row.
+    // DFlash local KV moves only their rows, a ring those of its last `window` positions
+    // (KvRingSpec::window; no call from there on reads the others), and the destination keeps what
+    // it held beside them; omitted, every row.
     void copy_slot(std::int32_t source, std::int32_t destination, cudaStream_t stream,
                    std::optional<std::uint64_t> frontier = std::nullopt);
     void copy_dflash_local(std::int32_t source, std::int32_t destination, cudaStream_t stream,
                            std::optional<std::uint64_t> frontier = std::nullopt);
     // Copies one slot's rings, every group and layer: of paged ones the blocks the source holds.
-    void copy_rings(std::int32_t source, std::int32_t destination, cudaStream_t stream);
+    // Given a frontier, the destination may hold fewer, those of its positions.
+    void copy_rings(std::int32_t source, std::int32_t destination, cudaStream_t stream,
+                    std::optional<std::uint64_t> frontier = std::nullopt);
     // Given a frontier, a ring of `rings` too moves only the
     // rows of its last `window` positions (KvRingSpec::window); no call from the frontier on reads
     // the others, which keep what the destination held. Omitted, every row.
