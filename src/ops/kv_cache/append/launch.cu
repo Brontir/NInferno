@@ -28,7 +28,11 @@ void launch_full(const Tensor& k, const Tensor& v, const Tensor& positions, Cach
     if (cache.storage == KvCacheStorage::Fp8E4M3Row256) {
         Tensor& cache_k_scale = cache.k_scale_pages;
         Tensor& cache_v_scale = cache.v_scale_pages;
-        if (tokens >= kKVCacheAppendPageTileMinTokens && Geometry::KVHeads == 2) {
+        // A single prompt can use two independent warp packets per
+        // block, keeping more CTAs available than the eight-row grid.
+        const bool packets =
+            tokens >= 16 && kv_cache_i8_packets(k.data, v.data, cache_k.data, cache_v.data);
+        if (!packets && tokens >= kKVCacheAppendPageTileMinTokens && Geometry::KVHeads == 2) {
             constexpr int TokensPerTile = 8;
             const int max_tiles         = div_up(tokens + TokensPerTile - 1, TokensPerTile);
             const dim3 fill_grid(static_cast<unsigned>(max_tiles),
@@ -44,10 +48,11 @@ void launch_full(const Tensor& k, const Tensor& v, const Tensor& positions, Cach
                     static_cast<__half*>(cache_v_scale.data), tokens);
         } else {
             const std::int64_t rows = static_cast<std::int64_t>(tokens) * Geometry::KVHeads;
-            const int warps         = quantized_append_warps(rows, 1);
+            const int warps         = packets ? 2 : quantized_append_warps(rows, 1);
             const int blocks = static_cast<int>(div_up(rows, static_cast<std::int64_t>(warps)));
-            const auto fn    = warps == 2 ? kv_cache_append_full_fp8_kernel<Geometry, Metadata, 2>
-                                          : kv_cache_append_full_fp8_kernel<Geometry, Metadata>;
+            const auto fn = packets ? kv_cache_append_full_fp8_kernel<Geometry, Metadata, 2, true>
+                            : warps == 2 ? kv_cache_append_full_fp8_kernel<Geometry, Metadata, 2>
+                                         : kv_cache_append_full_fp8_kernel<Geometry, Metadata>;
             fn<<<blocks, warps * 32, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(k.data),
                 static_cast<const __nv_bfloat16*>(v.data),
