@@ -1144,8 +1144,6 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                                        : inputs.draft->output_head;
                 linear_scratch(layout, head, chain * batch, chain * batch);
                 if (!draft->dflash2.has_value()) { // execution::block_drafts
-                    matrix(layout, DType::I32, ops::kDraftChoices, chain * batch);
-                    matrix(layout, DType::FP32, ops::kDraftChoices, chain * batch);
                     scratch(layout, ops::draft_choices_workspace_bytes(
                                         plan.proposal_head == ProposalHead::Optimized
                                             ? dimension(inputs.proposal->rows)

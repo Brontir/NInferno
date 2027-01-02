@@ -362,7 +362,6 @@ std::size_t BlockRounds::proposal_bytes(std::uint32_t capacity, std::int32_t dra
     std::size_t tail = 2 * carved(h * drafted) + carved(std::int64_t(shape_.logits) * drafted);
     std::size_t op   = 0;
     if (!dc.dflash2) { // program::block_drafts
-        tail += 2 * carved(std::int64_t(ops::kDraftChoices) * drafted, 4);
         op = ops::draft_choices_workspace_bytes(shape_.public_tokens, drafted);
     } else {
         // Each sublayer's convolution: the prepared input and its finish coefficients; the tail's

@@ -864,7 +864,7 @@ double mended_share(std::int32_t sides, std::int32_t depth) noexcept {
     if (sides < 0 || depth <= 0) { return 0.0; }
     const double k      = depth;
     const double places = 1.0 + 0.047 * std::pow(k - 1.0, 1.5) + (0.11 + 0.89 / k) * double(sides);
-    return 1.0 - std::pow(places, -0.69);
+    return 1.0 - std::pow(places, -0.84);
 }
 
 double stopped_side_tokens(std::int32_t sides) noexcept {

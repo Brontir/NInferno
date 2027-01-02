@@ -20,6 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -725,11 +726,10 @@ void test_one_configuration_tables() {
 
 // #1412, DECISIONS 117 and 193: the drafter axis's default is the drafter a server of C streams
 // gains most with over the loads it runs (load_price at 1, 2, 4, ... and C). Qwen3.5-9B-MTP Q4_K_M
-// drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. MTP,
-// whose chains stop themselves (DECISIONS 354), prices above DFlash on both boards: by the thinking
-// section alone, the profile's choice for a server that thinks (read from whole thoughts, DECISIONS
-// 346; from their openings it was DFlash on the RTX 3090), and over the whole mix, at one stream
-// (DECISIONS 334) and over the loads of eight.
+// drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. At
+// one stream DFlash leads on both boards since its rounds have side drafts too (DECISIONS 534), and
+// over the loads of eight MTP, whose chains stop themselves (DECISIONS 354): by a tenth on the RTX
+// 2070, on the RTX 3090 the two are level.
 void test_drafter_kind_over_loads() {
     pr::PlanSourceFacts dense;
     dense.model.model_type        = "qwen3_5_text";
@@ -763,8 +763,8 @@ void test_drafter_kind_over_loads() {
         const pr::DrafterAxis many = pr::drafter_axis(subject, ask, 8);
         check(one.options.size() == 2 && many.options.size() == 2,
               name + ": the axis offers DFlash and MTP");
-        check(label_of(one, one.profile_drafter).rfind("mtp:", 0) == 0 &&
-                  label_of(one, one.default_drafter).rfind("mtp:", 0) == 0,
+        check(label_of(one, one.profile_drafter).rfind("dflash:", 0) == 0 &&
+                  label_of(one, one.default_drafter).rfind("dflash:", 0) == 0,
               name + " at one stream: " + label_of(one, one.default_drafter) +
                   " for the profile's " + label_of(one, one.profile_drafter));
         check(many.load_price.size() == 2 && many.load_price[0] && many.load_price[1],
@@ -777,10 +777,10 @@ void test_drafter_kind_over_loads() {
                      other  = *many.load_price[2 - many.default_drafter];
         std::cout << name << " over the loads of 8: " << label_of(many, many.default_drafter)
                   << " x" << chosen << ", the other drafter x" << other << '\n';
-        check(label_of(many, many.profile_drafter).rfind("mtp:", 0) == 0 &&
-                  label_of(many, many.default_drafter).rfind("mtp:", 0) == 0,
+        check(label_of(many, many.default_drafter).rfind("mtp:", 0) == 0,
               name + " at C8: the default is " + label_of(many, many.default_drafter));
-        check(chosen > other, name + " at C8: the default prices above the other over the loads");
+        check(board == "3090" ? std::abs(chosen / other - 1) < 0.01 : chosen > 1.05 * other,
+              name + " at C8: the default prices above the other over the loads");
     }
 }
 
@@ -904,9 +904,9 @@ void test_drafter_kind_under_offload() {
 // (spec::ResolvedSpeculation::planned_rows), as the converted file then is: at others a first start
 // may take a drafter that the converted file's next one does not. unsloth's Qwen3.5-9B-MTP
 // UD-Q5_K_XL on an RTX 4070 Ti, whose Q4_K_M was served there: DFlash with seven drafts for MTP
-// with five and its side drafts gives a request 2 and 1 % more tokens a second at one and two
-// requests, 1 and 8 % fewer at four and eight (DECISIONS 232). By the price MTP leads at every
-// count (DECISIONS 334).
+// with five and its side drafts gave a request 2 and 1 % more tokens a second at one and two
+// requests, 1 and 8 % fewer at four and eight (DECISIONS 232). That was without side drafts behind
+// DFlash: with them (DECISIONS 534) it leads at every count.
 void test_planned_draft_head() {
     pr::PlanSourceFacts facts;
     facts.model.model_type        = "qwen3_5_text";
@@ -992,10 +992,7 @@ void test_planned_draft_head() {
                       " is priced over the rows its conversion keeps");
         }
         std::cout << '\n';
-        // At four the RTX 4070 Ti is faster with DFlash, whose matrices run on the ring tile
-        // (DECISIONS 474: 787 tokens a second served against 758).
-        check(label.rfind(streams == 4 ? "dflash:" : "mtp:", 0) == 0,
-              std::to_string(streams) + " streams plan " + label);
+        check(label.rfind("dflash:", 0) == 0, std::to_string(streams) + " streams plan " + label);
     }
 }
 

@@ -1060,7 +1060,6 @@ int run_rejections() {
                               nullptr, &positions);
     };
     failures += expect_invalid("places in a prefill call", [&] { with_places(256, 17); });
-    failures += expect_invalid("places on a D64 layer", [&] { with_places(64, 8); });
     failures += expect_invalid("places under the prefill routes", [&] {
         const ops::ScopedPrefillRoutes prefill(true);
         with_places(256, 8);
@@ -1122,7 +1121,8 @@ int main() {
         // empty history, past the wrap of a ring, and with a call's keys in several splits.
         for (const Geometry* geometry :
              {&kSliding26, &kFull26, &kSliding31, &kFull31, &kGlimmerSliding, &kGlimmerFull,
-              &kDraftFull26, &kGroup1Sliding, &kGroup3D128}) {
+              &kDraftFull26, &kGroup1Sliding, &kGroup3D128, &kOssSliding, &kOssFull, &kGroup3D64,
+              &kGroup1D64}) {
             const bool sliding = geometry->window > 0;
             for (const int base : {0, sliding ? 5000 : 3001}) {
                 CallSpec eight{geometry, 8, base, 0, 0, 0, 1.0F, -1, seed++};
@@ -1146,7 +1146,8 @@ int main() {
             int calls = 0, failed = 0;
             for (const Geometry* geometry :
                  {&kSliding26, &kFull26, &kSliding31, &kFull31, &kGlimmerSliding, &kGlimmerFull,
-                  &kDraftFull26, &kGroup1Sliding, &kGroup3D128}) {
+                  &kDraftFull26, &kGroup1Sliding, &kGroup3D128, &kOssSliding, &kOssFull,
+                  &kGroup3D64, &kGroup1D64}) {
                 for (int i = 0; i < 12; ++i, ++calls) {
                     const int chain = pick(2, 10), sides = pick(1, 16 - chain);
                     const int longest = geometry->window > 0 ? 5000 : 3000;
