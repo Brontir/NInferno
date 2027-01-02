@@ -5528,6 +5528,26 @@ counters. These measurements do not establish an end-to-end speedup.
 - **Measured.** Final operator comparison across 6 boards in the selected regime,
   1.386x, 1456/1480 at 1.05x or better, 0 below 1.0x, minimum 1.004x. The weakest cell was RTX 4070 Ti X K=2048, rows=4093.
 
+### Build a prestage map using a warp scan across expert pages
+
+- **Regime.** Above 256 experts the current planner uses a contiguous
+  subrange per thread. It reads each residency flag twice and serializes
+  slot table stores. The short planner only covers eight warps of experts.
+- **Prediction.** Give one contiguous warp to each group of 32 IDs. Use
+  a single parallel scan of warp totals across up to 1024 IDs and retain
+  the resident mask until publication. Expect 10% or better on larger
+  maps, in both full and partial staging banks.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Revision.** Use the parallel sum of preceding warp totals only
+  in banks with 257–1024 experts. Keep a single owner of each expert
+  and remove the serial expert loop. Select 512 or 1024 threads. Check
+  new partial warps, held ratios, optional planes and boundary sizes.
+
+- **Measured.** 1.383x, 1200/1200 at 1.05x or better, 0 below 1.0x, minimum 1.158x. Weakest case — RTX 5080 plan9h0 K=383, rows=383.
+
 ### Rank CPU-assisted MoE misses in parallel
 
 - **Regime.** A CPU-assisted, mapped-mailbox dispatch sorts misses by
