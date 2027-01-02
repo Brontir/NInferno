@@ -595,6 +595,33 @@ __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageA
     }
 }
 
+// One lane per expert. The number of cold experts in preceding warps,
+// plus those in lower lanes, is its slot before the capacity check.
+__global__ __launch_bounds__(kStageThreads) void ballot_prestage_kernel(StageArgs a, int* slot_of) {
+    static_assert(kStageThreads == 256);
+    __shared__ int counts[kStageThreads / 32];
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const auto* p   = tid < a.experts ? a.tables[0][tid] : nullptr;
+    const bool miss = tid < a.experts && !(p >= a.arena_begin && p < a.arena_end);
+    const auto cold = __ballot_sync(0xffffffffu, miss);
+    if (lane == 0) counts[warp] = __popc(cold);
+    __syncthreads();
+    int slot = __popc(cold & ((1u << lane) - 1u));
+#pragma unroll
+    for (int w = 0; w < kStageThreads / 32 - 1; ++w)
+        if (w < warp) slot += counts[w];
+    auto* plan = static_cast<StagePlan*>(a.plan);
+    if (tid == kStageThreads - 1) plan->count = min(slot + int(miss), a.staging_slots);
+    if (tid >= a.experts) return;
+    const bool place = miss && slot < a.staging_slots;
+    slot_of[tid]     = place ? slot : -1;
+    if (!place) return;
+    plan->dst[slot] = a.staging + static_cast<std::size_t>(slot) * a.slot_bytes;
+#pragma unroll
+    for (int q = 0; q < kExpertPlanes; ++q)
+        if (q < a.planes) plan->src[slot][q] = bank_plane(a, q, tid);
+}
+
 // Prestaging (#1578), one CTA: every expert the layer's cache does not hold, in id order, gets a
 // slot of the bank (as many as it has) and a copy in the plan; slot_of maps each expert to its
 // slot or -1. Reads the tables only: the cache and its tables stay as they are.
@@ -891,7 +918,8 @@ void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t
     if (args.fetch != nullptr)
         throw std::invalid_argument(
             "moe: a file-resident layer is fetched by its call, not prestaged");
-    prestage_plan_kernel<<<1, kStageThreads, 0, stream>>>(args, slot_of);
+    const auto plan = args.experts <= kStageThreads ? ballot_prestage_kernel : prestage_plan_kernel;
+    plan<<<1, kStageThreads, 0, stream>>>(args, slot_of);
     CUDA_CHECK(cudaGetLastError());
     stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
