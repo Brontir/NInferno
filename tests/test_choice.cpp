@@ -6004,6 +6004,46 @@ void a_looped_schedule_is_priced_by_its_visits() {
     }
 }
 
+// A plain step of up to 32 requests reads a BF16 head's copy in its place (ops::head_call), and the
+// drafters' gains are over that step: the estimate leaves the same bytes out.
+void a_bf16_head_is_read_as_the_step_reads_it() {
+    constexpr double kRows = 248320, kHidden = 4096, kTrunk = 4.5e9;
+    ch::ModelFacts whole;
+    whole.family        = "qwen3_5_text";
+    whole.layers        = 32;
+    whole.hidden        = kHidden;
+    whole.head_params   = kRows * kHidden;
+    whole.active_params = whole.params = 9e9;
+    ch::ModelFacts bound = whole;
+    bound.bf16_head_rows = kRows;
+    ch::QuantOption file;
+    file.label           = "NVFP4";
+    file.bits_per_weight = 5;
+    file.weight_bytes    = kTrunk + 2 * kRows * kHidden;
+    ch::QuantOption copy = file;
+    copy.weight_bytes    = kTrunk + kRows * (kHidden / 64 * 50 + 4);
+    const auto decode    = [&](const ch::ModelFacts& m, int pci, const ch::QuantOption& q,
+                            ActivationMode activations, std::uint32_t requests) {
+        ch::Candidate c;
+        c.activations = activations;
+        return ch::speed_of(m, board_card(pci), q, c, requests, 4096, 2048).decode_per_stream;
+    };
+    for (const std::uint32_t requests : {1U, 4U, 32U}) {
+        check(decode(bound, 0x2684, file, ActivationMode::Fast, requests) ==
+                  decode(whole, 0x2684, copy, ActivationMode::Fast, requests),
+              "a narrow step reads the head's copy (" + std::to_string(requests) + " requests)");
+    }
+    check(decode(bound, 0x2684, file, ActivationMode::Fast, 33) ==
+              decode(whole, 0x2684, file, ActivationMode::Fast, 33),
+          "past 32 columns the head is read whole");
+    check(decode(bound, 0x2684, file, ActivationMode::Exact, 4) ==
+              decode(whole, 0x2684, file, ActivationMode::Exact, 4),
+          "under exact the gains are over a step that reads it whole");
+    check(decode(bound, 0x1DBA, file, ActivationMode::Fast, 4) ==
+              decode(whole, 0x1DBA, file, ActivationMode::Fast, 4),
+          "no bound without BF16 tensor cores");
+}
+
 // The looped schedule goes through the replay record: written as text and read back, the choice
 // replays to the same; a record without it replays the schedule of its layers once, another
 // choice.
@@ -6035,6 +6075,7 @@ void a_looped_schedule_replays(const json& fixture) {
 int main() {
     inkling2_keeps_bf16_kv();
     a_looped_schedule_is_priced_by_its_visits();
+    a_bf16_head_is_read_as_the_step_reads_it();
     kernel_cost_rows_name_their_architecture();
     kernel_cost_rebases_the_launch_share();
     launch_rows_are_their_generations_census();

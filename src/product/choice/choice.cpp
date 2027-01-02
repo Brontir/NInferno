@@ -7,6 +7,7 @@
 #include "core/isa_facts.h"
 #include "core/launch_facts.h"
 #include "core/mmq_columns.h"
+#include "ninferno/ops/pruned_head_rule.h"
 #include "ops/generic/generic_wide_shape.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/mmq_unit.h"
@@ -1973,6 +1974,19 @@ double tail_calls_seconds(const ModelFacts& model, const CardFacts& card, const 
     return speed.decode_per_stream > 0 ? model.prompt_tail_calls / speed.decode_per_stream : 0;
 }
 
+// The bytes of the output head that a plain step of `rows` requests does not read: the copy stands
+// in for the rows that cannot win (ops::head_call). The drafters' gains are over that step
+// (spec/round_cost.cpp, target_of), under `exact` over one that reads the head whole.
+double head_bytes_left_out(const ModelFacts& model, const CardFacts& card,
+                           ActivationMode activations, double rows) {
+    if (model.bf16_head_rows <= 0 || activations == ActivationMode::Exact) { return 0; }
+    const auto call = ops::head_call(
+        ops::HeadPhase::PlainStep, QType::BF16, static_cast<std::int64_t>(model.bf16_head_rows),
+        static_cast<std::int64_t>(model.hidden), static_cast<std::int64_t>(rows),
+        device_features_for(card.major, card.minor).mma_bf16_native);
+    return call.bound ? 2 * model.bf16_head_rows * model.hidden - static_cast<double>(call.bytes) : 0;
+}
+
 } // namespace
 
 Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
@@ -2053,6 +2067,7 @@ Speed speed_of(const ModelFacts& model, const CardFacts& card, const QuantOption
         // 0.99 to 1.13 on eight boards (Inkling-2-Mini, 2026-12), 1.34 and 2.32 on two more.
         transferred = true;
     }
+    weights -= std::min(weights, head_bytes_left_out(model, card, candidate.activations, rows));
     // A generation's own row (one card's marks the estimate transferred), else Ada's (transferred).
     const KernelCost* cost = measured_row_of(kKernelCost, gen, transferred);
     // A dense model of another class: no census of its routes. An MoE's rest reads at the K-quant

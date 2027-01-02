@@ -346,6 +346,7 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     out.revisit_share     = s.revisit_share;
     out.prompt_params        = s.prompt_params;
     out.head_params       = static_cast<double>(s.vocab_size) * static_cast<double>(s.hidden_size);
+    out.bf16_head_rows    = m.head_format == "bf16" ? static_cast<double>(m.head_rows) : 0;
     out.decode_graph         = s.decode_graph;
     out.added_weight_kernels = s.added_weight_kernels;
     out.added_small_kernels  = s.added_small_kernels;
