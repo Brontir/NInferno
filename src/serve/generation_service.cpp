@@ -1761,6 +1761,7 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
     outcome.metrics.speculative_fallback =
         speculation_fallback(outcome.metrics, prepared.speculation_fallback);
     outcome.metrics.constraint_masked_positions = result.constraint.masked_positions;
+    outcome.metrics.constraint_dictated_tokens   = result.constraint.dictated_tokens;
     outcome.metrics.constraint_mask_host_seconds = result.constraint.mask_host_seconds;
 
     outcome.tool_calls      = std::move(result.tool_calls);
