@@ -745,15 +745,16 @@ struct Fixture {
 
 // Complete the first pool from one, two or three retained keys. A fourth, inactive
 // request must neither write the poisoned cache nor leave a nonzero query.
-int check_prepare_tails(cudaStream_t stream) {
-    constexpr int batch = 4, width = 3, axes = 3;
+int check_prepare_tails(cudaStream_t stream, int width = 3) {
+    constexpr int batch = 4, axes = 3;
     Case c;
     c.width    = width;
     c.axes     = axes;
     c.contexts = {4, 4, 4, 4};
     c.seed     = 4445;
     Fixture f(c);
-    std::vector<int> valid{3, 2, 1, 0}, pos(batch * width), rope(batch * width * axes);
+    std::vector<int> valid{width, width - 1, width - 2, 0}, pos(batch * width),
+        rope(batch * width * axes);
     std::vector<float> in(batch * width * 128);
     for (int b = 0; b < batch; ++b) {
         const int first = b == 3 ? 1 : b + 1;
@@ -1821,7 +1822,12 @@ int main(int argc, char** argv) {
                 cases.push_back(c);
             }
     int failures = 0;
-    if (only.empty() || only == "prepare_tails") failures += check_prepare_tails(stream) != 0;
+    if (only.empty() || only == "prepare_tails") {
+        failures += check_prepare_tails(stream) != 0;
+        // The large-grid joint preparer and the pool-only call must
+        // agree on the entire cache, including old tails and padding.
+        failures += check_prepare_tails(stream, 513) != 0;
+    }
     if (only.empty() || only == "commit_layers") {
         failures += check_commit_layers(stream, ops::Qwen4QsaCount::Rows) != 0;
         failures += check_commit_layers(stream, ops::Qwen4QsaCount::Drafts) != 0;
