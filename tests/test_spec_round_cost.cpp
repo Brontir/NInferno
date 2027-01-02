@@ -454,7 +454,8 @@ int main() {
     // expert's gate and up apart or as the one matrix that a converted file stores (525).
     for (const bool stored : {false, true}) {
         const auto bank = [](std::int64_t n, std::int64_t k, std::int64_t count) {
-            return sp::LinearGroup{.format = "nvfp4", .n = n, .k = k, .count = count, .expert = true};
+            return sp::LinearGroup{
+                .format = "nvfp4", .n = n, .k = k, .count = count, .expert = true};
         };
         sp::RoundFacts gemma       = facts;
         gemma.target.expert_bytes  = 1e6;
