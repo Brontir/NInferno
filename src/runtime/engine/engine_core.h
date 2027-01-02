@@ -2816,10 +2816,9 @@ private:
                 // A request waiting on lease pages keeps them from newcomers, so it cannot wait
                 // forever behind a stream of admissions.
                 if (!any_lease_parked() &&
-                    scheduler_.should_attempt_admission(have_pending, admission_check_pending,
-                                                        !membership.empty(),
-                                                        previous_unit_was_decode,
-                                                        planning_blocked) &&
+                    scheduler_.should_attempt_admission(
+                        have_pending, admission_check_pending, !membership.empty(),
+                        previous_unit_was_decode, planning_blocked) &&
                     consume_admission_check()) {
                     (void)try_admit_one();
                     membership = scheduler_.build_round_membership(slots_, max_concurrency_);

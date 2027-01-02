@@ -37,7 +37,7 @@
 // one launch. Or a launch before the tile (generic_ring_quantize.cuh). The codes are the same
 // bytes. The memory a tile leaves sums in is the arena's signals (ArenaPage), which hold kMissing
 // between calls, where the reader sets back what it took (ring_sets_back): in a tile of the first
-// kind and in one of 16 bits (to ring_sets_back_columns), of which a prompt has one every 32
+// kind and in one of 16 bits (to kRingSetsBackColumns), of which a prompt has one every 32
 // tokens. Before the others the quantizer sets that memory.
 //
 // Launch order. The quantizer waits for the kernel that wrote x, then lets the tile start: the tile

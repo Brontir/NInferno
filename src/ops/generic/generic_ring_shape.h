@@ -312,18 +312,15 @@ inline constexpr double kRingDirectShare = 0.9;
 // and a 4070 Ti SUPER the tiles take what the quantizers save, 0.2 to 0.4 ms. Wider ones have no
 // register left for it on sm_120a: four formats' (IQ1_M, IQ2_XS, IQ2_S, IQ3_S) kept up to 16 words
 // of their loop in the frame.
-[[nodiscard]] constexpr int ring_sets_back_columns(int arch = kRingBuildArch) noexcept {
-    return arch >= 120 ? 80 : kRingMaxColumns;
-}
+inline constexpr int kRingSetsBackColumns = kRingBuildArch >= 120 ? 80 : kRingMaxColumns;
 
 // Whether the tile sets back the memory it reads other CTAs' sums from (generic_ring.cuh, "Who
 // quantizes"), which then nobody has to set before it: one that quantizes its activation itself
-// (`direct`), and a 16-bit one to ring_sets_back_columns. The quantizer sets all of it, 7 MB a call
+// (`direct`), and a 16-bit one to kRingSetsBackColumns. The quantizer sets all of it, 7 MB a call
 // for the tile of 80 columns of an RTX 5090, of which that tile reads 30 CTAs' of 170 for a matrix
 // of 3,840 rows.
-[[nodiscard]] constexpr bool ring_sets_back(const RingTile& tile, bool direct,
-                                            int arch = kRingBuildArch) noexcept {
-    return direct || (tile.planes == 2 && tile.columns <= ring_sets_back_columns(arch));
+[[nodiscard]] constexpr bool ring_sets_back(const RingTile& tile, bool direct) noexcept {
+    return direct || (tile.planes == 2 && tile.columns <= kRingSetsBackColumns);
 }
 
 // The bytes of a pass's activation in the workspace, a launch before the tile's: its codes, scales
