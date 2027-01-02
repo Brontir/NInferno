@@ -106,6 +106,39 @@ void check_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t to
 
 } // namespace
 
+void sample_prefill_rows(const Tensor& logits, Tensor& drawn, std::int32_t token_domain,
+                         const SamplingConfig* const* configs, const Tensor& positions,
+                         TokenLogprobs* records, WorkspaceArena& workspace, cudaStream_t stream) {
+    check_logprobs(logits, drawn, token_domain, records);
+    const int count = logits.ne[1];
+    if (!configs || positions.dtype != DType::I32 || positions.ne[0] != count ||
+        positions.ne[1] != 1 || positions.ne[2] != 1 || positions.ne[3] != 1 || !positions.data ||
+        !positions.is_contiguous())
+        throw std::invalid_argument("sample_prefill_rows: invalid configs or positions");
+    for (int i = 0; i < count; ++i)
+        if (!configs[i]) throw std::invalid_argument("sample_prefill_rows: missing config");
+    const auto available = workspace.capacity() - workspace.used();
+    for (int start = 0; start < count;) {
+        int n = 1;
+        // The Program stores one dense config array in lane order. A hole
+        // or a lane permutation ends a run, as does a tight prefill arena.
+        while (n < count - start && n < kSamplerMaxColumns &&
+               reinterpret_cast<std::uintptr_t>(configs[start + n]) ==
+                   reinterpret_cast<std::uintptr_t>(configs[start]) + n * sizeof(SamplingConfig)) {
+            const auto need = sampling_workspace_capacity_bytes(token_domain, n + 1, n + 1);
+            // Reserve worst-case padding for WorkspaceArena::alloc_bytes.
+            if (need && need + 255 > available) break;
+            ++n;
+        }
+        Tensor slab   = logits.slice(1, start, n);
+        Tensor tokens = drawn.slice(0, start, n);
+        sample(slab, tokens, token_domain, configs[start], positions.slice(0, start, n),
+               kSamplePurposePrefill, workspace, stream);
+        token_logprobs(slab, tokens, token_domain, configs[start], records + start, stream);
+        start += n;
+    }
+}
+
 void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
                     const SamplingConfig* configs, TokenLogprobs* out, cudaStream_t stream) {
     check_logprobs(logits, sampled, token_domain, out);
