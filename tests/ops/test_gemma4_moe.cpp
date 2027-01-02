@@ -1315,7 +1315,9 @@ int main() {
     // Both A4 row tiles consume the same per-expert plane.
     failures +=
         run_case(fixture, 17, true, g4::Route::PrefillA4, g4::A4Input::PerExpert, false, true);
-    for (const int tokens : {33, 512}) {
+    // A force-prefill slice ending before the first full route tile,
+    // a common prompt width and a slice crossing the short-reduction grid.
+    for (const int tokens : {3, 17, 33, 97, 512}) {
         failures +=
             run_case(fixture, tokens, true, g4::Route::PrefillA16, g4::A4Input::PerExpert, false);
         failures +=
