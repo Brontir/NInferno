@@ -130,8 +130,10 @@ void qwen4_ple_gather_staged(const Weight& table, std::int32_t heads, float scal
                              cudaStream_t stream);
 
 /// Op: qwen4_ple_rows followed by qwen4_ple_gather in one launch (the rows are not stored).
+/// Pass resident only for a table known to be in device memory.
 void qwen4_ple_embed(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std::int32_t columns,
-                     const Weight& table, float scale, Tensor& out, cudaStream_t stream);
+                     const Weight& table, float scale, Tensor& out, cudaStream_t stream,
+                     bool resident = false);
 
 /**
  * The PLE layer's own weights: norm_key, norm_query, norm_conv contiguous FP32 [H, 4] (the

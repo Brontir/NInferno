@@ -2163,7 +2163,8 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
         stage->copy(T, s, table);
         ops::qwen4_ple_gather_staged(stage->table(), stage->heads(), q.ple_table_scale, emb, s);
     } else {
-        ops::qwen4_ple_embed(q.ple_hash, call.tokens, T, *q.ple_table, q.ple_table_scale, emb, s);
+        ops::qwen4_ple_embed(q.ple_hash, call.tokens, T, *q.ple_table, q.ple_table_scale, emb, s,
+                             q.ple_resident);
     }
     dump(emb, T, "ple_emb", s);
     const auto hc = dimension(config_.qwen4->hc.residual_width(config_.hidden_size));

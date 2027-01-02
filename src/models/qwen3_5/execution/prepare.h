@@ -338,6 +338,7 @@ public:
                 out.ple_file_geometry = table.file_geometry;
             } else {
                 out.ple_table = native_weight(table.view);
+                out.ple_resident = model_.options().host_table == HostTablePlacement::Device;
             }
             out.ple_layer        = static_cast<std::int32_t>(p.layer);
             out.ple_missing      = static_cast<std::int32_t>(p.missing_token());

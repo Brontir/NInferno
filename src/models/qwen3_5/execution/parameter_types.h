@@ -194,6 +194,7 @@ struct Qwen4TextParameters {
     Qwen4HcMixParameters head;
     std::vector<Qwen4BlockParameters> layers;
     std::optional<Weight> ple_table;
+    bool ple_resident = false;
     // A table read from the artifact's file (--host-table disk; ple_table then empty): where its
     // rows lie and its encoding (Qwen4EngramStage).
     std::optional<artifact::TableRowsLayout> ple_file;
