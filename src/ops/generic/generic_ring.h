@@ -101,9 +101,9 @@ struct RingPlanes {
 [[nodiscard]] std::size_t ring_capacity_bytes(const Problem& problem, const Weight* weight,
                                               std::int32_t min_tokens, std::int32_t max_tokens);
 
-// The signals (ArenaPage) with which every tile that can (ring_direct) quantizes its activation
-// itself on the current device, in bytes; 0 where the device does not run the family.
-// A launch whose arena has fewer takes them from its workspace (launch_pass).
+// The signals (ArenaPage) that hold the sums of every tile that sets them back (ring_sets_back) on
+// the current device, in bytes; 0 where the device does not run the family. A launch whose arena
+// has fewer takes its sums' memory from its workspace and sets it first (launch_passes).
 [[nodiscard]] std::size_t ring_signal_bytes();
 
 // Runs the tile on the activation, quantized into `workspace` by a launch before it or by the tile.

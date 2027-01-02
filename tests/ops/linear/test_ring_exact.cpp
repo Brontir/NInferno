@@ -598,6 +598,8 @@ void check_arena_kept(const std::string& name, const qw::PackedWeight& packed, c
 
 // The CTAs of every tile of the codec, of all schedules: an SM holds the registers and the shared
 // memory of as many as a full grid gives it. One left over would start as another ends.
+// And the sums of one that sets its memory back are in the arena's signals, or each call sets it
+// all.
 void check_resident(const std::string& name, const qw::PackedWeight& packed) {
     DeviceBuffer payload(packed.payload.size());
     const Weight w        = packed.device_weight(payload.p);
@@ -614,6 +616,13 @@ void check_resident(const std::string& name, const qw::PackedWeight& packed) {
                 fail(name + " " + generic::route_name(route) + " T=" + std::to_string(t) +
                      ": no kernel described");
                 continue;
+            }
+            const generic::RingLaunch l = generic::ring_launch(
+                schedule, generic::codec_of(w), 2 * kStage, n, generic::Epilogue::Store, t);
+            if (generic::ring_sets_back(l.tile, l.direct) &&
+                generic::ring_planes(l, 2 * kStage).parts > generic::ring_signal_bytes()) {
+                fail(name + " " + generic::route_name(route) + " T=" + std::to_string(t) +
+                     ": more sums than signals");
             }
             const int ctas = (static_cast<int>(r->grid_x) + sm.sms - 1) / sm.sms;
             const int held = resident_ctas_per_sm(sm, {.registers             = r->registers,
