@@ -2875,6 +2875,28 @@ Measured against 81784a18b on generated inputs. All / 3.446 / 3.050 / 1.130× / 
   include packets 1.363x (39/168 slower, minimum 0.914x), small 1.088x (67/144 slower, minimum
   0.872x).
 
+### Complete a projected sixteen-way shortlist inside one block
+
+- **Regime.** LinearTopK projected BF16 shortlist, 131072 through 262144 head rows and one to
+  128 columns. The producer emits one sorted list per 1024 rows.
+- **Counted law.** Up to 256 lists of sixteen ordered BF16 keys fit in 4096 words when the local
+  id tie-break is represented by the list position. Every pair of lists covers disjoint, ordered
+  id intervals. A single block can merge independent sets of two or four pairs per half warp
+  then complete the tree without an extra launch or a global intermediate. Compare retaining the
+  full-key lookup at the end and staged ids.
+- **Prediction.** Expect 10 to 30% less time per full merge chain. Include partial producers,
+  remapped and ordinary columns, all-equal scores and native controls.
+- **Check.** Verify all sixteen score/id pairs against host order, including ties at a shortlist
+  boundary and remapped ids. Exercise the actual dispatch, unsorted Q4, FP32 producers and small
+  projected controls. Require exact results and a conservative gain of 5% across the primary
+  grid on at least two GPUs. Reject repeatable control regressions above 2% in the aggregate.
+  Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 4.166 to 3.201 us, 1.303x paired and 1.283x
+  against the faster stock repeat. 359/360 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.033x on RTX 5090 at `131072_32_1024_0_131072`. Other confirmation
+  groups include native 1.000x paired and 0.994x strict (147/170 slower, minimum 0.955x),
+  small 1.001x paired and 0.982x strict (33/45 slower, minimum 0.919x).
+
 ### Let selecting warps finish the Gemma 4 small-token expert map
 
 The current SmallT grouping launches 32 warps even for T2. It

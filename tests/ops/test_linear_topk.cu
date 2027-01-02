@@ -574,6 +574,11 @@ int main() {
         failures += run_projected_subset(hidden, 4096, 129);
         // The last of 33 producer lists ties for first with the first list.
         failures += run_projected_subset(hidden, 33 * 1024, 3);
+        // The ids are reversed by the output map. In both the first
+        // fused group and an incomplete last group, local row 1 wins
+        // an exact score tie against the last physical row.
+        failures += run_projected_subset(hidden, 65 * 1024, 3);
+        failures += run_projected_subset(hidden, 151936, 7);
         failures += run_q4(hidden, base_scores(QType::Q4_G64_FP16, host_hidden));
         std::cout << (failures == 0 ? "OK" : "FAIL") << " linear_topk\n";
         return failures == 0 ? 0 : 1;
