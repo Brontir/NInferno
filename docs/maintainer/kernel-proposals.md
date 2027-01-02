@@ -384,28 +384,6 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
 **On our boards** (decision 417): served in `exact`, +6 % with one chat and +8 % with two on an RTX 3060,
 4070 Ti SUPER and 5070 Ti, texts the same to the byte. Kept.
 
-### Assign one 16-token stripe to each wide result collector
-
-- **Regime.** The wide tile sometimes splits its last wave entirely
-  among helpers. A collector warp then reloads the handed sums of a
-  32-row tile. For 64- and 96-column units a grouped reader still
-  folds 32 tokens before writing any output. Small final waves leave
-  capacity for more readers.
-- **Prediction.** Give each warp 16 tokens and rebalance the CTA count.
-  The per-reader data falls almost by half, with duplicate unit reads.
-  Also compare an extra group of in-flight parts. Expect 10–30% when
-  the resulting reader grid fits a single wave and little at saturation.
-- **Acceptance.** Use actual plans requiring a collector, exercise
-  store, residual and gated consumers, compare bytes and independent
-  exact constants. Require at least 5% on multiple families and a
-  fresh input sweep. Preserve the full ordered accumulation.
-- **Confirmation.** Above four reader warps per SM, extra readers
-  started to lose on saturated plans. Keep the existing mapping above
-  half a full warp block per SM and all 32-column plans. Change seed,
-  sizes and grid widths and check a real Q4_K tile and collector.
-- **Measured.** Final operator comparison across 5 boards in the selected regime,
-  1.156x, 2464/2662 at 1.05x or better, 2 below 1.0x, minimum 0.991x. The weakest cell was RTX 5090 activeaddC64N2048W2R1 K=2560, rows=17.
-
 ### Resolve wide INT8 QSA bitmaps without serial bit enumeration
 
 - **Regime.** A live Qwen3.8-Flash-Next Q2_0 graph at width one and batch
@@ -2625,6 +2603,28 @@ or 20 available register-MMA BF16 Store schedules at the actual model widths.
 The 8-, 4- and 2-way partial sums are compared separately and never exchanged
 as a selector shortcut. Expect >10% versus a matching schedule when the grid
 fits in cache. Watch for bandwidth limits with many independent weight sets.
+
+### Assign one 16-token stripe to each wide result collector
+
+- **Regime.** The wide tile sometimes splits its last wave entirely
+  among helpers. A collector warp then reloads the handed sums of a
+  32-row tile. For 64- and 96-column units a grouped reader still
+  folds 32 tokens before writing any output. Small final waves leave
+  capacity for more readers.
+- **Prediction.** Give each warp 16 tokens and rebalance the CTA count.
+  The per-reader data falls almost by half, with duplicate unit reads.
+  Also compare an extra group of in-flight parts. Expect 10–30% when
+  the resulting reader grid fits a single wave and little at saturation.
+- **Acceptance.** Use actual plans requiring a collector, exercise
+  store, residual and gated consumers, compare bytes and independent
+  exact constants. Require at least 5% on multiple families and a
+  fresh input sweep. Preserve the full ordered accumulation.
+- **Confirmation.** Above four reader warps per SM, extra readers
+  started to lose on saturated plans. Keep the existing mapping above
+  half a full warp block per SM and all 32-column plans. Change seed,
+  sizes and grid widths and check a real Q4_K tile and collector.
+- **Measured.** Final operator comparison across 5 boards in the selected regime,
+  1.156x, 2464/2662 at 1.05x or better, 2 below 1.0x, minimum 0.991x. The weakest cell was RTX 5090 activeaddC64N2048W2R1 K=2560, rows=17.
 
 ### Bound single-row-tile returns by their token span
 
