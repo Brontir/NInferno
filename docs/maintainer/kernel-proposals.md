@@ -1469,6 +1469,38 @@ Four-block occupancy alone left 213 of 788 slower, concentrated in Ampere memory
 
 Measured against 4f786813b on generated inputs. All / 5.421 / 4.661 / 1.163× / 729/956 / 136 / 0.917× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The first pair path lost about 8% on short calls. With only an occupancy check, 213 of 788 cases lost time, especially on Ampere beyond L2. The confirmation adds the working-set guard and uses fresh seeds. Some Ampere means are still close to parity. This measures a warm cache and excludes the upstream FFN.
 
+### Omit empty verification ranks and narrow the raw winner grid on replay
+
+- **Regime.** Original MTP and DFlash graph profiles with at least 8192 vocabulary tiles,
+  already greedy target ids, no penalties, bias or mask on any row. Keep eager, narrow, mixed
+  and updated profiles on their established paths.
+- **Counted law.** The first partial kernel reads config and exits on all such blocks. Every
+  group and every column of the finalizer also exits, apart from group zero and column zero per
+  request. At capture retain the two nodes with their owner. At a transition into raw greedy
+  mode disable the first node and set the second grid to exactly its live blocks. Restore both
+  before changing a profile. No extra graph node or launch and no change to dispatch when graph
+  parameters have been updated from another definition.
+- **Prediction.** Expect at least threefold on a warm captured raw workload. The sampled path
+  should stay flat apart from the first transition to a different replay mode.
+- **Check.** Check all state against the full acceptance pair, with a CPU oracle on the raw
+  path. Vary extents, qualification, token counts, drafts, side paths, replays and profile
+  update. Include sampled and mixed controls and measure first-switch costs separately. Require
+  exact results and a conservative gain of 5% across the primary grid on at least two GPUs.
+  Reject repeatable control regressions above 2% in the aggregate. Report slower cells and
+  controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 29.649 to 4.511 us, 6.575x paired and 6.517x
+  against the faster stock repeat. 1068/1068 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.372x on RTX 5090 at `262144_2_8_2_1`. Other confirmation groups
+  include adjusted 0.996x paired and 0.992x strict (339/356 slower, minimum 0.904x), mixed
+  0.994x paired and 0.988x strict (312/356 slower, minimum 0.885x), sampled 0.998x paired and
+  0.995x strict (338/356 slower, minimum 0.935x), short 1.000x paired and 0.982x strict
+  (286/464 slower, minimum 0.826x).
+- **Transition.** Switching modes costs time. In switch.csv both CUDA node edits are submitted
+  after the start event in the candidate arm. This estimates the resulting replay delay, not
+  the CPU time of the calls. On confirmation, entering raw mode took 29.980 to 6.288 us
+  (4.771x paired, 4.723x strict, floor 1.330x) and returning to sampling took 161.829 to
+  164.987 us (0.981x paired, 0.979x strict, floor 0.893x).
+
 ### Pair adjacent channels only in the two-row Inkling 2 norm
 
 The screen showed no benefit on the existing short full-width path, nor on triplet replication. Keep those, pair the other even, aligned resident two-row calls. Add a twelve-item bucket for 2816..3072. Predict 6 to 16% by halving load and store instructions without changing the order of sums. Require byte parity, >=5% geometric speedup on at least two generations including non-power widths and short sequences. Report slow rows.
