@@ -357,10 +357,9 @@ void TextContext::cut_prefill_parts(std::uint32_t begin, std::int32_t columns) {
     for (const std::uint32_t at : ends) {
         const auto passed = std::count_if(passed_frontiers_.begin(), passed_frontiers_.end(),
                                           [&](std::uint32_t f) { return f > begin && f < at; });
-        prefill_parts_.push_back({.end         = static_cast<std::int32_t>(at - begin),
-                                  .state       = static_cast<std::int32_t>(passed) - 1,
-                                  .source      = prefill_parts_.empty() ? linear_state_source_slot_
-                                                                        : -1,
+        prefill_parts_.push_back({.end    = static_cast<std::int32_t>(at - begin),
+                                  .state  = static_cast<std::int32_t>(passed) - 1,
+                                  .source = prefill_parts_.empty() ? linear_state_source_slot_ : -1,
                                   .destination = linear_state_destination_slot_});
     }
 }
@@ -370,8 +369,8 @@ void TextContext::append_row_parts(const PrefillRow& row, std::int32_t column) {
     std::int32_t source     = row.state_source_slot;
     const auto part         = [&](std::uint32_t at) {
         prefill_parts_.push_back({.end         = column + static_cast<std::int32_t>(at - row.begin),
-                                  .source      = source,
-                                  .destination = row.state_destination_slot});
+                                          .source      = source,
+                                          .destination = row.state_destination_slot});
         source = -1;
     };
     // As cut_prefill_parts cuts a call of the row alone.
@@ -1193,10 +1192,10 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
             auto scope             = work_.scope();
             Tensor a_rows          = columns(a, 2);
             const Tensor gate_rows = columns(gate, 2);
-            ops::causal_softmax_attention(
-                columns(qn, 2), columns(kn, 2), columns(v, 2), columns(cache_positions, 0),
-                Tensor{}, row.table_row, geometry, scale, cache, row.envelope, work_, a_rows,
-                ctx_.execution_view(), &gate_rows);
+            ops::causal_softmax_attention(columns(qn, 2), columns(kn, 2), columns(v, 2),
+                                          columns(cache_positions, 0), Tensor{}, row.table_row,
+                                          geometry, scale, cache, row.envelope, work_, a_rows,
+                                          ctx_.execution_view(), &gate_rows);
         }
     } else if (dense == T && active_sequence_batch_ != 0) {
         const std::int32_t width = active_sequence_width_;
@@ -2651,8 +2650,10 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
 
     struct RowsScope {
         std::vector<AttendedRow>& rows;
+
         ~RowsScope() { rows.clear(); }
     } rows_scope{attended_rows_};
+
     for (std::size_t r = 0, column = 0; r < rows.size(); column += rows[r++].tokens) {
         const std::uint32_t keys = rows[r].begin + rows[r].tokens;
         attended_rows_.push_back({.begin     = static_cast<std::int32_t>(column),
@@ -2668,9 +2669,8 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
     Tensor x = roots.residual;
     ops::embedding(ids_device, *embed_, x, s);
     if constexpr (Tap::enabled) { tap.begin(x); }
-    Tensor xf = prefill_hidden_.data != nullptr
-                    ? matrix_window(prefill_hidden_, len)
-                    : work_.alloc(DType::BF16, {carried_hidden(), len});
+    Tensor xf = prefill_hidden_.data != nullptr ? matrix_window(prefill_hidden_, len)
+                                                : work_.alloc(DType::BF16, {carried_hidden(), len});
     run_layers(x, Phase::Prefill, tap);
     if constexpr (requires { tap.capture_positions(positions, s); }) {
         tap.capture_positions(positions, s);
@@ -2697,7 +2697,7 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
         ops::suppress_tokens(logits, parameters_.model.resources().suppressed_tokens, s);
         Tensor ends = work_.alloc(DType::I32, {taking});
         copy_from_host(ends_host.data(), ends, s);
-        const auto tokens = dimension(parameters_.model.resources().public_token_count);
+        const auto tokens  = dimension(parameters_.model.resources().public_token_count);
         std::int32_t taken = 0;
         for (const PrefillRow& row : rows) {
             if (!row.finalizes()) { continue; }
@@ -2716,11 +2716,11 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
     if (mtp_enabled() && io_.mtp.has_value()) {
         std::int32_t taken = 0;
         for (std::size_t r = 0; r < rows.size(); ++r) {
-            const PrefillRow& row        = rows[r];
-            const AttendedRow& span      = attended_rows_[r];
-            const bool final             = row.finalizes();
-            auto scope                   = work_.scope();
-            const auto window            = qwen3_5::plan_mtp_alignment_window(
+            const PrefillRow& row   = rows[r];
+            const AttendedRow& span = attended_rows_[r];
+            const bool final        = row.finalizes();
+            auto scope              = work_.scope();
+            const auto window       = qwen3_5::plan_mtp_alignment_window(
                 static_cast<std::uint32_t>(row.token_ids.size()), row.begin, row.tokens);
             const std::int32_t from_prompt =
                 span.count - static_cast<std::int32_t>(window.final_column_uses_generated_token);

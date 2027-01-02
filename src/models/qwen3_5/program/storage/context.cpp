@@ -1089,9 +1089,8 @@ PrefillProgress ProgramImpl::advance_prefill(SequenceHandle sequence,
     try {
         const auto& prefill = requests[lane].prefill;
         // An image's units end where its encoder does.
-        const bool narrower =
-            widest != 0 && widest < prefill_chunk && prefill && !prefill->vision &&
-                              !prefill->ahead && !prefill->joint;
+        const bool narrower = widest != 0 && widest < prefill_chunk && prefill &&
+                              !prefill->vision && !prefill->ahead && !prefill->joint;
         const std::uint64_t units = narrower ? prefill_units_left(*prefill, prefill->cursor) : 0;
         runtime::PrefillStepResult step =
             advance_prefill_raw(lane, narrower ? widest : prefill_chunk, failed_timing);

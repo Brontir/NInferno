@@ -2964,14 +2964,15 @@ private:
                 // A request waiting on lease pages keeps them from newcomers, so it cannot wait
                 // forever behind a stream of admissions.
                 if (!any_lease_parked() &&
-                    scheduler_.should_attempt_admission(
-                        have_pending, admission_check_pending, !membership.empty(),
-                        previous_unit_was_decode, planning_blocked, prompt_joins_round(1),
-                        prompts_open) &&
+                    scheduler_.should_attempt_admission(have_pending, admission_check_pending,
+                                                        !membership.empty(),
+                                                        previous_unit_was_decode, planning_blocked,
+                                                        prompt_joins_round(1), prompts_open) &&
                     consume_admission_check()) {
                     (void)try_admit_one();
                     // One that had nothing to copy is there already: then the next.
-                    if (!materializing_ && admission_check_pending_.load(std::memory_order_acquire) &&
+                    if (!materializing_ &&
+                        admission_check_pending_.load(std::memory_order_acquire) &&
                         have_waiting_requests() && joint_prompts().open) {
                         set_host_work_class(HostWorkClass::Control);
                         finish_engine_phase(boundary, EngineHostPhase::Boundary);

@@ -760,8 +760,8 @@ public:
     [[nodiscard]] bool has_unsettled_state_fork() const noexcept;
     [[nodiscard]] PrefillProgress advance_prefill(SequenceHandle sequence,
                                                   runtime::ExecutionTiming* failed_timing,
-                                                  runtime::TokenMaskSource* masks = nullptr,
-                                                  std::uint32_t widest            = 0,
+                                                  runtime::TokenMaskSource* masks        = nullptr,
+                                                  std::uint32_t widest                   = 0,
                                                   std::span<const SequenceHandle> beside = {});
     [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;
     [[nodiscard]] bool joint_prefill_waits(SequenceHandle sequence) const;
@@ -770,9 +770,10 @@ public:
     // (RequestControl::Prefill::Joint).
     void prefill_joint(std::span<const std::uint32_t> lanes);
     // Of a prefill call: the sequence as it stands, in this work memory.
-    [[nodiscard]] execution::PrefillContext
-    prefill_context(SequenceState& sequence, const RequestControl::Prefill& staged,
-                    WorkspaceArena& call_work, Tensor& hidden, std::uint32_t chunk);
+    [[nodiscard]] execution::PrefillContext prefill_context(SequenceState& sequence,
+                                                            const RequestControl::Prefill& staged,
+                                                            WorkspaceArena& call_work,
+                                                            Tensor& hidden, std::uint32_t chunk);
     // Gives the sequence an image of its own, where it still reads another's.
     void settle_fork_by_copy(SequenceState& sequence);
     // The same before a bridge that writes the heads' state in the image (heads_write_image).

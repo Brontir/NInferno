@@ -200,13 +200,12 @@ int main() {
     scheduler.allow_joint_prefill(true);
     scheduler.set_prefill_lane(0);
     scheduler.set_prefill_lane(2);
-    failures += check(!scheduler.should_attempt_admission(true, true, false, false, false) &&
-                          scheduler.should_attempt_admission(true, true, false, false, false, false,
-                                                             true) &&
-                          !scheduler.should_attempt_admission(true, true, false, false, true, false,
-                                                              true) &&
-                          scheduler.owns_prefill_lane(0) && scheduler.owns_prefill_lane(2),
-                      "joint prefill: a further prompt is admitted only while the others wait");
+    failures += check(
+        !scheduler.should_attempt_admission(true, true, false, false, false) &&
+            scheduler.should_attempt_admission(true, true, false, false, false, false, true) &&
+            !scheduler.should_attempt_admission(true, true, false, false, true, false, true) &&
+            scheduler.owns_prefill_lane(0) && scheduler.owns_prefill_lane(2),
+        "joint prefill: a further prompt is admitted only while the others wait");
     scheduler.clear_prefill_lane(0);
     scheduler.clear_prefill_lane(2);
     scheduler.allow_joint_prefill(false);

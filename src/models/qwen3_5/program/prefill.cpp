@@ -136,8 +136,8 @@ void prefill_joint(std::span<JointPrefillRow> rows) {
         card.prefill_rows(columns, propose);
         return;
     }
-    DFlashFeatureSink sink = dflash_feature_sink(
-        first, [&](const Tensor& features, const Tensor& positions, bool) {
+    DFlashFeatureSink sink =
+        dflash_feature_sink(first, [&](const Tensor& features, const Tensor& positions, bool) {
             std::int32_t column = 0;
             for (JointPrefillRow& row : rows) {
                 const auto count = static_cast<std::int32_t>(row.tokens);
@@ -1248,8 +1248,7 @@ execution::PrefillContext ProgramImpl::prefill_context(SequenceState& sequence,
 void ProgramImpl::bridge_before_suffix(SequenceState& sequence, RequestControl::Prefill& staged,
                                        execution::PrefillContext& context) {
     if (staged.mtp_bridge != MtpBridgeMode::BeforeSuffix) { return; }
-    if (staged.cursor != staged.base || staged.base == 0 ||
-        staged.cursor >= staged.prompt_tokens) {
+    if (staged.cursor != staged.base || staged.base == 0 || staged.cursor >= staged.prompt_tokens) {
         throw std::logic_error("staged MTP bridge is outside the reusable suffix");
     }
     mark_workspace_usage(workspace_plan.mtp_prefill);
@@ -1264,10 +1263,10 @@ void ProgramImpl::bridge_before_suffix(SequenceState& sequence, RequestControl::
     } else {
         Tensor bridge_token = io.mtp->target_input_ids.slice(0, 0, 1);
         const TokenId token = staged.prompt.token_ids[staged.base];
-        CUDA_CHECK(cudaMemcpyAsync(bridge_token.data, &token, sizeof(token),
-                                   cudaMemcpyHostToDevice, device.stream));
-        model.mtp_bridge_and_propose(context, bridge_token, previous_hidden,
-                                     bridge.position, bridge.rope_position, false);
+        CUDA_CHECK(cudaMemcpyAsync(bridge_token.data, &token, sizeof(token), cudaMemcpyHostToDevice,
+                                   device.stream));
+        model.mtp_bridge_and_propose(context, bridge_token, previous_hidden, bridge.position,
+                                     bridge.rope_position, false);
     }
     sequence.mtp_kv_valid = staged.base;
     commit_sequence_kv(sequence, sequence.text_kv_valid, backend_kv_valid(sequence));
@@ -1321,7 +1320,7 @@ void ProgramImpl::settle_forks_by_copy() {
 
 void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
     runtime::ExecutionTimingRecorder timing(runtime::ExecutionTimingPhase::Submit);
-    const auto started = Clock::now();
+    const auto started     = Clock::now();
     round_after_other_work = true;
     try {
         std::vector<execution::JointPrefillRow> rows;
@@ -1330,8 +1329,8 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
         runtime::PrefillWork work_done{.chunks = 1};
         runtime::MaskedUnit masks(token_masks.get(), active_masks, lanes);
         for (std::size_t r = 0; r < lanes.size(); ++r) {
-            SequenceState& sequence          = active_sequence(lanes[r]);
-            RequestControl::Prefill& staged  = *requests[lanes[r]].prefill;
+            SequenceState& sequence         = active_sequence(lanes[r]);
+            RequestControl::Prefill& staged = *requests[lanes[r]].prefill;
             settle_fork_for_bridge(sequence, staged);
             execution::PrefillContext context =
                 prefill_context(sequence, staged, work, prefill_hidden, prefill_chunk);
@@ -1344,8 +1343,8 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
             if (staged.next_capture < staged.capture_groups.size()) {
                 end = std::min(end, staged.capture_groups[staged.next_capture].frontier);
             }
-            const runtime::PrefillWork own = runtime::make_prefill_work(
-                staged.cursor, end - staged.cursor, 0, 0, prefill_chunk);
+            const runtime::PrefillWork own =
+                runtime::make_prefill_work(staged.cursor, end - staged.cursor, 0, 0, prefill_chunk);
             work_done.tokens += own.tokens;
             work_done.attention_pairs += own.attention_pairs;
             rows.push_back({.state  = context,
@@ -1750,9 +1749,8 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             }
         }
         Tensor& hidden = lent ? lent->prefill_hidden : prefill_hidden;
-        execution::PrefillContext schedule_state =
-            prefill_context(sequence, staged, lent ? lent->work : work, hidden,
-                            lent ? chunk : prefill_chunk);
+        execution::PrefillContext schedule_state = prefill_context(
+            sequence, staged, lent ? lent->work : work, hidden, lent ? chunk : prefill_chunk);
         schedule_state.rewrite_checkpoint_hidden = rewrite_capture_hidden_ptr;
         // Forced tokens of another lane, or another lane's bind, may have repointed the prefill KV
         // row scalars since this lane's bind; every prefill step publishes its own rows.

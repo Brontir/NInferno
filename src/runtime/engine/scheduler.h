@@ -236,7 +236,7 @@ public:
     [[nodiscard]] bool should_attempt_admission(bool have_pending, bool admission_check_pending,
                                                 bool have_decode, bool previous_unit_was_decode,
                                                 bool context_transaction,
-                                                bool round_can_wait = false,
+                                                bool round_can_wait  = false,
                                                 bool prompt_can_wait = false) const noexcept {
         return have_pending && admission_check_pending && !context_transaction &&
                (concurrent_prefill_ || prefill_lanes_ == 0 || prompt_can_wait) &&

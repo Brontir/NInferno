@@ -138,9 +138,8 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
         next.push_back({.text = fork(text, i % 2 == 0 ? 66U : 30U, 200 + i), .tokens = tokens});
         // One token under the grammar, the call's own: this model waits for the device inside a
         // round, where the host has yet to release the mask of a row in the same round.
-        asks.push_back({.text        = std::move(text),
-                        .tokens      = i == 3 ? 1U : tokens,
-                        .constrained = i == 3});
+        asks.push_back(
+            {.text = std::move(text), .tokens = i == 3 ? 1U : tokens, .constrained = i == 3});
     }
     std::uint32_t seed = 7000;
     for (const auto* round : {&asks, &next}) {
@@ -158,7 +157,8 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
                       std::to_string(together[i].reused_prompt_tokens) + " tokens, not 64");
             check(same_answer(together[i], alone),
                   name + ": prompt " + std::to_string(i) + " has another answer than alone: '" +
-                      together[i].content + "', not '" + alone.content + "' " + together[i].constraint.violation);
+                      together[i].content + "', not '" + alone.content + "' " +
+                      together[i].constraint.violation);
         }
     }
     check_state(engine, name);
@@ -173,8 +173,8 @@ void test_long_beside_short() {
                                 {.text = prompt(303, 450)}};
     const auto together = burst(engine, 7100, asks);
     for (std::size_t i = 0; i < asks.size(); ++i) {
-        check(same_answer(together[i], engine.run(asks[i].text, asks[i].tokens, false,
-                                                  options_of(asks[i]))),
+        check(same_answer(together[i],
+                          engine.run(asks[i].text, asks[i].tokens, false, options_of(asks[i]))),
               "a long prompt among short ones: another answer for " + std::to_string(i));
     }
     check_state(engine, "a long prompt among short ones");
