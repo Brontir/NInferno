@@ -4108,6 +4108,25 @@ for odd T and for larger benchmark-only calls. Check T=1–128 including both en
 Test doubled parallelism at T=2 separately. A failure at T=2 would support restricting
 the paired route to at least two tokens per run.
 
+### Resolve the sliding storage kind before the Gemma copy
+
+- **Regime.** Gemma 4 transient attention rows copied to a shorter ring, both slot and paged storage, BF16 and coded rows. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/softmax_attention/gemma4/kv_copy.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The source always lives in slots. The optional page table on the destination is known at launch. Separate slot and page addressing so the paged kernel issues the physical page fetch alongside its source divide.
+- **Prediction.** 0.73 to 0.94 of original time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 4104 target cases, median stage time moved from
+  1.8493 to 1.5479 us. The geometric mean paired speedup was 1.173x.
+  The confirmation ranged from 1.140x to 1.196x per GPU.
+  3771 cases cleared 1.05x, 0 lost and the weakest reached 1.002x.
+  Both arms passed the independent reference and byte checks.
+
 ### Specialize role loops for the contiguous coded Gemma 4 call buffer
 
 - **Regime.** D256 coded prefill, no page table, bindings or stored-count tensor, single sequence, complete groups of 8 query and KV heads, one CTA per token. The gap map has no isolated row for this attention-side
