@@ -447,6 +447,25 @@ Measured against 4f786813b on generated inputs. All / 10.119 / 7.069 / 1.431× /
   groups include offset 1.000x paired and 0.998x strict (77/105 slower, minimum 0.986x), short
   1.000x paired and 0.994x strict (334/460 slower, minimum 0.884x).
 
+### Match one causal KV column stripe with one table ballot
+
+- **Regime.** Four through thirty-two scheduled causal cache moves with a fixed-width plane fitting a 256-thread stripe. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/softmax_attention/dense/causal_cache/kv_move.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The unbounded one-packet path regressed on entirely empty second stripes. Require that the complete table fit a single ballot and that the widest plane fit a single pass. Remove both outer-stripe iteration and the inner strided loop. The fallback retains the original ordered mover above either limit.
+- **Prediction.** 0.65 to 0.94 of baseline. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 6368 target cases, median stage time moved from
+  4.0749 to 3.3408 us. The geometric mean paired speedup was 1.184x.
+  The confirmation ranged from 1.138x to 1.212x per GPU.
+  5463 cases cleared 1.05x, 79 lost and the weakest reached 0.973x.
+  Both arms passed the independent reference and byte checks.
+
 ### Share the INT8 G64 cache write across eight adjacent lanes
 
 - **Regime.** Standalone D256 full append with two or four KV heads. One
