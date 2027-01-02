@@ -773,6 +773,10 @@ public:
     [[nodiscard]] execution::PrefillContext
     prefill_context(SequenceState& sequence, const RequestControl::Prefill& staged,
                     WorkspaceArena& call_work, Tensor& hidden, std::uint32_t chunk);
+    // Gives the sequence an image of its own, where it still reads another's.
+    void settle_fork_by_copy(SequenceState& sequence);
+    // The same before a bridge that writes the heads' state in the image (heads_write_image).
+    void settle_fork_for_bridge(SequenceState& sequence, const RequestControl::Prefill& staged);
     // The MTP head's row before a reused prefix's end, whose next token the prompt brings.
     void bridge_before_suffix(SequenceState& sequence, RequestControl::Prefill& staged,
                               execution::PrefillContext& context);

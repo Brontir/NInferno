@@ -1274,6 +1274,20 @@ void ProgramImpl::bridge_before_suffix(SequenceState& sequence, RequestControl::
     staged.mtp_bridge = MtpBridgeMode::None;
 }
 
+void ProgramImpl::settle_fork_by_copy(SequenceState& sequence) {
+    if (!sequence.state.fork_pending) { return; }
+    const StateImageSelectors fork = state_selectors(sequence);
+    state_images->copy_slot(fork.source, fork.destination, device.stream);
+    settle_state_fork(sequence);
+}
+
+void ProgramImpl::settle_fork_for_bridge(SequenceState& sequence,
+                                         const RequestControl::Prefill& staged) {
+    if (staged.mtp_bridge != MtpBridgeMode::None && model.traits().heads_write_image) {
+        settle_fork_by_copy(sequence);
+    }
+}
+
 std::uint32_t ProgramImpl::joint_prefill_tokens(SequenceHandle handle) const {
     if (!model.traits().joint_prompts || !io.ordinary || !valid_sequence(handle)) { return 0; }
     const RequestControl& request = requests[ContractAccess::lane(handle).value];
@@ -1301,11 +1315,7 @@ void ProgramImpl::settle_prefill_forks() {
         if (requests[lane].lifecycle != Lifecycle::Prefilling || !requests[lane].prefill) {
             continue;
         }
-        SequenceState& sequence = active_sequence(lane);
-        if (!sequence.state.fork_pending) { continue; }
-        const StateImageSelectors fork = state_selectors(sequence);
-        state_images->copy_slot(fork.source, fork.destination, device.stream);
-        settle_state_fork(sequence);
+        settle_fork_by_copy(active_sequence(lane));
     }
 }
 
@@ -1322,6 +1332,7 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
         for (std::size_t r = 0; r < lanes.size(); ++r) {
             SequenceState& sequence          = active_sequence(lanes[r]);
             RequestControl::Prefill& staged  = *requests[lanes[r]].prefill;
+            settle_fork_for_bridge(sequence, staged);
             execution::PrefillContext context =
                 prefill_context(sequence, staged, work, prefill_hidden, prefill_chunk);
             context.text_kv_table_row = text_kv_addresses->bound_row(sequence.kv->text);
@@ -1677,13 +1688,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 .timing  = timing.finish(),
             };
         }
-        // The bridge writes the heads' state: in the sequence's own image, which has to be there.
-        if (staged.mtp_bridge != MtpBridgeMode::None && model.traits().heads_write_image &&
-            sequence.state.fork_pending) {
-            const StateImageSelectors fork = state_selectors(sequence);
-            state_images->copy_slot(fork.source, fork.destination, device.stream);
-            settle_state_fork(sequence);
-        }
+        settle_fork_for_bridge(sequence, staged);
         StateImageSelectors selectors = state_selectors(sequence);
         Tensor rewrite_capture_hidden;
         Tensor* rewrite_capture_hidden_ptr = nullptr;

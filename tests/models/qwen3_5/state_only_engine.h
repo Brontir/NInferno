@@ -292,6 +292,7 @@ public:
                    .public_tokens     = kTokens,
                    .max_positions     = 1U << 20U,
                    .joined_prefill    = ninferno::models::family_joins_prefill(shape_.family),
+                   .joint_prompts     = ring_window == 0,
                    .heads_write_image = drafter_ == ninferno::SpeculativeBackend::Mtp};
         if (drafter_ == ninferno::SpeculativeBackend::DFlash) {
             shape_.drafter             = {.full_layers          = 1,
@@ -318,6 +319,8 @@ public:
     mutable std::atomic<bool> nan_in_round{false};
     mutable Texts texts;
     mutable std::size_t contexts = 0; // appends of the drafter's context
+    mutable std::atomic<std::size_t> joint_calls{0};
+    mutable std::atomic<std::size_t> joint_rows{0};
 
     [[nodiscard]] const detail::ModelTraits& traits() const noexcept override { return traits_; }
 
@@ -453,6 +456,31 @@ public:
             after_call(call.base, call.base + call.len, state.passed_frontiers.size());
         }
         return {.processed_tokens = call.len, .finalized = call.is_last, .timing = timing.finish()};
+    }
+
+    // Each row as a call of its own would leave it, its outputs moved to where a joint call's go.
+    void prefill_joint(std::span<exec::JointPrefillRow> rows) const override {
+        exec::ExecutionCore& core = rows.front().state.execution;
+        const cudaStream_t stream = core.device.stream;
+        auto& out                 = *core.io.ordinary;
+        std::vector<std::uint16_t> columns;
+        std::int32_t taken = 0;
+        for (exec::JointPrefillRow& row : rows) {
+            const auto count = static_cast<std::int32_t>(row.tokens);
+            (void)prefill_text_chunk(row.state, row.ids, row.tokens, std::nullopt, row.finalizes());
+            const auto own = read<std::uint16_t>(core.prefill_hidden.slice(1, 0, count), stream);
+            columns.insert(columns.end(), own.begin(), own.end());
+            if (!row.finalizes()) { continue; }
+            const auto token = read<TokenId>(core.io.token, stream);
+            write(out.sampled_tokens.slice(0, taken, 1).data, token.data(), sizeof(TokenId),
+                  stream);
+            const Tensor last = out.hidden.slice(1, taken++, 1);
+            write(last.data, own.data() + own.size() - kHidden, last.bytes(), stream);
+        }
+        write(core.prefill_hidden.data, columns.data(), columns.size() * sizeof(columns[0]),
+              stream);
+        ++joint_calls;
+        joint_rows += rows.size();
     }
 
     // A row of the drafter's context is the text up to there, as the target's own row is: one in
