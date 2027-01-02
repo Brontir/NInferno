@@ -511,8 +511,8 @@ public:
             bool restore                  = false;
             // Leaves the target it completes to the pending ones, which are assessed best first.
             bool deferred = false;
-            // Scans what can be done to a source as it stands, and the least that an option which
-            // leaves a place in the catalog gives up.
+            // Scans, for the first time, what can be done to a source that leaves no place in the
+            // catalog, and the least that an option which frees one gives up.
             bool first_scan          = false;
             std::uint64_t least_loss = std::numeric_limits<std::uint64_t>::max();
             // The best of those options that is a whole plan, in the order of exact plans.
@@ -559,7 +559,7 @@ public:
             path.parent = rank_guidance(candidate, session.guidance(target));
             path.repair = path.parent.requires_exact_feedback;
             path.visited.push_back(path.parent.stable_target_ordinal);
-            path.first_scan = !restore && !deferred;
+            path.first_scan = !restore && !deferred && !path.parent.logical_ready;
             path.least_loss = std::numeric_limits<std::uint64_t>::max();
             path.whole.reset();
             path.cursor.emplace(session.begin_construction(target, restore));
@@ -614,15 +614,14 @@ public:
             if (!step.exhausted) { return; }
             if (path.first_scan) {
                 path.first_scan = false;
-                if (!path.parent.logical_ready &&
-                    path.least_loss != std::numeric_limits<std::uint64_t>::max()) {
+                if (path.least_loss != std::numeric_limits<std::uint64_t>::max()) {
                     least_loss[path.candidate_index] = path.least_loss;
                     settle();
-                    // No plan gives up less: the further actions of another choice gain nothing.
-                    if (path.whole && path.whole->lost_ns == path.least_loss) {
-                        path.best        = path.whole;
-                        path.best_option = path.whole_option;
-                    }
+                }
+                // No plan gives up less: the further actions of another choice gain nothing.
+                if (path.whole && path.whole->lost_ns == path.least_loss) {
+                    path.best        = path.whole;
+                    path.best_option = path.whole_option;
                 }
             }
             if (!path.best || optional_targets >= kTargetBudget) {
@@ -693,8 +692,8 @@ public:
                 path.repair = true;
             }
         };
-        // A path starts once those before it know what can be done to their sources: two paths from
-        // one source scan the same, and a source that cannot win any more is not scanned.
+        // While a path scans such a source for the first time no other starts: a second path from
+        // it would scan the same, and the source of a third may have no chance any more.
         const auto scanning = [&] {
             return std::any_of(paths.begin(), paths.end(),
                                [](const auto& path) { return path.cursor && path.first_scan; });
