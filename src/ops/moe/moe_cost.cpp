@@ -145,9 +145,8 @@ std::optional<MoeStagePrice> price_moe_stage(const MoeStageShape& shape, MoeStag
     // The pass that widens x before a gate/up stage, run on every call (nothing caches it): it
     // reads the T rows of x at the router's width and writes them at the bank's K.
     //   - A padded x on the register MMA: moe.cpp run (`g.input != g.hidden`, the stage neither
-    //     W4A8, Volta's nor R8) builds the [T][g.input] BF16 copy in ws.padded_x, a
-    //     cudaMemcpy2DAsync of the g.hidden live values and a cudaMemset2DAsync of the zero tail;
-    //     the kernel then reads that copy (act_read).
+    //     W4A8, Volta's nor R8) builds the [T][g.input] BF16 copy in ws.padded_x with
+    //     launch_padded_input. The kernel then reads that copy (act_read).
     //   - Volta's HMMA, padded or not: moe.cpp run, launch_volta_x_f16(x, g.hidden, t, g.hidden,
     //     g.input, ...) converts the g.hidden BF16 values of each row to an f16 row of g.input
     //     (moe_volta_hmma.cu volta_x_f16_kernel, the tail written as zeros).

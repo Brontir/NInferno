@@ -3330,6 +3330,33 @@ Keep the original byte, gain and round-value acceptance.
 
 - A/B for slot ranking on RTX 2070, RTX 3070, RTX 3090, RTX 4090 and RTX 5090. At 256 or more slots, 8, 32 and 64 assignments, the planner ran 1.1974–1.8872× as fast by device and width. 165/165 graphs cleared 5% against the faster of #2358 and #2375. Below 256 slots the aggregate was 1.0868×, worst 0.9510× on RTX 5090, 8 assignments and 17 slots (4.522 → 4.752 µs). Full hits were 0.9994× on this holdout. A Turing screen showed a full-hit regression in a combined binary. With the production translation unit in separate processes the all-hit planner and stage groups were 1.0004–1.0008× against #2375. An independent stable sort checked routing and the copied bytes. No transfer or model timing.
 
+### Widen a padded expert input with a single cooperative copy
+
+- **Regime.** Nemotron-H IQ3_XXS can have a 2688-value BF16 input and a gate/up
+  bank of width 2816. Register-MMA experts currently copy the live rectangle,
+  then clear the separate tail rectangle. This is a fixed cost even for T=1.
+  W4A8, Volta HMMA and R8 paths have their own input preparation.
+- **Prediction.** One tiled kernel can copy eight values per lane or write the
+  padding at the same time. Avoid the second launch and the small strided
+  D2D copies. Compare 128 and 256 threads per CTA. Expect at least 1.2x on
+  short calls and better use of bandwidth in long runs.
+- **Acceptance.** Compare against the original two CUDA operations and a repeat
+  at 2688+128 and other widths and pad sizes. Require 1.05x geomean or more
+  on two GPU families and no repeatable losses over 5%. Compare every byte
+  to both stock and host, check guard regions, misalignment and more rows
+  than the grid height limit. Hold out a seed and widths. No throughput claim.
+
+- **Confirmation plan.** 128 threads was the stronger choice in initial runs.
+  Recheck with extra widths, a fresh seed and a different set of boards.
+  Include misaligned addresses in the timing sweep as unchanged controls.
+- **Streaming cutoff.** A 34 MiB source and destination on a 32 MiB L2
+  regressed twice (0.917x and 0.946x). Separate D2D copies can use a
+  copy engine instead of evicting the two planes from L2. Retain the prior
+  path whenever the combined footprint exceeds cache or its size is
+  unknown. Repeat all widths and additional large calls on a fresh seed.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  1.721x, 921/921 at 1.05x or better, 0 below 1.0x, minimum 1.092x. The weakest cell was RTX 5090 pad256 K=2816, rows=135.
+
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
   (Qwen4-35B-A3B UD-Q4_K_M, 19.7 GiB of experts, on 12 GB cards; UD-IQ3_XXS, 13.6 GiB, on 24-32

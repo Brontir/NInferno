@@ -3871,6 +3871,34 @@ int check_nvfp4_down_shift(int inter, int down, bool split, bool bias = false, i
     return failures;
 }
 
+// H = 2688, K = 2816 in padded Nemotron-H banks. The input may start a
+// single BF16 past an allocation's base. Exercise the original fallback too.
+int check_padded_input() {
+    constexpr std::size_t h = 2688, k = 2816, rows = 33;
+    std::vector<std::uint16_t> x(rows * h + 1), y(rows * k + 2);
+    for (std::size_t i = 0; i < x.size(); ++i) x[i] = static_cast<std::uint16_t>(i);
+    DeviceBuffer input(x.size() * 2), out(y.size() * 2);
+    check(cudaMemcpy(input.p, x.data(), input.bytes, cudaMemcpyHostToDevice), "padded input");
+    for (int offset : {0, 1}) {
+        check(cudaMemset(out.p, 0x55, out.bytes), "padded guard");
+        ops::detail::moe::launch_padded_input(static_cast<std::uint16_t*>(input.p) + offset, h, k,
+                                              rows, static_cast<std::uint16_t*>(out.p) + offset,
+                                              nullptr);
+        check(cudaMemcpy(y.data(), out.p, out.bytes, cudaMemcpyDeviceToHost), "widened row");
+        for (std::size_t i = 0; i < y.size(); ++i) {
+            const auto at   = i - offset;
+            const auto want = at >= rows * k ? 0x5555U
+                              : at % k >= h  ? 0U
+                                             : x[offset + (at / k) * h + at % k];
+            if (y[i] != want) {
+                std::cerr << "Padded BF16 input differs at " << i << "\n";
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 // Layers whose gates and ups are two banks (MoeWeights::up): on every route of every width, under
 // the A16 and the A8 policy, against the oracle, and a token's bytes the same in every call. The
 // pairs are those of unsloth's Qwen4 35B files of 28 December 2026 and wider ones a GGUF may mix.
@@ -4525,6 +4553,7 @@ int main(int argc, char** argv) {
             failures += check_nvfp4_down_shift(1152, 0, true, false, 2048);
             failures += check_nvfp4_down_shift(1024, 0, false, true);
             // 2. Shipped-class geometries (oss_like, qwen3_like) on the default routes.
+            failures += check_padded_input();
             // 1b. A gate/up bank zero-padded past H (Nemotron-H's padded GGUF: H 2688, K 2816): the
             //     Op widens x with zeros, at decode (R8 and A16) and prefill widths.
             for (const QType q : {QType::GGML_IQ3_XXS, QType::GGML_Q4_K, QType::BF16}) {
