@@ -10373,6 +10373,27 @@ latency variant in kernel facts. The fit keeps its original inputs
 until a new race. The numbers above concern one projection only.
 
 
+### Land and collect the prompt boundary columns with one grid per fan-out
+
+Joint prefill in dense, Gemma 4 and Nemotron-H. A tiny bf16 copy for each completed row takes B submissions in the shared head, as do the other direction in Gemma and the last MTP states in Nemotron. Send pairs of device addresses by value and schedule all selected vectors together. Predict at least 3x at 4 to 16 selected rows in eager mode and a gain at 2 or 3. Report graph replay, single rows and tails. Require exact byte equality over selected and skipped columns, plus at least 1.05x in aggregate.
+
+For both arms compare source, destination, every skipped column and the guards to independent host copies. The timed arm includes descriptor construction from the selected addresses. Common Tensor views and request selection are outside the timing.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 4060 Ti | 7.657 | 1.504 | 5.093× | 120/120 | 0 | 2.532× |
+| RTX 5080 | 13.871 | 3.017 | 4.612× | 120/120 | 0 | 2.312× |
+| RTX 5090 | 13.699 | 3.007 | 4.561× | 120/120 | 0 | 2.306× |
+| All | 11.331 | 2.389 | 4.750× | 360/360 | 0 | 2.306× |
+
+The key is hidden width, selected columns, direction (0 gather, 1 scatter), spacing. The primary confirmation contains every measured eager active size inside the current concurrency cap (2, 3, 4, 5 and 8). Spacing 1 is contiguous and 32 picks an arbitrary position in each group of 32. The larger probe widths belong to stress tests.
+
+CUDA 12.8.93. Isolated operators from `5860d1f0203847c7fbde28cd0f57d7e5bf802da5` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. Stream events bracket consecutive eager submissions. Eager time includes device idle bubbles due to host dispatch. This measures a warm stream on reused buffers, not cold DRAM bandwidth. Graph controls use one capture per arm and time replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 100825 and 11 pairs. The lowest primary ratio is on RTX 5090 at `8192-2-0-1`.
+
+The complete `tests/models/qwen3_5/test_prompt_columns.cpp` source in this branch also passed as a standalone Linux CUDA executable on RTX 2080 Ti, RTX 3080, RTX 4060 Ti, RTX 5080, RTX 5090. This exercises the compiled launcher in both directions and the byte fallback. The original 4–16 prediction overestimated the production concurrency cap. Restricting that band to 4–8 gives 15.505 to 2.388 µs, 6.502×, 216/216 at 1.05× or better, 0 slower, minimum 4.571×. The table includes 2 and 3 as well. Graph replay on all active sizes gives 3.955 to 2.029 µs, 1.949×, 314/360 at 1.05× or better, 16 slower, minimum 0.973×. These calls run during eager prefill. The pooled control below includes graph replay, the fallback and sizes beyond eight.
+
+Outside the primary interval, 10.684 to 2.386 µs, 4.478×, 890/1092 at 1.05× or better, 116 slower, minimum 0.973×.
+
 ### Use two waves of selected hidden packets for MTP
 
 - **Regime.** Standalone Qwen and Nemotron MTP hidden-column selection. Require two complete

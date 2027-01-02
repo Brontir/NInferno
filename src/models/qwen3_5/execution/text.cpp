@@ -1,6 +1,7 @@
 #include "models/qwen3_5/execution/text.h"
 #include "models/qwen3_5/execution/prefill_cuts.h"
 #include "models/qwen3_5/program/internal.h"
+#include "models/qwen3_5/program/prompt_columns.h"
 #include "models/qwen3_5/execution/attention.h"
 #include "models/qwen3_5/execution/gdn.h"
 #include "models/qwen3_5/execution/ffn.h"
@@ -2973,13 +2974,15 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
                             ? work_.alloc(DType::BF16, {dimension(config_.hidden_size), taking})
                             : out.hidden.slice(1, 0, taking);
         Tensor logits = out.logits.slice(1, 0, taking);
+        PromptColumns landing{};
         for (std::int32_t r = 0, taken = 0; r < static_cast<std::int32_t>(rows.size()); ++r) {
             if (!rows[static_cast<std::size_t>(r)].finalizes()) { continue; }
             const AttendedRow& row = attended_rows_[static_cast<std::size_t>(r)];
             const Tensor last      = xh.slice(1, row.begin + row.count - 1, 1);
-            CUDA_CHECK(cudaMemcpyAsync(hidden.slice(1, taken++, 1).data, last.data, last.bytes(),
-                                       cudaMemcpyDeviceToDevice, s));
+            landing.columns[taken] = {last.data, hidden.slice(1, taken, 1).data};
+            ++taken;
         }
+        submit_prompt_columns(landing, taking, xh.slice(1, 0, 1).bytes(), s);
         {
             auto scope = work_.scope();
             project(hidden, *lm_head_, logits, work_, s);

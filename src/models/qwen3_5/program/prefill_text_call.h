@@ -7,6 +7,7 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "models/qwen3_5/program/context.h"
+#include "models/qwen3_5/program/prompt_columns.h"
 #include "ninferno/ops/argmax.h"
 #include "ninferno/ops/position.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -189,18 +190,19 @@ std::int32_t finish_joint_prefill(std::span<JointPrefillRow> rows, const Tensor&
     const cudaStream_t s = core.device.stream;
     auto& out            = *core.io.ordinary;
     std::vector<std::int32_t> ends;
+    PromptColumns landing{};
     std::int32_t column = 0;
     for (const JointPrefillRow& row : rows) {
         column += static_cast<std::int32_t>(row.tokens);
         if (!row.finalizes()) { continue; }
         const Tensor last = hidden.slice(1, column - 1, 1);
         const Tensor kept = out.hidden.slice(1, static_cast<std::int32_t>(ends.size()), 1);
-        CUDA_CHECK(
-            cudaMemcpyAsync(kept.data, last.data, last.bytes(), cudaMemcpyDeviceToDevice, s));
+        landing.columns[ends.size()] = {last.data, kept.data};
         ends.push_back(static_cast<std::int32_t>(row.ids.size()));
     }
     const auto taking = static_cast<std::int32_t>(ends.size());
     if (taking == 0) { return 0; }
+    submit_prompt_columns(landing, taking, hidden.slice(1, 0, 1).bytes(), s);
     // A round's head, as after a prompt read alone (finish_prefill_text).
     const ops::ScopedPrefillRoutes speed_routes(false);
     auto scope    = core.work.scope();

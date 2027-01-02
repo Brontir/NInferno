@@ -732,11 +732,12 @@ void NemotronExecution::prefill_joint(std::span<program::JointPrefillRow> rows) 
     // The first draft of each prompt that ends here, a drafter's step as in a round.
     const ops::ScopedPrefillRoutes speed_routes(false);
     Tensor last = core.work.alloc(DType::BF16, {c_.hidden_size, taken});
+    program::PromptColumns landing{};
     for (std::int32_t i = 0; i < taken; ++i) {
         const Tensor from = u.slice(1, ends[i], 1);
-        CUDA_CHECK(cudaMemcpyAsync(last.slice(1, i, 1).data, from.data, from.bytes(),
-                                   cudaMemcpyDeviceToDevice, s));
+        landing.columns[i] = {from.data, last.slice(1, i, 1).data};
     }
+    program::submit_prompt_columns(landing, taken, u.slice(1, 0, 1).bytes(), s);
     Tensor logits = out.logits.slice(1, 0, taken);
     Tensor drafts = out.step_tokens.slice(0, 0, taken);
     mtp_pass_->propose(core.work, last, logits, drafts, traits_.public_tokens,
