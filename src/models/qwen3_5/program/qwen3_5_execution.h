@@ -67,6 +67,7 @@ public:
                              execution::VisionPrefill& vision, std::uint32_t nominal_length,
                              std::optional<std::uint32_t> split_frontier,
                              bool finalize_at_end) const override;
+    void prefill_joint(std::span<execution::JointPrefillRow> rows) const override;
     void output_logits(const Tensor& hidden, Tensor& logits, WorkspaceArena& work,
                        cudaStream_t stream) const override;
     void mtp_bridge_and_propose(execution::PrefillContext& state, const Tensor& next_token,

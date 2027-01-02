@@ -292,6 +292,7 @@ public:
                    .public_tokens     = kTokens,
                    .max_positions     = 1U << 20U,
                    .joined_prefill    = ninferno::models::family_joins_prefill(shape_.family),
+                   .joint_prompts     = ring_window == 0,
                    .heads_write_image = drafter_ == ninferno::SpeculativeBackend::Mtp};
         if (drafter_ == ninferno::SpeculativeBackend::DFlash) {
             shape_.drafter             = {.full_layers          = 1,
@@ -318,6 +319,8 @@ public:
     mutable std::atomic<bool> nan_in_round{false};
     mutable Texts texts;
     mutable std::size_t contexts = 0; // appends of the drafter's context
+    mutable std::atomic<std::size_t> joint_calls{0};
+    mutable std::atomic<std::size_t> joint_rows{0};
 
     [[nodiscard]] const detail::ModelTraits& traits() const noexcept override { return traits_; }
 
@@ -424,7 +427,8 @@ public:
             if (i == 0) {
                 store(states, state.state_destination_slot, at, stream);
             } else {
-                store(*state.passed_states, static_cast<std::int32_t>(i) - 1, at, stream);
+                store(*state.passed_states, state.passed_slot + static_cast<std::int32_t>(i) - 1,
+                      at, stream);
             }
         }
         exec::finish_prefill_text(
@@ -453,6 +457,41 @@ public:
             after_call(call.base, call.base + call.len, state.passed_frontiers.size());
         }
         return {.processed_tokens = call.len, .finalized = call.is_last, .timing = timing.finish()};
+    }
+
+    // Each row as a call of its own would leave it, its outputs moved to where a joint call's go.
+    void prefill_joint(std::span<exec::JointPrefillRow> rows) const override {
+        exec::ExecutionCore& core = rows.front().state.execution;
+        const cudaStream_t stream = core.device.stream;
+        auto& out                 = *core.io.ordinary;
+        std::vector<std::uint16_t> columns;
+        std::int32_t taken = 0;
+        for (exec::JointPrefillRow& row : rows) {
+            const auto count = static_cast<std::int32_t>(row.tokens);
+            (void)prefill_text_chunk(row.state, row.ids, row.tokens, std::nullopt, row.finalizes());
+            const auto own = read<std::uint16_t>(core.prefill_hidden.slice(1, 0, count), stream);
+            columns.insert(columns.end(), own.begin(), own.end());
+            if (!row.finalizes()) { continue; }
+            const auto token = read<TokenId>(core.io.token, stream);
+            write(out.sampled_tokens.slice(0, taken, 1).data, token.data(), sizeof(TokenId),
+                  stream);
+            if (core.io.token_logprobs != nullptr) {
+                CUDA_CHECK(cudaMemcpyAsync(out.logprobs + taken, core.io.token_logprobs,
+                                           sizeof(ops::TokenLogprobs), cudaMemcpyDeviceToDevice,
+                                           stream));
+            }
+            const Tensor last = out.hidden.slice(1, taken++, 1);
+            write(last.data, own.data() + own.size() - kHidden, last.bytes(), stream);
+        }
+        write(core.prefill_hidden.data, columns.data(), columns.size() * sizeof(columns[0]),
+              stream);
+        // The features are the hidden columns.
+        if (const auto* dflash = rows.front().state.dflash; dflash != nullptr) {
+            write(dflash->prefill_features.data, columns.data(),
+                  columns.size() * sizeof(columns[0]), stream);
+        }
+        ++joint_calls;
+        joint_rows += rows.size();
     }
 
     // A row of the drafter's context is the text up to there, as the target's own row is: one in
@@ -573,7 +612,9 @@ public:
                 write(out.data, hidden.data(), out.bytes(), stream);
                 return out;
             },
-            [&](auto&, const Tensor& hidden, Tensor& logits) { head(hidden, logits, stream); })();
+            [&](auto&, const Tensor& hidden, Tensor& logits, const ops::HeadReading*) {
+                head(hidden, logits, stream);
+            })();
         // The sampler is left waiting for its mask, which the engine writes once this returns.
     }
 
@@ -758,7 +799,8 @@ public:
     using Core = rt::EngineCore<SteppedInstance>;
 
     explicit Served(ninferno::EngineOptions options, std::int32_t state_dim = 8,
-                    std::uint32_t ring_window = 0)
+                    std::uint32_t ring_window        = 0,
+                    rt::ContextMachineCostModel cost = rt::generic_context_machine_cost_model())
         : options_(rt::normalize_engine_options(std::move(options))) {
         auto model =
             std::make_unique<StateOnly>(options_.speculative.backend, state_dim, ring_window);
@@ -773,8 +815,7 @@ public:
             *instance_->execution, std::move(planner).finalize(pages), device_, {}, {});
         instance_->program.program = instance_->rt::ModelInstance::program.get();
         device_.synchronize();
-        core_ = std::make_unique<Core>(*instance_, device_, options_,
-                                       rt::generic_context_machine_cost_model());
+        core_ = std::make_unique<Core>(*instance_, device_, options_, std::move(cost));
     }
 
     [[nodiscard]] StateOnly& model() { return *model_; }

@@ -301,6 +301,21 @@ public:
     // decode against each other with it too (interleave_cost.h).
     [[nodiscard]] const ContextMachineCostModel& cost_model() const noexcept { return cost_model_; }
 
+    // A state's copy between the device and the host, by the slower way: the cost model's price or,
+    // where that is more, what those made so far took. The model's bus may be faster than this
+    // board's.
+    [[nodiscard]] std::uint64_t state_copy_ns(TransferWork state) const noexcept {
+        const auto took = [](double seconds, std::uint64_t count) {
+            return count == 0
+                       ? std::uint64_t{0}
+                       : static_cast<std::uint64_t>(seconds * 1.0e9 / static_cast<double>(count));
+        };
+        return std::max({cost_model_.transfer_ns(ContextTransferDirection::HostToDevice, state),
+                         cost_model_.transfer_ns(ContextTransferDirection::DeviceToHost, state),
+                         took(context_stats_.state_h2d_seconds, context_stats_.state_h2d_count),
+                         took(context_stats_.state_d2h_seconds, context_stats_.state_d2h_count)});
+    }
+
     [[nodiscard]] Inspection inspect(Program& program, const PreparedPrompt& prompt,
                                      const RequestBasePlan& base, std::uint64_t publication_order,
                                      PlanningAllowance allowance = {}) {

@@ -336,7 +336,7 @@ void StartupLogRenderer::engine_ready(const LoadSummary& load) {
     }
     if (!load.drafter.empty()) { impl_->logger->info("drafter | {}", load.drafter); }
     if (load.head_bound_bytes != 0) {
-        impl_->logger->info("output head | a round leaves out the rows that cannot win | {} for "
+        impl_->logger->info("output head | the rows that cannot win are left out | {} for "
                             "their bound",
                             format_pretty_bytes(load.head_bound_bytes));
     }

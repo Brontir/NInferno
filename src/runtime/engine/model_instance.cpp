@@ -1309,7 +1309,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     std::optional<PlanSelection> selected = pick(free_after_weights);
     // The verify head's bound (models/common/verify_head.h), before any graph is captured.
     if (models::VerifyHead* head = execution.verify_head();
-        head != nullptr && resolved.speculative.backend != SpeculativeBackend::None) {
+        head != nullptr && resolved.purpose == EnginePurpose::Generation) {
         const std::size_t bytes = head->bound_bytes();
         const auto rung_of      = [&](const std::optional<PlanSelection>& picked) {
             return picked && picked->reserve != PlanReserve::WarmUp ? &served.rungs[picked->rung]

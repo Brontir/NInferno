@@ -776,8 +776,10 @@ StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
     if (const runtime::DryRunRung* const chosen = plan.chosen()) {
         out.fits = true;
         out.rung = chosen->rung;
-        out.holds_requests =
-            runtime::request_need(plan.axes, runtime::kWholeModelLaneTokens).held_by(chosen->rung);
+        const auto need    = runtime::request_need(plan.axes, runtime::kWholeModelLaneTokens);
+        out.holds_requests = need.held_by(chosen->rung);
+        out.holds_one      = chosen->rung.max_context >= need.context;
+        out.need_pages     = need.kv_pages;
     }
     if (plan.expert_cache_mib) {
         const std::uint64_t routed =
@@ -840,15 +842,23 @@ std::string offload_words(const StartPlan& offloaded, const std::string& why) {
 
 } // namespace
 
-std::string offload_for_room(const StartPlan& least, const StartPlan& offloaded) {
+std::string offload_for_room(const StartPlan& least, const StartPlan& offloaded,
+                             const std::function<StartPlan()>& whole) {
     if (!least.fits) { return offload_words(offloaded, "the whole model does not fit"); }
     if (least.holds_requests ||
         (!offloaded.holds_requests && offloaded.rung.kv_pages <= least.rung.kv_pages)) {
         return "";
     }
-    return offload_words(offloaded,
-                         "the whole model leaves the requests too little context, at most " +
-                             runtime::describe_plan_rung(least.rung, least.concurrency));
+    const std::string words = offload_words(
+        offloaded, "the whole model leaves the requests too little context, at most " +
+                       runtime::describe_plan_rung(least.rung, least.concurrency));
+    if (words.empty() || !least.holds_one) { return words; }
+    const StartPlan own = whole();
+    const auto alone    = own.fits && own.seconds ? own.seconds() : std::nullopt;
+    const auto other    = alone && offloaded.seconds ? offloaded.seconds() : std::nullopt;
+    const auto held     = std::min<std::uint64_t>(offloaded.rung.kv_pages, least.need_pages);
+    const double more   = static_cast<double>(held) / least.rung.kv_pages;
+    return other && *other > *alone * std::max(1.0, more) ? "" : words;
 }
 
 std::string offload_for_price(const StartPlan& whole, const StartPlan& offloaded) {

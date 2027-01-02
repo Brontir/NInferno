@@ -52,6 +52,8 @@ public:
     }
     [[nodiscard]] models::LoadOptions load_options() const override;
 
+    [[nodiscard]] models::VerifyHead* verify_head() const override { return &verify_head_; }
+
     [[nodiscard]] ExpertCache* expert_cache() const noexcept override {
         return model_.expert_cache();
     }
@@ -149,7 +151,7 @@ private:
     void verify(program::DFlashBatchContext& state, const Verify& call,
                 const speculation::FeatureTap& tap, const Tensor& hidden) const override;
     void verify_logits(WorkspaceArena& work, const Tensor& hidden, Tensor& logits,
-                       cudaStream_t stream) const override;
+                       const ops::HeadReading* reading, cudaStream_t stream) const override;
     void move_columns(program::DFlashBatchContext& state, const Tensor& table_rows,
                       const Tensor& state_slots, const Tensor& from,
                       const Tensor& to) const override;
@@ -159,6 +161,7 @@ private:
     const Model& model_;
     const Config& c_;
     DensePass pass_;
+    mutable models::VerifyHead verify_head_; // mutable: its bound is reserved at the start
     bool invariant_; // ActivationMode::Exact: the invariant route profile
     EnginePurpose purpose_;
     ModelTraits traits_;
