@@ -3299,6 +3299,27 @@ activation words with the unmodified S3 for repeated, mixed and
 disjoint experts at T2–16, forced widths, prefetch on and off as
 in production. Require the exact choice to survive a real graph.
 
+### Read each two-bit K-quant embedding plane once across four stripes
+
+- **Regime.** Q2_K and Q3_K prefill with at least 1048576 outputs, 2048 to 6144 features.
+  Measure short and misaligned controls separately.
+- **Counted law.** Both codecs place two-bit fields from four length-32 stripes in each byte.
+  Decode an aligned 32-bit word per lane as four 8-byte writes. Q3_K adds one word of sign bits.
+  Use compile-time stripe ids instead of per-element dynamic shifts and extract each scale only
+  once per quartet. Retain at least 1024 64-thread CTAs or 2048 32-thread CTAs.
+- **Prediction.** Expect 15 to 45% less full gather time on both formats. Compare 32- and
+  64-thread schedules and choose before confirmation.
+- **Check.** Exercise the packed launcher and independently reconstructed host codes and signs.
+  Check all BF16 outputs against the original and the CPU. Include repeated ids, offset outputs
+  and short prompts. Require exact results and a conservative gain of 5% across the primary grid
+  on at least two GPUs. Reject repeatable control regressions above 2% in the aggregate. Report
+  slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 12.302 to 7.418 us, 1.659x paired and 1.644x
+  against the faster stock repeat. 399/400 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.044x on RTX 4090 at `2048_0_512_1_16`. Other confirmation groups
+  include offset 1.000x paired and 0.992x strict (70/80 slower, minimum 0.947x), short 1.000x
+  paired and 0.989x strict (585/720 slower, minimum 0.904x).
+
 ### Decode a packed gate word once for two tokens
 
 Within S3 all tokens in a CTA use the same eleven E2M1 chunks.
