@@ -43,12 +43,13 @@ constexpr int kScaleSteps = 2; // the K steps that 32 bytes of a slot's scales s
 
 // A CTA a row: its largest value first, then a thread a group of sixteen. Past K the plane holds
 // zeros up to `ld`.
+template <bool Keep>
 __global__ __launch_bounds__(256) void moe_a4x2_quantize_kernel(const __nv_bfloat16* __restrict__ x,
                                                                 int ldx, int k, int ld,
                                                                 std::uint8_t* __restrict__ codes,
                                                                 std::uint8_t* __restrict__ scales,
                                                                 float* __restrict__ factors) {
-    __shared__ float part[8];
+    __shared__ unsigned part[8];
     const int tid = threadIdx.x, warp = tid >> 5, groups = k / 16;
     const std::int64_t row = blockIdx.x;
     const auto load        = [&](int group, float2(&v)[8]) {
@@ -60,24 +61,32 @@ __global__ __launch_bounds__(256) void moe_a4x2_quantize_kernel(const __nv_bfloa
     };
     float most = 0.0F;
     float2 v[8];
-#    pragma unroll 1
-    for (int g = tid; g < groups; g += 256) {
+    const auto sample = [&](int g) {
         load(g, v);
 #    pragma unroll
         for (int p = 0; p < 8; ++p) { most = fmaxf(most, fmaxf(fabsf(v[p].x), fabsf(v[p].y))); }
-    }
-#    pragma unroll
-    for (int s = 16; s > 0; s >>= 1) { most = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, s)); }
-    if ((tid & 31) == 0) { part[warp] = most; }
-    __syncthreads();
-#    pragma unroll
-    for (int w = 0; w < 8; ++w) { most = fmaxf(most, part[w]); }
-    const auto [factor, inverse] = nvfp4_term_factor(most);
-    const int stride    = ld / 32;
+    };
+    // Up to 4,096 values fit in one group per thread. Keep that group
+    // through the peak reduction instead of reading the same row twice.
+    if constexpr (Keep) {
+        if (tid < groups) sample(tid);
+    } else {
 #    pragma unroll 1
-    for (int g = tid; g < ld / 16; g += 256) {
+        for (int g = tid; g < groups; g += 256) sample(g);
+    }
+    const int lane      = tid & 31;
+    const unsigned peak = __reduce_max_sync(0xffffffffU, __float_as_uint(most));
+    if (lane == 0) part[warp] = peak;
+    __syncthreads();
+    const unsigned row_max =
+        __reduce_max_sync(0xffffffffU, lane < blockDim.x / 32 ? part[lane] : 0U);
+    const auto [factor, inverse] = nvfp4_term_factor(__uint_as_float(row_max));
+    const int stride             = ld / 32;
+    const auto emit              = [&](int g) {
         const bool live = g < groups;
-        if (live) { load(g, v); }
+        if constexpr (!Keep) {
+            if (live) load(g, v);
+        }
 #    pragma unroll
         for (int p = 0; p < 8; ++p) {
             v[p] = {live ? v[p].x * factor : 0.0F, live ? v[p].y * factor : 0.0F};
@@ -92,6 +101,12 @@ __global__ __launch_bounds__(256) void moe_a4x2_quantize_kernel(const __nv_bfloa
             // The scales of a K step lie together, both rows', for a CTA to fetch whole sectors.
             scales[row * stride * 4 + (g / 4) * 8 + term * 4 + g % 4] = q.scale;
         }
+    };
+    if constexpr (Keep) {
+        if (tid < ld / 16) emit(tid);
+    } else {
+#    pragma unroll 1
+        for (int g = tid; g < ld / 16; g += 256) emit(g);
     }
     if (tid == 0) { factors[row * stride] = inverse; }
 }
@@ -472,7 +487,10 @@ void launch_moe_a4x2_quantize([[maybe_unused]] const void* x, [[maybe_unused]] i
                               [[maybe_unused]] cudaStream_t stream) {
 #ifndef NINFERNO_WITHOUT_NVFP4
     if (rows <= 0) { return; }
-    moe_a4x2_quantize_kernel<<<rows, 256, 0, stream>>>(
+    const int warps = (out.ld / 16 + 31) / 32;
+    const auto kernel =
+        warps <= 8 ? moe_a4x2_quantize_kernel<true> : moe_a4x2_quantize_kernel<false>;
+    kernel<<<rows, 32 * (warps <= 8 ? warps : 8), 0, stream>>>(
         static_cast<const __nv_bfloat16*>(x), ldx, k, out.ld,
         reinterpret_cast<std::uint8_t*>(out.codes), reinterpret_cast<std::uint8_t*>(out.scales),
         out.sums);
