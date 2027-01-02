@@ -698,6 +698,10 @@ inline constexpr int kRingSmRegisters = 65536;
 // threads have 128 to 168 to 32 columns, past 64 on Ada, and from 40 on sm_120, whose loops keep
 // more products on their way. There the calls of 28 and 32 tokens take 1.7 % more with none free
 // (RTX 5090), and with a twentieth as long on an RTX 5090 and 1.6 % more on an RTX 5070 Ti.
+// Past 64 columns there a codec of a short decode without mins (kRingShortDecode: Q4_G64, Q4_0,
+// Q8_0) leaves a seventh. Calls of 40, 44 and 48 tokens against an eighth, in the mean, RTX 5070
+// Ti: Q4_G64, which then reads nothing from its frame, -4.1, -0.6 and -1.3 %, Q4_0 -1.2, -0.4 and
+// -1.6, Q8_0 0.0, -0.1 and -0.4. Q4_K, which has mins, takes 1.6 % longer with it at 44.
 //
 // The frame's reads and writes a unit in the loops of all tiles, by nvcc 13.4.92, before the
 // registers were said, with them, and with a part of them free:
@@ -705,12 +709,14 @@ inline constexpr int kRingSmRegisters = 65536;
 //   sm_89   736            222     27     0
 //   sm_120a 672           1129   1503    45
 inline constexpr int kRingSpareColumns = kRingBuildArch < 89 ? 16 : kRingBuildArch < 120 ? 72 : 40;
+inline constexpr int kRingShortDecode  = 450;
 
 [[nodiscard]] constexpr int ring_spare_registers(const RingCodec& codec, const RingWork& work,
                                                  const RingTile& tile) noexcept {
     if (tile.planes == 1 || tile.columns < kRingSpareColumns) return 0;
     const bool wide = kRingBuildArch >= 120 && tile.columns > kRingMaxColumns;
-    return ring_registers(codec, work, tile) / (wide ? 8 : 10);
+    const int part  = !wide ? 10 : codec.mins == 0 && work.decode <= kRingShortDecode ? 7 : 8;
+    return ring_registers(codec, work, tile) / part;
 }
 
 // The CTAs of the tile an SM runs at once: the ones it holds, by its shared memory and by the
