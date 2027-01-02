@@ -1641,6 +1641,30 @@ Qwen GDN, one-column prefill parts, BF16. The register loop screened at 1.26 to 
 
 Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 144/144 / 0 / 1.216× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Extending this loop through eight tokens lost time in screening, down to about 0.74×. Only T=1 changes. An earlier harness saw inconsistent state or output twice on a 4070 Ti. Its pageable uploads on the default stream could race a nonblocking test stream. After ordering and synchronizing the uploads, both original seeds passed the replay on 4070 Ti. Only synchronized runs are counted.
 
+### Generate the Gemma sliding-window page table from one period
+
+Every ring growth, loan and return materializes a slot table on the CPU to the configured context capacity even if the request has only a handful of pages. Generate the repeated period and contiguous loan exceptions directly on device from two short lists. Expect 3x at 2048 table blocks and above, less for short capacities. Preserve the old path for more than 256 supplied page numbers. Include unaligned loan intervals and the optional final alias. Check exact slot contents and both neighbours. Require 1.05x over all bounded sizes.
+
+Reconstruct all words independently with a wrapping counter. Compare the entire table including both neighbouring slots, non-power-of-two periods, disjoint loans, partial periods and the optional alias. Keys give table capacity in blocks, number of owned pages, loan count and alias flag.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 18.165 | 2.371 | 7.661× | 102/102 | 0 | 2.192× |
+| RTX 3080 | 13.643 | 2.375 | 5.736× | 102/102 | 0 | 1.563× |
+| RTX 4060 Ti | 23.424 | 2.683 | 8.654× | 102/102 | 0 | 2.501× |
+| RTX 5080 | 6.896 | 1.842 | 3.749× | 102/102 | 0 | 1.424× |
+| All | 14.145 | 2.297 | 6.145× | 408/408 | 0 | 1.424× |
+
+All bounded plans from 512 to 8192 blocks at 64 tokens per block. Time one whole slot-table rewrite.
+
+CUDA 12.8.93. Isolated operators from `5860d1f0203847c7fbde28cd0f57d7e5bf802da5` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. Host steady clock with a drained stream before and after each group of identical calls, divided by the number of calls. This includes pageable staging, CPU setup and completion. CUDA events alone would omit some host work. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 511979 and 11 pairs. The lowest primary ratio is on RTX 5080 at `512-247-9-0`.
+
+The first sweep showed losses on 128-block tables. The fallback covers both short capacities in confirmation, plus plans too large for the value argument. On the predicted range of 2048 blocks or more and bounded plans, 22.380 to 2.307 µs, 9.673×, 272/272 at 1.05× or better, 0 slower, minimum 3.281×. Host integer division and staging contribute to the old cost. Neither the allocator nor attention is timed.
+
+The branch test `tests/models/qwen3_5/test_state_image.cpp` passed as a standalone Linux CUDA executable linked with the production CUDA unit on RTX 2080 Ti, RTX 3080, RTX 4060 Ti, RTX 5090. The same test also passed on RTX 3060 and RTX 5080.
+
+Outside the primary interval, 6.996 to 7.034 µs, 0.995×, 1/248 at 1.05× or better, 198 slower, minimum 0.958×.
+
 ### Single-token sliding attention joins without a row-index divider
 
 - **Regime.** The two-tile shortcut S gave 188/220 wins at 1.05x

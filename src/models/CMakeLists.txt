@@ -29,6 +29,7 @@ target_link_libraries(ninferno_model_loading PUBLIC ninferno_artifact ninferno_t
 # plan without the weights (runtime/engine/plan_dry_run.cpp) call the same functions.
 add_library(ninferno_sequence_layout STATIC
   qwen3_5/state/decoder_state.cpp
+  qwen3_5/state/ring_period.cu
   qwen3_5/state/state_image.cpp
   qwen3_5/program/round_buffers.cpp
   qwen3_5/program/planning/graph_profiles.cpp

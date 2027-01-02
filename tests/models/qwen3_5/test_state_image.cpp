@@ -497,7 +497,7 @@ void test_ring_live_rows(ninferno::DeviceContext& device, bool fp8) {
 // the attention does: what each slot operation and a call past a capture leave where it is looked
 // for.
 struct PagedRings {
-    static constexpr std::uint32_t kWindow = 100, kRows = 192, kSpare = 2, kBlocks = 24;
+    static constexpr std::uint32_t kWindow = 100, kRows = 192, kSpare = 2, kBlocks = 513;
     static constexpr std::int32_t kSlots = 3;
 
     PlannedPool planned;
@@ -690,6 +690,9 @@ void test_paged_rings(ninferno::DeviceContext& device, bool fp8) {
     // A request that ends at its capture gives them back, and what it read stays.
     rings.write(2, 0, 620);
     const std::vector<std::int32_t> before = rings.table(2);
+    for (std::size_t i = 3; i < before.size(); ++i) {
+        expect(before[i] == before[i % 3], "all periods up to the partial final block");
+    }
     pool.widen_rings(2, 640, 820);
     rings.write(2, 620, 820);
     pool.release_wide_rings();
