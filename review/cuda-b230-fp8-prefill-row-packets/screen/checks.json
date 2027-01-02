@@ -1,0 +1,7 @@
+{
+  "RTX_5070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5070 Ti sm120 sms 70",
+    "check": "PASS stock byte checks, padded rows, poison, guards, CPU sampled tokens."
+  }
+}
