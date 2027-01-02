@@ -10,8 +10,8 @@ using namespace ninferno::ops;
 using namespace ninferno::ops::detail;
 using namespace ninferno::ops::detail::generic;
 
-// Four lanes cover each grid index and signed delta. Compare both half
-// words against the existing packed packet after its MMA conversion.
+// Four lanes cover each grid index and signed delta: the decoder's words against the values of the
+// grid as FP16, and as BF16 those that it makes off Turing (kF16Operands).
 __global__ void oracle(unsigned* errors) {
     GgmlIq1SDecoder::stage();
     __syncthreads();
@@ -23,7 +23,7 @@ __global__ void oracle(unsigned* errors) {
     for (int j = 0; j < 8; ++j) {
         unsigned x, y, v, w;
         GgmlIq1SDecoder::pair(r, j, x, y);
-        Iq1SHalfPacket::pair(r, j, v, w);
+        iq1_words<true>(ggml_iq::kIq1sGrid[index] >> (16 * (threadIdx.x & 1u)), neg != 0, v, w);
         // Independently reconstruct the four half words from the grid.
         const unsigned grid  = ggml_iq::kIq1sGrid[index] >> (16 * (threadIdx.x & 1u));
         const auto half_word = [&](unsigned pos) {
@@ -33,8 +33,7 @@ __global__ void oracle(unsigned* errors) {
         };
         const unsigned first  = half_word(0) | (half_word(1) << 16);
         const unsigned second = half_word(2) | (half_word(3) << 16);
-        if (first != v || second != w ||
-            (NINFERNO_SM75_MMA && (mma_a_bf16(x) != v || mma_a_bf16(y) != w)))
+        if (first != v || second != w || (GgmlIq1SDecoder::kF16 && (x != v || y != w)))
             atomicAdd(errors, 1U);
     }
 }
