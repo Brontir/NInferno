@@ -544,6 +544,48 @@ __global__ void conv_kernel(const __nv_bfloat16* x, const float* w, const __nv_b
                                           residual);
 }
 
+// Eight warps filter 32 tokens in place, four consecutive samples per lane.
+__global__ void conv_frame_kernel(__nv_bfloat16* data, const float* w, Inkling2ConvState st,
+                                  int channels, int tokens, float scale) {
+    constexpr int Cols = 32, Team = 8, Step = 4, strip = Team * Step;
+    const int b = blockIdx.y, t = threadIdx.x / Cols, lane = threadIdx.x % Cols;
+    const int c = blockIdx.x * Cols + lane;
+    const ConvRing ring(st, b, tokens);
+    const auto offset = std::int64_t(b) * tokens * channels + c;
+    const float w0 = w[4 * c], w1 = w[4 * c + 1], w2 = w[4 * c + 2], w3 = w[4 * c + 3];
+    // Exchange the tail of each time group, keeping all other values local.
+    __shared__ float edge[3 * (Team + 1)][Cols];
+    if (t < 3) edge[t][lane] = ring.read(t - 3, c);
+    for (int start = 0;; start += strip) {
+        const int row = start + t * Step;
+        float x[Step];
+#pragma unroll
+        for (int i = 0; i < Step; i++) {
+            const int pos = row + i;
+            x[i]          = pos < tokens ? bf(data, offset + std::int64_t(pos) * channels) : 0.f;
+            if (i > 0) edge[3 * t + 2 + i][lane] = x[i];
+        }
+        __syncthreads();
+        float u0 = edge[3 * t][lane], u1 = edge[3 * t + 1][lane], u2 = edge[3 * t + 2][lane];
+#pragma unroll
+        for (int i = 0; i < Step; ++i) {
+            const int pos = row + i;
+            if (pos >= tokens) break;
+            const float v                               = x[i];
+            const float y                               = v + w0 * u0 + w1 * u1 + w2 * u2 + w3 * v;
+            data[offset + std::int64_t(pos) * channels] = __float2bfloat16(y * scale);
+            if (ring.whole ? pos < ring.stored : pos >= tokens - 3) ring.write(pos, c, v);
+            u0 = u1;
+            u1 = u2;
+            u2 = v;
+        }
+        if (tokens - start <= strip) break;
+        const float carry = t < 3 ? edge[3 * Team + t][lane] : 0.f;
+        __syncthreads();
+        if (t < 3) edge[t][lane] = carry;
+    }
+}
+
 struct ExpertFilter {
     Inkling2ConvState state;
     const float* weight;
@@ -1829,6 +1871,11 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
         }
     } else if (dynamic) {
         launch(conv_kernel<1, true>);
+    } else if (x.data == out.data && tokens >= 32 && channels % 32 == 0 &&
+               std::int64_t(channels) * batch <= 128 * device_sms()) {
+        conv_frame_kernel<<<dim3(channels / 32, batch), 256, 0, stream>>>(
+            static_cast<__nv_bfloat16*>(out.data), static_cast<const float*>(weight.data), state,
+            channels, tokens, scale);
     } else {
         launch_static_conv(tokens, [&]<int N>() { launch(conv_kernel<N, false>); });
     }
