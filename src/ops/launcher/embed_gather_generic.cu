@@ -469,7 +469,7 @@ __global__ void embed_gather_iq4(const std::int32_t* ids, generic::GemmArgs a, _
 #pragma unroll
     for (int p = 0; p < 2; ++p) {
         unsigned x, y;
-        generic::iq4nl_bf16((word >> (4 * p)) & 0x0f0f0f0fu, x, y);
+        generic::iq4nl_words((word >> (4 * p)) & 0x0f0f0f0fu, x, y);
         auto convert = [&](unsigned bits) {
             const auto v = __bfloat1622float2(load_vec<__nv_bfloat162>(&bits));
             return __floats2bfloat162_rn(__fmul_rn(d, v.x), __fmul_rn(d, v.y));
