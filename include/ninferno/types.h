@@ -987,6 +987,8 @@ struct OutputConstraintStats {
     bool too_slow                  = false;
     std::uint64_t masked_positions = 0;
     double mask_host_seconds       = 0.0;
+    // The last tokens of the output that no decode computed: the constraint left no other.
+    std::uint32_t dictated_tokens = 0;
 };
 
 struct RequestOptions {
@@ -1479,7 +1481,8 @@ struct PromptProgress {
 // Cumulative timing snapshot at one stable output-commit boundary. Generated tokens count model
 // and Engine-injected tokens accepted into the sequence, independently of whether the Frontend has
 // enough visible bytes to publish an OutputDelta for that boundary. The injected ones
-// (ThinkingBudgetStats::injected_tokens) were not decoded: a rate leaves them out.
+// (ThinkingBudgetStats::injected_tokens and OutputConstraintStats::dictated_tokens) were not
+// decoded: a rate leaves them out.
 struct GenerationTimingObservation {
     std::uint32_t generated_tokens      = 0;
     std::uint32_t injected_tokens       = 0; // of generated_tokens

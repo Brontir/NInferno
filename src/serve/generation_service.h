@@ -74,6 +74,7 @@ struct GenerationMetrics {
     std::uint32_t speculative_final_draft_window = 0;
     // Constrained decoding: mask rows the host computed and the host time spent computing them.
     std::uint64_t constraint_masked_positions = 0;
+    std::uint32_t constraint_dictated_tokens    = 0; // OutputConstraintStats::dictated_tokens
     double constraint_mask_host_seconds       = 0.0;
     std::uint32_t prefix_cache_hit_tokens     = 0;
     ninferno::PrefixReusePath prefix_reuse_path = ninferno::PrefixReusePath::Root;

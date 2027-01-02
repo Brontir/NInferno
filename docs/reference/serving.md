@@ -1099,8 +1099,8 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
   What the model addresses to `commentary` (text for the user between calls) and to `user` is one
   answer, a paragraph for each message.
 - **A long tool call as it is written.** In Chat Completions and Messages streams a call longer than
-  512 bytes comes in parts: the tool's name, then its arguments. Of a Qwen XML call they come up to
-  the first tag that might end the value being written. Of a call in Gemma 4's syntax, gpt-oss's,
+  512 bytes comes in parts: the tool's name, then its arguments. Of a call in Qwen's XML
+  or Muse Glimmer's they come up to the first tag that might end the value being written. Of a call in Gemma 4's syntax, gpt-oss's,
   Mistral's or the JSON one of Hermes a string comes as it grows, any other value once it is closed.
   The end of the arguments and further calls come with the end of the output, which alone decides
   whether it was a call. A call the output limit cut, or markup that turns out to be no call, leaves
@@ -1325,9 +1325,12 @@ true, otherwise the finish-reason chunk.
   token is committed. Generation time starts at that first token and ends at the last committed
   output token. Generation speed therefore uses `max(predicted_n - 1, 0)` token intervals: the first
   token belongs to prompt latency and is not counted again as a decode interval.
-- `predicted_n` counts decoded tokens. The text that closes the thinking at its budget is committed
-  at once, without a decode: its tokens are in `usage.completion_tokens`, and `injected_n`, present
-  where there are any, counts them, so `predicted_n + injected_n` equals the usage.
+- `predicted_n` counts decoded tokens. Two texts are committed at once, without a decode: the one
+  that closes the thinking at its budget, and the end of an answer whose constraint leaves no other
+  (the rest of a choice once it is the only one, the last brace of a JSON object, the stop token
+  behind them). Their tokens are in `usage.completion_tokens`, and `injected_n`, present where there
+  are any, counts them, so `predicted_n + injected_n` equals the usage. A request with `logprobs`
+  decodes such an end too.
 - Zero-token, one-token, zero-duration, and exact-cache-hit cases report finite zero rates rather
   than `NaN` or infinity.
 - Speculative requests additionally include terminal `draft_n` and `draft_n_accepted` when draft work
