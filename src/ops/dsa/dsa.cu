@@ -548,6 +548,85 @@ __device__ __forceinline__ void emit_tile(int s, bool valid, std::uint32_t k,
     *ties_seen += total & 0xffff;
 }
 
+// Keep the initial split interval resident. Each warp scans its
+// consecutive buckets, each lane the buckets of one position in
+// each stripe. Only one warp then needs to resolve the exact lane.
+__device__ __forceinline__ void resident_rank(const unsigned (&keys)[16], int n, int top_k,
+                                              unsigned& out, int& ties, int* warp_sums) {
+    constexpr int first_bits = 12;
+    static_assert(kSelectThreads == 1024);
+    constexpr unsigned full = 0xffffffffu;
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int first = 32 * warp * 16 + lane;
+    __shared__ int bins[1 << first_bits], winning;
+    const auto sum = [](int value) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        return __reduce_add_sync(0xffffffffu, value);
+#else
+#    pragma unroll
+        for (int i = 16; i; i /= 2) value += __shfl_xor_sync(0xffffffffu, value, i);
+        return value;
+#endif
+    };
+    int need        = top_k;
+    unsigned prefix = 0;
+#pragma unroll
+    for (int pass = 0; pass < 3; ++pass) {
+        const int shift     = pass == 0 ? 20 : pass == 1 ? 10 : 0;
+        const int count     = pass == 0 ? 4096 : 1024;
+        const int runs      = count / kSelectThreads;
+        const unsigned mask = pass == 0 ? 0u : pass == 1 ? 0xfff00000u : 0xfffffc00u;
+#pragma unroll
+        for (int j = 0; j < runs; ++j) bins[tid + j * kSelectThreads] = 0;
+        __syncthreads();
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            const auto key = keys[i];
+            if (first + 32 * i < n && (key & mask) == prefix)
+                atomicAdd(&bins[(key >> shift) & (count - 1)], 1);
+        }
+        __syncthreads();
+        int bucket[4], total = 0;
+#pragma unroll
+        for (int j = 0; j < runs; ++j) {
+            bucket[j] = bins[count - 1 - (warp * runs + j) * 32 - lane];
+            total += bucket[j];
+        }
+        total = sum(total);
+        if (!lane) warp_sums[warp] = total;
+        __syncthreads();
+        int prior = sum(lane < warp ? warp_sums[lane] : 0);
+        if (need > prior && need <= prior + total) {
+#pragma unroll
+            for (int j = 0; j < runs; ++j) {
+                const int stripe = sum(bucket[j]);
+                if (need > prior && need <= prior + stripe) {
+                    int run = bucket[j];
+#pragma unroll
+                    for (int i = 1; i < 32; i *= 2) {
+                        int v = __shfl_up_sync(full, run, i);
+                        if (lane >= i) run += v;
+                    }
+                    const int before = prior + run - bucket[j];
+                    if (need > before && need <= before + bucket[j]) {
+                        out =
+                            prefix | (unsigned(count - 1 - (warp * runs + j) * 32 - lane) << shift);
+                        ties    = need - before;
+                        winning = bucket[j];
+                    }
+                }
+                prior += stripe;
+            }
+        }
+        __syncthreads();
+        prefix = out;
+        need   = ties;
+        // A whole bucket fits. Its lower bound includes precisely
+        // this bucket's members or greater keys in the final scan.
+        if (need == winning) break;
+    }
+}
+
 // Stream a long row in runs of up to 32 x 1024 keys. A warp owns a consecutive
 // segment, with one key per lane in each of up to 32 stripes. Only its totals
 // cross warp boundaries. Use absolute key order to break ties as in emit_tile.
@@ -641,33 +720,39 @@ __device__ __forceinline__ void select_row(const std::int32_t* positions, int co
         const int i    = 32 * ((tid >> 5) * Tiles + tile) + (tid & 31);
         resident[tile] = i < n ? order_key(row_scores[i]) : 0U;
     }
-    // Radix select: the key of the top_k-th largest score, and how many keys equal to it to take.
-    if (tid == 0) {
-        s_prefix = 0;
-        s_need   = top_k;
-    }
-    std::uint32_t mask = 0;
-    for (int shift = 24; shift >= 0; shift -= 8) {
-        if (tid < 256) hist[tid] = 0;
-        __syncthreads();
-        const std::uint32_t prefix = s_prefix;
-        if constexpr (Tiles == 0) {
-            for (int s = tid; s < n; s += kSelectThreads) {
-                const std::uint32_t k = order_key(row_scores[s]);
-                if ((k & mask) == prefix) atomicAdd(&hist[(k >> shift) & 255U], 1);
-            }
-        } else {
+    // The resident extension uses three wide digits instead of bytes.
+    if constexpr (Tiles == 16) {
+        resident_rank(resident, n, top_k, s_prefix, s_need, warp_sums);
+    } else {
+        // Radix select: the key of the top_k-th largest score, and how many keys equal to it to
+        // take.
+        if (tid == 0) {
+            s_prefix = 0;
+            s_need   = top_k;
+        }
+        std::uint32_t mask = 0;
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            if (tid < 256) hist[tid] = 0;
+            __syncthreads();
+            const std::uint32_t prefix = s_prefix;
+            if constexpr (Tiles == 0) {
+                for (int s = tid; s < n; s += kSelectThreads) {
+                    const std::uint32_t k = order_key(row_scores[s]);
+                    if ((k & mask) == prefix) atomicAdd(&hist[(k >> shift) & 255U], 1);
+                }
+            } else {
 #pragma unroll
             for (int tile = 0; tile < Tiles; ++tile) {
                 const std::uint32_t k = resident[tile];
                 if (32 * ((tid >> 5) * Tiles + tile) + (tid & 31) < n && (k & mask) == prefix)
                     atomicAdd(&hist[(k >> shift) & 255U], 1);
             }
-        }
+            }
         __syncthreads();
         if (tid < 32) take_digit(hist, shift, prefix, &s_prefix, &s_need);
         mask |= 255U << shift;
         __syncthreads();
+        }
     }
     const std::uint32_t threshold = s_prefix;
     const int ties                = s_need; // keys equal to the threshold to take, lowest first
@@ -676,7 +761,7 @@ __device__ __forceinline__ void select_row(const std::int32_t* positions, int co
         emit_runs(n, row_scores, threshold, ties, out, warp_sums, written, ties_seen);
     } else {
         // One consecutive run per warp. Each 16-bit field counts at
-        // most 8192 keys including equal scores on the last stripe.
+        // most 16384 keys including equal scores on the last stripe.
         constexpr unsigned full = 0xffffffffU;
         const int lane = tid & 31, warp = tid >> 5;
         const int first = 32 * warp * Tiles + lane;
@@ -727,12 +812,14 @@ __device__ __forceinline__ void select_row(const std::int32_t* positions, int co
     if (tid == 0) counts[t] = written;
 }
 
-template <bool Cache>
+template <bool Cache, bool Extended = false>
 __global__
 __launch_bounds__(kSelectThreads) void select_kernel(const std::int32_t* positions, int column0,
                                                      int top_k, const float* scores, int stride,
                                                      std::int32_t* indices, std::int32_t* counts) {
-    if constexpr (Cache) {
+    if constexpr (Extended) {
+        select_row<16>(positions, column0, top_k, scores, stride, indices, counts);
+    } else if constexpr (Cache) {
         const int n = positions[column0 + blockIdx.x] + 1;
         if (n <= 4 * kSelectThreads) {
             select_row<4>(positions, column0, top_k, scores, stride, indices, counts);
@@ -1413,10 +1500,12 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
         const auto* tiled = static_cast<const float*>(scores.data);
         auto* set         = static_cast<std::int32_t*>(indices.data);
         auto* size        = static_cast<std::int32_t*>(counts.data);
-        const auto split  = dsa_select_split(max_keys, columns, sms);
+        const auto split =
+            dsa_select_split(max_keys, columns, sms, device_class().compute_capability());
         if (split.chunks == 1) {
-            select<<<columns, kSelectThreads, 0, stream>>>(pos, column0, top_k, tiled, max_keys,
-                                                           set, size);
+            const auto one = split.resident ? select_kernel<true, true> : select;
+            one<<<columns, kSelectThreads, 0, stream>>>(pos, column0, top_k, tiled, max_keys, set,
+                                                        size);
             CUDA_CHECK(cudaGetLastError());
             return;
         }

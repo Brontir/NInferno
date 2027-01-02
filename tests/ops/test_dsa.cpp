@@ -292,6 +292,10 @@ void test_paired_index(int h) {
 // The law of select_split.h: a short history or as many columns as SMs keep a block a column, a
 // chunk is whole tiles, the chunks cover the promise, and an SM is given kDsaSplitMaxWaves at most.
 void test_split_law() {
+    check(ops::dsa_select_launches(16384, 1, 28, 75) == 6 &&
+              ops::dsa_select_launches(16384, 1, 28, 80) == 2 &&
+              ops::dsa_select_launches(16385, 1, 28, 89) == 6,
+          "resident launch interval");
     for (const int sms : {5, 20, 28, 70, 128, 170}) {
         for (const int columns : {1, 2, 4, 7, 16, 32, 139}) {
             for (int keys = 1; keys <= 1 << 20; keys = keys * 3 / 2 + 1) {
@@ -322,7 +326,7 @@ enum class Scores { Spread, Few, Flat, Rising, Falling };
 void exact_case(int promise, int batch, int width, int top_k, Scores kind, int sms) {
     constexpr int kHeads = 2;
     const int t          = batch * width;
-    const auto split     = ops::dsa_select_split(promise, t, sms);
+    const auto split = ops::dsa_select_split(promise, t, sms, device_class().compute_capability());
     // Head 0 reads channel 0, head 1 channel 1 with a weight of 2^-8: sixteen bits of score.
     std::vector<float> keys(std::size_t(kIx) * promise * batch);
     std::mt19937 rng(77);
@@ -370,8 +374,9 @@ void exact_case(int promise, int batch, int width, int top_k, Scores kind, int s
     cuda_check(cudaStreamEndCapture(stream, &graph), "end capture");
     std::size_t nodes = 0;
     cuda_check(cudaGraphGetNodes(graph, nullptr, &nodes), "nodes");
-    check(int(nodes) == ops::dsa_select_launches(promise, t, sms), "captured kernels", t,
-          int(nodes));
+    check(int(nodes) ==
+              ops::dsa_select_launches(promise, t, sms, device_class().compute_capability()),
+          "captured kernels", t, int(nodes));
     cuda_check(cudaGraphInstantiate(&exec, graph, 0), "instantiate");
 
     const int before = failures;
@@ -423,6 +428,11 @@ void test_exact_sets() {
     cuda_check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device), "SMs");
     for (const Scores kind :
          {Scores::Spread, Scores::Few, Scores::Flat, Scores::Rising, Scores::Falling}) {
+        // The edge of the resident interval, with a final partial
+        // stripe and whole stripes, and the next five-pass launch.
+        exact_case(12289, 1, 1, 2048, kind, sms);
+        exact_case(16384, 2, 1, 2048, kind, sms);
+        exact_case(16385, 1, 1, 2048, kind, sms);
         exact_case(40000, 1, 1, 2048, kind, sms);
         exact_case(70001, 4, 4, 2048, kind, sms); // rows of unequal length, several blocks an SM
         exact_case(6000, 3, 1, 2048, kind, sms);  // a block a column
