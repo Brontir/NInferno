@@ -2635,6 +2635,23 @@ step measured C1 2.6520 → 2.6520 ms (1.0000×), C4 4.2175 → 4.0510 ms (1.041
   and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
   32K (cold L2), QSA ~1.5x slower (select latency).
 
+### Read packed BF16 pairs in the top-16 stripe search
+
+- **Regime.** DFlash2 proposal logits, at most 32 columns and a vocabulary of 131072 to 262144.
+- **Counted law.** A stripe on each lane advances by 512 words. Group two adjacent rows into one
+  word and keep the two highest scores with the row within the stripe. The second-best
+  certificate still detects every stripe needing a rescan. Halve load and loop instructions.
+- **Prediction.** Expect 8 to 25% below the current top-16 kernel for aligned columns. The
+  rescan cost can dominate colliding maxima.
+- **Check.** Compare ids and original BF16 values with a full host order including NaN, signed
+  zero, repeated scores, strided collisions and odd tails. Benchmark natural and colliding
+  stripes separately. Require exact results and at least 5% paired speedup on multiple GPUs in
+  the stated regime. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 47.662 to 35.452 us, 1.345x paired and 1.341x
+  against the faster stock repeat. 98/100 primary cells reached 1.05x, 2 were slower. The
+  lowest primary ratio was 0.949x on RTX 5090 at `131072_131072_4_0_0`. Other confirmation
+  groups include collision 1.322x (0/100 slower, minimum 1.209x).
+
 ### Distribute the return projection reduction and store adjacent BF16 pairs
 
 On recent E2B and E4B profiles the PLE return projection with K256 costs 71–261 µs
