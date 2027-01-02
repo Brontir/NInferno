@@ -329,8 +329,10 @@ int main() {
                 check<Gemma4Geometry<256, 2>>({16, 8, 1, 3, splits, window + 100, window}, seed++);
         }
     }
-    // Two-warps to four-warps transition with live and padded positions.
-    for (int splits : {2, 4, 7, 8, 9}) {
+    // Every short chain count including the transition to the first shared form.
+    for (int splits : {1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+        failures += check<Gemma4Geometry<256, 2>>({16, 8, 4, 2, splits, 9000, 1024}, seed++);
+        failures += check<Gemma4Geometry<512, 16>>({16, 1, 1, 2, splits, 75, 0}, seed++);
         failures += check<Gemma4Geometry<64, 8>>({64, 8, 3, 2, splits, 2000, 128}, seed++);
         failures += check<Gemma4Geometry<128, 4>>({32, 8, 6, 2, splits, 90, 128}, seed++);
         failures += check<Gemma4Geometry<256, 0>>({24, 8, 3, 3, splits, 11, 0}, seed++);

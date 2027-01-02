@@ -1106,6 +1106,28 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   The broader four-tile and multi-token versions were rejected
   after regressions up to 22% and 6% respectively.
 
+### Keep all eight one-term Gemma combine chains in registers
+
+- **Regime.** Gemma 4, Muse and drafter decode combines with one to eight splits and 64 to 512 features. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  gemma4/kernel.cuh at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** One split per chain means its ordered FMA has a zero accumulator.
+  A single warp can load the eight vectors and weights, then fold those
+  terms without the two CTA barriers or shared chain and weight tables
+  of the current two-warp form. Keep FMA and addition separate.
+- **Prediction.** 0.62 to 0.88 of the current two-warp stage time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 3728 target cases, median stage time moved from
+  2.0367 to 1.7860 us. The geometric mean paired speedup was 1.173x.
+  The confirmation ranged from 1.135x to 1.216x per GPU.
+  3575 cases cleared 1.05x, 15 lost and the weakest reached 0.960x.
+  Both arms passed the independent reference and byte checks.
+
 ### Keep all three Gemma 4 vision projections in the same warp
 
 - **Regime.** WFG05 already shares the rotation table among four heads.
