@@ -933,28 +933,6 @@ names, grids, blocks and call counts and average two run medians per arm.
 - Decision: run the kit first. Build only if the loss is above 3 % and #606's rule holds on the
   3090.
 
-### Distribute DSA score pages by the unexpanded grid size
-
-- **Regime.** DSA BF16 score, H4/H8, at most one CTA per SM before expansion and more keys than top-k. The gap map has no isolated row for this attention-side
-  operation. Count the issue and latency terms of the production kernel in
-  src/ops/dsa/dsa.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
-- **Law.** Both partitioned and full-query panels benefit from shorter key walks
-  when the unexpanded work fits one CTA per SM. Use two-page groups
-  and compute the bound from the actual row count, including groups
-  in a multi-query panel. Preserve dense and already expanded cases.
-- **Prediction.** 0.35 to 0.78 of the current time. Use the unchanged invocation time as the unit in each
-  cell. Extra live registers and the graph node floor may erase the saving.
-- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
-  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
-  mean speedup of 1.05x or better in the named band on two GPUs, identical
-  output bits and an independent oracle. Reject any repeatable regression
-  over 3% outside the band. Record outliers and test boundaries.
-- **Result.** Across 960 target cases, median stage time moved from
-  27.6133 to 11.6979 us. The geometric mean paired speedup was 2.087x.
-  The confirmation ranged from 1.873x to 2.180x per GPU.
-  960 cases cleared 1.05x, 0 lost and the weakest reached 1.145x.
-  Both arms passed the independent reference and byte checks.
-
 ### G. NVFP4 KV decode attention: register decode on warp-private key slabs (#849)
 - Regime: causal attention over the NVFP4 G16 KV cache at decode, the grouped calls whose query
   rows fit one n8 tile (W = 1 on every geometry, W = 2 at four query heads per KV head), sm_80
@@ -1739,6 +1717,28 @@ names, grids, blocks and call counts and average two run medians per arm.
   and 1.9 % (Q4_K); the sweeps show the schedule order flipping between 70 and 170 SMs on sm_120.
   The schedules are bit-identical, so a wrong carry costs speed, never bits; a laptop sweep
   settles it. The RTX 5080 (0.57) takes nothing.
+
+### Distribute DSA score pages by the unexpanded grid size
+
+- **Regime.** DSA BF16 score, H4/H8, at most one CTA per SM before expansion and more keys than top-k. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/dsa/dsa.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Both partitioned and full-query panels benefit from shorter key walks
+  when the unexpanded work fits one CTA per SM. Use two-page groups
+  and compute the bound from the actual row count, including groups
+  in a multi-query panel. Preserve dense and already expanded cases.
+- **Prediction.** 0.35 to 0.78 of the current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 960 target cases, median stage time moved from
+  27.6133 to 11.6979 us. The geometric mean paired speedup was 2.087x.
+  The confirmation ranged from 1.873x to 2.180x per GPU.
+  960 cases cleared 1.05x, 0 lost and the weakest reached 1.145x.
+  Both arms passed the independent reference and byte checks.
 
 ### Q. Volta BF16 KV width-1 decode on a key-major kernel (#877, #893)
 - Regime: the BF16 KV width-1 decode (GroupedDecode, D = 256, every listed head geometry) on
