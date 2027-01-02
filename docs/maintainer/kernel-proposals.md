@@ -1946,6 +1946,28 @@ names, grids, blocks and call counts and average two run medians per arm.
   qualified against llama.cpp mainline (`docs/maintainer/inkling2-model.md`). The packed
   projection waits for the A/B above.
 
+### Overlap two native E4M3 packet conversions on paged batch prefill
+
+- **Regime.** Native E4M3 targets, D256 FP8 batch append, 128 to 1024 columns, 2 or 4 heads. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  kv_cache/append/kernel.cuh at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** In the software encoder, pressure from two live packets cost up to
+  seven percent at width 1024. Keep that path unchanged. Native E4M3 takes
+  a float pair per instruction. Issue loads and scale work on the two planes
+  together and keep their original represented FP16 scales.
+- **Prediction.** 0.60 to 0.90 of the existing time on aligned native batch prefill. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1200 target cases, median stage time moved from
+  3.9450 to 3.1013 us. The geometric mean paired speedup was 1.277x.
+  The confirmation ranged from 1.186x to 1.357x per GPU.
+  1200 cases cleared 1.05x, 0 lost and the weakest reached 1.091x.
+  Both arms passed the independent reference and byte checks.
+
 ### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
 - **Process breach, stated first.** The tile was built and timed before this entry existed (codex
   review of #1263). One prediction was written in the session notes before the first A/B (below);

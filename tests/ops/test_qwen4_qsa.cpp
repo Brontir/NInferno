@@ -1471,6 +1471,17 @@ int main(int argc, char** argv) {
                 cases.push_back(tail);
             }
         }
+        // A masked FP8 batch, immediately before and at the packet path.
+        for (const int width : {127, 128}) {
+            Case pages;
+            pages.name     = "fp8_batch_append_" + std::to_string(width);
+            pages.width    = width;
+            pages.contexts = {width + 63, 227};
+            pages.valid    = {width, width - 7};
+            pages.storage  = KvCacheStorage::Fp8E4M3Row256;
+            pages.seed     = 7850 + width;
+            cases.push_back(pages);
+        }
         // Quantized prefill through the masked op (16-row chunks): a partial last chunk, an inert
         // tail of the second sequence and the gate.
         for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64}) {
