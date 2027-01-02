@@ -543,7 +543,9 @@ void relu2_inplace(Tensor& x, float clamp, cudaStream_t s) {
     relu2_kernel<<<grid_for(n), kThreads, 0, s>>>(bf(x), n, clamp);
 }
 
-std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
+namespace {
+
+std::size_t nemochonk_call_bytes(const Model& model, std::int32_t tokens) {
     const auto& c        = model.config();
     const std::int64_t t = tokens;
     const auto& g        = c.gdp;
@@ -597,21 +599,34 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
             projection(layer.mlp->down);
         }
     }
-    // The routed half's own arena while the mixer runs (kShortcutOverlapRows and narrower), and
-    // the prefetch's buffers and scratch.
-    std::size_t side = 0;
-    if (tokens <= kShortcutOverlapRows) {
-        for (const auto& layer : model.weights().layers) {
-            if (layer.shortcut) {
-                side = std::max(side, shortcut_routed_bytes(c, *layer.shortcut, tokens) + 256);
-            }
+    return bytes + op;
+}
+
+// The routed half's own arena while the mixer runs (kShortcutOverlapRows and narrower), and the
+// prefetch's buffers and scratch.
+std::size_t nemochonk_side_bytes(const Model& model, std::int32_t tokens) {
+    const Config& c      = model.config();
+    const std::int64_t h = c.hidden_size, t = tokens;
+    std::size_t side     = 0;
+    for (const auto& layer : model.weights().layers) {
+        if (layer.shortcut) {
+            side = std::max(side, shortcut_routed_bytes(c, *layer.shortcut, tokens) + 256);
         }
-        side += static_cast<std::size_t>(h * t) * 4 +
-                static_cast<std::size_t>(c.moe.experts) * static_cast<std::size_t>(t) * 2 +
-                static_cast<std::size_t>(t) * kPrefetchTopK * sizeof(int) +
-                nemochonk_prefetch_scratch_bytes(model, tokens) + 4 * 256;
     }
-    return bytes + op + side;
+    side += static_cast<std::size_t>(h * t) * 4 +
+            static_cast<std::size_t>(c.moe.experts) * static_cast<std::size_t>(t) * 2 +
+            static_cast<std::size_t>(t) * kPrefetchTopK * sizeof(int) +
+            nemochonk_prefetch_scratch_bytes(model, tokens) + 4 * 256;
+    return side;
+}
+
+} // namespace
+
+std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
+    // The widest call with a side branch may take more than a wider one without.
+    const std::int32_t overlap = std::min(tokens, kShortcutOverlapRows);
+    return std::max(nemochonk_call_bytes(model, tokens),
+                    nemochonk_call_bytes(model, overlap) + nemochonk_side_bytes(model, overlap));
 }
 
 // The GDP mixer: U [H, T] from the normed input.
