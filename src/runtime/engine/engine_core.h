@@ -1021,7 +1021,10 @@ private:
         result.speculative             = std::move(request->speculative_stats);
         result.thinking                = request->output.thinking_stats();
         result.materialization         = request->materialization_diagnostics;
-        if (request->constraint) { result.constraint = request->constraint->stats(); }
+        if (request->constraint) {
+            result.constraint                 = request->constraint->stats();
+            result.constraint.dictated_tokens = request->dictated;
+        }
         if (request->first_token) {
             result.timings.first_token_seconds =
                 request->prepare_seconds +
@@ -1552,6 +1555,8 @@ private:
                 const std::uint32_t accepted = decisions[row].accepted_tokens +
                                                static_cast<std::uint32_t>(dictated[row].size());
                 request->budget->commit(accepted);
+                request->dictated = static_cast<std::uint32_t>(dictated[row].size());
+                request->injected += request->dictated;
                 if (decode_round) { Scheduling::consume_service_work(*request, accepted); }
                 // The constraint advances only along the committed prefix: rejected drafts
                 // and tokens after an accepted stop never reach it.
