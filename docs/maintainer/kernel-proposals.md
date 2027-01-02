@@ -938,6 +938,31 @@ kernel applies on this capture under both guards.
 - **Measured.** Final operator comparison across 3 boards in the selected regime,
   1.190x, 618/660 at 1.05x or better, 1 below 1.0x, minimum 0.952x. The weakest cell was RTX 5090 TP256 K=4096, rows=135.
 
+### Send complete activation packets to the CPU mailbox
+
+- **Regime.** A CPU-assisted, mapped-mailbox dispatch sorts misses by
+  insertion on lane zero before deciding which assignments stay on
+  PCIe and which fit the CPU mailbox. The GPU also emits scalar BF16
+  activations to mapped host memory.
+- **Prediction.** Compute each miss rank in parallel against the compact
+  list, after the victim scratch is dead, and retain the serial capacity
+  decisions in exactly the original order. Test paired 16-byte writes
+  independently. Expect 10–40% lower planning cost for 32–256 misses,
+  5–10% from packet writes on long activation transfers.
+- **Acceptance.** Use real host-mapped pinned memory and a stable CPU
+  reference for plan, entries, table pointers, assignments, weights,
+  activation payload and sequence words. Require at least 5% on two
+  GPU families with a separate seed. Count regressions and keep sparse
+  and small calls where they perform best.
+- **Confirmation.** Change the expert counts, assignment distribution,
+  widths and seed. Give rank and transfer a separate baseline comparison
+  as well as a joint measurement. Check odd widths, pressure over 64
+  assignments, zero and full PCIe shares and admitting calls that claim
+  free cache slots. Include empty CPU submissions as controls.
+- **Selected.** Only the packet transfer from the joint screen.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  1.358x, 3363/3384 at 1.05x or better, 0 below 1.0x, minimum 1.029x. The weakest cell was RTX 4060 Ti box9k16e512p64d1c0a64m201 K=1536, rows=16.
+
 ### A. Pre-summed activation groups for the min-term formats (#619 steps 5-6, #709)
 - Regime: the register MMA on the min-term formats, T >= 17; Gemma heads and SwiGLU. The formats
   are those codec_traits marks `min` (Q4_K, Q5_K, Q4_1, Q5_1) or `half_min` (Q2_K).

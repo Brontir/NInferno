@@ -3515,6 +3515,69 @@ int check_shared_order() {
     return failures;
 }
 
+// Exercise both complete packets and the scalar fallback with a real mapped
+// CPU mailbox. Reserve a page for its header, no worker needs to be running.
+int check_cpu_activations() {
+    namespace m     = ops::detail::moe;
+    using Byte      = std::uint8_t;
+    using Ptr       = const Byte*;
+    constexpr int n = 8, tokens = 3, top = 4, assignments = top * tokens;
+    DeviceContext dev;
+    const auto s = dev.stream;
+    DeviceBuffer indices(assignments * 4), weights(assignments * 4), state(8), zero(16),
+        in(n * 6 * sizeof(Ptr)), out(in.bytes), plan(ops::kMoeStagePlanBytes);
+    m::StageArgs a{};
+    a.plan          = plan.p;
+    a.experts       = n;
+    a.planes        = 6;
+    a.state         = static_cast<unsigned*>(state.p);
+    a.zero          = static_cast<Byte*>(zero.p);
+    a.arena_begin   = a.zero;
+    a.arena_end     = a.zero + 16;
+    a.assignments   = assignments;
+    a.top_k         = top;
+    a.tokens        = tokens;
+    a.pcie_share256 = 0;
+    a.ids           = static_cast<int*>(indices.p);
+    a.weights       = static_cast<float*>(weights.p);
+    std::vector<int> ids(assignments);
+    for (int i = 0; i < assignments; ++i) ids[i] = i % n;
+    std::vector<Ptr> bank(n * 6, static_cast<Byte*>(indices.p));
+    for (int q = 0; q < 2; ++q) {
+        a.tables[q] = static_cast<Ptr*>(in.p) + 3 * q * n;
+        a.out[q]    = static_cast<Ptr*>(out.p) + 3 * q * n;
+    }
+    check(cudaMemcpyAsync(indices.p, ids.data(), indices.bytes, cudaMemcpyHostToDevice, s),
+          "indices");
+    check(cudaMemcpyAsync(in.p, bank.data(), in.bytes, cudaMemcpyHostToDevice, s), "tables");
+    check(cudaMemsetAsync(weights.p, 0, weights.bytes, s), "weights");
+    for (int hidden : {1024, 1027})
+        for (int shift : {0, 1, 2}) {
+            a.hidden   = hidden;
+            a.x_offset = 4096 + (shift == 1 ? 2 : 0);
+            std::vector<std::uint16_t> x(tokens * hidden);
+            std::iota(x.begin(), x.end(), std::uint16_t{177});
+            DeviceBuffer input(2 * x.size() + 16);
+            auto* start = static_cast<std::uint16_t*>(input.p) + (shift == 2 ? 1 : 0);
+            a.x         = start;
+            PinnedHostBuffer mailbox(a.x_offset + 2 * x.size() + 16);
+            auto* begin = static_cast<Byte*>(mailbox.data()) + a.x_offset;
+            std::memset(mailbox.data(), 0x41, mailbox.size());
+            a.mailbox = mailbox.device();
+            check(cudaMemsetAsync(state.p, 0, state.bytes, s), "state");
+            check(cudaMemcpyAsync(start, x.data(), 2 * x.size(), cudaMemcpyHostToDevice, s),
+                  "input");
+            m::launch_stage(a, 2, false, s);
+            check(cudaStreamSynchronize(s), "mailbox activation");
+            if (begin[-1] != 0x41 || begin[2 * x.size()] != 0x41 ||
+                std::memcmp(begin, x.data(), 2 * x.size())) {
+                std::cerr << "CPU mailbox activation mismatch with width " << hidden << '\n';
+                return 1;
+            }
+        }
+    return 0;
+}
+
 int check_bank_refusals() {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
@@ -3889,6 +3952,8 @@ int check_cache_prestage() {
     expect(pre.pending == &layers[1].weights, "no copies for the target's next layer");
     expect(run_op(c, layers[1], x, 0, kWide, {}).out == want[1], "with its copies: bytes differ");
     expect(pre.pending == nullptr, "copies for a drafter's block, which no prompt call takes");
+
+    failures += check_cpu_activations();
 
     // A prompt call that ends before the layer its copies are for. They stand behind a host
     // function here, as they do behind a slow link; the next round has to wait for them.
