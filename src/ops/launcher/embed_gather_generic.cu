@@ -30,6 +30,38 @@ __global__ void embed_gather_generic_kernel(const std::int32_t* ids, generic::Ge
     }
 }
 
+// Eight signed 3-bit codes occupy exactly three bytes. Read the
+// packet once, with a compile-time shift per value and one group scale.
+template <WeightCodec Codec>
+__global__ void embed_gather_q3(const int* ids, generic::GemmArgs a, __nv_bfloat16* out) {
+    constexpr int width = 8, group = Codec == WeightCodec::Q3G64 ? 64 : 128;
+    const int first = (blockIdx.x * blockDim.x + threadIdx.x) * width;
+    if (first >= a.k) return;
+    const auto t      = static_cast<std::int64_t>(blockIdx.y);
+    const auto base   = static_cast<std::int64_t>(ids[t]) * a.groups_per_row + first / group;
+    const float scale = generic::half_bits(reinterpret_cast<const unsigned short*>(a.scales)[base]);
+
+    struct alignas(16) Values {
+        __nv_bfloat162 pairs[4];
+    };
+
+#pragma unroll
+    for (int q = 0; q < width; q += 8) {
+        const int k = first + q;
+        Values result;
+        const auto* bytes    = a.codes + base * (group * 3 / 8) + 3 * ((k % group) / 8);
+        const unsigned codes = bytes[0] | (unsigned(bytes[1]) << 8) | (unsigned(bytes[2]) << 16);
+        auto value           = [&](int i) {
+            const unsigned bits = (codes >> (3 * i)) & 7u;
+            return static_cast<float>(static_cast<int>(bits ^ 4u) - 4) * scale;
+        };
+#pragma unroll
+        for (int p = 0; p < 4; ++p)
+            result.pairs[p] = __floats2bfloat162_rn(value(2 * p), value(2 * p + 1));
+        *reinterpret_cast<Values*>(out + t * a.k + k) = result;
+    }
+}
+
 // All threads in a CTA gather from the same table row. Decode adjacent
 // values together so that the compiler can share code and scale loads.
 template <WeightCodec Codec, int Values>
@@ -74,6 +106,14 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
         if constexpr (entry.has_value() && *entry != WeightCodec::GgmlTq10) {
             if (codec == *entry) {
                 if (wide) {
+                    if constexpr (*entry == WeightCodec::Q3G64 || *entry == WeightCodec::Q3G128) {
+                        constexpr int size = 128, width = 8;
+                        if (a.k % width == 0 && address % 16 == 0) {
+                            const dim3 grid((a.k / width + size - 1) / size, tokens);
+                            embed_gather_q3<*entry><<<grid, size, 0, stream>>>(ids, a, out);
+                            return true;
+                        }
+                    }
                     const dim3 grid((a.k / 4 + threads - 1) / threads, tokens);
                     embed_gather_packed_kernel<*entry, 4>
                         <<<grid, threads, 0, stream>>>(ids, a, out);
