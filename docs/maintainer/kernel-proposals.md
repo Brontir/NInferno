@@ -7894,6 +7894,29 @@ latency variant in kernel facts. The fit keeps its original inputs
 until a new race. The numbers above concern one projection only.
 
 
+### Use two waves of selected hidden packets for MTP
+
+- **Regime.** Standalone Qwen and Nemotron MTP hidden-column selection. Require two complete
+  1024-feature packet CTAs per SM across aligned requests. Controls cover smaller batches,
+  invalid selectors, tails and offsets.
+- **Counted law.** Four requests did not supply enough work on large chips. A one-wave test
+  showed a second dead zone immediately above the threshold, especially on one Blackwell.
+  Require a second full wave to help hide the dependent selector read when only 128 threads
+  execute per CTA.
+- **Prediction.** Expect more than fifteen percent on the selected requests and fewer losses
+  than the one-wave version. Bypassed shapes should remain neutral.
+- **Check.** CPU selection for every word with random BF16 payloads and untouched marker guards.
+  Exercise both sides of the device-specific threshold, offset views, invalid selectors, partial
+  packets and several non-power-of-two widths. Require exact results and a conservative gain of
+  5% across the primary grid on at least two GPUs. Reject repeatable control regressions above
+  2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 2.994 to 1.796 us, 1.667x paired and 1.653x
+  against the faster stock repeat. 3200/3200 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.211x on RTX 5080 at `5120_32_34_1_8416`. Other confirmation
+  groups include invalid 1.029x paired and 1.013x strict (61/90 slower, minimum 0.933x),
+  offset 0.999x paired and 0.989x strict (97/130 slower, minimum 0.951x), small 1.000x paired
+  and 0.989x strict (2422/3050 slower, minimum 0.900x).
+
 ### Rotate aligned K8V4 append in register packets on filled grids
 
 - **Regime.** D256 standalone unmasked K8V4 append at least 32 warps per SM, aligned K, V and K codes. The gap map has no isolated row for this attention-side
