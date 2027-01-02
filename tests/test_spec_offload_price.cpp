@@ -436,6 +436,24 @@ int main() {
                 return 2.2e6; // ns: with the rest of the law a step of some 3.7 ms
             });
             const double here = *StepPrices(listed, card).plain();
+            // A published profile measured no plain decode: a start of it is priced by this card's
+            // step and the misses, whatever it drafts with (#2699).
+            {
+                Profile published = profile_of();
+                published.measurements.clear();
+                OffloadPrice all{.cache_fraction = 1, .plain_fraction = 1, .streams = 8};
+                OffloadPrice some   = price;
+                some.streams        = 8;
+                some.cache_fraction = some.plain_fraction = 0.1;
+                OffloadPrice more                         = some;
+                more.cache_fraction = more.plain_fraction = 0.5;
+                const auto whole = start_rate(published, listed, card, all, true);
+                const auto tenth = start_rate(published, listed, card, some, true);
+                const auto half  = start_rate(published, listed, card, more, false);
+                expect(whole && tenth && half && std::abs(*whole - 1) < 1e-9 && *tenth < *half &&
+                           *half < 1,
+                       "a start of a profile without a plain measurement has a price");
+            }
             const auto plain  = [](const Profile& p) {
                 double s = 0;
                 for (const auto& m : p.measurements) {
