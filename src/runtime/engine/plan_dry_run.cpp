@@ -123,8 +123,7 @@ HostTierSpec resolve_host_tier_spec(const ContextCacheOptions& cache, std::uint3
 PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                    bool host_states_configured, std::uint64_t class_reserve, std::uint64_t warm_up,
                    std::uint32_t experts, std::uint32_t experts_per_token,
-                   std::string_view model_type, std::uint32_t ring_pages,
-                   int compute_capability) {
+                   std::string_view model_type, std::uint32_t ring_pages, int compute_capability) {
     PlanAxes axes;
     axes.context_ceiling    = plan_context_ceiling(options, native_context);
     axes.context_automatic  = options.max_context_automatic;
