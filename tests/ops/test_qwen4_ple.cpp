@@ -353,7 +353,7 @@ int gather_case(QType qtype, int columns, bool host_mapped, std::uint32_t seed) 
     ops::qwen4_ple_gather(trows, w, scale, tf32, nullptr);
     ops::Qwen4PleTokens tk;
     tk.context = static_cast<const std::int32_t*>(dctx.p);
-    ops::qwen4_ple_embed(op_hash(hp), tk, columns, w, scale, tfused, nullptr);
+    ops::qwen4_ple_embed(op_hash(hp), tk, columns, w, scale, tfused, nullptr, !host_mapped);
     cuda_synchronize();
     const std::string label = std::string("qwen4_ple_gather ") + qtype_label(qtype) +
                               (host_mapped ? " host-mapped" : "") + " N=" + std::to_string(columns);
@@ -1013,9 +1013,12 @@ int main(int argc, char** argv) {
     kHidden   = 2560;
     kChannels = 4 * kHidden;
     kDim      = 160;
-    for (QType q : {QType::GGML_IQ4_NL, QType::Q8_G32_FP16, QType::BF16}) {
+    for (QType q : {QType::GGML_IQ4_NL, QType::GGML_Q5_1, QType::Q8_G32_FP16, QType::BF16}) {
         failures += gather_case(q, 5, false, 151u);
         failures += gather_case(q, 17, false, 152u);
+        failures += gather_case(q, 32, false, 153u);
+        failures += gather_case(q, 33, false, 154u);
+        failures += gather_case(q, 5, true, 155u);
     }
     failures += gather_case(QType::GGML_IQ4_NL, 8, true, 157u);
     failures += post_chain_case({1, 1, 3, 8}, 1, false, false, 161u);

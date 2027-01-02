@@ -235,6 +235,43 @@ __global__ void ple_staged_kernel(TableView table, float scale, __nv_bfloat16* o
     *reinterpret_cast<uint2*>(out + packet * 4) = w;
 }
 
+__device__ __forceinline__ std::int64_t trigram_row(const TrigramSource& src, int j, int head) {
+    std::int32_t in[3];
+    long long ctx[3];
+    column_context<3>(src.hash, src.tokens, j, in);
+    cut_window<3>(src.hash, in, ctx);
+    const auto* m   = src.hash.multipliers;
+    std::uint64_t x = std::uint64_t(ctx[0]) * m[0] ^ std::uint64_t(ctx[1]) * m[1];
+    if (head >= 8) x ^= std::uint64_t(ctx[2]) * m[2];
+
+    // floor((2^64 - 1) / v) underestimates 2^64 / v by at most one.
+    // For x < 2^64 the high product is at most one below floor(x/v).
+    // The uncorrected remainder is < 2v <= 2^32, so low words suffice.
+    const unsigned q = unsigned(__umul64hi(x, src.reciprocal[head]));
+    const unsigned v = src.hash.head_vocab[head];
+    const unsigned r = unsigned(x) - q * v;
+    return std::int64_t(src.hash.head_offsets[head]) + (r >= v ? r - v : r);
+}
+
+// Four heads of 160 values in five warps. Each thread loads one packet,
+// avoiding another dependent table access for the last 32 channels.
+template <TableFormat F>
+__global__ void flash_gather_kernel(TrigramSource src, TableView table, float scale, void* out) {
+    constexpr int packets  = 160 / 4;
+    const int item         = int(blockIdx.x) * 4 + int(threadIdx.x) / packets;
+    const int pos          = 4 * (int(threadIdx.x) % packets);
+    table.dim              = 160;
+    const auto row         = trigram_row(src, item / 16, item % 16);
+    const float4 v         = decode4<F>(table, row, pos, scale);
+    const std::int64_t at  = std::int64_t(item) * 160 + pos;
+    const __nv_bfloat162 a = __floats2bfloat162_rn(v.x, v.y);
+    const __nv_bfloat162 b = __floats2bfloat162_rn(v.z, v.w);
+    uint2 w;
+    w.x = *reinterpret_cast<const unsigned*>(&a);
+    w.y = *reinterpret_cast<const unsigned*>(&b);
+    *reinterpret_cast<uint2*>(static_cast<__nv_bfloat16*>(out) + at) = w;
+}
+
 template <TableFormat F, bool Bf16Out, class Source = RowSource>
 __global__ void __launch_bounds__(256)
     ple_gather_kernel(Source src, TableView table, float scale, void* out, int columns) {
@@ -244,21 +281,7 @@ __global__ void __launch_bounds__(256)
     std::int64_t row;
     if constexpr (std::is_same_v<Source, TrigramSource>) {
         const int j = item / 16, head = item % 16;
-        std::int32_t in[3];
-        long long ctx[3];
-        column_context<3>(src.hash, src.tokens, j, in);
-        cut_window<3>(src.hash, in, ctx);
-        const auto* m   = src.hash.multipliers;
-        std::uint64_t x = std::uint64_t(ctx[0]) * m[0] ^ std::uint64_t(ctx[1]) * m[1];
-        if (head >= 8) x ^= std::uint64_t(ctx[2]) * m[2];
-
-        // floor((2^64 - 1) / v) underestimates 2^64 / v by at most one.
-        // For x < 2^64 the high product is at most one below floor(x/v).
-        // The uncorrected remainder is < 2v <= 2^32, so low words suffice.
-        const unsigned q = unsigned(__umul64hi(x, src.reciprocal[head]));
-        const unsigned v = src.hash.head_vocab[head];
-        const unsigned r = unsigned(x) - q * v;
-        row              = std::int64_t(src.hash.head_offsets[head]) + (r >= v ? r - v : r);
+        row = trigram_row(src, j, head);
     } else if (src.rows != nullptr) {
         row = src.rows[item];
     } else {
@@ -327,7 +350,7 @@ TableView table_view(const Weight& w, TableFormat& format, const char* op) {
 }
 
 void launch_gather(const RowSource& src, const Weight& table, float scale, Tensor& out, int columns,
-                   cudaStream_t stream, const char* op) {
+                   cudaStream_t stream, const char* op, bool resident = false) {
     TableFormat format{};
     const TableView view = table_view(table, format, op);
     need(out.data != nullptr && out.is_contiguous() &&
@@ -342,6 +365,13 @@ void launch_gather(const RowSource& src, const Weight& table, float scale, Tenso
             TrigramSource tri{src, {}};
             for (int h = 0; h < 16; ++h) {
                 tri.reciprocal[h] = ~std::uint64_t{0} / src.hash.head_vocab[h];
+            }
+            // On mapped tables the extra traffic from warp boundaries
+            // can cost more than the saved pass. Never infer residency
+            // from the address or query it inside a captured graph.
+            if (resident && view.dim == 160 && columns <= 32) {
+                flash_gather_kernel<F><<<4 * columns, 160, 0, stream>>>(tri, view, scale, out.data);
+                return;
             }
             ple_gather_kernel<F, true, TrigramSource>
                 <<<blocks, 256, 0, stream>>>(tri, view, scale, out.data, columns);
@@ -752,7 +782,8 @@ void qwen4_ple_gather_staged(const Weight& table, std::int32_t heads, float scal
 }
 
 void qwen4_ple_embed(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std::int32_t columns,
-                     const Weight& table, float scale, Tensor& out, cudaStream_t stream) {
+                     const Weight& table, float scale, Tensor& out, cudaStream_t stream,
+                     bool resident) {
     constexpr const char* op = "qwen4_ple_embed";
     check_hash(hash, op);
     check_tokens(hash, tokens, columns, op);
@@ -760,7 +791,7 @@ void qwen4_ple_embed(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std
     src.hash   = hash;
     src.tokens = tokens;
     src.heads  = hash.heads();
-    launch_gather(src, table, scale, out, columns, stream, op);
+    launch_gather(src, table, scale, out, columns, stream, op, resident);
 }
 
 std::size_t qwen4_ple_post_workspace_bytes(std::int32_t columns, std::int32_t hidden) {

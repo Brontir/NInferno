@@ -12181,6 +12181,31 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
   minimum 0.923x), short-control 1.056x (2/176 slower, minimum 0.994x), singleton 1.014x
   (37/256 slower, minimum 0.947x).
 
+### Pack four Flash-Next trigram heads into five warps
+
+In Flash-Next, gathering each 160-channel row runs another memory access and conversion pass for a quarter of the warp after position 128. Try static 40-lane ownership, a fifth warp for four tails and one CTA per head. Expect over 1.15x on short BF16-output calls with a 160-wide table. Keep the integer window and remainder, quantizer math and result bits unchanged, and require an independent full row oracle across formats. Report longer calls separately.
+
+Compare all BF16 bits against host window reconstruction, direct integer remainder and an independent scalar decoder for IQ4_NL, Q5_1, Q8 and BF16. The production gather_case also passed at 1, 3, 7, 32, 33 and 65 columns in all four formats on RTX 3060, 3080, 4060 Ti and 5090, each with device and mapped tables. A standalone main substitutes the device probe and weight-walk stub. The engine sources including both consumers of prepare.h passed MSVC syntax checks with the compatibility preinclude.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3070 | 2.158 | 1.704 | 1.267× | 120/120 | 0 | 1.164× |
+| RTX 3090 | 2.162 | 1.745 | 1.240× | 120/120 | 0 | 1.136× |
+| RTX 4070 Ti | 1.652 | 1.339 | 1.233× | 120/120 | 0 | 1.120× |
+| RTX 5070 Ti | 3.112 | 2.443 | 1.274× | 120/120 | 0 | 1.146× |
+| RTX 5090 | 1.839 | 1.447 | 1.270× | 120/120 | 0 | 1.152× |
+| All | 2.133 | 1.697 | 1.256× | 600/600 | 0 | 1.120× |
+
+Key fields are column count, context form (0 materialized, 1 chain, 2 tree), and table format (0 IQ4_NL, 1 Q5_1, 2 Q8, 3 BF16). The repeat uses a generated table with 131072 rows. The timing concerns repeated reads of the selected rows. A cold production-size model table has a different working set.
+
+CUDA 12.8.93. Isolated operators from `016320005cffdffbe23c87a0277f0f85c59404f3` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. CUDA events bracket graph replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 61821 and 9 pairs. The lowest primary ratio is on RTX 4070 Ti at `24-0-2`.
+
+The original smaller-table screen on RTX 3080 and 4060 Ti gave 1.911 to 1.553 µs, 1.231×, 144/144 at 1.05× or better, 0 slower, minimum 1.122× for the packed heads. The fifth-warp tail variant gave 1.911 to 1.550 µs, 1.233×, 144/144 at 1.05× or better, 0 slower, minimum 1.118× and one CTA per head gave 1.911 to 1.649 µs, 1.159×, 130/144 at 1.05× or better, 6 slower, minimum 0.968×. I chose contiguous packets to avoid the extra tail mapping.
+
+The same change on mapped host tables gave 17.059 to 16.603 µs, 1.027×, 303/540 at 1.05× or better, 144 slower, minimum 0.249×. On RTX 5090 even the short mapped range measured 4.077 to 4.878 µs, 0.834×, 22/72 at 1.05× or better, 44 slower, minimum 0.355×. The patch excludes these cases. No large-table PCIe gain is claimed. The device-only control above 32 columns is also excluded.
+
+Outside the primary interval, 5.537 to 4.506 µs, 1.229×, 444/480 at 1.05× or better, 3 slower, minimum 0.945×.
+
 ### IQ2_S fragment Down at four row warps, one K warp
 
 - **Regime.** Eight-slot A16 jobs, native BF16, K512, full 64-row CTAs. Four 128-value steps select schedule 3 in narrow decode, including R8 GateUp followed by A16 Down. Decision 415 handles the separate split-K tile. Decision 401 supplied the shared short loop for IQ2_XS.
