@@ -10624,6 +10624,25 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
   often. Kept while the grid is one wave of the board's SMs (8 columns) or two (16 columns), which
   holds for both shapes on three boards (decision 411).
 
+### Walk two transition columns per warp instruction
+
+- **Regime.** Selector lattice path reconstruction at five to fifteen steps, up to eight
+  independent sequences.
+- **Counted law.** A transition table row holds sixteen ranks. One warp can fetch adjacent rows,
+  write both probability vectors together and assign one lane per final draft id. This removes a
+  dependent id shuffle per step and replaces sixteen scalar stores with one coalesced store.
+- **Prediction.** Expect 15 to 30% off the existing path kernel on the routed suffix. Compare a
+  staged and a streamed version to guard against longer register lifetimes.
+- **Check.** Time only the final path stage. Test the serial path and the exact selected
+  transition probabilities for all lengths 1 to 15. Use poisoned unused ranks and keep short
+  controls separate. Reject the staged version if the streamed one wins. Require exact results
+  and at least 5% paired speedup on multiple GPUs in the stated regime. Report slower cells and
+  controls separately.
+- **Measured.** Confirmation on 7 GPUs gave 2.850 to 1.884 us, 1.513x paired and 1.506x
+  against the faster stock repeat. 296/308 primary cells reached 1.05x, 5 were slower. The
+  lowest primary ratio was 0.986x on RTX 5090 at `16_256_5_2_0`. Other confirmation groups
+  include small 0.954x (57/112 slower, minimum 0.705x).
+
 ### Stage two activations for a paired IQ2_S fragment gate
 
 - **Regime.** Fast R8 GateUp on SM120, direct complete row tiles, three

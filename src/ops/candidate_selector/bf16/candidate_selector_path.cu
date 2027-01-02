@@ -369,26 +369,40 @@ __global__ __launch_bounds__(32) void selector_lattice_walk_kernel(DeviceArgs a,
     const int lane = threadIdx.x, batch = blockIdx.x;
     const int col0       = batch * a.steps;
     const float* choices = edges + col0 * kCandidates * kCandidates + kCandidates;
-    // Each lane prefetches one possible next state. Only the shuffle
-    // source depends on the preceding choice. Float holds ranks 0..15
-    // exactly, keeping workspace typed and sized as before.
-    int predecessor = 0;
+    // Two tables of sixteen choices fill a warp. The first step has
+    // just the anchor predecessor, and an odd final step has no partner.
+    static_assert(kCandidates * 2 == kWarpSize);
+    const int half  = lane / kCandidates;
+    const auto load = [&](int base) {
+        const int step = base + half;
+        return step < a.steps && (step != 0 || lane == 0)
+                   ? static_cast<int>(choices[base * kCandidates + lane])
+                   : 0;
+    };
+    int ranks[kCandidates / 2];
 #pragma unroll
-    for (int step = 0; step < kCandidates - 1; step++) {
-        if (step >= a.steps) break;
-        const int column   = col0 + step;
-        const int id       = lane < kCandidates ? a.ids[column * kCandidates + lane] : 0;
-        const int choice   = lane < kCandidates && (step != 0 || lane == 0)
-                                 ? static_cast<int>(choices[step * kCandidates + lane])
-                                 : 0;
-        const int selected = __shfl_sync(kFullWarpMask, choice, predecessor);
-        if (lane < kCandidates)
-            a.q[column * kCandidates + lane] =
-                edges[(column * kCandidates + predecessor) * kCandidates + lane];
-        const int selected_id = __shfl_sync(kFullWarpMask, id, selected);
-        if (lane == 0) a.drafts[column] = selected_id;
-        predecessor = selected;
+    for (int base = 0; base < kCandidates; base += 2) ranks[base / 2] = load(base);
+    int previous = 0, mine = 0;
+#pragma unroll
+    for (int base = 0; base < kCandidates; base += 2) {
+        if (base >= a.steps) break;
+        const int pair  = ranks[base / 2];
+        const int left  = __shfl_sync(kFullWarpMask, pair, previous);
+        const int right = __shfl_sync(kFullWarpMask, pair, kCandidates + left);
+        const int step  = base + half;
+        if (step < a.steps) {
+            const int column      = col0 + step;
+            const int predecessor = half ? left : previous;
+            const int id          = lane % kCandidates;
+            a.q[column * kCandidates + id] =
+                edges[(column * kCandidates + predecessor) * kCandidates + id];
+        }
+        if (lane == base) mine = left;
+        if (lane == base + 1) mine = right;
+        previous = right;
     }
+    // One lane per step. No id read is on the path through the rank tables.
+    if (lane < a.steps) a.drafts[col0 + lane] = a.ids[(col0 + lane) * kCandidates + mine];
 }
 
 } // namespace
