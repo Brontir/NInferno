@@ -584,6 +584,12 @@ Measured against 09c65fda6 on generated inputs. All / 2.697 / 2.221 / 1.214× / 
   and 49,536 / 60,544 bytes of text in CUDA 13.4.59 SM86+89 / SM120a builds.
   No added launches, scratch or device facts. Token latency is unmeasured.
 
+### Map the FP32 materialization at the PLE entrance directly onto HC streams
+
+Regime: below the two-wave shared-column grid of Qwen4 HC combine. A flattened element pays two integer divisions to find a token and a stream in a row of contiguous channels. Place the stream in the launch grid, cutting both divisions without changing the FMA. Smaller blocks should give more SMs work in the short grid. Forecast over 1.10x for short exact rows. Check both separate storage and the in-place PLE caller. Keep the existing wide and tail routes.
+
+Measured against 09c65fda6 on generated inputs. All / 1.292 / 1.052 / 1.229× / 1796/1796 / 0 / 1.076× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). A screening pass tried 32, 64, 128 and 256 threads and sharing a block value across streams. Smaller CTAs added overhead. Retain the incumbent block size and change only row ownership. The separate reference checks cover every element. Timed in-place graph launches mutate the same residual as in the actual caller; checks use identical resets before the first launch. This is a single PLE boundary, not a per-layer saving.
+
 ### Use one four-stream block after two waves of PLE columns
 
 The materialized Qwen residual is 0.70x at worst when mapped to a narrow grid and 1.29 to 1.73x with at least two blocks per SM at 256 columns. Convert the existing BF16 store to a typed store, reuse the same schedule for FP32, preserve the linear index path for smaller grids. Check separate and aliased results, odd widths and prompt tails. Predict over 1.2x on all generations and require at least 1.05x in aggregate with no losing generation. Screened 2048 through 4096 channels. Confirm on new shapes and seeds.
