@@ -689,6 +689,27 @@ kernel applies on this capture under both guards.
   planes and eight independent sets of gains. This measures a vision
   encoder operation only.
 
+### Pair keys and values in Gemma 4 state moves
+
+- **Regime.** Gemma 4 paged moves and ring moves, 4 to 8 concurrent active requests. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  gemma4/kv_move.cu at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The current 256-thread CTA has a plane selector, often with half its
+  warps idle, and rereads the same address metadata per plane. A 128-thread
+  CTA fetches 32 bytes per lane across the planes and overlaps scale reads.
+- **Prediction.** 0.73 to 0.94 of the existing move time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 240 target cases, median stage time moved from
+  3.4680 to 3.1455 us. The geometric mean paired speedup was 1.088x.
+  The second sweep ranged from 1.063x to 1.122x per GPU.
+  158 cases cleared 1.05x, 3 lost and the weakest reached 0.988x.
+  Both arms passed the independent reference and byte checks.
+
 ### Specialize whole pair stripes in Gemma 4's rounded norms
 
 The scale and vision paths launch the same pair loop for full and ragged
