@@ -2,7 +2,7 @@
 
 // ninferno::ops::detail - private launch prototypes for causal_conv1d.
 
-#include "core/tensor.h"
+#include "ninferno/ops/causal_conv1d_silu.h"
 
 #include <cuda_runtime.h>
 
@@ -31,5 +31,9 @@ void causal_conv1d_snapshot_launch(const Tensor& x, const Tensor& weight, Tensor
                                    const Tensor& valid_columns, const Tensor& initial_state_slots,
                                    const Tensor& snapshot_base_slots, Tensor& out,
                                    cudaStream_t stream);
+
+void causal_conv1d_histories_launch(const Tensor& x, const Tensor& weight,
+                                    const CausalConvHistoryRows& prompts, Tensor& q, Tensor& k,
+                                    Tensor& v, cudaStream_t stream);
 
 } // namespace ninferno::ops::detail

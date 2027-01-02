@@ -693,6 +693,58 @@ int batched_snapshot_case(std::int32_t C, std::int32_t width,
     return failures;
 }
 
+int captured_prompts_case() {
+    constexpr int c = 8192, total = (1 + 4 + 7) * 4;
+    const auto input = make_input(c, total, 491u);
+    auto dx = to_device_bf16(input.x), dw = to_device_bf16(input.weight);
+    Tensor x(dx.p, DType::BF16, {c, total}), w(dw.p, DType::BF16, {c, 4});
+    DeviceBuffer outs(total * c * 2);
+    auto* data = static_cast<std::uint16_t*>(outs.p);
+    Tensor q(data, DType::BF16, {2048, total}), k(data + 2048 * total, DType::BF16, {2048, total}),
+        v(data + 4096 * total, DType::BF16, {4096, total});
+    ops::CausalConvHistoryRows prompts{};
+    prompts.count = 4;
+    std::vector<std::vector<float>> histories;
+    std::vector<DeviceBuffer> states;
+    for (int i = 0; i < 4; i++) {
+        auto& row = prompts.rows[i];
+        row.count = 3;
+        histories.push_back(make_state(c, 750u + i));
+        for (int j = 0; j < 3; j++) {
+            states.push_back(to_device_bf16(histories.back()));
+            row.snapshots[j] = Tensor(states.back().p, DType::BF16, {c, 3});
+            row.lengths[j]   = 1 + j * 3;
+        }
+        row.input = row.snapshots[0];
+    }
+    const auto old               = prompts.rows[3].snapshots[1];
+    prompts.rows[3].snapshots[1] = prompts.rows[0].snapshots[0];
+    if (ops::try_causal_conv1d_histories(x, w, prompts, q, k, v, nullptr)) return 1;
+    prompts.rows[3].snapshots[1] = old;
+    if (!ops::try_causal_conv1d_histories(x, w, prompts, q, k, v, nullptr)) return 1;
+    cuda_synchronize();
+    int failures = 0, at = 0;
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 3; j++) {
+            const auto begin = input.x.begin() + c * at;
+            const auto n     = 1 + j * 3;
+            const std::vector<float> slice(begin, begin + c * n);
+            const auto oracle = causal_conv_oracle(slice, input.weight, histories[i], c, n, false);
+            failures +=
+                verify_bits("cut history", states[3 * i + j].p, bf16_bits(oracle.final_state));
+            histories[i] = oracle.final_state;
+            for (auto offset : {0, 2048, 4096}) {
+                const int width = offset == 4096 ? 4096 : 2048;
+                failures +=
+                    verify_output("cut convolution",
+                                  from_device_bf16(data + offset * total + at * width, n * width),
+                                  oracle_slice(oracle.output, c, n, offset, width));
+            }
+            at += n;
+        }
+    return failures;
+}
+
 } // namespace
 
 int main() {
@@ -799,6 +851,7 @@ int main() {
     // Argument rejection, on both sides of the route bound.
     failures += split_rejection_case(16);
     failures += split_rejection_case(128);
+    failures += captured_prompts_case();
     failures += packed_rejection_case(16);
     failures += packed_rejection_case(128);
 
