@@ -442,6 +442,11 @@ public:
         source_object.device_slot.reset();
     }
 
+    // The positions a checkpoint holds, as freeze() was told.
+    [[nodiscard]] std::optional<std::uint64_t> frontier(StateImageHandle handle) const {
+        return require(handle).frontier;
+    }
+
     // `frontier`: the positions the checkpoint holds (0 .. frontier - 1), so its Host transfers
     // move only the rows of its rings a later call reads (StateImageDevicePool::copy_to_host);
     // omitted, every row. The rings keep their pages: a sequence that goes on in another image
