@@ -50,10 +50,25 @@ int pack_case(int h, int t, int streams) {
                             from_device_bf16(result, expected.size()), expected,
                             ReductionCriterion{3e-3, 0., 4e-3});
 }
+
+int piece_words_case(int count) {
+    using namespace models::qwen3_5::execution;
+    Qwen4PieceWords pack{};
+    std::vector<int> expected(128, -1);
+    auto output = to_device_i32(expected);
+    for (int i = 0; i < count; ++i) {
+        const int offset = 5 * i + 2;
+        expected[offset] = i * 16384 + 1;
+        pack.words[i]    = {static_cast<std::int32_t*>(output.p) + offset, expected[offset]};
+    }
+    qwen4_write_piece_words(pack, count, nullptr);
+    return from_device_i32(output, expected.size()) == expected ? 0 : 1;
+}
 } // namespace
 
 int main() {
     int failures = 0;
+    for (int n : {3, 6, 21, 24}) failures += piece_words_case(n);
     for (int h : {127, 2048, 2051, 2560, 3072}) {
         for (int t : {1, 8, 33}) failures += pack_case(h, t, 4);
     }
