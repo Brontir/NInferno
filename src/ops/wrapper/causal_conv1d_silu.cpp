@@ -4,6 +4,7 @@
 #include "ops/common/tensor_checks.h"
 #include "ops/launcher/causal_conv1d.h" // detail::causal_conv1d_*_launch
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -247,6 +248,46 @@ void causal_conv1d_silu(const Tensor& x, const Tensor& weight, const Tensor& con
     } else {
         detail::causal_conv1d_prefill_launch(x, weight, conv_state_in, conv_state_out, out, stream);
     }
+}
+
+bool try_causal_conv1d_short_prompts(const Tensor& x, const Tensor& weight,
+                                     std::span<const CausalConvPrompt> prompts, Tensor& q,
+                                     Tensor& k, Tensor& v, cudaStream_t stream) {
+    if (prompts.size() < 4 || prompts.size() > 8 || x.ne[0] != 8192 || q.ne[0] != 2048 ||
+        k.ne[0] != 2048 || v.ne[0] != 4096 || x.dtype != DType::BF16 || weight.dtype != DType::BF16)
+        return false;
+    int columns = 0;
+    for (const auto& prompt : prompts) {
+        if (prompt.length < 1 || prompt.length > 8) return false;
+        columns += prompt.length;
+    }
+    if (columns != x.ne[1]) return false;
+    require_x_shape(x);
+    require_weight_shape(weight, x.ne[0]);
+    require_split_partition(x, q, k, v);
+    for (const Tensor* arg : std::array<const Tensor*, 5>{&x, &weight, &q, &k, &v}) {
+        require_accessible(*arg, "prompt operand");
+        require_pair_aligned(*arg, "prompt operand");
+    }
+    for (std::size_t i = 0; i < prompts.size(); ++i) {
+        const auto& row = prompts[i];
+        for (const Tensor* state : {&row.input, &row.output}) {
+            if (state->dtype != DType::BF16) return false;
+            require_state_shape(*state, x.ne[0]);
+            require_accessible(*state, "prompt history");
+            require_pair_aligned(*state, "prompt history");
+        }
+        require_state_alias_rule(row.input, row.output);
+        require_split_nonoverlap(x, weight, row.input, row.output, q, k, v);
+        for (std::size_t j = 0; j < i; ++j) {
+            const auto& prev = prompts[j];
+            if (overlaps(row.output, prev.input) || overlaps(row.output, prev.output) ||
+                overlaps(row.input, prev.output))
+                return false;
+        }
+    }
+    detail::causal_conv1d_short_prompts_launch(x, weight, prompts, q, k, v, stream);
+    return true;
 }
 
 void causal_conv1d_silu_split(const Tensor& x, const Tensor& weight, const Tensor& conv_state_in,

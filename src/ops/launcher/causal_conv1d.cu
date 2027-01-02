@@ -85,6 +85,28 @@ bool launch_prefill_stripes(const Tensor& x, const Tensor& weight, const Tensor&
 
 } // namespace
 
+void causal_conv1d_short_prompts_launch(const Tensor& x, const Tensor& weight,
+                                        std::span<const CausalConvPrompt> prompts, Tensor& q,
+                                        Tensor& k, Tensor& v, cudaStream_t stream) {
+    CausalConvShortRows batch{};
+    int at = 0, b = 0;
+    for (const auto& prompt : prompts) {
+        batch.rows[b++] = {static_cast<const __nv_bfloat16*>(prompt.input.data),
+                           static_cast<__nv_bfloat16*>(prompt.output.data), at, prompt.length};
+        at += prompt.length;
+    }
+    const CausalConvSplitOutputRuntime<__nv_bfloat16> out{static_cast<__nv_bfloat16*>(q.data),
+                                                          static_cast<__nv_bfloat16*>(k.data),
+                                                          static_cast<__nv_bfloat16*>(v.data),
+                                                          2048,
+                                                          2048,
+                                                          4096};
+    causal_conv1d_joined_kernel<<<dim3(8192 / 128, b), 128, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(x.data), static_cast<const __nv_bfloat16*>(weight.data),
+        batch, out);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void causal_conv1d_prefill_launch(const Tensor& x, const Tensor& weight,
                                   const Tensor& conv_state_in, Tensor& conv_state_out, Tensor& out,
                                   cudaStream_t stream) {

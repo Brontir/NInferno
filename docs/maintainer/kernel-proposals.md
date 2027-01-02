@@ -9645,6 +9645,38 @@ relocated banks, split K or the price model.
 - **Measured.** Final operator comparison across 2 boards in the selected regime,
   1.116x, 118/198 at 1.05x or better, 8 below 1.0x, minimum 0.971x. The weakest cell was RTX 3070 flat K=2304, rows=2048.
 
+### Coalesce short Qwen4 GDN histories and their split prefill outputs
+
+- **Regime.** Qwen4-35B-A3B joint prefill on RTX 5090. The gap map has no row for
+  adjacent convolution parts. At aeca5ceaa, gdn_mix issues one causal_conv1d_silu_split
+  per independent history at each of 30 GDN layers. Target 4–8 rows of 1–8 columns,
+  BF16 2048 / 2048 / 4096, no captured intermediate states.
+- **Law.** N small launch grids reach at most 64 blocks per launch at T=1. Even the
+  256-block short grid spends one warp on history and taps before a block barrier. Each
+  prompt reads or writes 8192 × (10 + 2T) BF16 values without reuse between launches.
+  A 170-SM 5090 has a 1792 GB/s DRAM ceiling. Combine launches and keep the three inputs
+  in registers for each lane, preserving the four FP32 products and SiLU.
+- **Prediction.** 0.15–0.33 of serial launch time for adjacent four-to-eight-way short
+  rows, less gain with long rows or graph replay. Timings include all Q, K, V writes
+  and all history stores. Check 2–3 rows outside the route and graph replay separately.
+- **Acceptance.** Exact BF16 state and split arrays against stock, in-place or disjoint
+  histories, plus a naive FP64 check. Require 1.05x aggregate. Longer, unrelated or
+  overlapping parts stay on the serial path.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 3919, 312799. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 11.391 | 2.387 | 4.771 | 4.767 | 360/360 | 0 | 2.093 |
+| Seed 3919 | 16.921 | 3.009 | 5.624 | 5.619 | 180/180 | 0 | 3.777 |
+| Seed 312799 | 7.668 | 1.894 | 4.047 | 4.044 | 180/180 | 0 | 2.093 |
+| Four-way | 7.882 | 2.346 | 3.357 | 3.354 | 72/72 | 0 | 2.093 |
+| Eight-way | 15.557 | 2.438 | 6.383 | 6.377 | 72/72 | 0 | 3.802 |
+| 2–3 row control | 4.873 | 2.300 | 2.120 | 2.116 | 143/144 | 0 | 1.048 |
+| Graph 2–8 rows | 6.862 | 2.924 | 2.347 | 2.346 | 482/504 | 0 | 1.001 |
+
+The observed fraction of serial time was 0.21, inside the predicted 0.15–0.33 range. Host launch costs vary appreciably. The two-run aggregate is not a per-cell guarantee. The graph control has little margin at its floor.
+
 ### Share an activation block across four lanes on short W4A8 prefill grids
 
 - **Regime.** The generic W4A8 and prepacked R8 producer keeps 32 FP32

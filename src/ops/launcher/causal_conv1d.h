@@ -2,7 +2,7 @@
 
 // ninferno::ops::detail - private launch prototypes for causal_conv1d.
 
-#include "core/tensor.h"
+#include "ninferno/ops/causal_conv1d_silu.h"
 
 #include <cuda_runtime.h>
 
@@ -11,6 +11,10 @@
 namespace ninferno::ops::detail {
 
 inline constexpr std::int32_t kCausalConvParallelMaxTokens = 32;
+
+void causal_conv1d_short_prompts_launch(const Tensor& x, const Tensor& weight,
+                                        std::span<const CausalConvPrompt> prompts, Tensor& q,
+                                        Tensor& k, Tensor& v, cudaStream_t stream);
 
 void causal_conv1d_prefill_launch(const Tensor& x, const Tensor& weight,
                                   const Tensor& conv_state_in, Tensor& conv_state_out, Tensor& out,

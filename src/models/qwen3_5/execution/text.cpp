@@ -1459,24 +1459,43 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
         dump(z_flat, T, "z", s);
         // Each column's convolution is its own, so a launch covers the parts that end in one state.
         const auto layer   = static_cast<std::uint32_t>(gidx);
-        Tensor state;
-        std::int32_t begin = 0;
-        for (std::size_t at = 0; at < prefill_parts_.size(); ++at) {
-            const PrefillPart& part = prefill_parts_[at];
-            if (part.source >= 0) { state = state_.conv_slot(layer, part.source); }
-            if (at + 1 != prefill_parts_.size() && prefill_parts_[at + 1].state == part.state &&
-                prefill_parts_[at + 1].source < 0) {
-                continue;
+        const auto joined  = [&] {
+            if (!config_.qwen4 || prefill_parts_.size() < 4 || prefill_parts_.size() > 8 ||
+                prefill_parts_.size() != attended_rows_.size())
+                return false;
+            int begin = 0;
+            ops::CausalConvPrompt rows[8];
+            int count = 0;
+            for (const auto& part : prefill_parts_) {
+                const int n = part.end - begin;
+                if (part.state >= 0 || part.source < 0 || n < 1 || n > 8) return false;
+                rows[count++] = {state_.conv_slot(layer, part.source),
+                                 state_.conv_slot(layer, part.destination), n};
+                begin         = part.end;
             }
-            const auto columns = [&](const Tensor& t) {
-                return t.slice(1, begin, part.end - begin);
-            };
-            Tensor next = part.state < 0 ? state_.conv_slot(layer, part.destination)
-                                         : passed_states_->conv_slot(layer, part.state);
-            Tensor q = columns(qc), k = columns(kc), v = columns(vc);
-            ops::causal_conv1d_silu_split(columns(qkv), p.convolution, state, next, q, k, v, s);
-            state = next;
-            begin = part.end;
+            return ops::try_causal_conv1d_short_prompts(
+                qkv, p.convolution, {rows, static_cast<std::size_t>(count)}, qc, kc, vc, s);
+        };
+        if (!joined()) {
+            Tensor state;
+            std::int32_t begin = 0;
+            for (std::size_t at = 0; at < prefill_parts_.size(); ++at) {
+                const PrefillPart& part = prefill_parts_[at];
+                if (part.source >= 0) { state = state_.conv_slot(layer, part.source); }
+                if (at + 1 != prefill_parts_.size() && prefill_parts_[at + 1].state == part.state &&
+                    prefill_parts_[at + 1].source < 0) {
+                    continue;
+                }
+                const auto columns = [&](const Tensor& t) {
+                    return t.slice(1, begin, part.end - begin);
+                };
+                Tensor next = part.state < 0 ? state_.conv_slot(layer, part.destination)
+                                             : passed_states_->conv_slot(layer, part.state);
+                Tensor q = columns(qc), k = columns(kc), v = columns(vc);
+                ops::causal_conv1d_silu_split(columns(qkv), p.convolution, state, next, q, k, v, s);
+                state = next;
+                begin = part.end;
+            }
         }
         dump(qc, T, "cq", s);
         dump(kc, T, "ck", s);
