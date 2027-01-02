@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <stdexcept>
+#include <type_traits>
 
 namespace ninferno::ops::detail {
 namespace {
@@ -26,7 +27,14 @@ void launch_k8v4_for(const Tensor& k, const Tensor& v, const Tensor& positions, 
     if ((reinterpret_cast<std::uintptr_t>(cache_v) & 3u) != 0) {
         throw std::invalid_argument("kv_cache_append_k8v4: a code plane off a 4-byte address");
     }
-    if (kv_split_rotated_planes(rows * batch, device_class().sms)) {
+    const int sms = device_class().sms;
+    // One warp per K/V row. A masked batch has no host-visible count.
+    const bool packet =
+        !std::is_same_v<Metadata, PagedKVBatchMetadata<true>> && rows * batch >= 32LL * sms &&
+        ((reinterpret_cast<std::uintptr_t>(k.data) | reinterpret_cast<std::uintptr_t>(v.data)) &
+         15U) == 0 &&
+        (reinterpret_cast<std::uintptr_t>(cache_k) & 7U) == 0;
+    if (kv_split_rotated_planes(rows * batch, sms)) {
         const dim3 grid(static_cast<unsigned>(rows / kKVRotatedSplitWarps), 2, batch);
         kv_cache_append_full_k8v4_kernel<Geometry, Metadata, MultiBatch, true>
             <<<grid, kKVRotatedSplitWarps * 32, 0, stream>>>(
@@ -38,19 +46,23 @@ void launch_k8v4_for(const Tensor& k, const Tensor& v, const Tensor& positions, 
         constexpr int TokensPerTile = 8;
         const int max_tiles         = div_up(tokens + TokensPerTile - 1, TokensPerTile);
         const dim3 grid(static_cast<unsigned>(max_tiles), static_cast<unsigned>(Geometry::KVHeads));
-        kv_cache_append_full_k8v4_page_kernel<Geometry, Metadata><<<grid, kBlock, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(k.data), static_cast<const __nv_bfloat16*>(v.data),
-            static_cast<const std::int32_t*>(positions.data), metadata, cache_k, cache_v, scale_k,
-            scale_v, tokens);
+        const auto kernel = packet ? kv_cache_append_full_k8v4_page_kernel<Geometry, Metadata, true>
+                                   : kv_cache_append_full_k8v4_page_kernel<Geometry, Metadata>;
+        kernel<<<grid, kBlock, 0, stream>>>(static_cast<const __nv_bfloat16*>(k.data),
+                                            static_cast<const __nv_bfloat16*>(v.data),
+                                            static_cast<const std::int32_t*>(positions.data),
+                                            metadata, cache_k, cache_v, scale_k, scale_v, tokens);
     } else {
         constexpr int FillWarps = kBlock / 32;
         const dim3 grid(static_cast<unsigned>(div_up(rows, static_cast<std::int64_t>(FillWarps))),
                         1, batch);
-        kv_cache_append_full_k8v4_kernel<Geometry, Metadata, MultiBatch>
-            <<<grid, kBlock, 0, stream>>>(static_cast<const __nv_bfloat16*>(k.data),
-                                          static_cast<const __nv_bfloat16*>(v.data),
-                                          static_cast<const std::int32_t*>(positions.data),
-                                          metadata, cache_k, cache_v, scale_k, scale_v, tokens);
+        const auto kernel =
+            packet ? kv_cache_append_full_k8v4_kernel<Geometry, Metadata, MultiBatch, false, true>
+                   : kv_cache_append_full_k8v4_kernel<Geometry, Metadata, MultiBatch>;
+        kernel<<<grid, kBlock, 0, stream>>>(static_cast<const __nv_bfloat16*>(k.data),
+                                            static_cast<const __nv_bfloat16*>(v.data),
+                                            static_cast<const std::int32_t*>(positions.data),
+                                            metadata, cache_k, cache_v, scale_k, scale_v, tokens);
     }
     CUDA_CHECK(cudaGetLastError());
 }

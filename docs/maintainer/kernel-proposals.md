@@ -6457,6 +6457,30 @@ latency variant in kernel facts. The fit keeps its original inputs
 until a new race. The numbers above concern one projection only.
 
 
+### Rotate aligned K8V4 append in register packets on filled grids
+
+- **Regime.** D256 standalone unmasked K8V4 append at least 32 warps per SM, aligned K, V and K codes. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/kv_cache/append/k8v4_kernel.cuh at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Short grids lost to the deeper dependency chain. Misalignment made
+  the packet reads scalar on adjacent feature stripes. With a full
+  warp budget, use aligned 16-byte source packets, keep the same
+  order of all H256 axes and remove the shared V transpose. Each
+  lane contributes one aligned eight-byte K store. Keep masked
+  batches on the old path because their live length is unknown.
+- **Prediction.** 0.73 to 0.94 of current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 439 target cases, median stage time moved from
+  13.4980 to 11.7060 us. The geometric mean paired speedup was 1.186x.
+  The confirmation ranged from 1.093x to 1.258x per GPU.
+  418 cases cleared 1.05x, 1 lost and the weakest reached 0.997x.
+  Both arms passed the independent reference and byte checks.
+
 ### D256 G64 signed append on short and batched rows (29.12)
 
 - **Gap.** One warp per head, 1..32 columns. Each warp issues sixteen BF16 reads and

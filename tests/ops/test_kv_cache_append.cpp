@@ -2040,6 +2040,14 @@ int main(int argc, char** argv) {
         failures += full_append_case(4, KvCacheStorage::Nvfp4Group16, tokens);
         failures += full_append_case(4, KvCacheStorage::Fp8KeyNvfp4Value, tokens);
     }
+    // All packet starts are aligned except for an explicit BF16 view.
+    // The two-head route handles page tiles, the other uses row tiles.
+    for (const int heads : {2, 4}) {
+        const int threshold = 32 * device_class().sms / heads;
+        for (int t : {threshold - 1, threshold, threshold + 1})
+            failures += full_append_case(heads, KvCacheStorage::Fp8KeyNvfp4Value, t);
+        failures += full_append_case(heads, KvCacheStorage::Fp8KeyNvfp4Value, threshold, true);
+    }
     failures += full_append_case(2, KvCacheStorage::Int8Group64, 129);
     // Both INT8 kernels accept BF16 source slices off a 16-byte address.
     failures += full_append_case(4, KvCacheStorage::Int8Group64, 17, true);
