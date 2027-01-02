@@ -62,12 +62,12 @@ struct PrefillRow {
     std::span<const std::uint32_t> passed_frontiers;
     LinearAttentionStatePool* passed_states = nullptr;
     Tensor passed_history; // Qwen4's planes of them (PrefillAheadLayout::history)
-    std::int32_t passed_slot                = 0;
-    std::int32_t state_source_slot          = 0;
-    std::int32_t state_destination_slot     = 0;
-    std::int32_t rope_delta                 = 0;
-    std::int32_t kv_table_row               = 0;
-    std::int32_t backend_kv_table_row       = 0; // Qwen4's MTP block's
+    std::int32_t passed_slot            = 0;
+    std::int32_t state_source_slot      = 0;
+    std::int32_t state_destination_slot = 0;
+    std::int32_t rope_delta             = 0;
+    std::int32_t kv_table_row           = 0;
+    std::int32_t backend_kv_table_row   = 0; // Qwen4's MTP block's
     qwen3_5::PagedKVCacheView mtp_kv;
     const ops::SamplingConfig* sampling = nullptr;
 
@@ -446,7 +446,7 @@ private:
         Tensor home_id;         // I32 [1] `home` and `slot` on the device
         Tensor slot_id;
         Tensor count_id;
-        Tensor table_row; // of the sequence's Text keys
+        Tensor table_row;                  // of the sequence's Text keys
         std::int32_t tokens[2] = {-1, -1}; // its last ones, the nearest first
     };
 

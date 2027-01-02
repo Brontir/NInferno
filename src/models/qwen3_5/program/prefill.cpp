@@ -1439,8 +1439,8 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
                 context.passed_states =
                     prefill_ahead->recurrent ? &*prefill_ahead->recurrent : nullptr;
                 context.passed_history = prefill_ahead->history;
-                context.passed_slot = ahead[r].slot;
-                end                 = staged.prompt_tokens;
+                context.passed_slot    = ahead[r].slot;
+                end                    = staged.prompt_tokens;
             }
             const runtime::PrefillWork own =
                 runtime::make_prefill_work(staged.cursor, end - staged.cursor, 0, 0, prefill_chunk);

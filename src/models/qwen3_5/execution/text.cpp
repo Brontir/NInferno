@@ -426,10 +426,11 @@ void TextContext::cut_qwen4_pieces(std::span<const std::int32_t> context) {
         piece.end   = part.end;
         piece.home  = part.destination;
         piece.first = first;
-        piece.plane = static_cast<float*>(part.state < 0 ? state.conv_history.data
-                                                         : passed_history_.data);
+        piece.plane =
+            static_cast<float*>(part.state < 0 ? state.conv_history.data : passed_history_.data);
         if (piece.plane == nullptr) {
-            throw std::logic_error("Qwen4: a call past a checkpoint has no state plane for its end");
+            throw std::logic_error(
+                "Qwen4: a call past a checkpoint has no state plane for its end");
         }
         piece.slot      = part.state < 0 ? part.destination : part.state;
         piece.home_id   = device_word(piece.home);
@@ -450,8 +451,8 @@ void TextContext::cut_qwen4_pieces(std::span<const std::int32_t> context) {
 
 void TextContext::qwen4_store_piece(const Qwen4Piece& piece, const Tensor& table_row,
                                     std::int32_t axes, bool mtp) {
-    qwen4_state_store(q4_state(), static_cast<const std::int32_t*>(piece.home_id.data), table_row, 1,
-                      axes, ctx_.stream, mtp,
+    qwen4_state_store(q4_state(), static_cast<const std::int32_t*>(piece.home_id.data), table_row,
+                      1, axes, ctx_.stream, mtp,
                       {piece.plane, static_cast<const std::int32_t*>(piece.slot_id.data)});
 }
 
@@ -2180,12 +2181,11 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
         if (!piece.first) {
             const Qwen4Piece& before = q4_pieces_[i - 1];
             const auto& history      = q4_state().conv_history;
-            CUDA_CHECK(cudaMemcpyAsync(state.data,
-                                       before.plane + call.state.slot_stride * before.slot,
-                                       static_cast<std::size_t>(history.ne[0]) *
-                                           static_cast<std::size_t>(q4_state().conv_rows) *
-                                           sizeof(float),
-                                       cudaMemcpyDeviceToDevice, s));
+            CUDA_CHECK(
+                cudaMemcpyAsync(state.data, before.plane + call.state.slot_stride * before.slot,
+                                static_cast<std::size_t>(history.ne[0]) *
+                                    static_cast<std::size_t>(q4_state().conv_rows) * sizeof(float),
+                                cudaMemcpyDeviceToDevice, s));
         }
         const std::int32_t count = piece.end - piece.begin;
         Tensor of_piece          = res.slice(2, piece.begin, count);
@@ -2819,10 +2819,9 @@ void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x
     auto* conv = static_cast<float*>(state.conv_history.data);
     for (const PrefillRow& row : rows) {
         if (row.state_source_slot == row.state_destination_slot) { continue; }
-        CUDA_CHECK(cudaMemcpyAsync(conv + stride * row.state_destination_slot,
-                                   conv + stride * row.state_source_slot,
-                                   static_cast<std::size_t>(stride) * sizeof(float),
-                                   cudaMemcpyDeviceToDevice, s));
+        CUDA_CHECK(cudaMemcpyAsync(
+            conv + stride * row.state_destination_slot, conv + stride * row.state_source_slot,
+            static_cast<std::size_t>(stride) * sizeof(float), cudaMemcpyDeviceToDevice, s));
     }
     qwen4_state_load(state, static_cast<const std::int32_t*>(slot_ids.data), table_rows, count, s);
     cut_qwen4_pieces(tokens);

@@ -453,8 +453,7 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
     }
     const std::int32_t rows_n = state.tail_rows;
     SyncArgs a{};
-    a.plane        = place.plane != nullptr ? place.plane
-                                            : static_cast<float*>(state.conv_history.data);
+    a.plane = place.plane != nullptr ? place.plane : static_cast<float*>(state.conv_history.data);
     a.slot_stride  = std::int64_t(state.conv_history.ne[0]) * state.conv_history.ne[1];
     a.aux_offset   = std::int64_t(state.conv_history.ne[0]) * state.conv_rows;
     a.slots        = place.plane != nullptr ? place.slots : slots;

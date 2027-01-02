@@ -41,8 +41,8 @@ enum class CopyRounds : std::uint8_t {
 // states run in one piece a call (nor NemoChonk: joins_prefill).
 [[nodiscard]] constexpr bool family_joins_prefill(StateFamily family) noexcept {
     return family == StateFamily::Qwen35 || family == StateFamily::Qwen4 ||
-           family == StateFamily::DenseDecoder ||
-           family == StateFamily::Gemma4 || family == StateFamily::NemotronH;
+           family == StateFamily::DenseDecoder || family == StateFamily::Gemma4 ||
+           family == StateFamily::NemotronH;
 }
 
 // Whether the attention of the family's prefill gives a token the same bytes in a call of any width
