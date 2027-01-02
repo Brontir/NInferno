@@ -3422,6 +3422,11 @@ int main() {
                 i8.push_back({generic::Family::I8Mma, static_cast<std::uint8_t>(i)});
             }
         }
+        // A wide row, a partial slab and one complete scale group at the tail.
+        if (!i8.empty() && f.qtype == QType::Q4_G64_FP16) {
+            failures += check_case(f, Op::Linear, 64, 12288, 257, ops::LinearPolicy::AllowA8, 177U,
+                                   &i8.front(), ActivationCompute::A8);
+        }
         for (const generic::Route& r : i8) {
             for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
                 for (const std::int32_t t : {17, 200, 300}) {
