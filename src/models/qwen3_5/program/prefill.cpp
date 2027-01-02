@@ -107,6 +107,53 @@ PrefillChunkResult prefill_text_chunk(PrefillContext& state, std::span<const Tok
     return card.prefill_chunk(prompt, state.text_kv_base, nominal_length, finalize_at_end);
 }
 
+void prefill_joint(std::span<JointPrefillRow> rows) {
+    if (rows.empty()) { throw std::invalid_argument("a joint prefill call has no rows"); }
+    PrefillContext& first = rows.front().state;
+    TextContext card(first.execution.device, qwen3_5::detail::qwen_parameters(first.execution),
+                     first.execution.work, first.text_kv, first.execution.state_images.linear(),
+                     first.execution.io, first.execution.prefill_hidden,
+                     first.execution.prefill_chunk, first.text_kv_base, first.mtp_kv,
+                     &first.text_cache, first.mtp_cache);
+    configure_text_card(card, first.execution, first.sampling, first.state_source_slot,
+                        first.state_destination_slot, first.mtp_proposal_extent);
+    std::vector<PrefillRow> columns;
+    bool propose = false;
+    for (const JointPrefillRow& row : rows) {
+        columns.push_back({.token_ids              = std::span<const int>(row.ids),
+                           .begin                  = row.state.text_kv_base,
+                           .tokens                 = row.tokens,
+                           .execution_frontiers    = row.state.execution_frontiers,
+                           .passed_frontiers       = row.state.passed_frontiers,
+                           .passed_states          = row.state.passed_states,
+                           .passed_slot            = row.state.passed_slot,
+                           .state_source_slot      = row.state.state_source_slot,
+                           .state_destination_slot = row.state.state_destination_slot,
+                           .rope_delta             = row.state.rope_delta,
+                           .kv_table_row           = row.state.text_kv_table_row,
+                           .mtp_kv                 = row.state.mtp_kv,
+                           .sampling               = row.state.sampling});
+        propose = propose || row.state.mtp_proposal_extent != 0;
+    }
+    if (first.dflash == nullptr) {
+        card.prefill_rows(columns, propose);
+        return;
+    }
+    DFlashFeatureSink sink =
+        dflash_feature_sink(first, [&](const Tensor& features, const Tensor& positions, bool) {
+            std::int32_t column = 0;
+            for (JointPrefillRow& row : rows) {
+                const auto count = static_cast<std::int32_t>(row.tokens);
+                const auto own   = appended_columns(row.state, count);
+                auto scope       = first.execution.work.scope();
+                append_prefill_context(row.state, features.slice(1, column, own),
+                                       positions.slice(0, column, own));
+                column += count;
+            }
+        });
+    card.prefill_rows(columns, propose, sink);
+}
+
 PrefillChunkResult prefill_multimodal_chunk(PrefillContext& state, const PreparedPromptData& prompt,
                                             VisionPrefillSession& vision,
                                             std::uint32_t nominal_length,
@@ -1131,8 +1178,9 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
 }
 
 // The drafter's context rows of [begin, end), whose features a call computed past a capture
-// (PrefillAhead::features, from the token at `first` on).
-void ProgramImpl::append_ahead_context(const SequenceState& sequence, std::uint32_t first,
+// (PrefillAhead::features).
+void ProgramImpl::append_ahead_context(const SequenceState& sequence,
+                                       const RequestControl::Prefill::Ahead& ahead,
                                        std::uint32_t begin, std::uint32_t end) {
     publish_kv_rows(sequence);
     const StateImageSelectors selectors = state_selectors(sequence);
@@ -1152,7 +1200,7 @@ void ProgramImpl::append_ahead_context(const SequenceState& sequence, std::uint3
         selectors.destination,
         0,
         sequence.kv->backend ? backend_kv_addresses->bound_row(*sequence.kv->backend) : 0};
-    const auto column = static_cast<std::int32_t>(begin - first);
+    const auto column = ahead.column + static_cast<std::int32_t>(begin - ahead.first);
     const auto width  = static_cast<std::int32_t>(end - begin);
     mark_workspace_usage(workspace_plan.dflash_context);
     work.reset();
@@ -1177,6 +1225,336 @@ bool ProgramImpl::stands_finite(const SequenceState& sequence) {
     return !numeric_status.faulted(NumericStatus::Launch::Prefill, 0);
 }
 
+execution::PrefillContext ProgramImpl::prefill_context(SequenceState& sequence,
+                                                       const RequestControl::Prefill& staged,
+                                                       WorkspaceArena& call_work, Tensor& hidden,
+                                                       std::uint32_t chunk) {
+    const StateImageSelectors selectors = state_selectors(sequence);
+    execution::PrefillContext context{
+        {device, model, call_work, *state_images, replay_records ? &*replay_records : nullptr, io,
+         hidden, chunk, capacity, proposal_head, draft_width, &speculation_load, qwen4_state.get()},
+        text_kv_view(sequence),
+        mtp_kv_view(sequence),
+        decoder->text_kv,
+        decoder->mtp_cache(),
+        dflash ? &*dflash : nullptr,
+        staged.cursor,
+        static_cast<const ops::SamplingConfig*>(
+            sampling_config.slice(1, static_cast<std::int32_t>(sequence.lane), 1).data),
+        nullptr,
+        selectors.source,
+        selectors.destination,
+        staged.initial_mtp_extent};
+    context.rope_delta          = sequence.rope_delta;
+    context.execution_frontiers = staged.prompt.identity.rewrite_execution_frontiers;
+    return context;
+}
+
+void ProgramImpl::bridge_before_suffix(SequenceState& sequence, RequestControl::Prefill& staged,
+                                       execution::PrefillContext& context) {
+    if (staged.mtp_bridge != MtpBridgeMode::BeforeSuffix) { return; }
+    if (staged.cursor != staged.base || staged.base == 0 || staged.cursor >= staged.prompt_tokens) {
+        throw std::logic_error("staged MTP bridge is outside the reusable suffix");
+    }
+    mark_workspace_usage(workspace_plan.mtp_prefill);
+    const Tensor& previous_hidden = sequence.tail_hidden;
+    const execution::MtpBridgeInput bridge{
+        .previous_hidden = &previous_hidden,
+        .position        = checked_i32(staged.base - 1, "MTP bridge position"),
+        .rope_position   = prompt_rope_position(staged.prompt, staged.base - 1),
+    };
+    if (staged.vision) {
+        model.mtp_bridge_multimodal(context, staged.prompt, *staged.vision, bridge);
+    } else {
+        Tensor bridge_token = io.mtp->target_input_ids.slice(0, 0, 1);
+        const TokenId token = staged.prompt.token_ids[staged.base];
+        CUDA_CHECK(cudaMemcpyAsync(bridge_token.data, &token, sizeof(token), cudaMemcpyHostToDevice,
+                                   device.stream));
+        model.mtp_bridge_and_propose(context, bridge_token, previous_hidden, bridge.position,
+                                     bridge.rope_position, false);
+    }
+    sequence.mtp_kv_valid = staged.base;
+    commit_sequence_kv(sequence, sequence.text_kv_valid, backend_kv_valid(sequence));
+    staged.mtp_bridge = MtpBridgeMode::None;
+}
+
+void ProgramImpl::settle_fork_by_copy(SequenceState& sequence) {
+    if (!sequence.state.fork_pending) { return; }
+    const StateImageSelectors fork = state_selectors(sequence);
+    state_images->copy_slot(fork.source, fork.destination, device.stream);
+    settle_state_fork(sequence);
+}
+
+void ProgramImpl::settle_fork_for_bridge(SequenceState& sequence,
+                                         const RequestControl::Prefill& staged) {
+    if (staged.mtp_bridge != MtpBridgeMode::None && model.traits().heads_write_image) {
+        settle_fork_by_copy(sequence);
+    }
+}
+
+std::uint32_t ProgramImpl::shared_with_prefilling(const PreparedPromptData& prompt) const {
+    std::size_t shared = 0;
+    for (const RequestControl& request : requests) {
+        if (request.lifecycle != Lifecycle::Prefilling || !request.prefill) { continue; }
+        const auto& read = request.prefill->prompt.token_ids;
+        const auto end   = std::ranges::mismatch(prompt.token_ids, read).in1;
+        shared = std::max(shared, static_cast<std::size_t>(end - prompt.token_ids.begin()));
+    }
+    return static_cast<std::uint32_t>(shared);
+}
+
+std::uint32_t ProgramImpl::joint_prefill_tokens(SequenceHandle handle) const {
+    if (!model.traits().joint_prompts || !io.ordinary || !valid_sequence(handle)) { return 0; }
+    const RequestControl& request = requests[ContractAccess::lane(handle).value];
+    if (request.lifecycle != Lifecycle::Prefilling || !request.prefill) { return 0; }
+    const RequestControl::Prefill& staged = *request.prefill;
+    if (staged.vision || staged.ahead || staged.joint || staged.pending_capture_offer != 0 ||
+        !staged.finite || staged.cursor >= staged.prompt_tokens) {
+        return 0;
+    }
+    std::uint32_t end = staged.prompt_tokens;
+    if (staged.next_capture < staged.capture_groups.size()) {
+        end = std::min(end, staged.capture_groups[staged.next_capture].frontier);
+    }
+    if (end == staged.cursor) { return 0; } // at a capture that waits for no call
+    return (passes_beside(staged) ? staged.prompt_tokens : end) - staged.cursor;
+}
+
+std::size_t ProgramImpl::captures_inside(const RequestControl::Prefill& staged,
+                                         std::span<std::uint32_t> frontiers) const {
+    std::size_t inside = 0;
+    for (std::size_t at = staged.next_capture; at < staged.capture_groups.size(); ++at) {
+        const std::uint32_t frontier = staged.capture_groups[at].frontier;
+        if (frontier >= staged.prompt_tokens) { break; }
+        if (inside < frontiers.size()) { frontiers[inside] = frontier; }
+        ++inside;
+    }
+    return inside;
+}
+
+bool ProgramImpl::passes_captures(const RequestControl::Prefill& staged) const {
+    if (!model.traits().joined_prefill || !prefill_ahead) { return false; }
+    std::array<std::uint32_t, runtime_support::kPassedCaptures + 1> frontiers{};
+    const std::size_t known = std::min(captures_inside(staged, frontiers), frontiers.size());
+    return runtime_support::joined_prefill_call(prefill_chunk, staged.cursor, staged.prompt_tokens,
+                                                std::span(frontiers.data(), known))
+               .end == staged.prompt_tokens;
+}
+
+// In a joint call too: rings are lent the pages for it one sequence at a time
+// (StateImageDevicePool::widen_rings).
+bool ProgramImpl::passes_beside(const RequestControl::Prefill& staged) const {
+    return state_images->ring_groups() == 0 && passes_captures(staged);
+}
+
+JointPrefillCalls ProgramImpl::joint_prefill_calls(SequenceHandle handle) const {
+    if (joint_prefill_tokens(handle) == 0) { return {}; }
+    const RequestControl::Prefill& staged = *requests[ContractAccess::lane(handle).value].prefill;
+    const auto stops = static_cast<std::uint32_t>(captures_inside(staged, {}) + 1);
+    // A joint call runs past the captures of as many rows as there are slots for.
+    const bool all = passes_beside(staged) &&
+                     prefill_ahead->hidden.ne[1] >= static_cast<std::int32_t>(max_concurrency);
+    return {.joint = all ? 1U : stops, .alone = passes_captures(staged) ? 1U : stops};
+}
+
+bool ProgramImpl::prefill_read_ahead(SequenceHandle handle) const {
+    if (!valid_sequence(handle)) { return false; }
+    const auto& staged = requests[ContractAccess::lane(handle).value].prefill;
+    return staged && staged->ahead;
+}
+
+bool ProgramImpl::joint_prefill_waits(SequenceHandle handle) const {
+    if (!valid_sequence(handle)) { return false; }
+    const auto& staged = requests[ContractAccess::lane(handle).value].prefill;
+    return staged && staged->joint;
+}
+
+void ProgramImpl::settle_forks_by_copy() {
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        const Lifecycle stands = requests[lane].lifecycle;
+        if (stands == Lifecycle::Prefilling || stands == Lifecycle::Active) {
+            settle_fork_by_copy(active_sequence(lane));
+        }
+    }
+}
+
+void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
+    runtime::ExecutionTimingRecorder timing(runtime::ExecutionTimingPhase::Submit);
+    const auto started     = Clock::now();
+    round_after_other_work = true;
+    try {
+        std::vector<execution::JointPrefillRow> rows;
+        rows.reserve(lanes.size());
+        std::vector<std::size_t> taking; // the rows whose prompts end here
+        // What each leaves past its first capture (PrefillAhead), if its call runs past it.
+        std::vector<RequestControl::Prefill::Ahead> ahead(lanes.size());
+        std::vector<std::array<std::uint32_t, runtime_support::kPassedCaptures>> passed(
+            lanes.size());
+        const bool slots =
+            prefill_ahead &&
+            std::none_of(requests.begin(), requests.end(), [](const RequestControl& other) {
+                return other.prefill && other.prefill->ahead;
+            });
+        std::int32_t slot = 0, feature = 0; // the next free of its slots and columns
+        runtime::PrefillWork work_done{.chunks = 1};
+        runtime::MaskedUnit masks(token_masks.get(), active_masks, lanes);
+        for (std::size_t r = 0; r < lanes.size(); ++r) {
+            SequenceState& sequence         = active_sequence(lanes[r]);
+            RequestControl::Prefill& staged = *requests[lanes[r]].prefill;
+            settle_fork_for_bridge(sequence, staged);
+            execution::PrefillContext context =
+                prefill_context(sequence, staged, work, prefill_hidden, prefill_chunk);
+            context.text_kv_table_row = text_kv_addresses->bound_row(sequence.kv->text);
+            context.dflash_kv_table_row =
+                sequence.kv->backend ? backend_kv_addresses->bound_row(*sequence.kv->backend) : 0;
+            publish_kv_rows(sequence);
+            bridge_before_suffix(sequence, staged, context);
+            std::uint32_t end = staged.prompt_tokens;
+            if (staged.next_capture < staged.capture_groups.size()) {
+                end = std::min(end, staged.capture_groups[staged.next_capture].frontier);
+            }
+            const std::size_t inside = captures_inside(staged, passed[r]);
+            const auto rest          = static_cast<std::int32_t>(staged.prompt_tokens - end);
+            if (slots && inside != 0 && passes_beside(staged) &&
+                slot + static_cast<std::int32_t>(inside) <= prefill_ahead->hidden.ne[1] &&
+                (!is_masked_draft_backend(speculative_backend) ||
+                 feature + rest <= prefill_ahead->features.ne[1])) {
+                ahead[r] = {.count  = static_cast<std::uint32_t>(inside),
+                            .first  = end,
+                            .slot   = slot,
+                            .column = feature};
+                for (std::size_t i = 0; i < inside; ++i) {
+                    ahead[r].stops[i] = i + 1 < inside ? passed[r][i + 1] : staged.prompt_tokens;
+                }
+                slot += static_cast<std::int32_t>(inside);
+                feature += rest;
+                context.passed_frontiers = std::span(passed[r].data(), inside);
+                context.passed_states =
+                    prefill_ahead->recurrent ? &*prefill_ahead->recurrent : nullptr;
+                context.passed_slot = ahead[r].slot;
+                end                 = staged.prompt_tokens;
+            }
+            const runtime::PrefillWork own =
+                runtime::make_prefill_work(staged.cursor, end - staged.cursor, 0, 0, prefill_chunk);
+            work_done.tokens += own.tokens;
+            work_done.attention_pairs += own.attention_pairs;
+            rows.push_back({.state  = context,
+                            .ids    = std::span<const TokenId>(staged.prompt.token_ids),
+                            .tokens = end - staged.cursor});
+            if (end == staged.prompt_tokens) { taking.push_back(r); }
+        }
+        bool masked = false;
+        for (const std::size_t r : taking) {
+            if (masks.active(r)) {
+                masks.fill(r, {});
+                masked = true;
+            }
+        }
+        if (masked) { masks.release(); }
+        for (const std::size_t r : taking) {
+            if (!masks.active(r)) { continue; }
+            const ops::SamplingConfig config = masks.config(r, requests[lanes[r]].sampling_host);
+            Tensor slot = sampling_config.slice(1, static_cast<std::int32_t>(lanes[r]), 1);
+            CUDA_CHECK(cudaMemcpyAsync(slot.data, &config, sizeof(config), cudaMemcpyHostToDevice,
+                                       device.stream));
+        }
+        mark_workspace_usage(speculative_backend == SpeculativeBackend::Mtp
+                                 ? workspace_plan.mtp_prefill
+                                 : workspace_plan.text_prefill);
+        if (is_masked_draft_backend(speculative_backend)) {
+            mark_workspace_usage(workspace_plan.dflash_context);
+        }
+        model.prefill_joint(rows);
+
+        std::int32_t column = 0;
+        for (std::size_t r = 0; r < rows.size(); ++r) {
+            SequenceState& sequence         = active_sequence(lanes[r]);
+            RequestControl::Prefill& staged = *requests[lanes[r]].prefill;
+            const std::uint32_t begin       = staged.cursor;
+            staged.cursor = ahead[r].count != 0 ? ahead[r].first : begin + rows[r].tokens;
+            sequence.prefill_exact_frontier = runtime_support::prefill_exact_after_call(
+                sequence.prefill_exact_frontier, sequence.text_kv_valid, staged.cursor);
+            sequence.text_kv_valid = staged.cursor;
+            if (staged.prepare_mtp) { sequence.mtp_kv_valid = staged.cursor; }
+            if (is_masked_draft_backend(speculative_backend)) {
+                sequence.dflash_context_frontier = staged.cursor;
+            }
+            commit_sequence_kv(sequence, sequence.text_kv_valid, backend_kv_valid(sequence));
+            settle_state_fork(sequence);
+            const auto column_of = [&](std::uint32_t at) {
+                return column + static_cast<std::int32_t>(at - begin);
+            };
+            const auto keep = [&](const Tensor& from, const Tensor& to) {
+                CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, from.bytes(),
+                                           cudaMemcpyDeviceToDevice, device.stream));
+            };
+            copy_tail(sequence, prefill_hidden.slice(1, column_of(staged.cursor) - 1, 1));
+            for (std::uint32_t i = 0; i < ahead[r].count; ++i) {
+                keep(prefill_hidden.slice(1, column_of(ahead[r].stops[i]) - 1, 1),
+                     prefill_ahead->hidden.slice(1, ahead[r].slot + static_cast<std::int32_t>(i),
+                                                 1));
+            }
+            if (ahead[r].count != 0 && is_masked_draft_backend(speculative_backend)) {
+                const auto rest = static_cast<std::int32_t>(staged.prompt_tokens - staged.cursor);
+                keep(dflash->prefill_features.slice(1, column_of(staged.cursor), rest),
+                     prefill_ahead->features.slice(1, ahead[r].column, rest));
+            }
+            column += static_cast<std::int32_t>(rows[r].tokens);
+        }
+        const auto taken = static_cast<std::int32_t>(taking.size());
+        if (taken != 0) {
+            const Tensor last = io.ordinary->hidden.slice(1, 0, taken);
+            numeric_status.clear();
+            numeric_status.check(NumericStatus::Launch::Prefill, last.view({last.ne[0], 1, taken}),
+                                 nullptr, device.stream);
+            CUDA_CHECK(cudaMemcpyAsync(ordinary_host_egress, io.ordinary->egress.data,
+                                       sizeof(*ordinary_host_egress), cudaMemcpyDeviceToHost,
+                                       device.stream));
+        }
+        timing.begin_wait();
+        device.synchronize();
+        timing.end_wait();
+        work.reset();
+        if (masked) { masks.collect_faults(); }
+        const double seconds = std::chrono::duration<double>(Clock::now() - started).count();
+        for (std::size_t r = 0, out = 0; r < rows.size(); ++r) {
+            RequestControl& request         = requests[lanes[r]];
+            RequestControl::Prefill& staged = *request.prefill;
+            staged.elapsed_seconds += seconds;
+            RequestControl::Prefill::Joint joint{.tokens = ahead[r].count != 0
+                                                               ? ahead[r].first + rows[r].tokens -
+                                                                     staged.prompt_tokens
+                                                               : rows[r].tokens};
+            if (rows[r].finalizes()) {
+                RequestControl::Prefill::Begin begin;
+                begin.token     = ordinary_host_egress->sampled_tokens[out];
+                begin.fault     = numeric_status.faulted(NumericStatus::Launch::Prefill, out)
+                                      ? runtime::kRowFaultNonFinite
+                                      : std::uint8_t{0};
+                begin.drafts[0] = ordinary_host_egress->step_tokens[out];
+                if (request.sampling_host.logprobs >= 0) {
+                    begin.logprobs = ordinary_host_egress->logprobs[out];
+                }
+                // The call proposes one draft a row; the first round makes the rest.
+                staged.initial_mtp_extent = std::min(staged.initial_mtp_extent, 1U);
+                (ahead[r].count != 0 ? ahead[r].begin : joint.begin) = begin;
+                ++out;
+            }
+            if (ahead[r].count != 0) { staged.ahead = ahead[r]; }
+            staged.joint = joint;
+        }
+        RequestControl::Prefill::Joint& first = *requests[lanes.front()].prefill->joint;
+        first.work                            = work_done;
+        first.timing                          = timing.finish();
+    } catch (...) {
+        try {
+            device.synchronize();
+        } catch (...) {}
+        clear_execution_failure_lanes(lanes);
+        throw;
+    }
+}
+
 runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                                                         RequestControl& request,
                                                         std::uint32_t chunk,
@@ -1199,7 +1577,9 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
     // attention pairs from its start position, and the images whose first span it reached.
     const std::uint32_t unit_begin = staged.cursor;
     std::uint64_t unit_calls       = 0;
-    const auto unit_work           = [&]() {
+    std::optional<runtime::PrefillWork> joint_work;
+    const auto unit_work = [&]() {
+        if (joint_work) { return *joint_work; }
         runtime::PrefillWork work =
             runtime::make_prefill_work(unit_begin, processed_prompt_tokens, 0, 0, prefill_chunk);
         work.chunks = unit_calls;
@@ -1222,7 +1602,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
     const std::uint32_t mask_lane = sequence.lane;
     runtime::MaskedUnit masks(token_masks.get(), active_masks,
                               std::span<const std::uint32_t>(&mask_lane, 1));
-    if (masks.active(0) && !staged.ahead) {
+    if (masks.active(0) && !staged.ahead && !staged.joint) {
         masks.fill(0, {});
         masks.release();
         const ops::SamplingConfig masked = masks.config(0, request.sampling_host);
@@ -1334,6 +1714,9 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         timing.begin_wait();
         staged.finite = staged.finite && stands_finite(sequence);
         timing.end_wait();
+        // A capture is refused beside another lane's open fork: of a request that was admitted to
+        // be read with this one, or that waits for its first round.
+        if (!has_context_transaction()) { settle_forks_by_copy(); }
         staged.elapsed_seconds += std::chrono::duration<double>(Clock::now() - started).count();
         if (++next_capture_offer_id_ == 0) { ++next_capture_offer_id_; }
         staged.pending_capture_offer = next_capture_offer_id_;
@@ -1348,7 +1731,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
     // there is over.
     const auto take_stop = [&] {
         RequestControl::Prefill::Ahead& ahead = *staged.ahead;
-        const auto slot                       = static_cast<std::int32_t>(ahead.next);
+        const auto slot                       = ahead.slot + static_cast<std::int32_t>(ahead.next);
         const std::uint32_t stop              = ahead.stops[ahead.next];
         if (stop <= staged.cursor || sequence.text_kv_valid != staged.cursor) {
             throw std::logic_error("a prefill's next stop does not follow the sequence's frontier");
@@ -1368,7 +1751,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         }
         copy_tail(sequence, prefill_ahead->hidden.slice(1, slot, 1));
         if (is_masked_draft_backend(speculative_backend)) {
-            append_ahead_context(sequence, ahead.first, staged.cursor, stop);
+            append_ahead_context(sequence, ahead, staged.cursor, stop);
             sequence.dflash_context_frontier = stop;
         }
         if (staged.prepare_mtp) { sequence.mtp_kv_valid = stop; }
@@ -1390,7 +1773,15 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         return offer_capture();
     };
     try {
-        if (staged.ahead) { return take_stop(); }
+        if (staged.ahead && !staged.joint) { return take_stop(); }
+        if (staged.joint) {
+            const RequestControl::Prefill::Joint joint = *staged.joint;
+            staged.joint.reset();
+            processed_prompt_tokens = joint.tokens;
+            joint_work              = joint.work;
+            timing.include(joint.timing);
+            return joint.begin ? begin_output(*joint.begin) : offer_capture();
+        }
         // A request that ended before it had taken its stops leaves its rings on lent pages.
         if (std::none_of(requests.begin(), requests.end(), [](const RequestControl& other) {
                 return other.prefill && other.prefill->ahead;
@@ -1412,13 +1803,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 .timing  = timing.finish(),
             };
         }
-        // The bridge writes the heads' state: in the sequence's own image, which has to be there.
-        if (staged.mtp_bridge != MtpBridgeMode::None && model.traits().heads_write_image &&
-            sequence.state.fork_pending) {
-            const StateImageSelectors fork = state_selectors(sequence);
-            state_images->copy_slot(fork.source, fork.destination, device.stream);
-            settle_state_fork(sequence);
-        }
+        settle_fork_for_bridge(sequence, staged);
         StateImageSelectors selectors = state_selectors(sequence);
         Tensor rewrite_capture_hidden;
         Tensor* rewrite_capture_hidden_ptr = nullptr;
@@ -1477,54 +1862,14 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             }
         }
         Tensor& hidden = lent ? lent->prefill_hidden : prefill_hidden;
-        execution::PrefillContext schedule_state{
-            {device, model, lent ? lent->work : work, *state_images,
-             replay_records ? &*replay_records : nullptr, io, hidden, lent ? chunk : prefill_chunk,
-             capacity, proposal_head, draft_width, &speculation_load, qwen4_state.get()},
-            text_kv_view(sequence),
-            mtp_kv_view(sequence),
-            decoder->text_kv,
-            decoder->mtp_cache(),
-            dflash ? &*dflash : nullptr,
-            staged.cursor,
-            static_cast<const ops::SamplingConfig*>(
-                sampling_config.slice(1, static_cast<std::int32_t>(sequence.lane), 1).data),
-            rewrite_capture_hidden_ptr,
-            selectors.source,
-            selectors.destination,
-            staged.initial_mtp_extent};
-        schedule_state.rope_delta          = sequence.rope_delta;
-        schedule_state.execution_frontiers = staged.prompt.identity.rewrite_execution_frontiers;
+        execution::PrefillContext schedule_state = prefill_context(
+            sequence, staged, lent ? lent->work : work, hidden, lent ? chunk : prefill_chunk);
+        schedule_state.rewrite_checkpoint_hidden = rewrite_capture_hidden_ptr;
         // Forced tokens of another lane, or another lane's bind, may have repointed the prefill KV
         // row scalars since this lane's bind; every prefill step publishes its own rows.
         publish_kv_rows(sequence);
 
-        if (staged.mtp_bridge == MtpBridgeMode::BeforeSuffix) {
-            if (staged.cursor != staged.base || staged.base == 0 ||
-                staged.cursor >= staged.prompt_tokens) {
-                throw std::logic_error("staged MTP bridge is outside the reusable suffix");
-            }
-            mark_workspace_usage(workspace_plan.mtp_prefill);
-            const Tensor& previous_hidden = sequence.tail_hidden;
-            const execution::MtpBridgeInput bridge{
-                .previous_hidden = &previous_hidden,
-                .position        = checked_i32(staged.base - 1, "MTP bridge position"),
-                .rope_position   = prompt_rope_position(staged.prompt, staged.base - 1),
-            };
-            if (staged.vision) {
-                model.mtp_bridge_multimodal(schedule_state, staged.prompt, *staged.vision, bridge);
-            } else {
-                Tensor bridge_token = io.mtp->target_input_ids.slice(0, 0, 1);
-                const TokenId token = staged.prompt.token_ids[staged.base];
-                CUDA_CHECK(cudaMemcpyAsync(bridge_token.data, &token, sizeof(token),
-                                           cudaMemcpyHostToDevice, device.stream));
-                model.mtp_bridge_and_propose(schedule_state, bridge_token, previous_hidden,
-                                             bridge.position, bridge.rope_position, false);
-            }
-            sequence.mtp_kv_valid = staged.base;
-            commit_sequence_kv(sequence, sequence.text_kv_valid, backend_kv_valid(sequence));
-            staged.mtp_bridge = MtpBridgeMode::None;
-        }
+        bridge_before_suffix(sequence, staged, schedule_state);
 
         if (staged.cursor < staged.prompt_tokens) {
             const runtime_support::JoinedPrefillCall joined = call_of(chunk);

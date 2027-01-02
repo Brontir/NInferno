@@ -51,6 +51,29 @@ struct PrefillChunkResult {
     runtime::ExecutionTiming timing;
 };
 
+// One request's tokens in a joint prefill call (TextContext::prefill_rows).
+struct PrefillRow {
+    std::span<const int> token_ids; // its whole prompt
+    std::uint32_t begin  = 0;       // the first token the call reads
+    std::uint32_t tokens = 0;
+    // Ascending; its recurrence starts a new run of blocks at each (cut_prefill_parts).
+    std::span<const std::uint32_t> execution_frontiers;
+    // The captures it runs past: its state at the first goes to its destination, those at the next
+    // ones and at its end to `passed_states` from `passed_slot` on.
+    std::span<const std::uint32_t> passed_frontiers;
+    LinearAttentionStatePool* passed_states = nullptr;
+    std::int32_t passed_slot                = 0;
+    std::int32_t state_source_slot          = 0;
+    std::int32_t state_destination_slot     = 0;
+    std::int32_t rope_delta                 = 0;
+    std::int32_t kv_table_row               = 0;
+    qwen3_5::PagedKVCacheView mtp_kv;
+    const ops::SamplingConfig* sampling = nullptr;
+
+    // The call reaches the prompt's end: it gives the row its first token.
+    [[nodiscard]] bool finalizes() const noexcept { return begin + tokens == token_ids.size(); }
+};
+
 struct DFlashFeatureSink {
     static constexpr bool enabled = true;
     using PrefillConsumer         = std::function<void(const Tensor&, const Tensor&, bool)>;
@@ -166,6 +189,14 @@ public:
                                                    std::uint32_t nominal_length,
                                                    VisionPrefillSession& vision,
                                                    bool finalize_at_end, DFlashFeatureSink& sink);
+    // One call over the rows of several requests, one behind the other: the matrices read their
+    // weights once for all of them, the attention and the recurrence run a row at a time. The rows
+    // that reach their prompts' ends leave, in the order of the rows, their last hidden, first
+    // token, its log probabilities and (`propose`) the MTP head's first draft in columns
+    // 0, 1, .. of the ordinary round's `hidden`, `sampled_tokens`, `logprobs` and `step_tokens`.
+    // The caller waits for the device. Not for Qwen4.
+    void prefill_rows(std::span<const PrefillRow> rows, bool propose);
+    void prefill_rows(std::span<const PrefillRow> rows, bool propose, DFlashFeatureSink& sink);
     void ordinary_decode_batch(const Tensor& ids, const Tensor& cache_positions,
                                const Tensor& rope_positions, const Tensor& kv_table_rows,
                                const Tensor& linear_state_source_slots,
@@ -248,6 +279,10 @@ private:
     void gdn_mix(const BlockParameters& weights, Tensor& x, int index, Phase phase);
     // Sets prefill_parts_ for the chunk of `columns` tokens from `begin` on.
     void cut_prefill_parts(std::uint32_t begin, std::int32_t columns);
+    // Appends a joint call's row, its first token at column `column`, to prefill_parts_.
+    void append_row_parts(const PrefillRow& row, std::int32_t column);
+    template <class Tap>
+    void prefill_rows_impl(std::span<const PrefillRow> rows, bool propose, Tap& tap);
     void mlp_tail(const BlockParameters& weights, Tensor& x, Phase phase,
                   const ops::SparseMoeHints& hints);
     [[nodiscard]] ops::SparseMoeHints next_projection_hints(int layer) const;
@@ -364,14 +399,26 @@ private:
     LinearAttentionStatePool* passed_states_ = nullptr;
 
     // The running prefill chunk's columns apart for its recurrence: a part runs on from the state
-    // the one before it left and leaves its own in the sequence's slot (state -1) or in a slot of
-    // passed_states_.
+    // the one before it left, the first of a sequence from that of its `source` slot, and leaves
+    // its own in the sequence's `destination` slot (state -1) or in a slot of passed_states_.
     struct PrefillPart {
-        std::int32_t end   = 0;
-        std::int32_t state = -1;
+        std::int32_t end         = 0;
+        std::int32_t state       = -1;
+        std::int32_t source      = -1; // -1: runs on
+        std::int32_t destination = 0;
     };
 
     std::vector<PrefillPart> prefill_parts_;
+
+    // A joint call's rows for its attention: each its own keys, mask and table row.
+    struct AttendedRow {
+        std::int32_t begin = 0;
+        std::int32_t count = 0;
+        Tensor table_row; // I32 [1]
+        ops::CausalAttentionExecutionEnvelope envelope;
+    };
+
+    std::vector<AttendedRow> attended_rows_; // empty: the call is one sequence's
     std::uint32_t mtp_proposal_extent_        = 0;
 
     const Weight* embed_                        = nullptr;
