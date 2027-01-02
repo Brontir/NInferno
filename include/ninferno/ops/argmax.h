@@ -18,11 +18,11 @@ namespace ninferno::ops {
  * participate. Equal maxima select the lowest row index. `out` must not overlap `logits`.
  * The Op has no workspace and changes no state other than writing all of `out`.
  */
+void argmax(const Tensor& logits, Tensor& out, std::int32_t valid_rows, cudaStream_t stream);
+
 /// The optional device map has valid_rows entries and cannot alias out.
 /// Rank physical rows first, then write id_map[winning_row] if a map is supplied.
 void argmax(const Tensor& logits, Tensor& out, std::int32_t valid_rows, const std::int32_t* id_map,
             cudaStream_t stream);
-
-void argmax(const Tensor& logits, Tensor& out, std::int32_t valid_rows, cudaStream_t stream);
 
 } // namespace ninferno::ops
