@@ -4941,6 +4941,26 @@ from instruction-cache footprint or register spills. Reject
 regressions on mixed or disjoint rows. Inspect ptxas and verify
 all activation words and guards on both SM120 boards.
 
+### Match the resident DSA split interval to native warp reductions
+
+- **Regime.** Short NemoChonk grids otherwise using five selector launches through 16384 keys. A shuffle-only version lost heavily on Turing, particularly with repeated keys. Limit the new branch to compute capability 8.0 and above for hardware integer warp sums. Keep single-CTA controls and the previous selection above 16K. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/dsa/dsa.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Carry ordered keys through three radix digits and directly into the stable 16-stripe output scan. Keep pre-Ampere on the existing five-launch route. Share the capability decision with the graph profile and add a host check for adjacent architectures.
+- **Prediction.** 0.45 to 0.79 of prior duration in the changed band. Earlier measurements reached only 0.702x on an SM75 flat distribution, so this is not a universal improvement for shuffle-based reductions. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 544 target cases, median stage time moved from
+  12.8000 to 8.7040 us. The geometric mean paired speedup was 1.625x.
+  The confirmation ranged from 1.428x to 1.745x per GPU.
+  544 cases cleared 1.05x, 0 lost and the weakest reached 1.231x.
+  Both arms passed the independent reference and byte checks.
+  On top 2048 keys the confirmation measured 1.593x over 176 cases.
+
 ### Double-buffer partitioned DSA score CTAs in the resident two-wave band
 
 - **Regime.** DSA BF16 score, H4/H8 narrow panels using eight pages with more than one and up to two CTAs per SM. The gap map has no isolated row for this attention-side
