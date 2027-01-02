@@ -802,7 +802,10 @@ int widest_chunk() {
     }
     // The widest of a model: a dense model has none (a configured 512 stays 512); an MoE widens
     // until each routed expert takes 256 tokens, at most 4096.
-    failures += check(rt::plan_widest_chunk(0, 0) == 0, "a dense model is not widened");
+    failures += check(rt::plan_widest_chunk(0, 0) == 0 && rt::plan_widest_chunk(0, 0, 75) == 0 &&
+                          rt::plan_widest_chunk(0, 0, 120) == 0,
+                      "a dense model is not widened");
+    failures += check(rt::plan_widest_chunk(0, 0, 70) == 4096, "but on Volta");
     PlanLadderInputs narrow = automatic(262144, 1);
     narrow.prefill_chunk    = 512;
     narrow.widest_chunk     = rt::plan_widest_chunk(0, 0);

@@ -987,8 +987,12 @@ int check_single_subtile_down(const Case& c, std::uint32_t seed) {
 int check_invariance(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label)) return 0;
     const Layer l = make_layer(c, seed);
-    const std::int32_t apart =
-        l.has_shared ? test::ring_prefill_tokens(l.weights.shared_down, c.shared_policy) : 0;
+    std::int32_t apart =
+        l.has_shared ? test::narrow_prefill_tokens(l.weights.shared_down, c.shared_policy) : 0;
+    if (l.has_shared && !device_class().features.mma_tensor) { // Volta: by the format of each
+        apart =
+            std::max(apart, test::narrow_prefill_tokens(l.weights.shared_gate_up, c.shared_policy));
+    }
     const std::int32_t wide = 300;
     const auto x        = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
