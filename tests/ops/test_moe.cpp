@@ -3461,6 +3461,53 @@ int check_prefill_columns() {
     return failures;
 }
 
+// Check the last warp's prefix, an incomplete warp and the fallback.
+// A held expert takes no slot, and only the first misses fit.
+int check_prestage_order() {
+    namespace m = ops::detail::moe;
+    using Ptr   = const std::uint8_t*;
+    for (int e : {63, 255, 256, 257}) {
+        const int cap = e / 2;
+        DeviceBuffer bank(16 * e), arena(16), staging(16 * cap), plan(m::kStagePlanBytes);
+        DeviceBuffer table(6 * e * sizeof(Ptr)), slots(e * sizeof(int));
+        std::vector<std::uint8_t> data(16 * e), packed(16 * cap), expected(16 * cap);
+        for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<std::uint8_t>(i / 16);
+        bank.copy_from_host(data.data(), bank.bytes);
+        std::vector<Ptr> source(6 * e, nullptr);
+        std::vector<int> order(e, -1), got(e);
+        int next = 0;
+        for (int i = 0; i < e; ++i) {
+            const bool hit = i % 5 == 1;
+            source[i]      = hit ? static_cast<Ptr>(arena.p) : static_cast<Ptr>(bank.p) + 16 * i;
+            if (hit || next >= cap) continue;
+            order[i] = next;
+            std::copy_n(data.data() + 16 * i, 16, expected.data() + 16 * next++);
+        }
+        table.copy_from_host(source.data(), table.bytes);
+        m::StageArgs a{};
+        a.experts       = e;
+        a.plan          = plan.p;
+        a.tables[0]     = static_cast<Ptr*>(table.p);
+        a.tables[1]     = a.tables[0] + 3 * e;
+        a.arena_begin   = static_cast<Ptr>(arena.p);
+        a.arena_end     = a.arena_begin + 16;
+        a.staging       = static_cast<std::uint8_t*>(staging.p);
+        a.staging_slots = cap;
+        a.slot_bytes    = 16;
+        a.chunks[0] = a.chunks_per_expert = 1;
+        m::launch_prestage(a, static_cast<int*>(slots.p), 1, nullptr);
+        check(cudaMemcpy(got.data(), slots.p, slots.bytes, cudaMemcpyDeviceToHost),
+              "prestage order");
+        check(cudaMemcpy(packed.data(), staging.p, staging.bytes, cudaMemcpyDeviceToHost),
+              "prestage payload");
+        if (got != order || packed != expected) {
+            std::cerr << "Prestage order or copied bytes differ at E=" << e << "\n";
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // A prompt's calls and the copies they start for the next layer (ops::MoePrestage) into the staging
 // of the experts' cache, whose next user may be a recorded round, which waits for none (#2359). Two
 // layers of a target and a drafter's block.
@@ -3514,6 +3561,7 @@ int check_cache_prestage() {
         std::cerr << c.label << ": " << what << '\n';
         ++failures;
     };
+    failures += check_prestage_order();
     const ops::MoePrestage& pre = *layers[0].weights.prestage;
     expect(run_op(c, layers[0], x, 0, kWide, {}).out == want[0], "the first layer: bytes differ");
     expect(pre.pending == &layers[1].weights, "no copies for the target's next layer");
