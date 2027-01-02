@@ -164,18 +164,17 @@ struct JointPrefillInputs {
     return out;
 }
 
-// Each row's columns of the tapped features go to its own drafter context:
-// append(state, features, positions).
+// Each row's columns of the tapped features go to its own drafter context, those before the first
+// capture it runs past: append(state, features, positions).
 template <class Append>
 void append_joint_prefill_context(std::span<JointPrefillRow> rows, const Tensor& features,
                                   const Tensor& positions, Append append) {
     std::int32_t column = 0;
     for (JointPrefillRow& row : rows) {
         const auto count = static_cast<std::int32_t>(row.tokens);
+        const auto own   = appended_columns(row.state, count);
         auto scope       = row.state.execution.work.scope();
-        const Tensor own = features.slice(1, column, count);
-        const Tensor at  = positions.slice(0, column, count);
-        append(row.state, own, at);
+        append(row.state, features.slice(1, column, own), positions.slice(0, column, own));
         column += count;
     }
 }

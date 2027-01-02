@@ -436,7 +436,9 @@ void DenseExecution::prefill_joint(std::span<program::JointPrefillRow> rows) con
     if (tap) {
         program::append_joint_prefill_context(
             rows, tap->sink, call.positions,
-            [this](auto&... args) { append_prefill_context(args...); });
+            [this](program::PrefillContext& state, const Tensor& features, const Tensor& at) {
+                append_prefill_context(state, features, at);
+            });
     }
     program::finish_joint_prefill(
         rows, hidden, traits_.public_tokens,
