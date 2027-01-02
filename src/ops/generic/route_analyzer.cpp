@@ -635,11 +635,13 @@ constexpr double kL2Held       = 0.7;    // of the L2, what a call's weight or i
 
 // Whether the law was scored on the call's weights (the engine's own formats, and ggml's blocks
 // where the snapshot has their chain: 560,000 raced calls and the exact experts of a mixture,
-// DECISIONS 317) and on its kernel (sm_70 has other ones).
+// DECISIONS 317) and on its kernel (sm_70 has other ones). The int4 weights with a zero point for
+// 32 values by twelve matrices at 1 to 32 tokens on five boards: the fastest schedule's price is
+// 0.85 to 1.17 of its time, the median of a board and width, the round law's 1.2 to 2.9 (497).
 bool queue_scored(const Card& c, QType q, const KernelFacts& r) {
     if (c.cc < 75 || !r.loop || !r.loop->stream || emulated(r)) return false;
     return q == QType::Q4_G64_FP16 || q == QType::Q5_G64_FP16 || q == QType::Q6_G64_FP16 ||
-           q == QType::BF16 || format_facts(q).u4_zp_group != 0 ||
+           q == QType::BF16 || q == QType::U4_G32_ZP_FP16 ||
            (is_ggml_block(q) && r.loop->stream->chain);
 }
 
