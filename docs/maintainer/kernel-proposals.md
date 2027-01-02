@@ -8962,6 +8962,32 @@ on the main stream can hide this operation completely.
   Summing 28 T1 launch savings suggests 51 to 111 us. Prefetch
   can hide this time entirely, and fully resident models skip it.
 
+### Filter long QSA score planes into a stable shortlist before selection
+
+- **Regime.** Qwen4 long-context scores, at most eight rows per selection
+  tile, 65,536 to 262,143 pools, SM120. This covers 256 Ki to 1 Mi tokens,
+  subject to the artifact, KV format and memory budget. No such gap row.
+- **Law.** A 1,024-thread CTA scans the entire score row several times
+  with shared-memory atomics. Derive a monotone 128-bin histogram for each
+  group of 4,096 pools instead. The mask allocation already has one word
+  per 32 pools. A row CTA finds the bin of rank 512, then the original
+  pool-ordered indices in that bin and all higher bins can be gathered in
+  parallel. At most 1,024 candidates go to the exact radix step. Otherwise
+  keep the complete selector. No change to ordering, scores or workspace.
+- **Prediction.** 1.5–5× over complete streaming selection on generated
+  four-head ReLU sums. Extra launches cost time on short live prefixes,
+  constant inputs and concentrated distributions. Measure those too.
+- **Acceptance.** Compare full output words with stock and independent
+  partial sorting on RTX 5090. Require ≥1.05× paired geometric mean over
+  all target lengths and widths for independent four-head sums. Test
+  concentrated, repeated and all-zero controls. Keep the score kernel
+  outside both arms. No claim for contexts the model cannot serve.
+
+- **Result.** RTX 5090, CUDA 12.8. Over 448 target cases 40.1843 to
+  12.4991 µs, paired 3.2154×, strict 3.2139×. 448 met
+  1.05×, 0 lost and the weakest reached 1.5078×. See the draft
+  for controls and caveats.
+
 ### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
   start capped the context at 2048). Per attention layer and query column, as Mistral 5 runs it:
