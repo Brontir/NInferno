@@ -832,6 +832,12 @@ int main() {
         const int boundary = std::max(1, device_class().sms * 256 / H);
         for (int n : {boundary, boundary + 1})
             failures += mix_case(flash, Qwen4HcEntry::Combine, n, 9500 + n);
+        // Exercise the last rank stripe when a short separate-inject
+        // grid grows beyond one wave, with the same low activation on both sides.
+        const int inject_limit = std::min(16, device_class().sms / 4);
+        for (int t : {std::max(1, inject_limit), inject_limit + 1}) {
+            failures += mix_case(flash, Qwen4HcEntry::Combine, t, 20701 + t, true, Form::Unfused);
+        }
         failures += tiled_inject_case(flash, 9101);
         failures += mix_case(flash, Qwen4HcEntry::Plain, 3, 9100);
         failures += mix_case(flash, Qwen4HcEntry::Plain, 19, 9102);
