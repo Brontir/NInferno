@@ -9914,6 +9914,30 @@ Avoid division beyond two waves when the rank has at least 256 values and the jo
 
 Measured against 4f786813b on generated inputs. All / 2.844 / 2.516 / 1.130× / 1014/1170 / 40 / 0.868× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). This only helps files that store the extra four rows in the Down projection on the unfused route. A rank-320 file with separate injection weights bypasses this operation. The initial 192-wide screen lost up to 12%, so short ranks retain the old cutoff. The standalone graph has no overlapping dependent.
 
+### Reduce short sampling tiles to 4 survivors per warp squad
+
+- **Regime.** Ordinary and speculative partial ranking. Both compact BF16 and adjusted FP32
+  keys. Covers full rows with support two to 4. Mostly empty masks, singleton, larger widths,
+  and the existing short adjusted speculative branch are controls.
+- **Counted law.** The same sixteen-key network sorts excess ranks and joins all eight warps
+  three times. Narrow the retained runs before the first merge. Four-key runs then fit into one
+  warp and eight-key runs fit a single pair per lane. Finish with one CTA join. Keep the
+  existing adjusted speculation helper as an independent control.
+- **Prediction.** Expect more than fifteen percent for the targeted fixed support. Verify with
+  all other caps still in the same production entry points.
+- **Check.** Check every active key and untouched workspace slot against CPU ordering and the
+  incumbent. Include both routes and tails, ties, NaNs, signed zeros, sparse and random masks,
+  bias and prefix counts. Require exact results and a conservative gain of 5% across the primary
+  grid on at least two GPUs. Reject repeatable control regressions above 2% in the aggregate.
+  Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 14.755 to 11.335 us, 1.302x paired and 1.294x
+  against the faster stock repeat. 756/756 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.097x on RTX 5080 at `262144_0_1_3_2`. Other confirmation groups
+  include single 0.997x paired and 0.988x strict (434/576 slower, minimum 0.909x), sparse
+  1.043x paired and 1.034x strict (90/216 slower, minimum 0.967x), special 1.000x paired and
+  0.997x strict (265/324 slower, minimum 0.975x), wide 0.996x paired and 0.991x strict
+  (3401/3888 slower, minimum 0.931x).
+
 ### BL.3. Keep four IQ1 row-warp blocks in flight
 
 - **Regime.** The 64-row one-token-tile schedule of grouped A16
