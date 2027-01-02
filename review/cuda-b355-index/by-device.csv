@@ -1,0 +1,114 @@
+pr,title,gpu,before_us,after_us,ratio,cases,minimum
+2952,copy the planes of a single paged KV fork together,RTX 2080 Ti,157.014,6.243,25.168,120,8.231
+2952,copy the planes of a single paged KV fork together,RTX 3060,205.327,8.466,24.239,120,5.61
+2952,copy the planes of a single paged KV fork together,RTX 4060 Ti,244.439,5.176,46.957,120,16.082
+2952,copy the planes of a single paged KV fork together,RTX 5090,114.497,2.338,49.003,120,16.304
+2959,parallelize route counting before tiled MoE staging,RTX 3080,177.141,8.093,21.884,100,7.721
+2959,parallelize route counting before tiled MoE staging,RTX 4060 Ti,151.319,6.5,23.278,100,8.468
+2959,parallelize route counting before tiled MoE staging,RTX 5080,174.728,6.341,27.543,100,10.164
+2987,compact Gemma 4 inputs in place at the final KV owner,RTX 2080 Ti,47.594,3.006,15.823,140,4.864
+2987,compact Gemma 4 inputs in place at the final KV owner,RTX 3080,54.607,3.044,17.966,140,5.312
+2987,compact Gemma 4 inputs in place at the final KV owner,RTX 4060 Ti,40.51,2.539,15.953,140,4.773
+2987,compact Gemma 4 inputs in place at the final KV owner,RTX 5080,23.651,1.753,13.509,140,4.868
+2987,compact Gemma 4 inputs in place at the final KV owner,RTX 5090,45.238,2.952,15.349,140,4.521
+2953,move a short DFlash cyclic KV frontier in one grid,RTX 2080 Ti,26.614,2.727,9.757,122,3.064
+2953,move a short DFlash cyclic KV frontier in one grid,RTX 3060,34.288,2.465,13.901,122,2.961
+2953,move a short DFlash cyclic KV frontier in one grid,RTX 4060 Ti,42.779,2.789,15.215,122,4.8
+2953,move a short DFlash cyclic KV frontier in one grid,RTX 5090,19.511,1.369,14.266,122,4.516
+2973,form ordered file-backed MoE requests from compact counters,RTX 3060,127.46,11.664,10.924,120,3.897
+2973,form ordered file-backed MoE requests from compact counters,RTX 3080,122.576,11.706,10.46,120,3.8
+2973,form ordered file-backed MoE requests from compact counters,RTX 4060 Ti,96.373,8.846,10.89,120,4.128
+2973,form ordered file-backed MoE requests from compact counters,RTX 5080,113.248,7.823,14.468,120,5.577
+2973,form ordered file-backed MoE requests from compact counters,RTX 5090,113.41,7.855,14.432,120,5.55
+2963,publish sparse request logit offsets in the destination lane,RTX 2080 Ti,105.044,6.509,16.134,144,2.267
+2963,publish sparse request logit offsets in the destination lane,RTX 3080,87.478,5.779,15.05,144,2.443
+2963,publish sparse request logit offsets in the destination lane,RTX 4060 Ti,60.643,5.274,11.47,144,2.36
+2963,publish sparse request logit offsets in the destination lane,RTX 5080,34.342,6.201,5.539,144,1.309
+2963,publish sparse request logit offsets in the destination lane,RTX 5090,37.608,3.598,10.451,144,1.817
+2957,batch fragmented sliding-ring transfers and resets across all planes,RTX 3060,68.619,19.683,3.488,82,1.552
+2957,batch fragmented sliding-ring transfers and resets across all planes,RTX 3080,74.389,8.907,8.336,82,2.042
+2957,batch fragmented sliding-ring transfers and resets across all planes,RTX 4060 Ti,76.947,6.942,11.021,82,1.612
+2957,batch fragmented sliding-ring transfers and resets across all planes,RTX 5080,79.491,4.003,19.675,82,6.073
+2957,batch fragmented sliding-ring transfers and resets across all planes,RTX 5090,73.949,3.416,21.705,82,6.532
+2989,publish Qwen4 trunk tails into all prompt images in one grid,RTX 3060,16.944,1.64,9.107,180,3.074
+2989,publish Qwen4 trunk tails into all prompt images in one grid,RTX 4060 Ti,15.1476,1.3653,9.667,180,3.185
+2989,publish Qwen4 trunk tails into all prompt images in one grid,RTX 5090,15.8311,1.3778,9.649,180,3.194
+2989,publish Qwen4 trunk tails into all prompt images in one grid,RTX 3080,19.0053,1.7636,9.539,180,3.192
+2989,publish Qwen4 trunk tails into all prompt images in one grid,RTX 4070 Ti,15.328,1.4738,9.318,180,3.138
+2989,publish Qwen4 trunk tails into all prompt images in one grid,RTX 5080,15.7964,1.4062,9.914,180,3.191
+2985,retain joint prefill frontiers alongside the per-request finite check,RTX 3060,18.827,2.018,9.335,630,2.105
+2985,retain joint prefill frontiers alongside the per-request finite check,RTX 3080,14.595,2.212,6.595,630,1.457
+2985,retain joint prefill frontiers alongside the per-request finite check,RTX 4060 Ti,28.423,2.687,10.445,630,2.36
+2985,retain joint prefill frontiers alongside the per-request finite check,RTX 5080,30.745,3.1,9.932,630,2.271
+2985,retain joint prefill frontiers alongside the per-request finite check,RTX 5090,28.845,2.957,9.766,630,2.277
+2964,initialize the repetition and resumed-answer histogram from short token blocks,RTX 2080 Ti,105.004,7.676,13.685,240,2.482
+2964,initialize the repetition and resumed-answer histogram from short token blocks,RTX 3080,94.813,7.664,12.351,240,2.281
+2964,initialize the repetition and resumed-answer histogram from short token blocks,RTX 4060 Ti,60.951,7.05,8.626,240,1.784
+2964,initialize the repetition and resumed-answer histogram from short token blocks,RTX 5080,34.907,7.577,4.606,240,1.048
+2964,initialize the repetition and resumed-answer histogram from short token blocks,RTX 5090,38.123,4.596,8.297,240,1.753
+2962,skip empty speculative ranks and replay only live greedy acceptance blocks,RTX 3060,64.83,4.49,14.366,267,5.422
+2962,skip empty speculative ranks and replay only live greedy acceptance blocks,RTX 4060 Ti,40.322,4.442,9.013,267,3.333
+2962,skip empty speculative ranks and replay only live greedy acceptance blocks,RTX 5080,18.532,4.221,4.351,267,1.91
+2962,skip empty speculative ranks and replay only live greedy acceptance blocks,RTX 5090,15.951,4.922,3.203,267,1.372
+2980,expand Gemma 4 sliding-window page tables from a single period,RTX 3060,18.165,2.371,7.661,102,2.192
+2980,expand Gemma 4 sliding-window page tables from a single period,RTX 3080,13.643,2.375,5.736,102,1.563
+2980,expand Gemma 4 sliding-window page tables from a single period,RTX 4060 Ti,23.424,2.683,8.654,102,2.501
+2980,expand Gemma 4 sliding-window page tables from a single period,RTX 5080,6.896,1.842,3.749,102,1.424
+2982,gather both MTP tail vectors and all three M-RoPE axes together,RTX 3060,11.274,1.695,6.648,100,6.067
+2982,gather both MTP tail vectors and all three M-RoPE axes together,RTX 3080,8.678,1.899,4.564,100,4.104
+2982,gather both MTP tail vectors and all three M-RoPE axes together,RTX 4060 Ti,15.447,2.467,6.237,100,5.65
+2982,gather both MTP tail vectors and all three M-RoPE axes together,RTX 5080,17.989,3.019,5.961,100,5.84
+2982,gather both MTP tail vectors and all three M-RoPE axes together,RTX 5090,17.228,2.911,5.919,100,5.736
+2971,build Qwen4 PLE inputs from resident prompt IDs,RTX 2080 Ti,10.298,2.347,4.384,104,2.314
+2971,build Qwen4 PLE inputs from resident prompt IDs,RTX 3060,14.922,2.633,5.667,104,2.686
+2971,build Qwen4 PLE inputs from resident prompt IDs,RTX 3080,13.961,2.489,5.569,104,2.442
+2971,build Qwen4 PLE inputs from resident prompt IDs,RTX 4060 Ti,17.027,2.889,5.839,104,2.684
+2971,build Qwen4 PLE inputs from resident prompt IDs,RTX 4070 Ti,13.816,2.445,5.633,104,2.664
+2971,build Qwen4 PLE inputs from resident prompt IDs,RTX 5080,14.667,2.959,4.968,104,2.623
+2971,build Qwen4 PLE inputs from resident prompt IDs,RTX 5090,9.874,2.585,3.826,208,1.435
+2958,move selected joint prompt columns in one launch,RTX 4060 Ti,7.657,1.504,5.093,120,2.532
+2958,move selected joint prompt columns in one launch,RTX 5080,13.871,3.017,4.612,120,2.312
+2958,move selected joint prompt columns in one launch,RTX 5090,13.699,3.007,4.561,120,2.306
+2961,scatter forced-token counts in a single grid across active lanes,RTX 3060,4.781,1.007,4.741,588,3.188
+2961,scatter forced-token counts in a single grid across active lanes,RTX 3080,4.885,1.067,4.571,588,3.141
+2961,scatter forced-token counts in a single grid across active lanes,RTX 5080,3.962,0.844,4.681,588,3.126
+2961,scatter forced-token counts in a single grid across active lanes,RTX 5090,3.911,0.893,4.366,588,3.028
+2956,reuse expert job counts for untiled MoE staging,RTX 3060,27.168,6.979,3.891,168,1.585
+2956,reuse expert job counts for untiled MoE staging,RTX 4060 Ti,23.537,5.434,4.329,168,1.875
+2956,reuse expert job counts for untiled MoE staging,RTX 5080,28.415,5.626,5.048,168,2.281
+2956,reuse expert job counts for untiled MoE staging,RTX 5090,27.858,5.576,4.992,168,2.235
+2984,prepare Qwen4 pools across ragged dense clients in one grid,RTX 2080 Ti,16.3653,3.3902,4.83,138,1.835
+2984,prepare Qwen4 pools across ragged dense clients in one grid,RTX 4060 Ti,11.5956,2.0916,4.56,138,1.714
+2984,prepare Qwen4 pools across ragged dense clients in one grid,RTX 5080,7.776,1.7253,4.187,138,1.732
+2984,prepare Qwen4 pools across ragged dense clients in one grid,RTX 5090,9.0613,2.072,4.089,138,1.761
+2960,mark long prestaged prompt routes across 32 blocks,RTX 3060,33.02,6.622,4.983,120,2.395
+2960,mark long prestaged prompt routes across 32 blocks,RTX 3080,32.213,6.102,5.275,120,2.38
+2960,mark long prestaged prompt routes across 32 blocks,RTX 5080,19.629,5.462,3.591,120,1.995
+2960,mark long prestaged prompt routes across 32 blocks,RTX 5090,19.167,5.549,3.45,120,1.993
+2988,scan aligned bias vectors in the BF16 head bound,RTX 3060,230.625,61.486,3.743,120,2.208
+2988,scan aligned bias vectors in the BF16 head bound,RTX 4060 Ti,129.555,38.468,3.364,120,2.187
+2988,scan aligned bias vectors in the BF16 head bound,RTX 5080,177.99,41.948,4.237,120,2.925
+2988,scan aligned bias vectors in the BF16 head bound,RTX 5090,166.399,38.562,4.311,120,2.947
+2986,reuse projected GDN convolution for short NVFP4 snapshots,RTX 5060 Ti,14.569,2.572,5.661,88,3.138
+2986,reuse projected GDN convolution for short NVFP4 snapshots,RTX 5070 Ti,17.368,3.942,4.406,88,2.633
+2986,reuse projected GDN convolution for short NVFP4 snapshots,RTX 5080,6.802,1.808,3.762,88,2.424
+2986,reuse projected GDN convolution for short NVFP4 snapshots,RTX 5090,3.822,1.712,2.226,88,1.567
+2974,build long MoE route maps from 64 disjoint slices,RTX 3060,135.097,51.563,2.614,240,1.379
+2974,build long MoE route maps from 64 disjoint slices,RTX 3080,110.276,27.961,3.94,240,1.569
+2974,build long MoE route maps from 64 disjoint slices,RTX 4060 Ti,87.686,30.006,2.921,240,1.319
+2974,build long MoE route maps from 64 disjoint slices,RTX 5080,76.91,16.901,4.547,240,2.073
+2974,build long MoE route maps from 64 disjoint slices,RTX 5090,76.51,16.105,4.747,240,2.159
+2983,filter ragged Inkling prefill keys and values in one register grid,RTX 3080,20.0192,5.3504,3.697,210,2.031
+2983,filter ragged Inkling prefill keys and values in one register grid,RTX 4060 Ti,17.664,5.632,3.062,210,1.818
+2983,filter ragged Inkling prefill keys and values in one register grid,RTX 4070 Ti,16.9984,4.608,3.5,210,1.19
+2983,filter ragged Inkling prefill keys and values in one register grid,RTX 5080,14.336,3.6864,3.818,210,1.833
+2983,filter ragged Inkling prefill keys and values in one register grid,RTX 5090,14.856,3.584,4.224,210,1.688
+2949,batch draws and logprobs across adjacent joint prompt slots,RTX 3080,124.543,34.079,3.648,196,1.954
+2949,batch draws and logprobs across adjacent joint prompt slots,RTX 4060 Ti,91.752,28.495,3.217,196,1.631
+2949,batch draws and logprobs across adjacent joint prompt slots,RTX 4070 Ti,88.838,24.749,3.58,196,1.868
+2949,batch draws and logprobs across adjacent joint prompt slots,RTX 5080,94.428,25.467,3.702,196,2.088
+2949,batch draws and logprobs across adjacent joint prompt slots,RTX 5090,77.672,19.152,4.051,196,2.348
+2990,advance Qwen4 joint PLE histories in three independent dilation chains,RTX 3060,122.7568,59.7504,2.068,128,1.636
+2990,advance Qwen4 joint PLE histories in three independent dilation chains,RTX 4060 Ti,80.7904,26.6064,2.861,128,1.313
+2990,advance Qwen4 joint PLE histories in three independent dilation chains,RTX 5080,64.632,11.8304,4.665,128,2.952
+2990,advance Qwen4 joint PLE histories in three independent dilation chains,RTX 5090,60.0296,9.5392,5.46,128,2.88

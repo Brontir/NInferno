@@ -1,0 +1,187 @@
+check,unit,result
+GCC 15.2 syntax,src/core/cyclic_kv_cache.cpp,ok
+GCC 15.2 syntax,src/core/decode_graph.cpp,ok
+GCC 15.2 syntax,src/core/ggml_block_layout.cpp,ok
+GCC 15.2 syntax,src/core/ggml_frag.cpp,ok
+GCC 15.2 syntax,src/core/paged_kv_cache.cpp,ok
+GCC 15.2 syntax,src/models/gemma4/program_family.cpp,ok
+GCC 15.2 syntax,src/models/nemotron_h/program_family.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/execution/draft.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/execution/text.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/program/decode.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/program/planning/graph_profiles.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/program/planning/workspace_plan.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/program/prefill.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/program/program_impl.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/program/round_buffers.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/program/speculative/mtp.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/program/speculative/target_verification.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/program/transactions/commit.cpp,ok
+GCC 15.2 syntax,src/models/qwen3_5/state/state_image.cpp,ok
+GCC 15.2 syntax,src/models/speculation/block_rounds.cpp,ok
+GCC 15.2 syntax,src/ops/linear_attention/gated_delta_net/gated_delta_net.cpp,ok
+GCC 15.2 syntax,src/ops/moe/moe.cpp,ok
+GCC 15.2 syntax,src/ops/wrapper/draft_choices.cpp,ok
+GCC 15.2 syntax,src/ops/wrapper/rmsnorm.cpp,ok
+GCC 15.2 syntax,src/ops/wrapper/sampling.cpp,ok
+GCC 15.2 syntax,src/ops/wrapper/speculative_round.cpp,ok
+GCC 15.2 syntax,src/ops/wrapper/target_logprobs.cpp,ok
+GCC 15.2 syntax,tests/convert_native/test_ggml_frag.cpp,ok
+GCC 15.2 syntax,tests/convert_native/test_ggml_quants.cpp,ok
+GCC 15.2 syntax,tests/models/dense/test_plan_workspace.cpp,ok
+GCC 15.2 syntax,tests/models/gemma4/test_output_columns.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_joint_inputs.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_mask_configs.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_mtp_final.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_mtp_prompt.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_penalty_counts.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_ple_inputs.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_prompt_columns.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_qwen4_state_sync.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_retain_prefill.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_sparse_bias.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_state_image.cpp,ok
+GCC 15.2 syntax,tests/models/qwen3_5/test_state_image_layout.cpp,ok
+GCC 15.2 syntax,tests/ops/test_candidate_selector.cpp,ok
+GCC 15.2 syntax,tests/ops/test_context_kv_materialize.cpp,ok
+GCC 15.2 syntax,tests/ops/test_draft_choices.cpp,ok
+GCC 15.2 syntax,tests/ops/test_dsa.cpp,ok
+GCC 15.2 syntax,tests/ops/test_expert_fetch.cpp,ok
+GCC 15.2 syntax,tests/ops/test_gated_delta_net.cpp,ok
+GCC 15.2 syntax,tests/ops/test_gdn_input_proj_conv_snapshot.cpp,ok
+GCC 15.2 syntax,tests/ops/test_gemma4_moe.cpp,ok
+GCC 15.2 syntax,tests/ops/test_inkling2.cpp,ok
+GCC 15.2 syntax,tests/ops/test_kv_cache_append.cpp,ok
+GCC 15.2 syntax,tests/ops/test_moe_route.cpp,ok
+GCC 15.2 syntax,tests/ops/test_moe_staging.cpp,ok
+GCC 15.2 syntax,tests/ops/test_pruned_head.cpp,ok
+GCC 15.2 syntax,tests/ops/test_qwen4_ple.cpp,ok
+GCC 15.2 syntax,tests/ops/test_qwen4_qsa.cpp,ok
+GCC 15.2 syntax,tests/ops/test_rmsnorm.cpp,ok
+GCC 15.2 syntax,tests/ops/test_sampling.cpp,ok
+GCC 15.2 syntax,tests/ops/test_sparse_moe.cpp,ok
+GCC 15.2 syntax,tests/ops/test_speculative_round.cpp,ok
+GCC 15.2 syntax,tests/ops/test_target_logprobs.cpp,ok
+GCC 15.2 syntax,tests/ops/test_token_distribution.cpp,ok
+GCC 15.2 syntax,tests/test_kv_cache.cpp,ok
+nvcc 75,src/core/cyclic_kv_copy.cu,ok
+nvcc 75,src/core/kv_page_copy.cu,ok
+nvcc 75,src/models/gemma4/output_columns.cu,ok
+nvcc 75,src/models/gemma4/target.cu,ok
+nvcc 75,src/models/inkling2/pass.cu,ok
+nvcc 75,src/models/nemotron_h/pass_nemochonk.cu,ok
+nvcc 75,src/models/qwen3_5/execution/qwen4_kernels.cu,ok
+nvcc 75,src/models/qwen3_5/program/joint_inputs.cu,ok
+nvcc 75,src/models/qwen3_5/program/mask_configs.cu,ok
+nvcc 75,src/models/qwen3_5/program/mtp_final.cu,ok
+nvcc 75,src/models/qwen3_5/program/mtp_prompt.cu,ok
+nvcc 75,src/models/qwen3_5/program/penalty_counts.cu,ok
+nvcc 75,src/models/qwen3_5/program/ple_inputs.cu,ok
+nvcc 75,src/models/qwen3_5/program/prompt_columns.cu,ok
+nvcc 75,src/models/qwen3_5/program/retain_prefill.cu,ok
+nvcc 75,src/models/qwen3_5/program/sparse_bias.cu,ok
+nvcc 75,src/models/qwen3_5/state/ring_pages.cu,ok
+nvcc 75,src/models/qwen3_5/state/ring_period.cu,ok
+nvcc 75,src/ops/candidate_selector/bf16/candidate_selector_path.cu,ok
+nvcc 75,src/ops/context_kv_materialize/materialize.cu,ok
+nvcc 75,src/ops/dsa/dsa.cu,ok
+nvcc 75,src/ops/gemma4_moe/gemma4_moe_prefill.cu,ok
+nvcc 75,src/ops/inkling2/inkling2.cu,ok
+nvcc 75,src/ops/inkling2/prompt_attention.cu,ok
+nvcc 75,src/ops/kv_cache/append/launch.cu,ok
+nvcc 75,src/ops/launcher/argmax.cu,ok
+nvcc 75,src/ops/launcher/draft_choices.cu,ok
+nvcc 75,src/ops/launcher/rmsnorm.cu,ok
+nvcc 75,src/ops/launcher/sampling.cu,ok
+nvcc 75,src/ops/launcher/speculative_round.cu,ok
+nvcc 75,src/ops/launcher/target_logprobs.cu,ok
+nvcc 75,src/ops/launcher/token_distribution.cu,ok
+nvcc 75,src/ops/linear_attention/gated_delta_net/recurrent.cu,ok
+nvcc 75,src/ops/moe/moe_route.cu,ok
+nvcc 75,src/ops/moe/moe_stage.cu,ok
+nvcc 75,src/ops/pruned_head/pruned_head.cu,ok
+nvcc 75,src/ops/qwen4_ple/qwen4_ple.cu,ok
+nvcc 75,src/ops/qwen4_qsa/index.cu,ok
+nvcc 75,src/ops/sparse_moe/prefill/sparse_moe_prefill_kernels.cu,ok
+nvcc 75,tests/test_decode_graph_parts.cu,ok
+nvcc 86,src/core/cyclic_kv_copy.cu,ok
+nvcc 86,src/core/kv_page_copy.cu,ok
+nvcc 86,src/models/gemma4/output_columns.cu,ok
+nvcc 86,src/models/gemma4/target.cu,ok
+nvcc 86,src/models/inkling2/pass.cu,ok
+nvcc 86,src/models/nemotron_h/pass_nemochonk.cu,ok
+nvcc 86,src/models/qwen3_5/execution/qwen4_kernels.cu,ok
+nvcc 86,src/models/qwen3_5/program/joint_inputs.cu,ok
+nvcc 86,src/models/qwen3_5/program/mask_configs.cu,ok
+nvcc 86,src/models/qwen3_5/program/mtp_final.cu,ok
+nvcc 86,src/models/qwen3_5/program/mtp_prompt.cu,ok
+nvcc 86,src/models/qwen3_5/program/penalty_counts.cu,ok
+nvcc 86,src/models/qwen3_5/program/ple_inputs.cu,ok
+nvcc 86,src/models/qwen3_5/program/prompt_columns.cu,ok
+nvcc 86,src/models/qwen3_5/program/retain_prefill.cu,ok
+nvcc 86,src/models/qwen3_5/program/sparse_bias.cu,ok
+nvcc 86,src/models/qwen3_5/state/ring_pages.cu,ok
+nvcc 86,src/models/qwen3_5/state/ring_period.cu,ok
+nvcc 86,src/ops/candidate_selector/bf16/candidate_selector_path.cu,ok
+nvcc 86,src/ops/context_kv_materialize/materialize.cu,ok
+nvcc 86,src/ops/dsa/dsa.cu,ok
+nvcc 86,src/ops/gemma4_moe/gemma4_moe_prefill.cu,ok
+nvcc 86,src/ops/inkling2/inkling2.cu,ok
+nvcc 86,src/ops/inkling2/prompt_attention.cu,ok
+nvcc 86,src/ops/kv_cache/append/launch.cu,ok
+nvcc 86,src/ops/launcher/argmax.cu,ok
+nvcc 86,src/ops/launcher/draft_choices.cu,ok
+nvcc 86,src/ops/launcher/rmsnorm.cu,ok
+nvcc 86,src/ops/launcher/sampling.cu,ok
+nvcc 86,src/ops/launcher/speculative_round.cu,ok
+nvcc 86,src/ops/launcher/target_logprobs.cu,ok
+nvcc 86,src/ops/launcher/token_distribution.cu,ok
+nvcc 86,src/ops/linear_attention/gated_delta_net/recurrent.cu,ok
+nvcc 86,src/ops/moe/moe_route.cu,ok
+nvcc 86,src/ops/moe/moe_stage.cu,ok
+nvcc 86,src/ops/pruned_head/pruned_head.cu,ok
+nvcc 86,src/ops/qwen4_ple/qwen4_ple.cu,ok
+nvcc 86,src/ops/qwen4_qsa/index.cu,ok
+nvcc 86,src/ops/sparse_moe/prefill/sparse_moe_prefill_kernels.cu,ok
+nvcc 86,tests/test_decode_graph_parts.cu,ok
+nvcc 120a,src/core/cyclic_kv_copy.cu,ok
+nvcc 120a,src/core/kv_page_copy.cu,ok
+nvcc 120a,src/models/gemma4/output_columns.cu,ok
+nvcc 120a,src/models/gemma4/target.cu,ok
+nvcc 120a,src/models/inkling2/pass.cu,ok
+nvcc 120a,src/models/nemotron_h/pass_nemochonk.cu,ok
+nvcc 120a,src/models/qwen3_5/execution/qwen4_kernels.cu,ok
+nvcc 120a,src/models/qwen3_5/program/joint_inputs.cu,ok
+nvcc 120a,src/models/qwen3_5/program/mask_configs.cu,ok
+nvcc 120a,src/models/qwen3_5/program/mtp_final.cu,ok
+nvcc 120a,src/models/qwen3_5/program/mtp_prompt.cu,ok
+nvcc 120a,src/models/qwen3_5/program/penalty_counts.cu,ok
+nvcc 120a,src/models/qwen3_5/program/ple_inputs.cu,ok
+nvcc 120a,src/models/qwen3_5/program/prompt_columns.cu,ok
+nvcc 120a,src/models/qwen3_5/program/retain_prefill.cu,ok
+nvcc 120a,src/models/qwen3_5/program/sparse_bias.cu,ok
+nvcc 120a,src/models/qwen3_5/state/ring_pages.cu,ok
+nvcc 120a,src/models/qwen3_5/state/ring_period.cu,ok
+nvcc 120a,src/ops/candidate_selector/bf16/candidate_selector_path.cu,ok
+nvcc 120a,src/ops/context_kv_materialize/materialize.cu,ok
+nvcc 120a,src/ops/dsa/dsa.cu,ok
+nvcc 120a,src/ops/gdn_input_proj/nvfp4/nvfp4_gdn_snapshot_post.cu,ok
+nvcc 120a,src/ops/gemma4_moe/gemma4_moe_prefill.cu,ok
+nvcc 120a,src/ops/inkling2/inkling2.cu,ok
+nvcc 120a,src/ops/inkling2/prompt_attention.cu,ok
+nvcc 120a,src/ops/kv_cache/append/launch.cu,ok
+nvcc 120a,src/ops/launcher/argmax.cu,ok
+nvcc 120a,src/ops/launcher/draft_choices.cu,ok
+nvcc 120a,src/ops/launcher/rmsnorm.cu,ok
+nvcc 120a,src/ops/launcher/sampling.cu,ok
+nvcc 120a,src/ops/launcher/speculative_round.cu,ok
+nvcc 120a,src/ops/launcher/target_logprobs.cu,ok
+nvcc 120a,src/ops/launcher/token_distribution.cu,ok
+nvcc 120a,src/ops/linear_attention/gated_delta_net/recurrent.cu,ok
+nvcc 120a,src/ops/moe/moe_route.cu,ok
+nvcc 120a,src/ops/moe/moe_stage.cu,ok
+nvcc 120a,src/ops/pruned_head/pruned_head.cu,ok
+nvcc 120a,src/ops/qwen4_ple/qwen4_ple.cu,ok
+nvcc 120a,src/ops/qwen4_qsa/index.cu,ok
+nvcc 120a,src/ops/sparse_moe/prefill/sparse_moe_prefill_kernels.cu,ok
+nvcc 120a,tests/test_decode_graph_parts.cu,ok
