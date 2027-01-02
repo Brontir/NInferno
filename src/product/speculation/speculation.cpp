@@ -455,9 +455,8 @@ SpeculativeOptions with_given_settings(SpeculativeOptions picked, const Speculat
     picked.stop_chains         = given.stop_chains;
     if (drafts_beside_chains(picked.backend)) {
         picked.side_draft_tokens = given.side_draft_tokens;
-        // DFlash2 verifies copies only where it verifies side drafts, the first DFlash none.
-        if (picked.backend == SpeculativeBackend::Mtp ||
-            (picked.backend == SpeculativeBackend::DFlash2 && given.side_draft_tokens != 0)) {
+        // A DFlash round verifies copies only where it verifies side drafts.
+        if (picked.backend == SpeculativeBackend::Mtp || given.side_draft_tokens != 0) {
             picked.ngram_draft_tokens = given.ngram_draft_tokens;
             picked.ngram_min_match    = given.ngram_min_match;
         }
@@ -1759,9 +1758,7 @@ std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
 std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,
                                          const spec::Profile& priced) {
     std::vector<CopyCosts> out;
-    if (!drafts_beside_chains(options.backend) || options.backend == SpeculativeBackend::DFlash) {
-        return out; // no round of the first DFlash verifies copies
-    }
+    if (!drafts_beside_chains(options.backend)) { return out; }
     const spec::Mode mode      = side_draft_mode(options.backend);
     const std::uint32_t window = speculative_window(options);
     for (std::uint32_t depth = 1; depth <= window; ++depth) {

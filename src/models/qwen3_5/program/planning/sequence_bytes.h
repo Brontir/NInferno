@@ -97,13 +97,13 @@ void validate_state_storage(const StateShape& shape, const EngineOptions& option
 }
 
 // Whether rounds of `speculative` verify copies on a family that runs `copy_rounds`: MTP's, whose
-// columns the host chooses, and DFlash2's where the round itself chooses them (side drafts) or the
-// family takes a copy alone.
+// columns the host chooses, and a DFlash drafter's where the round itself chooses them (side
+// drafts) or the family takes a copy alone.
 [[nodiscard]] constexpr bool copies_run(const SpeculativeOptions& speculative,
                                         models::CopyRounds copy_rounds) noexcept {
     return copy_rounds != models::CopyRounds::None &&
            (speculative.backend == SpeculativeBackend::Mtp ||
-            (speculative.backend == SpeculativeBackend::DFlash2 &&
+            (speculative.backend != SpeculativeBackend::None &&
              (speculative.side_draft_tokens != 0 || copy_rounds == models::CopyRounds::Alone)));
 }
 
