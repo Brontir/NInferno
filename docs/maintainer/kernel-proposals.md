@@ -544,6 +544,28 @@ Measured against 09c65fda6 on generated inputs. All / 4.452 / 3.699 / 1.204× / 
   and a prefilled cache. This excludes the cache writer and every
   projection. Widths through 256 require the prefill route.
 
+### Issue independent BF16 ranks with a warp-local 31-bit key u12
+
+- **Regime.** Raw token log probabilities on contiguous BF16 decode logits, 131072 through
+  262144 tokens and 2 through 20 requested alternatives.
+- **Counted law.** Ordered maxima alone did not pass on Ampere. Eliminate redundant ordering
+  conversions and check longer independent load groups. Each 32-lane warp shares five bits of
+  the full 36-bit ranking key, so its first comparison pass can use a 31-bit projection.
+  Preserve the full key across warps and keep the exact summation order.
+- **Prediction.** Expect 8 to 20% lower elapsed time for complete top-alternative output. Keep
+  all distributions in the primary grid.
+- **Check.** Compare shorter and longer strips, packed local comparisons, and altered
+  conversions. Check ids against a CPU top list, probabilities against an FP64 host log-softmax
+  and complete output bytes against stock. Include sampled-only, one alternative, ties, NaN,
+  infinity, collisions and tails. Require exact results and a conservative gain of 5% across the
+  primary grid on at least two GPUs. Reject repeatable control regressions above 2% in the
+  aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 46.703 to 38.465 us, 1.214x paired and 1.212x
+  against the faster stock repeat. 880/880 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.076x on RTX 3060 at `262144_262144_4_3_20`. Other confirmation
+  groups include sampled 0.999x paired and 0.997x strict (176/220 slower, minimum 0.983x),
+  single 0.999x paired and 0.996x strict (180/220 slower, minimum 0.982x).
+
 ### Reduce the number of contenders for a large BF16 argmax
 
 - **Regime.** At least 1,024 current tiles across all columns, columns aligned to 16 bytes, e.g.

@@ -1542,6 +1542,15 @@ int main() {
     failures += last_single_partial_contract();
     failures += workspace_route_boundary_contract();
     failures += increment_counts_contract();
+    // Twelve striped loads end at id 12287. Check both sides of
+    // the boundary, a padded tail and equal scores within a warp,
+    // across warps and on the same thread in successive passes.
+    for (int rows : {12287, 12288, 12289, 24577}) {
+        failures += token_logprobs_contract(rows + 9, rows, true);
+        for (int stride : {1, 32, 1024}) {
+            failures += token_logprobs_contract(rows + 1, rows, false, 11, 10, stride);
+        }
+    }
     failures += token_logprobs_contract(248320, 248077);
     failures += token_logprobs_contract(262144, 262144);
     failures += token_logprobs_contract(8195, 8193, true);
