@@ -215,21 +215,21 @@ void test_two_lanes() {
               "two lanes: " + which + " got another answer");
     };
     {
-        // The other lane has just forked the state it kept at 1472: the engine declines the first
-        // capture of the call that ran past two, and keeps the second.
-        const std::string where = "a capture declined with the next one ahead";
+        // The other lane has just forked the state it kept at 1472. A capture is refused beside an
+        // open fork, so the fork is settled first: the call that ran past two keeps both.
+        const std::string where = "two captures beside another lane's fork";
         const auto other = prompt(3000, 1900, {1472}), ahead = prompt(3001, 1600, {1408, 1472});
         const Turns turns = in_turns(engine, other, ahead);
         check_calls(turns.calls,
                     {{0, 1024, 0}, {0, 1024, 0}, {1024, 1472, 0}, {1024, 1600, 2}, {1472, 1900, 0}},
                     where);
         same(other, turns.first, "the lane at its own capture");
-        same(ahead, turns.second, "the lane whose capture was declined");
+        same(ahead, turns.second, "the lane beside the fork");
         const auto early = engine.run(fork(ahead, 1440, 3002), 1);
         const auto late  = engine.run(fork(ahead, 1504, 3003), 1);
         std::cout << "  reused " << early.reused_prompt_tokens << " and "
                   << late.reused_prompt_tokens << '\n';
-        check(early.reused_prompt_tokens == 0, "two lanes: the first capture was not declined");
+        check(early.reused_prompt_tokens == 1408, "two lanes: the first capture was not kept");
         check(late.reused_prompt_tokens == 1472, "two lanes: the second capture was not kept");
         check_state(engine, where);
     }

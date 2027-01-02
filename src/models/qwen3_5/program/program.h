@@ -723,8 +723,8 @@ struct DecodePacingFacts {
     std::uint64_t cpu_period_us          = 0;
 };
 
-// The model calls a prefilling sequence still takes: in calls with others' prompts, which stop where
-// each of them stops, and by itself, where one call may run past a capture.
+// The model calls a prefilling sequence still takes: in calls with others' prompts, which stop
+// where each of them stops, and by itself, where one call may run past a capture.
 struct JointPrefillCalls {
     std::uint32_t joint = 0;
     std::uint32_t alone = 0;

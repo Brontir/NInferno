@@ -1339,11 +1339,10 @@ bool ProgramImpl::passes_beside(const RequestControl::Prefill& staged) const {
 JointPrefillCalls ProgramImpl::joint_prefill_calls(SequenceHandle handle) const {
     if (joint_prefill_tokens(handle) == 0) { return {}; }
     const RequestControl::Prefill& staged = *requests[ContractAccess::lane(handle).value].prefill;
-    const auto stops  = static_cast<std::uint32_t>(captures_inside(staged, {}) + 1);
+    const auto stops = static_cast<std::uint32_t>(captures_inside(staged, {}) + 1);
     // A joint call runs past the captures of as many rows as there are slots for.
-    const bool all =
-        passes_beside(staged) &&
-        prefill_ahead->hidden.ne[1] >= static_cast<std::int32_t>(max_concurrency);
+    const bool all = passes_beside(staged) &&
+                     prefill_ahead->hidden.ne[1] >= static_cast<std::int32_t>(max_concurrency);
     return {.joint = all ? 1U : stops, .alone = passes_captures(staged) ? 1U : stops};
 }
 
