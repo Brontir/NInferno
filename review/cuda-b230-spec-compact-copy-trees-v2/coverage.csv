@@ -1,0 +1,10 @@
+phase,gpu,fp64,total,ambiguous
+screen,RTX_3080,5020,5048,28
+screen,RTX_4060_Ti,5020,5048,28
+screen,RTX_4090,5020,5048,28
+screen,RTX_5080,5020,5048,28
+screen,RTX_5090,5020,5048,28
+confirm,RTX_3060,5017,5048,31
+confirm,RTX_3080,5017,5048,31
+confirm,RTX_4060_Ti,5017,5048,31
+confirm,RTX_5090,5017,5048,31
