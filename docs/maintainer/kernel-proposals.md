@@ -2338,6 +2338,12 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   R8-against-HMMA grid for NVFP4 at T 1-4 runs on the GV100 (cov nvr8gv), and its numbers go here.
 - **Decision.** Kept, on the HMMA route of the NVFP4 calls the dispatch takes it for.
 
+### Process two independent Inkling 2 control channels per thread
+
+The screen found packet loads pay for the lost parallelism once there is enough work. Keep the 256-value block and scalar code under eight blocks per SM, i.e. 32 packet warps per SM. Check totals at the crossover and near the caller limit. Expect 7 to 17% on aligned even calls above that threshold, >=5% on two architectures and identical BF16 data. Keep odd and misaligned calls on the scalar path.
+
+Measured against 81784a18b on generated inputs. All / 3.446 / 3.050 / 1.130× / 326/428 / 19 / 0.993× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). At H=2304 below two tokens per SM the active subset measured 1.109× across 33 cases, minimum 0.999×. The table includes boundary losses. This is a kernel result, with no estimate of hit frequency.
+
 ### U. The Inkling 2 family's own kernels (`src/ops/inkling2/inkling2.cu`, PR #1226): built before its entry
 - **Process breach, stated first.** The family's kernels were built and timed before this entry
   existed (codex review of #1226, AGENTS.md). No time prediction was frozen before their first
