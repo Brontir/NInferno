@@ -1962,7 +1962,8 @@ private:
     }
 
     // The requests to come, told by those of the window. For each conversation that began in it,
-    // another that begins the same way: bit i for record i. For each idle one that it tells of,
+    // others that begin the same way, as many of the next 32 requests as it was of those seen: bit
+    // i for record i. For each idle one that it tells of,
     // its next turns: bit 32 + i for the record of the last one, as often as they are expected.
     // They go on from the conversation's own checkpoints or, with none left, from the deepest
     // prefix of others that the last one asked for.
@@ -1972,6 +1973,10 @@ private:
         PortfolioDemandMask counted       = 0;
         PortfolioDemandUses uses;
     };
+
+    // The requests that a share of them is told by at least: as many as the pause between two
+    // turns begins with (UsualPause).
+    static constexpr std::size_t kFewestSeen = 8;
 
     [[nodiscard]] Demands demands_of_window(const PrefixDemandRecord* planned = nullptr) const {
         Demands out;
@@ -1983,9 +1988,18 @@ private:
             out.records.push_back(&demand_window_[index]);
         }
         if (planned != nullptr) { out.records.push_back(planned); }
+        // The next turns are expected over 32 requests. Where fewer have been seen a conversation
+        // that began counts for that many too, or a young server's system prompt gives way to the
+        // ends of chats nobody comes back to (DECISIONS 528).
+        const std::uint32_t begins_alike = static_cast<std::uint32_t>(
+            std::uint64_t{kDemandWindowCapacity} * kPaceUnit /
+            std::max(out.records.size(), kFewestSeen));
         for (std::size_t index = 0; index < out.records.size(); ++index) {
             const PrefixDemandRecord& demand = *out.records[index];
-            if (demand.begins || &demand == planned) { out.counted |= begin_bit(index); }
+            if (demand.begins || &demand == planned) {
+                out.counted |= begin_bit(index);
+                out.uses.of[index] = begins_alike;
+            }
             const bool goes_on =
                 &demand == planned || is_running(demand.publication) ||
                 std::any_of(out.records.begin() + static_cast<std::ptrdiff_t>(index + 1U),

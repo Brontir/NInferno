@@ -714,7 +714,8 @@ digest as the domain; each request without a session key forms an independent do
 
 The records tell of the requests to come (`demands_of_window`):
 
-- a conversation that began in the window, of another that begins the same way: one use of each prefix it asked for, but not of the end of its own
+- a conversation that began in the window, of others that begin the same way: as many of the next 32 requests as it was of those recorded, so one in a
+  full window and \(32/\max(n,8)\) where only \(n\) requests have come yet (decision 528). Each is a use of every prefix it asked for, but not of the end of its own
   question, behind which only the conversation itself goes on, unless two conversations have asked for it word for word: that is a beginning as well,
   and it takes no number of requests to tell;
 - the last turn of an idle conversation, of its next turns: as many uses as are expected of it (\(u_o\) below). They go on from the conversation's own
@@ -738,7 +739,7 @@ a recipe for the policy layer. Each demand takes only the maximum saving over al
 EmpiricalValue(S)=\sum_q w_q\max_{p\ matches\ q}Saving(p,S)
 \]
 
-with \(w_q\) the uses expected of the demand, 1 or \(u_o\).
+with \(w_q\) the uses expected of the demand, \(32/\max(n,8)\) or \(u_o\).
 
 Thus nested prefixes such as tools, instructions, and the full prompt are not priced repeatedly for the same future request. Adding the not-yet-expired
 explicit shared credit gives the public value:

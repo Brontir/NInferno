@@ -3911,35 +3911,37 @@ void test_a_beginning_counts_by_the_conversations_behind_it() {
                                 std::initializer_list<std::uint64_t> requests) {
         return expected_uses(retention, pace_of(requests), request + 1U, usual);
     };
+    // Of fewer than eight requests each counts as one of eight, over the next 32.
+    constexpr std::uint32_t kBegun = 4 * kPaceUnit;
     turn(1, base(1, 1, 12, {}));
     usual.sessions.observe(0);
     require(manager.prefix_expected_uses(system) ==
-                    kPaceUnit + next_turns(RetentionClass::LiveSession, {1}) &&
+                    kBegun + next_turns(RetentionClass::LiveSession, {1}) &&
                 manager.prefix_expected_uses({.digest = 1, .frontier = 12}) == 0,
             "a system prompt is not what another conversation begins with, or a question is");
     turn(2, base(2, 1, 20, {{12, 1}}));
     usual.sessions.observe(1);
     usual.observe(1);
     require(manager.prefix_expected_uses(system) ==
-                kPaceUnit + next_turns(RetentionClass::LiveSession, {1, 2}),
+                kBegun + next_turns(RetentionClass::LiveSession, {1, 2}),
             "the second turn of a conversation counted as another conversation");
     turn(3, base(3, 1, 11, {})); // the session starts over
     usual.sessions.observe(2);
     usual.observe(1);
     require(manager.prefix_expected_uses(system) ==
-                2 * kPaceUnit + next_turns(RetentionClass::LiveSession, {1, 2, 3}),
+                2 * kBegun + next_turns(RetentionClass::LiveSession, {1, 2, 3}),
             "a new chat of the same session did not count as a conversation");
     turn(4, base(4, 0, 13, {}));
     usual.nameless.observe(0);
     require(manager.prefix_expected_uses(system) ==
-                3 * kPaceUnit + next_turns(RetentionClass::LiveSession, {1, 2, 3}) +
+                3 * kBegun + next_turns(RetentionClass::LiveSession, {1, 2, 3}) +
                     next_turns(RetentionClass::RecentPrivate, {4}),
             "the next turns of two idle conversations are not those expected of them");
     const ActiveRequest running =
         start_active(manager, program, 5, base(5, 1, 30, {{11, 3}}), ++request);
     usual.observe(2);
     require(manager.prefix_expected_uses(system) ==
-                3 * kPaceUnit + next_turns(RetentionClass::RecentPrivate, {4}),
+                3 * kBegun + next_turns(RetentionClass::RecentPrivate, {4}),
             "a request that runs counted as one to come");
     (void)finish_active(manager, program, running, 40);
     // Another session asks word for word what the first one did: now that is a beginning too.
@@ -3949,6 +3951,33 @@ void test_a_beginning_counts_by_the_conversations_behind_it() {
     turn(5, base(5, 2, 30, {}));
     require(manager.prefix_expected_uses(question) >= kPaceUnit,
             "a question that two conversations asked is no beginning");
+}
+
+// A beginning counts for the share of the requests seen that it was, over the next 32: one of the
+// first eight for four, one of sixteen for two, one of a full window for one.
+void test_a_beginning_counts_as_a_share_of_the_requests_seen() {
+    using ninferno::runtime::expected_uses;
+    FakeManager manager = make_manager(1, 8);
+    FakeProgram program;
+    const FakeShortlistKey system{.digest = 50, .frontier = 8};
+    ninferno::runtime::UsualPace usual;
+    for (std::uint32_t request = 1; request <= 32; ++request) {
+        FakeRequestBasePlan base = make_base(request);
+        base.question            = 12;
+        if (request == 1) {
+            base.shared_digests.emplace(8, 50);
+            base.cache.opportunities.push_back(
+                {.evidence = ninferno::SharedCandidateEvidence::DefaultAutomatic, .frontier = 8});
+        }
+        (void)finish_active(manager, program,
+                            start_active(manager, program, request, base, request), 40);
+        usual.nameless.observe(0);
+        const std::uint32_t share = request <= 8 ? 4 * kPaceUnit : 32 * kPaceUnit / request;
+        require(manager.prefix_expected_uses(system) ==
+                    share + expected_uses(RetentionClass::RecentPrivate, pace_of({1}),
+                                          request + 1U, usual),
+                "a beginning did not count as its share of the requests seen");
+    }
 }
 
 // A capture that finds no room takes the place of an anchor of its own conversation, where the
@@ -5892,6 +5921,8 @@ int main() {
     run_test("way of a capture", test_a_capture_saves_the_way_from_the_shared_beginning);
     run_test("prompt end", test_a_prompt_end_is_published_in_spare_room);
     run_test("beginnings", test_a_beginning_counts_by_the_conversations_behind_it);
+    run_test("share of the requests seen",
+             test_a_beginning_counts_as_a_share_of_the_requests_seen);
     run_test("own anchors", test_a_capture_takes_the_place_of_an_own_anchor);
     run_test("take-over", test_a_request_takes_only_its_conversation_over);
     run_test("own checkpoint", test_request_does_not_ask_for_its_own_checkpoint);
