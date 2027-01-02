@@ -689,6 +689,29 @@ kernel applies on this capture under both guards.
   planes and eight independent sets of gains. This measures a vision
   encoder operation only.
 
+### Give Gemma 4 merge warps independent feature stripes in a two-CTA grid
+
+- **Regime.** Gemma 4 attention combine with nine through sixteen allocated splits and no more than two CTAs per SM. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/softmax_attention/gemma4/kernel.cuh at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Duplicating the denominator over four warps on deeper grids lost
+  20% in a large device run. Give each warp 32 independent features
+  only in a shallow grid where a CTA barrier limits progress.
+  The two FMAs in a chain precede its ordered reduction, including
+  the pair of partial denominators that each lane owns.
+- **Prediction.** 0.73 to 0.94 of current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1280 target cases, median stage time moved from
+  1.2893 to 1.1850 us. The geometric mean paired speedup was 1.089x.
+  The confirmation ranged from 1.076x to 1.102x per GPU.
+  910 cases cleared 1.05x, 70 lost and the weakest reached 0.957x.
+  Both arms passed the independent reference and byte checks.
+
 ### Specialize whole pair stripes in Gemma 4's rounded norms
 
 The scale and vision paths launch the same pair loop for full and ragged
