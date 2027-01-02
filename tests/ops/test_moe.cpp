@@ -2607,7 +2607,7 @@ int check_sixteens(const Case& c, std::uint32_t seed) {
             ++failures;
         }
         const auto round = moe::select_plan(l.weights, c.config, t, false);
-        const bool step  = build_features().mma_bf16_native;
+        const bool step  = build_features().mma_bf16_native && !build_features().mma_mxf4nvf4;
         if (!round.w4a8() && round.job_columns <= 16 &&
             round.job_columns != (step && t >= 32 ? 16 : 8)) {
             std::cerr << label << ": a round's jobs have " << round.job_columns << " slots\n";
