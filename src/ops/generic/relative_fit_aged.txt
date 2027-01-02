@@ -40,3 +40,7 @@ inputs:120 3ba81722fc326921939104c070afa6fbc5e0ce7b7c38ea7308c68182f9b14b8a  The
 86 7b5f02f8454c6b6a5fba5b51d511dc7d3d8b6b22b398cf5d9386793ac2f7f27f  The FP8 block packer and the FP8 row packer above, together (drafts 2789 and 2790).
 89 ab2ef3cdf8148b64106f404609cd3074b563322a99faee098bee31ee6a86c086  The FP8 block packer and the FP8 row packer above, together (drafts 2789 and 2790).
 120 fb292fdf624a1e8e6d56217ae3d478163b1b8be12e400d9a3c92c6c1ec5ee735  The FP8 block packer and the FP8 row packer above, together (drafts 2789 and 2790).
+75 7a8fe395e66f31824a4d9ac4e60e06ac0583499499751c3fda51b0f715150356  The FP8 block and row packers above (drafts 2789 and 2790) together with the register MMA of 520.
+86 87a0d13ef03398fa1452d0912cbca3f7da752b56eb17e8976c439608592d29c1  The FP8 block and row packers above (drafts 2789 and 2790) together with the register MMA of 520.
+89 f6597ff9d231d854df533868c3971db526ebe76a8fe1ca2e6fcdbccd49ba327d  The FP8 block and row packers above (drafts 2789 and 2790) together with the register MMA of 520.
+120 0dee2571752e31b745e4ce110f6c225a4682d9220f667559584b807da405e659  The FP8 block and row packers above (drafts 2789 and 2790) together with the register MMA of 520.
