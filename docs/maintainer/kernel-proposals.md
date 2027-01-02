@@ -857,6 +857,27 @@ kernel applies on this capture under both guards.
   and in whole rows. No workspace, route or summation class changes.
   Producer-only gains do not predict token rate.
 
+### Expand one IQ1 index into eight BF16 multipliers
+
+- **Regime.** Aligned GgmlIq1S and GgmlIq1M embedding gathers over at least 1024 complete prompt
+  tiles of 1024 outputs.
+- **Counted law.** A grid word and its delta reconstruct eight outputs. Load it once and use the
+  exact six-value table already used by the projection decoder. Each lane unpacks one scaling
+  group and one delta, replacing up to eight nibble extractions, integer conversions and
+  additions. The final FP32 multiply stays unchanged.
+- **Prediction.** Expect more than 20 percent from fewer address, conversion and arithmetic
+  instructions in long gathers. Retain the current dispatcher on shorter grids.
+- **Check.** Check every active BF16 word against an independent CPU decoder using the
+  repository grid. Include signs, repeated and random ids spanning the table, complete and
+  partial CTA counts, offset destinations and both format variants. Require exact results and a
+  conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
+  control regressions above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 3 GPUs gave 25.772 to 11.021 us, 2.339x paired and 2.331x
+  against the faster stock repeat. 660/660 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.214x on RTX 5070 Ti at `2048_0_513_1_16`. Other confirmation
+  groups include offset 1.000x paired and 0.997x strict (60/72 slower, minimum 0.982x), short
+  1.000x paired and 0.994x strict (401/480 slower, minimum 0.954x).
+
 ### Use idle lanes in the ring's signal initialization grid
 
 - **Regime.** Before the one-plane RingMma tile, the grid sets one

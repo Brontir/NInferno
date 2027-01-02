@@ -6,6 +6,7 @@
 #include "ops/generic/generic_gemm.cuh"
 #include "ops/launcher/embed_gather.h"
 #include "ops/common/arch_limits.h"
+#include "ops/kernel/embed_gather_iq1.cuh"
 
 #include <cuda_bf16.h>
 
@@ -123,6 +124,16 @@ template <std::size_t... I>
 bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCodec codec,
                    __nv_bfloat16* out, int tokens, cudaStream_t stream, std::index_sequence<I...>) {
     const auto address = reinterpret_cast<std::uintptr_t>(out);
+    if (tokens <= kMaxGridYZ &&
+        (codec == WeightCodec::GgmlIq1S || codec == WeightCodec::GgmlIq1M) && a.k % 256 == 0 &&
+        address % 16 == 0 && static_cast<std::int64_t>(a.k / 1024) * tokens >= 1024) {
+        const dim3 grid((a.k / 256 + 3) / 4, tokens);
+        if (codec == WeightCodec::GgmlIq1S)
+            embed_gather_iq1<true><<<grid, 128, 0, stream>>>(ids, a, out);
+        else
+            embed_gather_iq1<false><<<grid, 128, 0, stream>>>(ids, a, out);
+        return true;
+    }
     if (tokens > kMaxGridYZ || a.k % 2 != 0 || address % alignof(__nv_bfloat162) != 0) return false;
     constexpr int threads = 128;
     // Keep two values per lane on small grids. Switch to four when at
