@@ -782,7 +782,7 @@ void ProgramImpl::enqueue_active_capture_transfers(ActiveCaptureTransaction& tra
             state_store->selectors(transaction.source_state, transaction.destination_state);
         start_context_transfer_timer(runtime::ContextResourceClass::State);
         state_images->copy_dflash_local(state_fork.source, state_fork.destination,
-                                        device.transfer_stream);
+                                        device.transfer_stream, transaction.group.frontier);
         stop_context_transfer_timer(runtime::ContextResourceClass::State);
         transaction.transfer_timer_mask |=
             1U << context_resource_index(runtime::ContextResourceClass::State);
@@ -972,7 +972,8 @@ ActiveCaptureResult ProgramImpl::publish_active_capture(ActiveCaptureTransaction
                 state_images->dflash_local() != nullptr) {
                 const StateImageSelectors fork =
                     state_store->selectors(transaction.source_state, transaction.destination_state);
-                state_images->copy_dflash_local(fork.source, fork.destination, device.stream);
+                state_images->copy_dflash_local(fork.source, fork.destination, device.stream,
+                                                transaction.group.frontier);
             }
         }
         removed = checked_resource_sum(

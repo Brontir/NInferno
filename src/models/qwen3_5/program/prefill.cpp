@@ -345,7 +345,7 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                 if (is_masked_draft_backend(speculative_backend) &&
                     state_images->dflash_local() != nullptr) {
                     state_images->copy_dflash_local(selectors.source, selectors.destination,
-                                                    device.stream);
+                                                    device.stream, state_store->frontier(selected));
                 }
                 sequence.state = ActiveStateBinding{
                     .read           = selected,
@@ -552,7 +552,7 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                 if (is_masked_draft_backend(speculative_backend) &&
                     state_images->dflash_local() != nullptr) {
                     state_images->copy_dflash_local(selectors.source, selectors.destination,
-                                                    device.stream);
+                                                    device.stream, state_store->frontier(selected));
                 }
                 sequence.state = ActiveStateBinding{
                     .read           = selected,
@@ -1286,7 +1286,8 @@ void ProgramImpl::bridge_before_suffix(SequenceState& sequence, RequestControl::
 void ProgramImpl::settle_fork_by_copy(SequenceState& sequence) {
     if (!sequence.state.fork_pending) { return; }
     const StateImageSelectors fork = state_selectors(sequence);
-    state_images->copy_slot(fork.source, fork.destination, device.stream);
+    state_images->copy_slot(fork.source, fork.destination, device.stream,
+                            state_store->frontier(sequence.state.read));
     settle_state_fork(sequence);
 }
 
