@@ -92,7 +92,8 @@ struct PrefillContext {
     // drafter's context up to the first.
     std::span<const std::uint32_t> passed_frontiers;
     LinearAttentionStatePool* passed_states = nullptr;
-    std::int32_t passed_slot                = 0; // the first of this call's there
+    Tensor passed_history;        // Qwen4's state planes of the same slots, [channels, rows, slots]
+    std::int32_t passed_slot = 0; // the first of this call's there
     // The prompt's execution frontiers, ascending (ModelExecution::joined_call_tokens).
     std::span<const std::uint32_t> execution_frontiers;
 };
