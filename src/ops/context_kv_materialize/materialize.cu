@@ -250,7 +250,6 @@ __global__ __launch_bounds__(Rows / 16 * ColumnWarps * 32, 1) void context_kv_mm
                         fmaf(group_acc[t][3], bottom_scales[group], accumulators[t][3]);
                 }
             }
-
         }
 
         __syncthreads();
