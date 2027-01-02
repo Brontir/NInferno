@@ -332,6 +332,7 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                 if (state_store->role(current) != StateImageRole::ActiveMutable) {
                     throw std::logic_error("Host retained Fork destination was not published");
                 }
+                staged.restored = selected;
                 sequence.state = ActiveStateBinding{.read = current, .write = current};
             } else if (transaction.split_state_identity) {
                 if (state_store->residency(selected) != StateReplicaResidency::Both) {

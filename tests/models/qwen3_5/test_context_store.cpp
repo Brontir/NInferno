@@ -521,6 +521,89 @@ void test_copies_ahead(ninferno::DeviceContext& device) {
            "no slot is lost");
 }
 
+// A checkpoint on Host alone from which a sequence was just restored gets a Device image back: a
+// free one, or with a full Host tier the one of a checkpoint that was copied ahead.
+void test_keep_restored(ninferno::DeviceContext& device) {
+    const q36::StateImageSpec spec{
+        .linear = {.layers         = 1,
+                   .conv_channels  = 8,
+                   .conv_width     = 3,
+                   .value_heads    = 2,
+                   .value_head_dim = 4,
+                   .key_head_dim   = 4,
+                   .slot_count     = 2,
+                   .conv_dtype     = ninferno::DType::BF16},
+        .hidden = 8,
+    };
+    ninferno::LayoutBuilder builder;
+    const q36::StateImageDeviceLayout layout = q36::plan_state_image_device_pool(builder, spec);
+    ninferno::DeviceArena arena(builder.finish(256));
+    q36::StateImageDevicePool physical({arena.base(), arena.capacity()}, layout);
+    q36::HostStatePool host(layout.host, 1, std::nullopt, /*spares=*/1);
+    store::StateImageStore images(physical, &host, 4);
+    const cudaStream_t copies = device.transfer_stream;
+    const auto checkpoint     = [&](unsigned char value) {
+        const auto image = images.reserve_reset(0, device.stream);
+        if (!image) { throw std::runtime_error("no StateImage left for the test"); }
+        physical.fill_slot(images.physical_slot(*image), value, device.stream);
+        device.synchronize();
+        images.freeze(*image);
+        return *image;
+    };
+    const auto restore = [&](store::StateImageHandle from) {
+        const auto image = images.reserve_logical_destination();
+        if (!image) { throw std::runtime_error("no StateImage left for the test"); }
+        auto transfer = images.begin_host_fork(from, *image, 0, copies);
+        if (!transfer) { throw std::runtime_error("a checkpoint on Host is not restored"); }
+        CUDA_CHECK(cudaStreamSynchronize(copies));
+        images.publish_transfer(std::move(*transfer), true);
+        return *image;
+    };
+    const auto shared = checkpoint(0x11);
+    auto move         = images.begin_device_to_host(shared, copies);
+    if (!move) { throw std::runtime_error("a checkpoint does not move to Host"); }
+    CUDA_CHECK(cudaStreamSynchronize(copies));
+    images.publish_transfer(std::move(*move), false);
+
+    const auto first = restore(shared);
+    expect(images.residency(shared) == store::StateReplicaResidency::HostOnly &&
+               images.keep_restored(shared, first, device.stream),
+           "a free image takes the checkpoint in");
+    device.synchronize();
+    expect(images.residency(shared) == store::StateReplicaResidency::Both &&
+               holds(physical, images.physical_slot(shared), 0x11),
+           "it is on Device and on Host");
+    expect(images.drop_device_replica(shared) && images.release(first),
+           "and its image goes again without a copy");
+
+    const auto oldest = checkpoint(0x22);
+    images.use(shared);
+    const auto second = restore(shared);
+    expect(!images.keep_restored(shared, second, device.stream), "no image is free");
+    expect(images.used_before(oldest, shared) && images.next_copy_ahead() == oldest,
+           "the oldest is copied ahead");
+    images.begin_copy_ahead(oldest, copies);
+    CUDA_CHECK(cudaStreamSynchronize(copies));
+    images.end_copy_ahead();
+    expect(!images.begin_device_to_host(oldest, copies), "the Host tier is full");
+    images.trade_places(shared, second, oldest, device.stream);
+    device.synchronize();
+    expect(images.residency(shared) == store::StateReplicaResidency::DeviceOnly &&
+               images.residency(oldest) == store::StateReplicaResidency::HostOnly &&
+               host.occupied() == 1 && holds(physical, images.physical_slot(shared), 0x11),
+           "the two change places");
+    expect(images.release(second), "the sequence ends");
+    auto back = images.begin_host_to_device(oldest, 0, copies);
+    if (!back) { throw std::runtime_error("the other does not come back"); }
+    CUDA_CHECK(cudaStreamSynchronize(copies));
+    images.publish_transfer(std::move(*back), false);
+    expect(holds(physical, images.physical_slot(oldest), 0x22),
+           "nor is the other one's state lost");
+    expect(images.release(shared) && images.release(oldest) && host.occupied() == 0 &&
+               images.device_occupied().count == 0 && images.occupied() == 0,
+           "no slot is lost");
+}
+
 // Images that share a pool of ring pages: whatever takes, copies or gives an image takes and gives
 // its pages with it, and at the end none is missing.
 void test_shared_rings(ninferno::DeviceContext& device) {
@@ -1368,6 +1451,7 @@ int main() {
         test_left_folds(device);
         test_copy_ahead(device);
         test_copies_ahead(device);
+        test_keep_restored(device);
         test_shared_rings(device);
         test_unreferenced_host_pages(device);
         test_kv_store(device);
