@@ -1759,8 +1759,17 @@ private:
                        instance_.program->prefill_read_ahead(*request.sequence);
             out.copying = out.copying || request.capture_pending;
         }
-        out.open = shared && room && out.tokens < joint_prompt_limit();
+        out.open = shared && room && out.tokens < joint_prompt_limit() && !next_goes_on_from_prompt_;
         return out;
+    }
+
+    // Whether a request that could join the prompts being read had better wait for them
+    // (kJointPromptShared).
+    [[nodiscard]] bool goes_on_from_prompt(const Request& request,
+                                           const RequestPlanSummary& plan) const {
+        if (scheduler_.concurrent_prefill() || !scheduler_.prefilling()) { return false; }
+        return instance_.program->shared_with_prefilling(request.prompt) >=
+               plan.reusable_prompt_tokens + kJointPromptShared;
     }
 
     [[nodiscard]] std::uint32_t joint_prompt_limit() const noexcept {
@@ -2288,6 +2297,13 @@ private:
                 head_inspection.readiness == Readiness::NeedsTransfer) {
                 if (!head_inspection.choice) {
                     throw std::logic_error("ready resource inspection has no admission choice");
+                }
+                if (goes_on_from_prompt(*head, head_inspection.choice->summary())) {
+                    // It is planned again when no prompt is being read.
+                    next_goes_on_from_prompt_ = true;
+                    admission_check_pending_.store(true, std::memory_order_release);
+                    return control_progress ? AdmissionProgress::ControlProgress
+                                            : AdmissionProgress::None;
                 }
                 AdmissionGrant grant = scheduler_.grant_head(
                     head->id, head_inspection.choice->summary().service_work_quanta);
@@ -2972,6 +2988,7 @@ private:
                     admission_check_pending_.load(std::memory_order_acquire);
                 // An open StateImage Fork blocks planning like a resource transaction does. The
                 // check stays armed, so admission resumes at the boundary after the Fork settles.
+                if (!scheduler_.prefilling()) { next_goes_on_from_prompt_ = false; }
                 const bool prompts_open = have_pending && joint_prompts().open;
                 if (prompts_open && admission_check_pending &&
                     !instance_.program->has_context_transaction()) {
@@ -3220,6 +3237,8 @@ private:
     std::uint64_t next_publication_order_ = 1;
     std::array<std::shared_ptr<Request>, kMaximumConcurrency> slots_{};
     std::optional<MaterializingRequest> materializing_;
+    // The request at the head of the queue waits for the prompts being read (goes_on_from_prompt).
+    bool next_goes_on_from_prompt_ = false;
     // try_admit_one's request under inspection (AdmissionSubject).
     std::shared_ptr<Request> admission_subject_;
     // The contained failures in a row and the committed decode tokens at the last one.

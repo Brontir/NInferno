@@ -963,6 +963,8 @@ public:
                                                   runtime::TokenMaskSource* masks         = nullptr,
                                                   std::uint32_t widest                    = 0,
                                                   std::span<const SequenceHandle> beside  = {});
+    // The most tokens that `prompt` begins with as the prompt of a sequence now prefilling does.
+    [[nodiscard]] std::uint32_t shared_with_prefilling(const PreparedPrompt& prompt) const;
     // Whether one call may read the prompts of several requests (ModelTraits::joint_prompts): where
     // the states that prompts go on from and leave are copied within the device. With fewer places
     // for them than requests (context_cache.device_state_slots) each goes over the bus, 6 ms for

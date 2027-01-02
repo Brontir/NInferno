@@ -268,6 +268,8 @@ public:
     void allow_joint_prefill(bool allow) noexcept { joint_prefill_ = allow; }
 
 
+    [[nodiscard]] bool prefilling() const noexcept { return prefill_lanes_ != 0; }
+
     [[nodiscard]] bool owns_prefill_lane(std::uint32_t lane) const noexcept {
         return lane < kMaximumConcurrency && ((prefill_lanes_ >> lane) & 1U) != 0;
     }

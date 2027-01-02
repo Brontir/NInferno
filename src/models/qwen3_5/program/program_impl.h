@@ -765,6 +765,7 @@ public:
                                                   runtime::TokenMaskSource* masks        = nullptr,
                                                   std::uint32_t widest                   = 0,
                                                   std::span<const SequenceHandle> beside = {});
+    [[nodiscard]] std::uint32_t shared_with_prefilling(const PreparedPromptData& prompt) const;
     [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;
     [[nodiscard]] JointPrefillCalls joint_prefill_calls(SequenceHandle sequence) const;
     // The captures left before a prompt's end, as many of them as fit in `frontiers`; and whether

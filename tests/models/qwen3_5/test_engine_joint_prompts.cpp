@@ -178,6 +178,24 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
     check_state(engine, name);
 }
 
+// A prompt that begins as one being read does waits for it where that saves its reading, and is
+// read beside it where little would be saved (kJointPromptShared).
+void test_shared_beginning() {
+    for (const std::uint32_t common : {500U, 100U}) {
+        Served engine(options_with(ninferno::SpeculativeBackend::None));
+        const auto text = prompt(500 + common, common + 80, {common});
+        const std::vector<Ask> asks{{.text = text}, {.text = fork(text, common + 2, 900)}};
+        const auto together = burst(engine, 7200 + common, asks);
+        const bool waits    = common >= rt::kJointPromptShared;
+        check(together[1].reused_prompt_tokens == (waits ? common : 0U) &&
+                  (engine.model().joint_calls == 0) == waits,
+              "beside one with the same " + std::to_string(common) + " tokens a prompt goes on from " +
+                  std::to_string(together[1].reused_prompt_tokens) + " after " +
+                  std::to_string(engine.model().joint_calls) + " joint calls");
+        check_state(engine, "a shared beginning");
+    }
+}
+
 // A prompt too long to share waits for the short ones, and has its own answer.
 void test_long_beside_short() {
     Served engine(options_with(ninferno::SpeculativeBackend::None));
@@ -271,6 +289,7 @@ int main() {
         test_burst(ninferno::SpeculativeBackend::None, "no drafter", 6);
         test_burst(ninferno::SpeculativeBackend::DFlash, "DFlash", 1);
         test_burst(ninferno::SpeculativeBackend::Mtp, "MTP", 1);
+        test_shared_beginning();
         test_long_beside_short();
         test_states_on_host();
         test_drop();

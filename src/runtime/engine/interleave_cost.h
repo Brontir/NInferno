@@ -168,6 +168,11 @@ inline constexpr std::uint32_t kBesideChunkTokens = 1024;
 // call costs a read of every weight and then a time a token: past a thousand tokens the first part
 // is small, and the first of the requests would only wait for the others.
 inline constexpr std::uint32_t kJointPromptTokens = 1024;
+// A request waits for the prompt being read instead, if that has as many tokens more in common with
+// its own than it could go on from now: what that prompt leaves behind saves it their reading. So
+// it is with another question of a conversation whose last one is being read, which holds the
+// conversation's state.
+inline constexpr std::uint32_t kJointPromptShared = 256;
 // How long admitted prompts wait for the state of one more to be copied in.
 inline constexpr std::uint64_t kJointPromptWaitNs = 5'000'000;
 
