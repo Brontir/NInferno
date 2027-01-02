@@ -1,0 +1,160 @@
+--- a/include/ninferno/ops/qwen4_hc.h
++++ b/include/ninferno/ops/qwen4_hc.h
+@@ -162,4 +162,8 @@
+ void qwen4_hc_group_rmsnorm(const Tensor& residual, const Tensor& weight, float eps, Tensor& out,
+                             cudaStream_t stream);
+ 
++// Materialize just the carried BF16 residual of an unobserved four-stream
++// half-precision Combine head. Same rounding as the int8 form plus widening.
++void qwen4_hc_finish_carry(const Qwen4HcEntryInputs& entry, Tensor& carried, cudaStream_t stream);
++
+ } // namespace ninferno::ops
+--- a/src/ops/qwen4_hc/int8_mix.cu
++++ b/src/ops/qwen4_hc/int8_mix.cu
+@@ -111,6 +111,24 @@
+     return rcp_approx(1.0F + e);
+ }
+ 
++
++// A chunk with no head reader still owes the MTP and checkpoint residual.
++// Match the int8 mix's up tile, including the intervening half round trip.
++__global__ void finish_half_carry(const __half2* res, const __nv_bfloat162* block,
++                                  const float* inject, __nv_bfloat162* out, int pairs) {
++    constexpr float u = kQwen4HcHalfUnit;
++    const int i = blockIdx.x * blockDim.x + threadIdx.x;
++    if (i >= pairs) return;
++    constexpr int width = 2048 / 2;
++    const int row = i / width;
++    const float h = 2.0F * sigmoid_approx(inject[row]);
++    const float2 b = __bfloat1622float2(block[(row / S) * width + (i % width)]);
++    const float2 a = __half22float2(res[i]);
++    const float2 r = __half22float2(__floats2half2_rn(fmaf(h, b.x, a.x*u) / u,
++                                                       fmaf(h, b.y, a.y*u) / u));
++    out[i] = __floats2bfloat162_rn(r.x*u, r.y*u);
++}
++
+ // The largest code: of gamma R' an int8, of lo the two of 256 high + low, each an operand of an
+ // int8 MMA of its own. (With lo in one the KL divergence from the exact mode grew by a quarter,
+ // with gamma R' in two it did not fall.)
+@@ -1241,3 +1259,26 @@
+ }
+ 
+ } // namespace ninferno::ops::hc
++
++namespace ninferno::ops {
++
++void qwen4_hc_finish_carry(const Qwen4HcEntryInputs& entry, Tensor& carried, cudaStream_t stream) {
++    const auto& r = entry.residual;
++    const auto& x = entry.block_out;
++    const auto& j = entry.inject;
++    const int t = r.ne[1];
++    if (entry.kind != Qwen4HcEntry::Combine || t <= 0 || t > 524287 ||
++        r.dtype != DType::FP16 || x.dtype != DType::BF16 || j.dtype != DType::FP32 ||
++        carried.dtype != DType::BF16 || r.ne[0] != 8192 || x.ne[0] != 2048 || j.ne[0] != 4 ||
++        carried.ne[0] != 8192 || x.ne[1] != t || j.ne[1] != t || carried.ne[1] != t ||
++        !r.is_contiguous() || !x.is_contiguous() || !j.is_contiguous() || !carried.is_contiguous()) {
++        throw std::invalid_argument("qwen4_hc_finish_carry: expected a compact four-stream half head");
++    }
++    const int pairs = t * 4096;
++    hc::finish_half_carry<<<pairs / 256, 256, 0, stream>>>(
++        static_cast<const __half2*>(r.data), static_cast<const __nv_bfloat162*>(x.data),
++        static_cast<const float*>(j.data), static_cast<__nv_bfloat162*>(carried.data), pairs);
++    CUDA_CHECK(cudaGetLastError());
++}
++
++} // namespace ninferno::ops
+--- a/src/models/qwen3_5/execution/text.cpp
++++ b/src/models/qwen3_5/execution/text.cpp
+@@ -2310,7 +2310,7 @@
+ template <class Tap>
+ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
+                                 const Qwen4PleCall& ple, Tensor& hidden, Tensor* carried,
+-                                const Tensor* qsa_committed) {
++                                const Tensor* qsa_committed, bool reads_head) {
+     const auto& q      = *parameters_.qwen4;
+     const auto& cfg    = *config_.qwen4;
+     cudaStream_t s     = ctx_.stream;
+@@ -2430,11 +2430,18 @@
+         }
+     }
+     t_dump_layer = 99;
+-    mix(q.head, true, hidden);
++    const bool carry_only = !Tap::enabled && prefill && !reads_head && half && h == 2048 &&
++                            entry.kind == ops::Qwen4HcEntry::Combine &&
++                            entry.residual.dtype == DType::FP16 && carried;
++    if (carry_only) {
++        ops::qwen4_hc_finish_carry(entry, *carried, s);
++    } else {
++        mix(q.head, true, hidden);
++    }
+     if constexpr (Tap::enabled) {
+         tap.capture_layer(static_cast<int>(parameters_.text.layers.size()) - 1, hidden, s);
+     }
+-    if (carried != nullptr) { qwen4_residual_to_bf16(res[cur], *carried, s); }
++    if (carried != nullptr && !carry_only) { qwen4_residual_to_bf16(res[cur], *carried, s); }
+     if (qsa_committed != nullptr && qwen4_qsa_available() && q4_pieces_.empty()) {
+         qwen4_qsa_commit(T, *qsa_committed, ops::Qwen4QsaCount::Rows);
+     }
+@@ -2772,7 +2779,7 @@
+                     committed          = work_.alloc(DType::I32, {1});
+                     copy_from_host(&ple_committed_host, committed, s);
+                 }
+-                qwen4_forward(x, Phase::Prefill, tap, call, xh, &xf, &committed);
++                qwen4_forward(x, Phase::Prefill, tap, call, xh, &xf, &committed, is_last);
+                 if (!resident_ple) {
+                     const std::size_t last = static_cast<std::size_t>(ngram) * (len - 1);
+                     ple_token_tail[0]      = ple_context_host[last];
+@@ -2982,7 +2989,10 @@
+     call.rows_per_sequence = len;
+     call.sequences         = 1;
+     const Tensor every     = q4_state().ones.slice(0, 0, 1); // the pieces carry their own counts
+-    qwen4_forward(x, Phase::Prefill, tap, call, hidden, &carried, &every);
++    const bool reads_head = std::any_of(rows.begin(), rows.end(), [](const PrefillRow& r) {
++        return r.finalizes();
++    });
++    qwen4_forward(x, Phase::Prefill, tap, call, hidden, &carried, &every, reads_head);
+ }
+ 
+ template <class Tap>
+--- a/src/models/qwen3_5/execution/text.h
++++ b/src/models/qwen3_5/execution/text.h
+@@ -308,7 +308,8 @@
+     // as BF16 [S*H, T] (the hidden a Qwen4 program carries: the MTP head's h).
+     template <class Tap>
+     void qwen4_forward(const Tensor& embedding, Phase phase, Tap& tap, const Qwen4PleCall& ple,
+-                       Tensor& hidden, Tensor* carried, const Tensor* qsa_committed);
++                       Tensor& hidden, Tensor* carried, const Tensor* qsa_committed,
++                       bool reads_head = true);
+     void qwen4_ple(const Qwen4PleCall& ple, Tensor& residual);
+     void qwen4_mtp_stem(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
+                         ops::Qwen4HcMixOutputs& out);
+--- a/tests/ops/test_qwen4_hc.cpp
++++ b/tests/ops/test_qwen4_hc.cpp
+@@ -459,7 +459,26 @@
+     check(first, run(start, DType::FP32, DType::FP32, {T}), "the first FP16 residual");
+     const DeviceBuffer wide = to_device_f32(half_values(first.residual, n));
+     const Got full          = run(wide, DType::FP32, DType::FP32, {T});
+-    check(run(first.residual, DType::FP16, DType::FP16, {T}), full, "one call");
++    const auto combined = run(first.residual, DType::FP16, DType::FP16, {T});
++    check(combined, full, "one call");
++    if (!inject && H == 2048) {
++        DeviceBuffer carry(n * 2);
++        Tensor dst(carry.p, DType::BF16, {K, T});
++        const ops::Qwen4HcEntryInputs entry{
++            Qwen4HcEntry::Combine, Tensor(first.residual.p, DType::FP16, {K, T}),
++            Tensor(d_block.p, DType::BF16, {H, T}), Tensor(d_inj.p, DType::FP32, {S, T})};
++        ops::qwen4_hc_finish_carry(entry, dst, nullptr);
++        cuda_synchronize();
++        const auto got = from_device<std::uint16_t>(carry, n);
++        const auto expected = half_values(combined.residual, n);
++        for (std::size_t i = 0; i < n; ++i) {
++            if (got[i] != f32_to_bf16(expected[i])) {
++                std::cerr << "FAIL: " << label << " BF16 carry at " << i << '\n';
++                ++failures;
++                break;
++            }
++        }
++    }
+     if (T > 60) {
+         check(run(first.residual, DType::FP16, DType::FP16, {1, 2, 3, 5, 8, 9, 17, T - 45}), full,
+               "calls of several widths");
