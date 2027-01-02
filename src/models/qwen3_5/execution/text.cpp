@@ -1863,6 +1863,42 @@ void TextContext::qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std
                          v, gate, a, ph);
         return;
     }
+    // A short joint continuation already packs the inputs in sequence order.
+    // INT8 rows merge their own splits in order regardless of the batch.
+    // The full score plane here is at most 32 * 4095 floats, well below
+    // the tiling budget. The planner reserves the same total prefill width.
+    const auto joint_sparse = [&] {
+        if (ph != Phase::Prefill || mtp || attended_rows_.size() < 4 || attended_rows_.size() > 8 ||
+            !active_cache_positions_ || !active_rope_positions_ || active_valid_columns_ ||
+            ctx_.compute_capability() != 120 || qn.ne[1] != 16 ||
+            batch_text_kv_->batch_layer_view(fidx).storage != KvCacheStorage::Int8Group64)
+            return false;
+        const auto batch = static_cast<std::int32_t>(attended_rows_.size());
+        const auto width = attended_rows_[0].count;
+        if (width < 1 || width > 4 || T != width * batch || active_cache_positions_->numel() != T ||
+            active_rope_positions_->numel() != T ||
+            active_causal_attention_envelope_->max_visible_keys >= 16384)
+            return false;
+        auto* tables = static_cast<std::int32_t*>(attended_rows_[0].table_row.data);
+        if (!tables) return false;
+        for (int i = 0; i < batch; ++i) {
+            const auto& row = attended_rows_[i];
+            if (row.count != width || row.begin != i * width || row.dense != 0 ||
+                row.envelope.max_visible_keys < config_.qwen4->indexer.dense_context() + width ||
+                row.table_row.dtype != DType::I32 || row.table_row.data != tables + i)
+                return false;
+        }
+        Qwen4QsaRowsView view;
+        view.width               = width;
+        view.batch               = batch;
+        view.rows.positions      = active_cache_positions_->view({width, batch});
+        view.rows.rope_positions = active_rope_positions_->view({width, batch, 1});
+        view.rows.table_rows     = Tensor(tables, DType::I32, {batch});
+        auto scope               = work_.scope();
+        qwen4_qsa_attend(indexer, fidx, false, view, 0, queries, keys, qn, kn, v, gate, a, ph);
+        return true;
+    };
+    if (joint_sparse()) return;
     // A joint call: each sequence its own rows, pools and keys.
     for (const AttendedRow& row : attended_rows_) {
         ScopedValue<const ops::CausalAttentionExecutionEnvelope*> own(

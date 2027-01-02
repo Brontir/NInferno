@@ -1947,6 +1947,18 @@ int main(int argc, char** argv) {
                 e.seed    = seed++;
                 cases.push_back(e);
             }
+        // Short uniform Qwen4 prompt continuations share an INT8 launch
+        // across independent sequences. Keep different histories and tails.
+        for (int width : {1, 4}) {
+            Case joint;
+            joint.name     = "int8_continuations_T" + std::to_string(width);
+            joint.width    = width;
+            joint.contexts = {2055, 2459, 4095, 4096, 5099, 3097, 2056, 4097};
+            joint.storage  = KvCacheStorage::Int8Group64;
+            joint.gate     = true;
+            joint.seed     = 7381 + width;
+            cases.push_back(joint);
+        }
         // BF16 grouped cache reads with an inert tail. The widest case
         // crosses from the grouped plan into the full tiled producer.
         // Several rows take at most 16 columns each (the execution contract).
