@@ -4219,13 +4219,18 @@ int check_padded_input() {
     std::vector<std::uint16_t> x(rows * h + 1), y(rows * k + 2);
     for (std::size_t i = 0; i < x.size(); ++i) x[i] = static_cast<std::uint16_t>(i);
     DeviceBuffer input(x.size() * 2), out(y.size() * 2);
-    check(cudaMemcpy(input.p, x.data(), input.bytes, cudaMemcpyHostToDevice), "padded input");
+    cudaStream_t stream = nullptr;
+    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "create stream");
+    check(cudaMemcpyAsync(input.p, x.data(), input.bytes, cudaMemcpyHostToDevice, stream),
+          "padded input");
     for (int offset : {0, 1}) {
-        check(cudaMemset(out.p, 0x55, out.bytes), "padded guard");
+        check(cudaMemsetAsync(out.p, 0x55, out.bytes, stream), "padded guard");
         ops::detail::moe::launch_padded_input(static_cast<std::uint16_t*>(input.p) + offset, h, k,
                                               rows, static_cast<std::uint16_t*>(out.p) + offset,
-                                              nullptr);
-        check(cudaMemcpy(y.data(), out.p, out.bytes, cudaMemcpyDeviceToHost), "widened row");
+                                              stream);
+        check(cudaMemcpyAsync(y.data(), out.p, out.bytes, cudaMemcpyDeviceToHost, stream),
+              "widened row");
+        check(cudaStreamSynchronize(stream), "wait for results");
         for (std::size_t i = 0; i < y.size(); ++i) {
             const auto at   = i - offset;
             const auto want = at >= rows * k ? 0x5555U
@@ -4233,10 +4238,12 @@ int check_padded_input() {
                                              : x[offset + (at / k) * h + at % k];
             if (y[i] != want) {
                 std::cerr << "Padded BF16 input differs at " << i << "\n";
+                check(cudaStreamDestroy(stream), "destroy stream");
                 return 1;
             }
         }
     }
+    check(cudaStreamDestroy(stream), "destroy stream");
     return 0;
 }
 
