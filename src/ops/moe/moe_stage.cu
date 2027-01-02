@@ -337,6 +337,24 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         }
         __syncthreads();
     }
+    if constexpr (!Independent) {
+        // Victim selection has released order. For the mailbox the capacity
+        // decisions are sequential, but each miss can find its own rank.
+        if (a.mailbox && s_missed >= 16) {
+            for (int j = tid; j < s_count; j += kStageThreads) {
+                if (s_miss[j] != -4) continue;
+                int rank        = 0;
+                const int count = rows[j];
+#pragma unroll 8
+                for (int i = 0; i < s_count; ++i) {
+                    const int other = rows[i];
+                    rank += s_miss[i] == -4 && (other > count || (other == count && i < j));
+                }
+                order[rank] = j;
+            }
+            __syncthreads();
+        }
+    }
     if (tid == 0) {
         const int n = s_count, missed = s_missed;
         int cpu = 0, m = 0, cpu_rows = 0;
@@ -359,15 +377,17 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             // The PCIe share of the misses, those with the most tokens first (Basalt's
             // bus_by_rows); the rest the CPU's when there is a pool, as many assignments as its
             // mailbox takes.
-            int k = 0;
-            for (int j = 0; j < n; ++j) {
-                if (s_miss[j] != -4) continue;
-                int at = k++;
-                while (at > 0 && rows[order[at - 1]] < rows[j]) {
-                    order[at] = order[at - 1];
-                    --at;
+            if (!a.mailbox || missed < 16) {
+                int k = 0;
+                for (int j = 0; j < n; ++j) {
+                    if (s_miss[j] != -4) continue;
+                    int at = k++;
+                    while (at > 0 && rows[order[at - 1]] < rows[j]) {
+                        order[at] = order[at - 1];
+                        --at;
+                    }
+                    order[at] = j;
                 }
-                order[at] = j;
             }
             const int bus = a.mailbox == nullptr || a.fetch != nullptr || missed < a.cpu_min_misses
                                 ? missed

@@ -3671,6 +3671,31 @@ Qwen3.8 27B model groups, 18.416 → 8.664 µs, 2.069× paired, 20/20 ≥1.05×,
 1.05×. 8 graph signatures failed the full match. All 8 unprofiled checks matched hashes and
 counters. These measurements do not establish an end-to-end speedup.
 
+### Rank CPU-assisted MoE misses in parallel
+
+- **Regime.** A CPU-assisted, mapped-mailbox dispatch sorts misses by
+  insertion on lane zero before deciding which assignments stay on
+  PCIe and which fit the CPU mailbox. The GPU also emits scalar BF16
+  activations to mapped host memory.
+- **Prediction.** Compute each miss rank in parallel against the compact
+  list, after the victim scratch is dead, and retain the serial capacity
+  decisions in exactly the original order. Test paired 16-byte writes
+  independently. Expect 10–40% lower planning cost for 32–256 misses,
+  5–10% from packet writes on long activation transfers.
+- **Acceptance.** Use real host-mapped pinned memory and a stable CPU
+  reference for plan, entries, table pointers, assignments, weights,
+  activation payload and sequence words. Require at least 5% on two
+  GPU families with a separate seed. Count regressions and keep sparse
+  and small calls where they perform best.
+- **Confirmation.** Change the expert counts, assignment distribution,
+  widths and seed. Give rank and transfer a separate baseline comparison
+  as well as a joint measurement. Check odd widths, pressure over 64
+  assignments, zero and full PCIe shares and admitting calls that claim
+  free cache slots. Include empty CPU submissions as controls.
+- **Selected.** Only the parallel rank from the joint screen.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  1.489x, 2333/2364 at 1.05x or better, 0 below 1.0x, minimum 1.014x. The weakest cell was RTX 5080 box6k16e96p64d8c0a64m16 K=5120, rows=16.
+
 ### AH. MoE expert offload: file-resident layers' misses fetched by host readers (#1574, PR #1586): built before its entry
 - **Regime.** Generic MoE under `--expert-offload` where the host cannot pin every routed layer's
   banks (RAM below the routed bytes plus the rest of the start's pinned memory): the last routed
