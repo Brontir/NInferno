@@ -2739,8 +2739,10 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     launch_entry(e, tokens, stream);
     linear(xn, weights.down, y, policy, workspace, stream);
     const long long ny = static_cast<long long>(weights.down.n) * tokens;
-    const bool joined =
-        weights.down.n != rank && weights.down.n <= 512 && tokens <= 2 * device_class().sms;
+    // Once the rank fills eight warps, keep the low vector and the four
+    // inject values in a single block even for a long prompt.
+    const bool joined = weights.down.n != rank && weights.down.n <= 512 &&
+                        (rank >= 256 || tokens <= 2 * device_class().sms);
     const auto lo_kernel  = weights.down.n == rank ? lo_contiguous_kernel<false>
                             : joined               ? lo_contiguous_kernel<true>
                                                    : lo_inject_kernel;
