@@ -1346,6 +1346,25 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   groups include random 1.061x (46/140 slower, minimum 0.823x), small-image 0.963x (23/40
   slower, minimum 0.743x).
 
+### Retain axial phases in unused vision patch storage
+
+- **Regime.** Gemma 4 vision tower with at least sixteen layers. Complete four-head blocks in the compact D64/D72 route. Test cache-resident projections with both packed and planar strides. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/gemma4_vision/gemma4_vision.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Once the initial patch embedding has been projected the old image patch input has no further readers. Reuse its capacity to store FP32 sine and cosine of each real patch angle. Each warp fetches its half-head before the norm trees, avoiding repeated powf and sincosf and a CTA barrier. Group heads for the same token into consecutive blocks. Keep the original route when the projection and phase data exceed three quarters of L2.
+- **Prediction.** 0.78 to 0.94 of the repeated preparation time including the one-time setup. Larger streaming grids may erase this advantage. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 508 target cases, median stage time moved from
+  184.8320 to 158.8080 us. The geometric mean paired speedup was 1.161x.
+  The confirmation ranged from 1.123x to 1.203x per GPU.
+  508 cases cleared 1.05x, 0 lost and the weakest reached 1.050x.
+  Both arms passed the independent reference and byte checks.
+
 ### GV01. Direct axial position lookup for Gemma 4 vision
 
 - **Regime.** The tower adds row px and row S+py of its position table to
