@@ -27,7 +27,7 @@ inline std::int32_t narrow_prefill_tokens(const Weight& weight, ops::LinearPolic
     const bool tiled =
         generic::select_route(problem, weight, 2048, true).family == generic::Family::TiledMma;
     return tiled && route.family == generic::Family::RegisterMma &&
-                   !generic::device_class().features.mma_tensor
+                   !ninferno::device_class().features.mma_tensor
                ? generic::kVoltaHmmaMaxTokens
                : 0;
 }
