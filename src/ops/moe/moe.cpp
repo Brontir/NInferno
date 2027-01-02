@@ -1745,7 +1745,7 @@ struct StagedCall {
 // experts into VRAM, and the call's own tables of them.
 StagedCall stage_call(const MoeWeights& w, const MoeConfig& c, const Geometry& g, const Tensor& x,
                       const Tensor& ids, const Tensor& weights, std::int32_t t, bool pdl,
-                      cudaStream_t stream) {
+                      cudaStream_t stream, const PlanArgs* jobs = nullptr) {
     StagedCall call{w.gate_up_experts, w.down_experts, w.up_experts};
     if (w.gate_up_experts == nullptr || w.staging == nullptr || w.call_tables == nullptr ||
         w.stage_plan == nullptr) {
@@ -1811,7 +1811,7 @@ StagedCall stage_call(const MoeWeights& w, const MoeConfig& c, const Geometry& g
             s.x              = static_cast<const std::uint16_t*>(x.data);
             call.cpu_merge   = true;
         }
-        launch_stage(s, device_class().sms, pdl, stream);
+        launch_stage(s, device_class().sms, pdl, stream, jobs);
         call.gate_up = s.out[0];
         call.down    = s.out[1];
         call.up      = s.out[2];
@@ -2100,9 +2100,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         launch_plan(plan, stream);
     }
     // The experts of the call: staged with all of a tiled call's, or now.
-    const StagedCall staged = routed != nullptr
-                                  ? *routed->staged
-                                  : stage_call(w, c, g, x, ws.ids, ws.weights, t, pdl, stream);
+    const StagedCall staged =
+        routed != nullptr ? *routed->staged
+                          : stage_call(w, c, g, x, ws.ids, ws.weights, t, pdl, stream, &plan);
     run_shared_late();
     // Reserve NT=1 for a one-token call. Its gate/up uses token zero
     // and its down projection has one slot per selected expert. Even a
