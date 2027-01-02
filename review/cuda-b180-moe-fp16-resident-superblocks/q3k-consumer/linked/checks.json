@@ -1,0 +1,27 @@
+{
+  "RTX_3060": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3060 sm86 sms 28 L2 2359296",
+    "check": "PASS Q3K GateUp, scales, guards, generated unit projection, independent CPU pack."
+  },
+  "RTX_3090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3090 sm86 sms 82 L2 6291456",
+    "check": "PASS Q3K GateUp, scales, guards, generated unit projection, independent CPU pack."
+  },
+  "RTX_4070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4070 Ti sm89 sms 60 L2 50331648",
+    "check": "PASS Q3K GateUp, scales, guards, generated unit projection, independent CPU pack."
+  },
+  "RTX_4090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4090 sm89 sms 128 L2 75497472",
+    "check": "PASS Q3K GateUp, scales, guards, generated unit projection, independent CPU pack."
+  },
+  "RTX_5080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5080 sm120 sms 84 L2 67108864",
+    "check": "PASS Q3K GateUp, scales, guards, generated unit projection, independent CPU pack."
+  }
+}
