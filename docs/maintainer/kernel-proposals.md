@@ -6805,6 +6805,40 @@ Measured against 4f786813b on generated inputs. All / 8.276 / 7.553 / 1.096× / 
   include offset 0.997x paired and 0.985x strict (63/80 slower, minimum 0.899x), short 1.000x
   paired and 0.986x strict (491/640 slower, minimum 0.876x).
 
+#### Retain the generic gather minimum of 512 complete blocks
+
+- **Regime.** Q4_0, Q4_1, Q5_0 and Q5_1 gathers. Use the same rule across GPUs. The primary
+  regime is at least 512 full 128-thread blocks at eight outputs per thread, with widths 1536 to
+  6144 and contiguous aligned storage.
+- **Counted law.** The stock prefill gate uses the volume of 512 full blocks at four values per
+  thread. Reusing the element count for the double-plane kernel halves block parallelism and, on
+  partial final blocks, loses more. Retain the same lower bound measured in complete blocks.
+  Count full blocks in each row before multiplying by tokens. A stricter 1024-block pilot
+  excluded many profitable prompts in the 512 to 1023 block range.
+- **Prediction.** Expect at least 8% less time per full prefill gather. Below the limit preserve
+  the stock path to avoid the repeated-id 2048 by 128 regression. Compare against both stock
+  and the first proposal and disclose foregone gains in the disabled band.
+- **Check.** Check exact BF16 results with the original and the independent CPU unpack. Include
+  all four formats, scattered and repeated ids, offset outputs, neighbors of the element
+  threshold, and neighbors of 512 and 1024 fully populated blocks. Require exact results and a
+  conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
+  control regressions above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 6 GPUs gave 4.037 to 3.300 us, 1.224x paired and 1.205x
+  against the faster stock repeat. 2451/2880 primary cells reached 1.05x, 116 were slower. The
+  lowest primary ratio was 0.906x on RTX 5090 at `2048_6_256_1_16`. Other confirmation groups
+  include offset 1.000x paired and 0.987x strict (202/264 slower, minimum 0.923x), short
+  1.000x paired and 0.987x strict (1185/1584 slower, minimum 0.894x), transition 1.000x paired
+  and 0.983x strict (1401/1824 slower, minimum 0.870x).
+- **Trade-off.** Across all previously eligible shapes the paired ratio moves from 1.212x to
+  1.131x. In the 256 to 511 full-block band the first proposal reduced stock time from 2.264
+  to 1.882 us, 1.203x paired. The new guard restores stock execution, 2.252 to 2.252 us,
+  1.000x paired. This trades away the old gain in 1235/1488 cells that reached 1.05x strict in
+  that band. This also returns 99 previously slower cells to stock execution. The original
+  strict minimum in that band was 0.833x. In the 512 to 1023 block band the paired gain is
+  1.223x versus 1.223x before the guard. The paired metric is particularly relevant where the
+  two arms launch the same stock kernel. Selecting the faster stock repeat depresses the
+  strict ratio even for two identical paths.
+
 ### Retain converted pairs across the wide RMSNorm reduction
 
 On Qwen3.8 27B the D5120, 256-thread RMSNorm with a unit offset can
