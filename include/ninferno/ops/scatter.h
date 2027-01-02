@@ -32,6 +32,11 @@ namespace ninferno::ops {
  */
 void scatter(const Tensor& src, const Tensor& indices, Tensor& dst, cudaStream_t stream);
 
+/// Exact scatter plus a dense BF16 copy of src into frame. Distinct indices
+/// and disjoint output storage. Returns false without writing if unsupported.
+[[nodiscard]] bool try_scatter_copy(const Tensor& src, const Tensor& indices, Tensor& dst,
+                                    Tensor& frame, cudaStream_t stream);
+
 /**
  * Scatter compact request-major BF16 blocks into lane-owned fixed storage.
  *

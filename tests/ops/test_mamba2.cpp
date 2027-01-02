@@ -712,6 +712,12 @@ int main() {
                 failures += check_case(Case{g, batch, l}, seed += 10);
             }
         }
+        // Compare every short recording stencil with repeated one-column
+        // calls, including the state and raw values used by the fold.
+        for (int n = 1; n < 16; n++) {
+            failures += check_fold(geometries[1], 2, n, seed += 10);
+            failures += check_case(Case{geometries[1], 2, n}, seed += 10);
+        }
         failures += check_fold(geometries[1], 3, 19, seed += 10);
         failures += check_fold(geometries[0], 1, 16, seed += 10);
         failures += check_fold(geometries[0], 3, 8, seed += 10);
@@ -740,6 +746,11 @@ int main() {
         failures += check_bf16_state(geometries[2], 3, 17, true, seed += 10);
         for (const int width : {64, 120, 128}) {
             failures += check_gated_norm(width, 32, 113, 8, seed += 10);
+        }
+        for (int group : {504, 512, 520, 1016, 1024, 1032}) {
+            for (int tokens : {1, 8, 64}) {
+                failures += check_gated_norm(group, 8, tokens, 8, seed += 10);
+            }
         }
         failures += check_gated_norm(128, 18, 173, 0, seed += 10);
         for (const int group : {36, 40, 64, 128, 256, 512, 1024}) {

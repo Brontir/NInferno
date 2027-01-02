@@ -111,6 +111,14 @@ struct SpeculativeSideDrafts {
     Tensor moved_to;
 };
 
+/// Prepare raw winners only as scratch for speculative_accept_greedy_drafts.
+/// Contiguous BF16 [physical_rows,width*batch] and disjoint I32 [width*batch].
+/// Configs has one device entry per request and is unchanged through acceptance.
+/// Null configs means all greedy. Positive-temperature requests have unspecified
+/// output cells, since their acceptance uses the sampling lists instead.
+void speculative_argmax(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
+                        std::int32_t width, const SamplingConfig* configs, cudaStream_t stream);
+
 /**
  * Op: speculative_accept_greedy_drafts
  *

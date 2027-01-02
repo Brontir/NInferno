@@ -54,6 +54,21 @@ void sample_batch_launch(const Tensor& logits, Tensor& out, std::int32_t token_d
 void token_logprobs_launch(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
                            const SamplingConfig* configs, std::int32_t alternatives,
                            TokenLogprobs* out, cudaStream_t stream) {
+    // A verification request has a host-known count. Device configurations
+    // retain the single launch, including rows which request no record.
+    if (configs == nullptr && (alternatives == 0 || alternatives == 1) && token_domain >= 65536 &&
+        logits.ne[1] <= 16) {
+        const int rows = logits.ne[1];
+        const auto* x  = static_cast<const __nv_bfloat16*>(logits.data);
+        logprob_groups<<<dim3(kLogprobGroups, rows), kLogprobBlock / kLogprobGroups, 0, stream>>>(
+            x, logits.ne[0], token_domain, out);
+        CUDA_CHECK(cudaGetLastError());
+        logprob_join<<<rows, 32, 0, stream>>>(x, logits.ne[0], token_domain,
+                                              static_cast<const std::int32_t*>(sampled.data),
+                                              alternatives == 1, out);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     token_logprobs_kernel<<<static_cast<unsigned int>(logits.ne[1]), kLogprobBlock, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(logits.data), logits.ne[0], token_domain,
         static_cast<const std::int32_t*>(sampled.data), configs, alternatives, out);

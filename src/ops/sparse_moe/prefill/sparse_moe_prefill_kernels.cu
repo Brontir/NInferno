@@ -1,5 +1,6 @@
 #include "core/weight.h"
 #include "ops/sparse_moe/prefill/sparse_moe_prefill.h"
+#include "ops/sparse_moe/prefill/sparse_moe_q8_warp.cuh"
 
 #include "core/device.h"
 #include "ops/common/math.cuh"
@@ -166,6 +167,68 @@ constexpr bool wide_router(int tokens, int sms) {
 constexpr bool narrow_router(int tokens, int sms) {
     const int columns = (tokens + kRouterNarrow - 1) / kRouterNarrow;
     return kRouterBlocks * columns <= sms;
+}
+
+// Use one warp for each 16-expert by eight-token tile while
+// all tiles fit a single wave and one original token block.
+constexpr bool packet_grid(int tokens, int sms) {
+    return NINFERNO_BUILD_ARCH >= 80 && tokens <= kRouterNarrow &&
+           kRouterBlocks * ((tokens + 7) / 8) <= sms;
+}
+
+// Private ring of 16 expert rows and eight tokens. Issue three
+// sector-aligned copies a lane. The low two bits rotate each
+// eight-value sector within the row for the subsequent LDMATRIX.
+__global__ __launch_bounds__(32) void packet_router(const __nv_bfloat16* x, const __nv_bfloat16* w,
+                                                    float* y, int tokens) {
+    constexpr int Depth = 8;
+    constexpr int steps = kHidden / 32;
+    const int lane = threadIdx.x, group = lane / 4, p = lane % 4;
+    const int row = blockIdx.x * 16, tok = blockIdx.y * 8;
+    __shared__ __align__(16) __nv_bfloat16 tile[Depth][24][32];
+    const auto copy = [&](int i) {
+        const int offset = 32 * i + 8 * p;
+        const int sector = 8 * (p ^ (group / 2));
+#pragma unroll
+        for (int h = 0; h < 2; h++) {
+            const int r = min(row + 8 * h + group, kRouterRows - 1);
+            cp_async<16, Cache::cg>(&tile[i % Depth][8 * h + group][sector],
+                                    w + r * kHidden + offset);
+        }
+        const int t = min(tok + group, tokens - 1);
+        cp_async<16, Cache::cg>(&tile[i % Depth][16 + group][sector], x + t * kHidden + offset);
+    };
+#pragma unroll
+    for (int i = 0; i < Depth - 1; i++) {
+        copy(i);
+        cp_commit();
+    }
+    float c[4]  = {};
+    const int r = lane % 16, l = lane % 8;
+#pragma unroll 8
+    for (int i = 0; i < steps; i++) {
+        if (i + Depth - 1 < steps) copy(i + Depth - 1);
+        cp_commit();
+        cp_wait<Depth - 1>();
+        __syncwarp();
+        auto& current = tile[i % Depth];
+        unsigned b[4];
+        ldmatrix_x4(b[0], b[1], b[2], b[3],
+                    smem_addr(&current[16 + l][8 * ((lane / 8) ^ (l / 2))]));
+#pragma unroll
+        for (int j = 0; j < 2; j++) {
+            unsigned a[4];
+            ldmatrix_x4(a[0], a[1], a[2], a[3],
+                        smem_addr(&current[r][8 * ((j * 2 + lane / 16) ^ (l / 2))]));
+            mma_bf16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b[2 * j], b[2 * j + 1]);
+        }
+        __syncwarp();
+    }
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+        int e = row + 8 * (i / 2) + group, t = tok + 2 * p + (i & 1);
+        if (t < tokens && e < kRouterRows) y[t * kSparseMoeRouterScoreRows + e] = c[i];
+    }
 }
 
 template <int BM, int BN, int StageK>
@@ -353,6 +416,104 @@ __global__ void sparse_moe_prefill_select_count_kernel(const float* __restrict__
     __syncthreads();
     if (tid < kExperts) {
         tile_counts[static_cast<std::int64_t>(blockIdx.x) * kExperts + tid] = counts[tid];
+    }
+}
+
+// Inclusive counts end each column with its expert's total.
+// Adjacent threads handle neighboring experts and 32 independent
+// segments cover the full tile history. Transpose the segment
+// totals for a warp scan without requiring another global pass.
+constexpr int kRouteColumns = 8;
+
+template <int Rows>
+__global__ __launch_bounds__(kRouteColumns *
+                             32) void sparse_tile_totals(const int* __restrict__ counts,
+                                                         int* __restrict__ inclusive, int tiles) {
+    static_assert(kExperts % kRouteColumns == 0);
+    __shared__ int boundary[32][kRouteColumns + 1];
+    const int tid = threadIdx.x, warp = tid / 32, lane = tid % 32;
+    const int seg = tid / kRouteColumns, column = tid % kRouteColumns;
+    const int e     = blockIdx.x * kRouteColumns + column;
+    const int first = seg * Rows;
+    int packet[Rows];
+#pragma unroll
+    for (int r = 0; r < Rows; r++)
+        packet[r] = first + r < tiles ? counts[(first + r) * kExperts + e] : 0;
+#pragma unroll
+    for (int r = 1; r < Rows; r++) packet[r] += packet[r - 1];
+    boundary[seg][column] = packet[Rows - 1];
+    __syncthreads();
+    const int own = boundary[lane][warp];
+    int sum       = own;
+#pragma unroll
+    for (int d = 1; d < 32; d *= 2) {
+        int x = __shfl_up_sync(0xffffffffu, sum, d);
+        if (lane >= d) sum += x;
+    }
+    __syncwarp();
+    boundary[lane][warp] = sum - own;
+    __syncthreads();
+    const int origin = boundary[seg][column];
+#pragma unroll
+    for (int r = 0; r < Rows; r++)
+        if (first + r < tiles) inclusive[(first + r) * kExperts + e] = origin + packet[r];
+}
+
+// Each CTA needs just the final row to locate all its experts.
+// One emits the job list. A map entry adds its expert's offset
+// to the count through the previous tile and its local rank.
+constexpr int kMapItems = 2;
+
+__global__ __launch_bounds__(kExperts) void sparse_tile_index(
+    const int* __restrict__ ids, const int* __restrict__ local_rank,
+    const int* __restrict__ inclusive, int tiles, int assignments, int job_bn,
+    int* __restrict__ offsets, int* __restrict__ experts, int* __restrict__ columns,
+    int* __restrict__ job_count, int* __restrict__ inverse, int* __restrict__ packed) {
+    constexpr int stride = 32;
+    static_assert(kExperts == 256 && kTopK == 8 && kSparseMoeRouteTileTokens == 8);
+    __shared__ int starts[kExperts], totals[8];
+    const int e = threadIdx.x, lane = e % 32, warp = e / 32;
+    const int n    = inclusive[(tiles - 1) * kExperts + e];
+    const int jobs = job_bn == 64 ? (n + 63) / 64 : (n + 31) / 32;
+    // At most 32768 assignments and at most one tail job per expert.
+    static_assert(kSparseMoePrefillSliceMax == 4096);
+    const int both = n + (jobs << 16);
+    int prefix     = both;
+#pragma unroll
+    for (int d = 1; d < stride; d *= 2) {
+        int prev = __shfl_up_sync(0xffffffffu, prefix, d);
+        if (lane >= d) prefix += prev;
+    }
+    if (lane == 31) totals[warp] = prefix;
+    const int live = __syncthreads_count(n != 0);
+    prefix -= both;
+#pragma unroll
+    for (int w = 0; w < 7; ++w)
+        if (w < warp) prefix += totals[w];
+    const int start = prefix & 0xffff, job = prefix >> 16;
+    starts[e] = start;
+    __syncthreads();
+    if (!blockIdx.x) {
+        offsets[e] = start;
+        if (e == kExperts - 1) {
+            offsets[kExperts] = start + n;
+            job_count[0]      = job + jobs;
+            job_count[1]      = live;
+        }
+        for (int i = 0; i < jobs; ++i) {
+            experts[job + i] = e;
+            columns[job + i] = i * job_bn;
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < kMapItems; ++i) {
+        const int j = (blockIdx.x * kMapItems + i) * kExperts + e;
+        if (j >= assignments) break;
+        const int id = ids[j], t = j / kTopK, tile = t / kSparseMoeRouteTileTokens;
+        const int at =
+            starts[id] + (tile ? inclusive[(tile - 1) * kExperts + id] : 0) + local_rank[j];
+        inverse[j] = at;
+        packed[at] = t;
     }
 }
 
@@ -1056,6 +1217,29 @@ __device__ __forceinline__ void expand_q8_expert_tile(__nv_bfloat16* dest,
     }
 }
 
+// Use the original schedule beyond one column tile or eight
+// independent warp tiles per SM.
+bool short_shared_gate(int tokens, int sms) {
+    return NINFERNO_BUILD_ARCH >= 80 && tokens <= 64 && 4 * ((tokens + 7) / 8) <= sms;
+}
+
+__global__ __launch_bounds__(32) void shared_gate_packet(const __nv_bfloat16* __restrict__ input,
+                                                         int tokens,
+                                                         const std::uint8_t* __restrict__ codes,
+                                                         const std::uint8_t* __restrict__ scales,
+                                                         __nv_bfloat16* __restrict__ activation) {
+    const int row0 = 16 * blockIdx.x;
+    float a[2][4]  = {};
+    q8_warp_pair<kHidden, kIntermediate, 1, 4>(input, tokens, codes, scales, row0, a);
+    const int m = threadIdx.x / 4, p = threadIdx.x % 4;
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+        const int c = blockIdx.y * 8 + 2 * p + (i & 1);
+        if (c < tokens)
+            activation[c * kIntermediate + row0 + m + (i / 2) * 8] =
+                __float2bfloat16_rn(silu(a[0][i]) * a[1][i]);
+    }
+}
 template <bool Routed, bool Adaptive = false>
 __global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_q8_gate_up_kernel(
     const __nv_bfloat16* __restrict__ input, const int* __restrict__ expert_offsets,
@@ -1704,6 +1888,60 @@ __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict
     store_vec(dst + 4, make_float4(values[4], values[5], values[6], values[7]));
 }
 
+// 64 packets of 32 features per token group. Limit the
+// redundant reads to four packets per SM and 32 tokens.
+bool short_shared_down(int tokens, int sms) {
+    return NINFERNO_BUILD_ARCH >= 80 && tokens <= 32 && 16 * ((tokens + 7) / 8) <= sms;
+}
+
+__global__ __launch_bounds__(32) void shared_down_fold(
+    const __nv_bfloat16* __restrict__ input, int tokens, const std::uint8_t* __restrict__ codes,
+    const std::uint8_t* __restrict__ scales, const __nv_bfloat16* __restrict__ grouped,
+    const int* __restrict__ packed, const float* __restrict__ alpha,
+    const float* __restrict__ shared_scale, __nv_bfloat16* __restrict__ out) {
+    // Each lane receives eight adjacent channels in shared
+    // memory, then follows the original rank-ordered fold.
+    const int row0 = blockIdx.x * 32;
+    const int m = threadIdx.x / 4, p = threadIdx.x % 4, col = blockIdx.y * 8;
+    float a[2][4] = {};
+    q8_warp_pair<kIntermediate, 16, 1, 4>(input, tokens, codes, scales, row0, a);
+    {
+        __shared__ float accum[8][33];
+#pragma unroll
+        for (int q = 0; q < 2; ++q)
+            for (int i = 0; i < 4; ++i) accum[2 * p + (i & 1)][16 * q + m + (i / 2) * 8] = a[q][i];
+        __syncwarp();
+        const int t = col + m;
+        if (t >= tokens) return;
+        const int channel = row0 + p * 8;
+        float values[8]   = {};
+#pragma unroll
+        for (int j = 0; j < kTopK; j++) {
+            const int pos      = t * kTopK + j;
+            const float weight = alpha[pos];
+            SparseMoeBf16x8 v;
+            v.raw = load_vec<uint4>(grouped + packed[pos] * kHidden + channel);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const float2 pair = __bfloat1622float2(v.pair[i]);
+                values[2 * i] += weight * pair.x;
+                values[2 * i + 1] += weight * pair.y;
+            }
+        }
+        auto* dst = out + t * kHidden + channel;
+        SparseMoeBf16x8 residual;
+        residual.raw = load_vec<uint4>(dst);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const auto v       = __bfloat1622float2(residual.pair[i]);
+            const auto* branch = &accum[m][p * 8 + 2 * i];
+            residual.pair[i] =
+                __floats2bfloat162_rn(v.x + values[2 * i] + shared_scale[t] * branch[0],
+                                      v.y + values[2 * i + 1] + shared_scale[t] * branch[1]);
+        }
+        store_vec(dst, residual.raw);
+    }
+}
 // The NVFP4 scan divides each expert's assignments into 64-column jobs.
 // The short indexed path below may use a narrower tile only when all of an
 // expert's assignments are guaranteed to fit that tile.
@@ -2355,7 +2593,10 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
             else
                 launch.template operator()<4>();
         } else {
-            if (narrow_router(tokens, execution.multiprocessor_count)) {
+            if (packet_grid(tokens, execution.multiprocessor_count)) {
+                packet_router<<<dim3(kRouterBlocks, (tokens + 7) / 8), 32, 0, stream>>>(
+                    input, router, scores, tokens);
+            } else if (narrow_router(tokens, execution.multiprocessor_count)) {
                 const dim3 grid(kRouterBlocks, (tokens + kRouterNarrow - 1) / kRouterNarrow);
                 sparse_moe_prefill_router_mma_kernel<kRouterBM, kRouterNarrow, 256>
                     <<<grid, kRouterNarrow * 4, 0, stream>>>(input, router, scores, tokens);
@@ -2434,7 +2675,26 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
         const int routed_down_blocks = std::min(routed_down_work, kPrefillMaxBlocks);
         const bool index_in_scan =
             needs_packed_token && !adaptive && !fused_route && route_tiles <= kIndexedRouteTiles;
-        if (index_in_scan) {
+        // Long indexed routes leave both maps in the dead count
+        // plane. Read all tile counts before the second launch.
+        const bool tiled_index = needs_packed_token && !adaptive && route_tiles > 16;
+        if (tiled_index) {
+            const auto scan = [&]<int Rows>() {
+                sparse_tile_totals<Rows>
+                    <<<kExperts / kRouteColumns, kRouteColumns * 32, 0, stream>>>(
+                        tile_counts, tile_bases, route_tiles);
+            };
+            if (route_tiles <= 32)
+                scan.template operator()<1>();
+            else if (route_tiles <= 64)
+                scan.template operator()<2>();
+            else if (route_tiles <= 128)
+                scan.template operator()<4>();
+            else if (route_tiles <= 256)
+                scan.template operator()<8>();
+            else
+                scan.template operator()<16>();
+        } else if (index_in_scan) {
             // The number of tiles and job width are graph constants.
             // Avoid a dynamic division and masked count loads in this CTA.
             static_assert(kNvfp4JobColumns == 64 && kIndexedRouteTiles == 8);
@@ -2508,7 +2768,14 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
                 ids, local_rank, packed_index, tile_bases, packed_token, assignments,
                 route_job_count);
         } else if (needs_packed_token) {
-            if (!fused_route && !index_in_scan) {
+            if (tiled_index) {
+                static_assert(kExpertThreads == kExperts);
+                constexpr int span = kExpertThreads * kMapItems;
+                sparse_tile_index<<<(assignments + span - 1) / span, kExpertThreads, 0, stream>>>(
+                    ids, local_rank, tile_bases, route_tiles, assignments, route_job_bn, offsets,
+                    route_job_experts, route_job_columns, route_job_count, packed_index,
+                    packed_token);
+            } else if (!fused_route && !index_in_scan) {
                 sparse_moe_prefill_index_kernel<false><<<index_blocks, kExpertThreads, 0, stream>>>(
                     ids, local_rank, packed_index, tile_bases, packed_token, assignments, nullptr);
             }
@@ -2576,6 +2843,9 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
                 <<<shared_gate_grid, kExpertThreads, 0, stream>>>(
                     input, nullptr, shared_gate_codes, shared_gate_scales, shared_activation,
                     tokens, route_job_count);
+        } else if (short_shared_gate(tokens, execution.multiprocessor_count)) {
+            shared_gate_packet<<<dim3(kIntermediate / 16, (tokens + 7) / 8), 32, 0, stream>>>(
+                input, tokens, shared_gate_codes, shared_gate_scales, shared_activation);
         } else {
             sparse_moe_prefill_q8_gate_up_kernel<false, false>
                 <<<shared_gate_grid, kExpertThreads, 0, stream>>>(
@@ -2626,6 +2896,14 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
             throw std::invalid_argument("sparse_moe prefill: unsupported down codec");
         }
         CUDA_CHECK(cudaGetLastError());
+
+        if (!adaptive && short_shared_down(tokens, execution.multiprocessor_count)) {
+            shared_down_fold<<<dim3(kHidden / 32, (tokens + 7) / 8), 32, 0, stream>>>(
+                shared_activation, tokens, shared_down_codes, shared_down_scales, grouped_io,
+                packed_index, alpha, shared_scale, output);
+            CUDA_CHECK(cudaGetLastError());
+            continue;
+        }
 
         if (adaptive) {
             sparse_moe_prefill_reduce_kernel<true><<<tokens, kExpertThreads, 0, stream>>>(

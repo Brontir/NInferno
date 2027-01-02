@@ -235,6 +235,43 @@ __global__ void ple_staged_kernel(TableView table, float scale, __nv_bfloat16* o
     *reinterpret_cast<uint2*>(out + packet * 4) = w;
 }
 
+__device__ __forceinline__ std::int64_t trigram_row(const TrigramSource& src, int j, int head) {
+    std::int32_t in[3];
+    long long ctx[3];
+    column_context<3>(src.hash, src.tokens, j, in);
+    cut_window<3>(src.hash, in, ctx);
+    const auto* m   = src.hash.multipliers;
+    std::uint64_t x = std::uint64_t(ctx[0]) * m[0] ^ std::uint64_t(ctx[1]) * m[1];
+    if (head >= 8) x ^= std::uint64_t(ctx[2]) * m[2];
+
+    // floor((2^64 - 1) / v) underestimates 2^64 / v by at most one.
+    // For x < 2^64 the high product is at most one below floor(x/v).
+    // The uncorrected remainder is < 2v <= 2^32, so low words suffice.
+    const unsigned q = unsigned(__umul64hi(x, src.reciprocal[head]));
+    const unsigned v = src.hash.head_vocab[head];
+    const unsigned r = unsigned(x) - q * v;
+    return std::int64_t(src.hash.head_offsets[head]) + (r >= v ? r - v : r);
+}
+
+// Four heads of 160 values in five warps. Each thread loads one packet,
+// avoiding another dependent table access for the last 32 channels.
+template <TableFormat F>
+__global__ void flash_gather_kernel(TrigramSource src, TableView table, float scale, void* out) {
+    constexpr int packets  = 160 / 4;
+    const int item         = int(blockIdx.x) * 4 + int(threadIdx.x) / packets;
+    const int pos          = 4 * (int(threadIdx.x) % packets);
+    table.dim              = 160;
+    const auto row         = trigram_row(src, item / 16, item % 16);
+    const float4 v         = decode4<F>(table, row, pos, scale);
+    const std::int64_t at  = std::int64_t(item) * 160 + pos;
+    const __nv_bfloat162 a = __floats2bfloat162_rn(v.x, v.y);
+    const __nv_bfloat162 b = __floats2bfloat162_rn(v.z, v.w);
+    uint2 w;
+    w.x = *reinterpret_cast<const unsigned*>(&a);
+    w.y = *reinterpret_cast<const unsigned*>(&b);
+    *reinterpret_cast<uint2*>(static_cast<__nv_bfloat16*>(out) + at) = w;
+}
+
 template <TableFormat F, bool Bf16Out, class Source = RowSource>
 __global__ void __launch_bounds__(256)
     ple_gather_kernel(Source src, TableView table, float scale, void* out, int columns) {
@@ -244,21 +281,7 @@ __global__ void __launch_bounds__(256)
     std::int64_t row;
     if constexpr (std::is_same_v<Source, TrigramSource>) {
         const int j = item / 16, head = item % 16;
-        std::int32_t in[3];
-        long long ctx[3];
-        column_context<3>(src.hash, src.tokens, j, in);
-        cut_window<3>(src.hash, in, ctx);
-        const auto* m   = src.hash.multipliers;
-        std::uint64_t x = std::uint64_t(ctx[0]) * m[0] ^ std::uint64_t(ctx[1]) * m[1];
-        if (head >= 8) x ^= std::uint64_t(ctx[2]) * m[2];
-
-        // floor((2^64 - 1) / v) underestimates 2^64 / v by at most one.
-        // For x < 2^64 the high product is at most one below floor(x/v).
-        // The uncorrected remainder is < 2v <= 2^32, so low words suffice.
-        const unsigned q = unsigned(__umul64hi(x, src.reciprocal[head]));
-        const unsigned v = src.hash.head_vocab[head];
-        const unsigned r = unsigned(x) - q * v;
-        row              = std::int64_t(src.hash.head_offsets[head]) + (r >= v ? r - v : r);
+        row = trigram_row(src, j, head);
     } else if (src.rows != nullptr) {
         row = src.rows[item];
     } else {
@@ -327,7 +350,7 @@ TableView table_view(const Weight& w, TableFormat& format, const char* op) {
 }
 
 void launch_gather(const RowSource& src, const Weight& table, float scale, Tensor& out, int columns,
-                   cudaStream_t stream, const char* op) {
+                   cudaStream_t stream, const char* op, bool resident = false) {
     TableFormat format{};
     const TableView view = table_view(table, format, op);
     need(out.data != nullptr && out.is_contiguous() &&
@@ -342,6 +365,13 @@ void launch_gather(const RowSource& src, const Weight& table, float scale, Tenso
             TrigramSource tri{src, {}};
             for (int h = 0; h < 16; ++h) {
                 tri.reciprocal[h] = ~std::uint64_t{0} / src.hash.head_vocab[h];
+            }
+            // On mapped tables the extra traffic from warp boundaries
+            // can cost more than the saved pass. Never infer residency
+            // from the address or query it inside a captured graph.
+            if (resident && view.dim == 160 && columns <= 32) {
+                flash_gather_kernel<F><<<4 * columns, 160, 0, stream>>>(tri, view, scale, out.data);
+                return;
             }
             ple_gather_kernel<F, true, TrigramSource>
                 <<<blocks, 256, 0, stream>>>(tri, view, scale, out.data, columns);
@@ -423,6 +453,101 @@ __device__ __forceinline__ float warp_sum(float v) {
 }
 
 __device__ __forceinline__ float sigmoid(float x) { return 1.0f / (1.0f + expf(-x)); }
+
+// Recording leaves state read-only. Each two-warp pair owns a 256-wide
+// chunk. Recreate all eight original warp sums, then the chunk and
+// stream sums in order. Retain the raw values for the record store.
+template <int Chunks>
+__global__ void record_stream(PostArgs a) {
+    constexpr int Share = 2;
+    const int j = blockIdx.x / 4, s = blockIdx.x % 4;
+    const int q = threadIdx.x / (32 * Share), lane = threadIdx.x % 32;
+    const int sub     = threadIdx.x / 32 % Share;
+    constexpr int per = 8 / Share;
+    const int start   = (s * Chunks + q) * 256;
+    float val[per];
+    __shared__ float4 red[Chunks * 8];
+    __shared__ float2 scale;
+#pragma unroll
+    for (int w = 0; w < per; w++) {
+        int stripe = sub * per + w, i = stripe * 32 + lane, c = start + i;
+        float k = __bfloat162float(a.key[std::int64_t(j) * a.key_ld + c]);
+        float r = a.r_in[std::int64_t(j) * a.channels + c];
+        float v = __bfloat162float(a.value[std::int64_t(j) * a.value_ld + q * 256 + i]);
+        val[w]  = v;
+        float4 t =
+            make_float4(warp_sum(k * k), warp_sum(r * r),
+                        warp_sum((k * a.norm_key[c]) * (r * a.norm_query[c])), warp_sum(v * v));
+        if (!lane) red[q * 8 + stripe] = t;
+    }
+    __syncthreads();
+    if (threadIdx.x < Chunks) {
+        const int base = threadIdx.x * 8;
+        float4 t       = red[base];
+        float pairs[4];
+#pragma unroll
+        for (int i = 1; i < 8; i++) {
+            const float4 z = red[base + i];
+            t.x += z.x;
+            t.y += z.y;
+            t.z += z.z;
+        }
+#pragma unroll
+        for (int i = 0; i < 4; i++) pairs[i] = red[base + 2 * i].w + red[base + 2 * i + 1].w;
+        red[base]     = t;
+        red[base + 1] = make_float4(pairs[0], pairs[1], pairs[2], pairs[3]);
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float sk = 0, sr = 0, sd = 0, sv = 0;
+#pragma unroll
+        for (int i = 0; i < Chunks; i++) {
+            float4 t = red[8 * i], v = red[8 * i + 1];
+            sk += t.x;
+            sr += t.y;
+            sd += t.z;
+            sv += v.x;
+            sv += v.y;
+            sv += v.z;
+            sv += v.w;
+        }
+        const float inv_h = 1.0f / float(a.hidden);
+        float gate, nsc;
+        const float rk    = 1.0f / sqrtf(sk * inv_h + a.eps);
+        const float rq    = 1.0f / sqrtf(sr * inv_h + a.eps);
+        const float sc    = sd * rk * rq / sqrtf(float(a.hidden));
+        const float sg    = sc > 0.0f ? 1.0f : (sc < 0.0f ? -1.0f : 0.0f);
+        gate              = sigmoid(sg * sqrtf(fmaxf(fabsf(sc), 1e-6f)));
+        nsc               = gate / sqrtf(gate * gate * (sv * inv_h) + a.eps);
+        scale             = make_float2(gate, nsc);
+        a.part[4 * j + s] = make_float4(gate, nsc, 0, 0);
+    }
+    __syncthreads();
+#pragma unroll
+    for (int w = 0; w < per; w++) {
+        int c            = start + (sub * per + w) * 32 + lane;
+        auto at          = std::int64_t(j) * a.channels + c;
+        float x          = val[w] * scale.y * a.norm_conv[c];
+        a.normalized[at] = x;
+    }
+}
+
+__global__ void recorded_taps(PostArgs a) {
+    const int j = blockIdx.x / a.blocks, c = (blockIdx.x % a.blocks) * 256 + threadIdx.x;
+    const int b = j / a.T, t = j - b * a.T, slot = a.slots ? a.slots[b] : b, s = c / a.hidden;
+    const auto at    = std::int64_t(j) * a.channels + c;
+    const auto* last = a.state + std::int64_t(slot) * a.slot_stride + c;
+    const auto tap   = [&](int ago) {
+        return t >= ago ? a.normalized[at - ago * a.channels] : last[(9 + t - ago) * a.channels];
+    };
+    const auto fw = reinterpret_cast<const float4*>(a.conv)[c];
+    float y       = fw.w * a.normalized[at];
+    y             = fmaf(fw.z, tap(3), y);
+    y             = fmaf(fw.y, tap(6), y);
+    y             = fmaf(fw.x, tap(9), y);
+    float v       = __bfloat162float(a.value[std::int64_t(j) * a.value_ld + c - s * a.hidden]);
+    a.r_out[at]   = a.r_in[at] + (v * a.part[4 * j + s].x + y * sigmoid(y));
+}
 
 // The gate and the norm factor of u (g / sqrt(g^2 mean(v^2) + eps)) of column j, stream s, from
 // phase 1's partial sums (fixed order: the result is the same in every block and call).
@@ -889,7 +1014,8 @@ void qwen4_ple_gather_staged(const Weight& table, std::int32_t heads, float scal
 }
 
 void qwen4_ple_embed(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std::int32_t columns,
-                     const Weight& table, float scale, Tensor& out, cudaStream_t stream) {
+                     const Weight& table, float scale, Tensor& out, cudaStream_t stream,
+                     bool resident) {
     constexpr const char* op = "qwen4_ple_embed";
     check_hash(hash, op);
     check_tokens(hash, tokens, columns, op);
@@ -897,7 +1023,7 @@ void qwen4_ple_embed(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std
     src.hash   = hash;
     src.tokens = tokens;
     src.heads  = hash.heads();
-    launch_gather(src, table, scale, out, columns, stream, op);
+    launch_gather(src, table, scale, out, columns, stream, op, resident);
 }
 
 std::size_t qwen4_ple_post_workspace_bytes(std::int32_t columns, std::int32_t hidden) {
@@ -989,6 +1115,20 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     }
 
     const int items1 = N * a.blocks, items2 = items1;
+    // A verified row publishes every normalized feature. Its delayed
+    // taps can read the entire record after the first launch, without
+    // reconstructing neighboring gates or synchronizing a resident grid.
+    if (a.normalized && !a.parents && T >= 4 && N >= 16 && N <= 256 &&
+        (a.chunks == 8 || a.chunks == 10)) {
+        if (a.chunks == 8)
+            record_stream<8><<<4 * N, 512, 0, stream>>>(a);
+        else
+            record_stream<10><<<4 * N, 640, 0, stream>>>(a);
+        CUDA_CHECK(cudaGetLastError());
+        recorded_taps<<<items1, 256, 0, stream>>>(a);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     // An extra grid barrier only amortizes over several waves of chunks.
     auto kernel = ple_post_kernel<false>;
     if (T == 1 && a.normalized == nullptr && a.parents == nullptr &&

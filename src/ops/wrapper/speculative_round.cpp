@@ -1,4 +1,5 @@
 #include "ninferno/ops/speculative_round.h"
+#include "ninferno/ops/argmax.h"
 #include "ops/common/sampling_workspace.h"
 #include "ops/common/tensor_checks.h"
 #include "ops/launcher/speculative_round.h"
@@ -68,6 +69,20 @@ std::size_t accept_row_bytes(std::int32_t token_domain, std::int32_t min_drafts,
 }
 
 } // namespace
+
+void speculative_argmax(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
+                        std::int32_t width, const SamplingConfig* configs, cudaStream_t stream) {
+    constexpr const char* op = "speculative_argmax";
+    if (width <= 0 || logits.ne[1] % width || valid_rows <= 0 || valid_rows > logits.ne[0])
+        throw std::invalid_argument("speculative_argmax: invalid width or token domain");
+    require_matrix(logits, DType::BF16, logits.ne[0], logits.ne[1], op, "logits");
+    require_vector(out, DType::I32, logits.ne[1], op, "out");
+    if (!configs) {
+        argmax(logits, out, valid_rows, stream);
+        return;
+    }
+    detail::argmax_verification_launch(logits, out, valid_rows, width, configs, stream);
+}
 
 std::size_t speculative_accept_greedy_drafts_workspace_capacity_bytes(std::int32_t token_domain,
                                                                       std::int32_t min_drafts,

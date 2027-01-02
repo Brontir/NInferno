@@ -112,8 +112,9 @@ void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
                           cudaStream_t stream, bool keep = false);
 
 // Row b's slot as its round found it (round_slots) back into destination[b], device I32 [B].
+// Publish the token and trunk tail history for live rows in that same launch.
 void qwen4_return_slots(Qwen4RuntimeState& state, const std::int32_t* destination,
-                        std::int32_t sequences, cudaStream_t stream);
+                        const Tensor& rows, std::int32_t sequences, cudaStream_t stream);
 
 // After a plain call of `rows` rows a sequence: the token history of slot slots[b] (device I32
 // [B]) becomes its last two tokens, tokens[t + rows * b] (device I32), older entries shifting in

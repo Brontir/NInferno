@@ -529,15 +529,20 @@ void launch_gdp_decode(const GdpPlanes& in, Tensor& states, const Tensor& slots,
 }
 
 namespace {
-// During verification the expanded inputs are [128,H,N,B]. Only
-// the last readout of each token and real value rows are consumed.
+// During verification and row-major prefill the expanded inputs are [128,H,N,B]. Only
+// the last readout of each token is consumed. Prefill commits every
+// state row, including the padded ones. Verification is read-only.
+template <bool Commit>
 __global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
-    gdp_verify_kernel(DirectAccess<float> access, const int* slots, int steps, int value_dim) {
+    gdp_row_kernel(DirectAccess<float> access, const int* slots, int steps, int value_dim,
+                   int first_row) {
     const auto coord = access.coordinates();
     if (coord.dv_base >= value_dim) return;
-    const auto row    = blockIdx.y;
+    const auto row    = blockIdx.y + first_row;
     const auto offset = std::int64_t(row) * access.width * access.heads.H_v;
-    access.state_read += std::int64_t(slots[row]) * access.heads.H_v * kStateDim * kStateDim;
+    const auto plane  = std::int64_t(slots[row]) * access.heads.H_v * kStateDim * kStateDim;
+    access.state_read += plane;
+    if constexpr (Commit) access.state_write += plane;
     access.q += offset * kStateDim;
     access.k += offset * kStateDim;
     access.v += offset * kStateDim;
@@ -557,10 +562,35 @@ __global__ void __launch_bounds__(kWarpSize* kNumWarps, 2)
             end += steps;
         }
     }
+    if constexpr (Commit) store_state_tile(state, access.state_write_base(coord), coord);
 }
 
 
 } // namespace
+
+void launch_gdp_prefill(const GdpPlanes& in, Tensor& states, const Tensor& slots, int steps,
+                        Tensor& out, cudaStream_t stream) {
+    const int batch = slots.ne[0], h = in.q.ne[1];
+    const DirectAccess<float> access{static_cast<const __nv_bfloat16*>(in.q.data),
+                                     static_cast<const __nv_bfloat16*>(in.k.data),
+                                     static_cast<const __nv_bfloat16*>(in.v.data),
+                                     static_cast<const float*>(in.g.data),
+                                     static_cast<const float*>(in.beta.data),
+                                     static_cast<const float*>(states.data),
+                                     static_cast<float*>(states.data),
+                                     static_cast<__nv_bfloat16*>(out.data),
+                                     head_map::of(h, h),
+                                     in.q.ne[2] / batch,
+                                     in.scale};
+    // Each row may depend on the previous row's stores. Use ordinary
+    // stream order for both the slot index and the entire state tile.
+    const dim3 grid(h, 1, kStateDim / kBlockDv), block(kWarpSize, kNumWarps);
+    for (int row = 0; row < batch; ++row) {
+        gdp_row_kernel<true><<<grid, block, 0, stream>>>(
+            access, static_cast<const int*>(slots.data), steps, kStateDim, row);
+        CUDA_CHECK(cudaGetLastError());
+    }
+}
 
 void launch_gdp_verify(const GdpPlanes& in, const Tensor& states, const Tensor& slots, int steps,
                        int value_dim, Tensor& out, cudaStream_t stream) {
@@ -577,8 +607,8 @@ void launch_gdp_verify(const GdpPlanes& in, const Tensor& states, const Tensor& 
                                      in.q.ne[2] / batch,
                                      in.scale};
     const dim3 grid(h, batch, (value_dim + kBlockDv - 1) / kBlockDv), block(kWarpSize, kNumWarps);
-    gdp_verify_kernel<<<grid, block, 0, stream>>>(access, static_cast<const int*>(slots.data),
-                                                  steps, value_dim);
+    gdp_row_kernel<false><<<grid, block, 0, stream>>>(access, static_cast<const int*>(slots.data),
+                                                      steps, value_dim, 0);
     CUDA_CHECK(cudaGetLastError());
 }
 

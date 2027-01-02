@@ -353,7 +353,7 @@ int gather_case(QType qtype, int columns, bool host_mapped, std::uint32_t seed) 
     ops::qwen4_ple_gather(trows, w, scale, tf32, nullptr);
     ops::Qwen4PleTokens tk;
     tk.context = static_cast<const std::int32_t*>(dctx.p);
-    ops::qwen4_ple_embed(op_hash(hp), tk, columns, w, scale, tfused, nullptr);
+    ops::qwen4_ple_embed(op_hash(hp), tk, columns, w, scale, tfused, nullptr, !host_mapped);
     cuda_synchronize();
     const std::string label = std::string("qwen4_ple_gather ") + qtype_label(qtype) +
                               (host_mapped ? " host-mapped" : "") + " N=" + std::to_string(columns);
@@ -994,6 +994,9 @@ int main(int argc, char** argv) {
     failures += post_layout_case(77u);
     failures += post_chunked_case({5, 16, 1, 42}, 79u);
     failures += post_chunked_case({7, 9, 2, 30, 1}, 83u);
+    for (int width : {3, 4, 5, 16, 64}) {
+        failures += post_round_case(width, 4, false, 702u + width);
+    }
     failures += post_round_case(8, 1, false, 89u);
     failures += post_round_case(1, 3, false, 92u);
     failures += post_round_case(24, 4, false, 93u);
@@ -1020,9 +1023,12 @@ int main(int argc, char** argv) {
     kHidden   = 2560;
     kChannels = 4 * kHidden;
     kDim      = 160;
-    for (QType q : {QType::GGML_IQ4_NL, QType::Q8_G32_FP16, QType::BF16}) {
+    for (QType q : {QType::GGML_IQ4_NL, QType::GGML_Q5_1, QType::Q8_G32_FP16, QType::BF16}) {
         failures += gather_case(q, 5, false, 151u);
         failures += gather_case(q, 17, false, 152u);
+        failures += gather_case(q, 32, false, 153u);
+        failures += gather_case(q, 33, false, 154u);
+        failures += gather_case(q, 5, true, 155u);
     }
     failures += gather_case(QType::GGML_IQ4_NL, 8, true, 157u);
     failures += post_chain_case({1, 1, 3, 8}, 1, false, false, 161u);
@@ -1032,6 +1038,9 @@ int main(int argc, char** argv) {
     failures += post_round_case(32, 4, false, 198u, true);
     failures += post_round_case(3, 5, false, 214u, true);
     failures += post_chunked_case({1, 128, 8, 9}, 199u);
+    failures += post_round_case(5, 3, false, 742u);
+    failures += post_round_case(4, 4, false, 743u);
+    failures += post_round_case(7, 8, false, 744u, true);
     failures += post_round_case(48, 3, true, 200u);
     failures += post_chunked_case({51, 51, 1}, 217u);
     // A legal width not covered by either constant-bound loop.

@@ -17,6 +17,43 @@ namespace moe = ninferno::ops::detail::moe;
 
 namespace {
 
+// All products and partial sums below are exact in FP32.
+void check_router_packets(DeviceContext& device) {
+    if (!build_features().mma_bf16_native) return;
+    constexpr int E = 48, K = 2048, T = 17, ld = K + 8;
+    std::vector<std::uint16_t> x(T * ld, f32_to_bf16(1000.f)), w(E * K);
+    std::vector<float> bias(E), expected(E * T + 4, 7000.f);
+    auto dy = to_device(expected);
+    for (int e = 0; e < E; e++) {
+        bias[e] = e / 4.f;
+        for (int p = 0; p < K; p++) w[e * K + p] = f32_to_bf16(float((e + 7 * p) % 13 - 6));
+    }
+    for (int t = 0; t < T; t++) {
+        for (int p = 0; p < K; p++) x[t * ld + p] = f32_to_bf16(float((t + 11 * p) % 19 - 9));
+        for (int e = 0; e < E; e++) {
+            float y = bias[e];
+            for (int p = 0; p < K; p++)
+                y += float(((t + 11 * p) % 19 - 9) * ((e + 7 * p) % 13 - 6));
+            expected[t * E + e] = y;
+        }
+    }
+    auto dx = to_device(x), dw = to_device(w), db = to_device(bias);
+    moe::GemmArgs a{};
+    a.w.codes = static_cast<const std::uint8_t*>(dw.p);
+    a.w.k     = K;
+    a.x       = dx.p;
+    a.ldx     = ld;
+    a.rows    = E;
+    a.tokens  = T;
+    a.bias    = db.p;
+    a.out_f32 = static_cast<float*>(dy.p);
+    // Three 64-row CTAs are exactly half a six-SM grid.
+    if (!moe::launch_router_staged(a, 6, device.stream))
+        throw std::runtime_error("full BF16 router packets declined");
+    cuda_synchronize(device.stream);
+    if (from_device<float>(dy, expected.size()) != expected)
+        throw std::runtime_error("incorrect BF16 router logits or guard");
+}
 // Make every active block's scale exactly one. The last lane alone sets
 // the maximum, so a lane-local scale or a missing reduction is visible.
 void check_short_pack(DeviceContext& device, int k, int stride, int rows, bool mx) {
@@ -352,6 +389,7 @@ int main() {
     try {
         if (cuda_unavailable()) return 77;
         DeviceContext device;
+        check_router_packets(device);
         for (bool mx : {false, true}) {
             check_short_pack(device, 512, 512, 3, mx);
             check_short_pack(device, 704, 728, 5, mx);

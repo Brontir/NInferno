@@ -144,6 +144,38 @@ __global__ void __launch_bounds__(kBlock)
     }
 }
 
+// A candidate excluded from its own range already has sixteen better
+// rows in the column. Preserve the global id in every retained key.
+template <int Ranges>
+__global__ void __launch_bounds__(kBlock)
+    logits_top16_ranges(const __nv_bfloat16* logits, int physical_rows, int rows, Key* lists) {
+    const int range = blockIdx.x, column = blockIdx.y;
+    const int stride   = (rows / Ranges) & ~1;
+    const int start    = range * stride;
+    const int count    = range + 1 == Ranges ? rows - start : stride;
+    const auto* source = logits + static_cast<std::int64_t>(column) * physical_rows + start;
+    const auto key     = top16_column(source, count);
+    if (threadIdx.x < kTop) {
+        const auto row = static_cast<unsigned>(start + id_from_order_key(key));
+        lists[(column * Ranges + range) * kTop + threadIdx.x] =
+            (key & 0xffffffff00000000ULL) | ~row;
+    }
+}
+
+template <int Ranges>
+__global__ void logits_top16_join(const __nv_bfloat16* logits, int physical_rows, const Key* lists,
+                                  std::int32_t* ids, float* scores) {
+    __shared__ Key scratch[2 * kTop * Ranges];
+    const int col = blockIdx.x, tid = threadIdx.x;
+    const auto key = top16::reduce<Ranges>(lists[col * Ranges * kTop + tid], scratch);
+    if (tid < kTop) {
+        const int row         = id_from_order_key(key);
+        ids[col * kTop + tid] = row;
+        scores[col * kTop + tid] =
+            __bfloat162float(logits[static_cast<std::int64_t>(col) * physical_rows + row]);
+    }
+}
+
 } // namespace
 
 void logits_top16_launch(const Tensor& logits, std::int32_t valid_rows, Tensor& ids, Tensor& scores,
@@ -154,6 +186,35 @@ void logits_top16_launch(const Tensor& logits, std::int32_t valid_rows, Tensor& 
         static_cast<const __nv_bfloat16*>(logits.data), logits.ne[0], valid_rows,
         static_cast<std::int32_t*>(ids.data), static_cast<float*>(scores.data));
     CUDA_CHECK(cudaGetLastError());
+}
+
+void logits_top16_ranges_launch(const Tensor& logits, std::int32_t valid_rows, Tensor& ids,
+                                Tensor& scores, std::uint64_t* lists, cudaStream_t stream) {
+    const int columns = logits.ne[1];
+    const auto* src   = static_cast<const __nv_bfloat16*>(logits.data);
+    const auto run    = [&]<int Ranges>() {
+        logits_top16_ranges<Ranges>
+            <<<dim3(Ranges, columns), kBlock, 0, stream>>>(src, logits.ne[0], valid_rows, lists);
+        CUDA_CHECK(cudaGetLastError());
+        logits_top16_join<Ranges><<<columns, kTop * Ranges, 0, stream>>>(
+            src, logits.ne[0], lists, static_cast<std::int32_t*>(ids.data),
+            static_cast<float*>(scores.data));
+        CUDA_CHECK(cudaGetLastError());
+    };
+    switch (top16_ranges(columns)) {
+    case 16:
+        run.template operator()<16>();
+        break;
+    case 8:
+        run.template operator()<8>();
+        break;
+    case 4:
+        run.template operator()<4>();
+        break;
+    default:
+        run.template operator()<2>();
+        break;
+    }
 }
 
 } // namespace ninferno::ops::detail

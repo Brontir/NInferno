@@ -316,7 +316,7 @@ void check_heat(DeviceContext& device, int slots = 9) {
     std::mt19937 random(7);
     int counted = begin;
     const int fills = (slots + 255) / 256;
-    for (int call = 0; call < (boundary ? fills + 1 : 400); ++call) {
+    for (int call = 0; call < (boundary ? fills + 2 : 400); ++call) {
         const bool prefetch = boundary || call % 7 == 6;
         std::vector<int> ids(1 + random() % 12), count(experts);
         for (int& e : ids) { // few experts often, all sometimes, and others often later
@@ -335,8 +335,13 @@ void check_heat(DeviceContext& device, int slots = 9) {
                     if (e % 47 != 11) { ids.push_back(e); }
                 }
             } else {
-                for (int e = 0; e < slots; e += 13) { ids.push_back(e); }
-                for (int e = experts - 1; e >= slots; --e) { ids.push_back(e); }
+                for (int e = 0; e < slots; e += 13) {
+                    if (call != fills || location[e] >= 0) { ids.push_back(e); }
+                }
+                // First merge exactly sixteen misses over the stripes.
+                // The next call exercises the full-ranking fallback.
+                const int start = call == fills ? experts - 16 : slots;
+                for (int e = experts - 1; e >= start; --e) { ids.push_back(e); }
             }
             for (int e : ids) { ++count[e]; }
         } else if (crowded) {

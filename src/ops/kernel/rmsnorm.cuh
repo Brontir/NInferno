@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 namespace ninferno::ops {
 
@@ -287,16 +288,23 @@ __launch_bounds__(128) __global__
     }
 }
 
+struct RmsContinuation {
+    __nv_bfloat162* frame;
+    __nv_bfloat162* slots;
+    const std::int32_t* destinations;
+};
+
 // Fast geometry for wide rows. One CTA owns one row and keeps up to MaxPairsPerThread BF16x2
 // values per lane. Ragged: the pairs are not a multiple of Block (Gemma 4 26B's 2816, gpt-oss's
 // 2880, Nemotron's 2688) and the last pass is bounds-checked per lane; it is a separate
 // instantiation because the check costs registers that the even widths' occupancy needs.
 template <RmsEpilogue Epilogue, int Block, int MaxPairsPerThread, bool Prefetch, int FixedD = 0,
-          bool Ragged = false, bool Pitched = false, bool Add = false, bool FinalCheck = false>
+          bool Ragged = false, bool Pitched = false, bool Add = false, bool FinalCheck = false,
+          class Output = __nv_bfloat162*>
 __launch_bounds__(Block) __global__
     void rmsnorm_cta_bf16x2_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
-                                   const __nv_bfloat162* z, __nv_bfloat162* out,
-                                   std::int32_t input_d, std::int64_t rows_or_pitch, float eps) {
+                                   const __nv_bfloat162* z, Output out, std::int32_t input_d,
+                                   std::int64_t rows_or_pitch, float eps) {
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
     if (threadIdx.x == 0) pdl::trigger_dependents();
@@ -371,9 +379,17 @@ __launch_bounds__(Block) __global__
             const float2 wf = __bfloat1622float2(w_pair);
             float2 zf{0.0f, 0.0f};
             if constexpr (rms_gated(Epilogue)) { zf = __bfloat1622float2(z_pair); }
-            out[row_base + pair] =
+            const auto result =
                 __floats2bfloat162_rn(rmsnorm_epilogue<Epilogue>(xf.x, inv, wf.x, zf.x),
                                       rmsnorm_epilogue<Epilogue>(xf.y, inv, wf.y, zf.y));
+            if constexpr (std::is_same_v<Output, RmsContinuation>) {
+                static_assert(Epilogue == RmsEpilogue::Offset && !Pitched);
+                const auto dest                = static_cast<std::int64_t>(out.destinations[row]);
+                out.frame[row_base + pair]     = result;
+                out.slots[dest * pairs + pair] = result;
+            } else {
+                out[row_base + pair] = result;
+            }
         }
     }
 }

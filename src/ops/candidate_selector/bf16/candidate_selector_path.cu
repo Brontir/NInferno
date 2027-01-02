@@ -205,7 +205,7 @@ __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
 // Read the complete short suffix before following the path. Candidate
 // rows and hidden values are independent of previous draws. The chosen
 // predecessor is the only codebook row loaded inside the walk.
-template <int Steps>
+template <int Steps, generic::WeightCodec Fixed = generic::WeightCodec::Bf16>
 __global__ __launch_bounds__(512) void selector_prepared_walk_kernel(DeviceArgs a) {
     __shared__ float product[kRank], edges[kCandidates];
     __shared__ int predecessor;
@@ -224,8 +224,12 @@ __global__ __launch_bounds__(512) void selector_prepared_walk_kernel(DeviceArgs 
         unary[step]      = a.unary[column * kCandidates + warp];
 #pragma unroll
         for (int r = lane; r < kRank; r += 32) {
-            const auto idx          = static_cast<std::int64_t>(id) * kRank + r;
-            successor[step][r / 32] = __bfloat162float(a.successor[idx]);
+            if constexpr (Fixed == Codec::Bf16) {
+                const auto idx          = static_cast<std::int64_t>(id) * kRank + r;
+                successor[step][r / 32] = __bfloat162float(a.successor[idx]);
+            } else {
+                successor[step][r / 32] = read_codebook<Fixed>(a.successor_args, Fixed, id, r);
+            }
         }
         hidden[step] = tid < kRank ? __bfloat162float(a.hidden[column * kRank + tid]) : 0.0F;
     }
@@ -240,9 +244,13 @@ __global__ __launch_bounds__(512) void selector_prepared_walk_kernel(DeviceArgs 
         if (step > 0) __syncthreads();
         if (tid < kRank) {
             const int previous = step == 0 ? anchor : predecessor;
-            product[tid] =
-                __bfloat162float(a.predecessor[static_cast<std::int64_t>(previous) * kRank + tid]) *
-                hidden[step];
+            float factor;
+            if constexpr (Fixed == Codec::Bf16)
+                factor = __bfloat162float(
+                    a.predecessor[static_cast<std::int64_t>(previous) * kRank + tid]);
+            else
+                factor = read_codebook<Fixed>(a.predecessor_args, Fixed, previous, tid);
+            product[tid] = factor * hidden[step];
         }
         __syncthreads();
         float sum = 0;
@@ -441,16 +449,25 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
     const int batch        = candidate_ids.ne[2];
     const auto launch      = [&]<bool Generic, Codec Fixed = Codec::Bf16>() {
         if (route == SelectorRoute::Direct) {
+            if constexpr (Fixed != Codec::Bf16) {
+                if (args.steps >= 2 && args.steps <= 4) {
+                    const auto kernel = args.steps == 2   ? selector_prepared_walk_kernel<2, Fixed>
+                                        : args.steps == 3 ? selector_prepared_walk_kernel<3, Fixed>
+                                                          : selector_prepared_walk_kernel<4, Fixed>;
+                    kernel<<<batch, 512, 0, stream>>>(args);
+                    return;
+                }
+            }
             selector_walk_kernel<Generic, Fixed><<<batch, 512, 0, stream>>>(args);
         } else {
             auto* edges          = static_cast<float*>(workspace.edges.data);
             constexpr int tile   = 2;
             constexpr int groups = kCandidates / tile;
             const int pair_tiles = (args.steps - 1) * groups;
-            // Grouping trades active blocks for reuse. Static quantized
-            // books also eliminate a full successor decode per pair.
-            const bool paired =
-                (!Generic || Fixed != Codec::Bf16) && pair_tiles * batch >= (Generic ? 128 : 384);
+            // Static quantized books save a full successor decode per
+            // predecessor pair. BF16 benefits from more active blocks
+            // when the entire lattice has fewer than 128 pairs.
+            const bool paired = Generic ? Fixed != Codec::Bf16 : pair_tiles * batch >= 128;
             if (paired) {
                 const dim3 grid(1 + pair_tiles, batch);
                 selector_transition_tile_kernel<tile, Fixed><<<grid, 512, 0, stream>>>(args, edges);

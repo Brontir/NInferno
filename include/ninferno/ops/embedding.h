@@ -51,6 +51,14 @@ bool try_embedding_norm(const Tensor& ids, const Weight& table, float scale, con
 bool try_embedding_with_hidden(const Tensor& ids, const Weight& table, const Tensor& hidden,
                                float scale, Tensor& out, cudaStream_t stream);
 
+/// As masked_embedding (full_masked_embedding if full) followed by plain RMSNorm.
+/// Keep both disjoint BF16 outputs. Returns false without writing for unsupported layouts.
+[[nodiscard]] bool try_masked_embedding_rms(const Tensor& anchors, const Tensor& lengths,
+                                            Tensor& valid_columns, std::int32_t mask_id,
+                                            const Weight& table, Tensor& ids, Tensor& positions,
+                                            Tensor& out, const Tensor& gain, Tensor& normed,
+                                            float eps, bool full, cudaStream_t stream);
+
 /**
  * Op: masked_embedding
  *

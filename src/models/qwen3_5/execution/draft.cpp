@@ -575,11 +575,6 @@ void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& f
         state.execution.work.reset();
         Tensor residual =
             state.execution.work.alloc(DType::BF16, {dimension(target.hidden_size), columns});
-        ops::masked_embedding(
-            anchors, frontiers, valid_columns, dimension(config.mask_token_id),
-            qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding, ids, positions,
-            residual, state.execution.device.stream);
-
         for (int layer = 0; layer < dimension(config.num_hidden_layers); ++layer) {
             nvtx::ScopedRange layer_range(nvtx::Name::DFlashLayer, nvtx::Category::DFlash,
                                           static_cast<std::uint64_t>(layer));
@@ -592,8 +587,23 @@ void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& f
                 auto attention_scope = state.execution.work.scope();
                 auto roots =
                     workspace::dflash_attention(state.execution.work, target, config, columns);
-                ops::rmsnorm(residual, weight.input_norm, config.rms_norm_eps, false, roots.hidden,
-                             state.execution.device.stream);
+                const bool combined =
+                    layer == 0 &&
+                    ops::try_masked_embedding_rms(
+                        anchors, frontiers, valid_columns, dimension(config.mask_token_id),
+                        qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding, ids,
+                        positions, residual, weight.input_norm, roots.hidden, config.rms_norm_eps,
+                        false, state.execution.device.stream);
+                if (!combined) {
+                    if (layer == 0) {
+                        ops::masked_embedding(
+                            anchors, frontiers, valid_columns, dimension(config.mask_token_id),
+                            qwen3_5::detail::qwen_parameters(state.execution).text.token_embedding,
+                            ids, positions, residual, state.execution.device.stream);
+                    }
+                    ops::rmsnorm(residual, weight.input_norm, config.rms_norm_eps, false,
+                                 roots.hidden, state.execution.device.stream);
+                }
                 Tensor query_raw = roots.query_raw.view(
                     {dimension(config.attention.head_dim),
                      dimension(config.attention.num_attention_heads), columns});

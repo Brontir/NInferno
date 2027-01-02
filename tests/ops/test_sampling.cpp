@@ -1589,6 +1589,12 @@ int main() {
     failures += uneven_groups_contract(32769);
     failures += uneven_groups_contract(66049);
     failures += real_shape_distribution_contract();
+    // A fixed request splits its original 32 warps into eight groups.
+    // Compare the result to the dynamic single CTA across the boundary.
+    for (int rows : {65535, 65536, 65537, 131075}) {
+        failures += token_logprobs_contract(rows + 1, rows, false, 0, 1);
+        failures += token_logprobs_contract(rows + 3, rows, true);
+    }
     failures += rng_key_contract();
     failures += last_greedy_partial_contract();
     failures += last_single_partial_contract();

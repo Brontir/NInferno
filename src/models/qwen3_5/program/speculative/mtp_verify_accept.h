@@ -37,7 +37,8 @@ void mtp_verify_accept(MtpDecodeState& fb, const ops::SamplingConfig* sampling,
         head(work, fb.target_hidden.view({traits.hidden, columns}), logits);
         ops::suppress_tokens(logits, traits.suppressed_tokens, s);
         Tensor argmax = fb.target_argmax.view({columns});
-        ops::argmax(logits, argmax, traits.public_tokens, s);
+        ops::speculative_argmax(logits, argmax, traits.public_tokens, fb.target_argmax.ne[0],
+                                sampling, s);
     }
     {
         auto scope = work.scope();

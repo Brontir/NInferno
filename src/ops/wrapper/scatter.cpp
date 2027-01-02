@@ -1,6 +1,7 @@
 #include "ninferno/ops/scatter.h"
 
 #include "core/device.h"
+#include "ops/common/tensor_checks.h"
 #include "ops/launcher/scatter.h"
 
 #include <cstddef>
@@ -29,6 +30,23 @@ void scatter(const Tensor& src, const Tensor& indices, Tensor& dst, cudaStream_t
         throw std::invalid_argument("scatter: tensor data must be non-null");
     }
     detail::scatter_launch(src, indices, dst, stream);
+}
+
+bool try_scatter_copy(const Tensor& src, const Tensor& indices, Tensor& dst, Tensor& frame,
+                      cudaStream_t stream) {
+    const int d = src.ne[0], columns = src.ne[1];
+    const auto plane = [&](const Tensor& x, int rows) {
+        return x.dtype == DType::BF16 && x.ne[0] == d && x.ne[1] == rows && x.ne[2] == 1 &&
+               x.ne[3] == 1 && x.data && x.is_contiguous();
+    };
+    if (d <= 0 || columns <= 0 || dst.ne[1] < columns || !plane(src, columns) ||
+        !plane(frame, columns) || !plane(dst, dst.ne[1]) || indices.dtype != DType::I32 ||
+        indices.ne[0] != columns || indices.ne[1] != 1 || indices.ne[2] != 1 ||
+        indices.ne[3] != 1 || !indices.data || !indices.is_contiguous() ||
+        !aligned_to(indices.data, 4) || overlaps(dst, src) || overlaps(dst, indices) ||
+        overlaps(dst, frame) || overlaps(frame, src) || overlaps(frame, indices))
+        return false;
+    return detail::scatter_copy_launch(src, indices, dst, frame, stream);
 }
 
 void scatter_bf16_batch(const Tensor& source, const Tensor& lanes, const Tensor& valid_columns,

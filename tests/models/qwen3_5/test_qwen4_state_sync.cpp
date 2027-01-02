@@ -15,7 +15,7 @@ namespace ex = ninferno::models::qwen3_5::execution;
 
 // Store two live sequences into permuted slots, clear the working buffers,
 // then restore to different rows. Invalid mappings must remain untouched.
-bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp) {
+bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp, bool restore = false) {
     constexpr int channels = 8192, slots = 4, rows = 6, keys = 128 * 4;
     const int layers = trunk + 1;
     DeviceBuffer plane(std::size_t(channels) * 10 * slots * sizeof(float));
@@ -46,9 +46,21 @@ bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp) {
     }
     ex::qwen4_state_store(state, ids, Tensor(src.p, DType::I32, {slots}), slots, axes,
                           device.stream, mtp);
+    DeviceBuffer saved;
+    if (restore) {
+        saved             = DeviceBuffer(std::size_t(channels) * 10 * 2 * sizeof(float));
+        state.round_slots = Tensor(saved.p, DType::FP32, {channels, 10, 2});
+        ex::qwen4_ple_move_slots(state, ids, ids, 2, device.stream, true);
+        CUDA_CHECK(cudaMemsetAsync(plane.p, 0, plane.bytes, device.stream));
+    }
     CUDA_CHECK(cudaMemsetAsync(state.tail_storage.p, 0, state.tail_storage.bytes, device.stream));
     CUDA_CHECK(cudaMemsetAsync(state.token_history.data, 0, tokens.size() * 4, device.stream));
-    ex::qwen4_state_load(state, ids, Tensor(dst.p, DType::I32, {slots}), slots, device.stream, mtp);
+    if (restore) {
+        ex::qwen4_return_slots(state, ids, Tensor(dst.p, DType::I32, {slots}), 2, device.stream);
+    } else {
+        ex::qwen4_state_load(state, ids, Tensor(dst.p, DType::I32, {slots}), slots, device.stream,
+                             mtp);
+    }
     device.synchronize();
     const auto actual = from_device<std::int32_t>(state.token_history.data, tokens.size());
     for (int i = 0; i < 2 * slots; ++i) {
@@ -85,6 +97,7 @@ bool check_slot_transfer(DeviceContext& device, int channels, bool keep) {
     auto tokens   = to_device_i32({2, 3, 5, 7, 11, 13, 17, 19});
     auto src      = to_device_i32({1, 2});
     auto dst      = to_device_i32({3, 2});
+    auto inactive = to_device_i32({-1, -1});
     auto rollback = to_device_i32({0, 1});
     ex::Qwen4RuntimeState state;
     state.conv_history  = Tensor(plane.p, DType::FP32, {channels, 10, slots});
@@ -95,8 +108,8 @@ bool check_slot_transfer(DeviceContext& device, int channels, bool keep) {
     ex::qwen4_ple_move_slots(state, static_cast<const std::int32_t*>(src.p),
                              static_cast<const std::int32_t*>(dst.p), 2, device.stream, keep);
     if (keep) {
-        ex::qwen4_return_slots(state, static_cast<const std::int32_t*>(rollback.p), 2,
-                               device.stream);
+        ex::qwen4_return_slots(state, static_cast<const std::int32_t*>(rollback.p),
+                               Tensor(inactive.p, DType::I32, {2}), 2, device.stream);
     }
     device.synchronize();
     std::copy_n(expected.begin() + stride, stride, expected.begin() + 3 * stride);
@@ -122,7 +135,8 @@ int main() {
     for (int trunk : {0, 1, 10, 16})
         for (int axes : {1, 3})
             for (bool mtp : {false, true}) {
-                if (!check_roundtrip(device, trunk, axes, mtp)) {
+                if (!check_roundtrip(device, trunk, axes, mtp) ||
+                    (!mtp && !check_roundtrip(device, trunk, axes, false, true))) {
                     std::cerr << "Qwen4 state mismatch for layers=" << trunk << " axes=" << axes
                               << " mtp=" << mtp << '\n';
                     return 1;

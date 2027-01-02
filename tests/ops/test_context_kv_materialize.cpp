@@ -481,6 +481,17 @@ int main() {
                                          " count=" + std::to_string(count),
                                      width, 8, counts, slots, positions, 0x704U, true);
             }
+        // The last lane of a packed tile can start a shortened request.
+        // Include non-power-of-two envelope bounds and both 16-wide tiles.
+        for (int prefix : {1, 3, 5, 7, 9, 10}) {
+            fixture.reset_cache();
+            std::vector<int> positions(16 * 3, -1), counts = {prefix, 0, prefix - 1};
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < counts[row]; ++col)
+                    positions[16 * row + col] = 4094 + row * 2048 + col;
+            failures += run_case(fixture, "packed quotient", 16, 3, counts,
+                                 {5, -1, prefix > 1 ? 2 : -1}, positions, 0x71BU + prefix, true);
+        }
         // A 12-column launch envelope over physical width 16. The 96 packed
         // columns touch every head and layer, including empty and wrapped rows.
         {
@@ -496,14 +507,14 @@ int main() {
             failures += run_case(fixture, "mixed padded block", 16, 8, counts, slots, positions,
                                  0x7A1U, true);
         }
-        for (int width : {17, 81, 85, 86, 97, 128, 129, 256, 257, 2048}) {
+        for (int width : {17, 33, 64, 65, 80, 81, 85, 86, 96, 97, 128, 129, 256, 257, 513, 2048}) {
             fixture.reset_cache();
             std::vector<int> positions(width);
             for (int i = 0; i < width; ++i) positions[i] = 262140 + i;
             failures += run_case(fixture, "prefill W=" + std::to_string(width), width, 1, {width},
                                  {7}, positions, 0x702U);
         }
-        for (int count : {0, 1, 96, 128, 257}) {
+        for (int count : {0, 1, 39, 71, 96, 128, 233, 257, 645}) {
             fixture.reset_cache();
             std::vector<int> positions(2048, -1);
             for (int i = 0; i < count; ++i) positions[i] = 262140 + i;
@@ -513,6 +524,26 @@ int main() {
         fixture.reset_cache();
         failures += run_case(fixture, "zero projection", 3, 3, {0, 1, 3}, {-1, 7, 2},
                              {-1, -1, -1, 2047, -1, -1, 262142, 262143, 262144}, 0, true, true);
+        // Shift only the last layer's V scale plane. A multiple of four bytes
+        // is admitted even when a shared 16-byte copy would be misaligned.
+        {
+            auto& view         = fixture.views.back().value_weight;
+            const auto saved   = view.scales;
+            const auto& weight = fixture.storage.back().value_host;
+            const auto* scales = weight.payload.data() + weight.scale_plane_offset;
+            std::vector<std::uint8_t> copy(weight.scale_plane_bytes + 4);
+            std::copy_n(scales, weight.scale_plane_bytes, copy.begin() + 4);
+            auto buffer = to_device(copy);
+            view.scales = static_cast<const std::uint8_t*>(buffer.p) + 4;
+            for (int width : {1, 16, 24, 31}) {
+                fixture.reset_cache();
+                std::vector<int> positions(width);
+                for (int i = 0; i < width; ++i) positions[i] = 2046 + i;
+                failures +=
+                    run_case(fixture, "shifted scales", width, 1, {width}, {3}, positions, 0x714U);
+            }
+            view.scales = saved;
+        }
         for (int batch = 1; batch <= 8; ++batch) {
             const auto capacity = ops::context_kv_materialize_workspace_capacity_bytes(
                 batch, 1, batch == 1 ? 2048 : 16);

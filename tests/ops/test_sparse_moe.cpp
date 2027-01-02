@@ -1133,6 +1133,14 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
     int failures        = 0;
     std::size_t witness = 0;
     if (profile.routed_gate_up == QType::Q8_G32_FP16) {
+        // A 257-row router needs 17 warps for each eight-token packet.
+        const int edge = std::min(32, execution.multiprocessor_count / 17 * 8);
+        if (edge > 0) {
+            const ops::ScopedPrefillRoutes prefill;
+            for (int n : {edge - 1, edge, edge + 1}) {
+                failures += fixture.run(execution, n, 0, n == edge);
+            }
+        }
         // Both sides of the short router grid limit on this device.
         const int boundary = execution.multiprocessor_count / 17 * 32;
         if (boundary >= 32 && boundary <= 4096) {
@@ -1159,6 +1167,13 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
         // last route tile just before the 32/33 boundary.
         for (int t : {15, 16, 17, 31}) failures += fixture.run(execution, t, 0, true);
     }
+    if (profile.routed_gate_up == QType::Q8_G32_FP16) {
+        // Force prefill at the last fused down packet and over its limit.
+        const ops::ScopedPrefillRoutes prefill;
+        for (int t : {21, 24, 25, 30, 31, 32, 33}) {
+            failures += fixture.run(execution, t, 0, t == 31 || t == 32);
+        }
+    }
     if (profile.routed_gate_up == QType::NVFP4) {
         // Force the SIMT path at widths normally sent to small-T. Test
         // all tails, both launch grids and the return to MMA.
@@ -1172,6 +1187,13 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
         const ops::ScopedPrefillRoutes prefill;
         for (int t : {1, 7, 8, 9, 15, 16, 17}) {
             failures += fixture.run(execution, t, 0, t == 8 || t == 9 || t == 16);
+        }
+    }
+    if (profile.routed_gate_up == QType::Q8_G32_FP16) {
+        // Cross the last 8-column packet and the 64-column limit.
+        const ops::ScopedPrefillRoutes prefill;
+        for (int t : {55, 56, 57, 63, 64, 65}) {
+            failures += fixture.run(execution, t, 0, t == 56 || t == 64);
         }
     }
     if (profile.routed_gate_up != QType::Q8_G32_FP16) {
@@ -1214,7 +1236,9 @@ int main() {
     // Small-T supported-domain edges, each profile's first prefill T, the wide-prefill boundary,
     // and one call crossing the 4096-token internal slice without observing any private plan.
     constexpr std::array<std::int32_t, 8> kQ4Q5Tokens{{1, 2, 8, 9, 46, 47, 768, 4097}};
-    constexpr std::array<std::int32_t, 7> kQ4Q6Tokens{{1, 2, 46, 47, 127, 257, 768}};
+    // Cross both map schedules and test a long partial last route tile.
+    constexpr std::array<std::int32_t, 10> kQ4Q6Tokens{
+        {1, 2, 46, 47, 127, 128, 129, 257, 768, 2049}};
     // 4097 ends on a one-token slice, which is the only way a profile whose prefill starts at
     // twenty reaches the route's small-token branch.
     // Include a full source tile and a partial one in the

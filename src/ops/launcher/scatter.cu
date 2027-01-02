@@ -22,7 +22,7 @@ void scatter_launch(const Tensor& src, const Tensor& indices, Tensor& dst, cudaS
         // columns already saturates the memory path with one CTA per column.
         const int tiles = div_up(d / 8, vector_block);
         if (vision <= 128 && tiles > 1 && tiles <= kMaxGridYZ) {
-            scatter_vector_tiles<<<dim3(vision, tiles), vector_block, 0, stream>>>(
+            scatter_vector_tiles<><<<dim3(vision, tiles), vector_block, 0, stream>>>(
                 static_cast<const uint4*>(src.data), static_cast<const std::int32_t*>(indices.data),
                 static_cast<uint4*>(dst.data), d / 8);
             CUDA_CHECK(cudaGetLastError());
@@ -43,6 +43,23 @@ void scatter_launch(const Tensor& src, const Tensor& indices, Tensor& dst, cudaS
             d);
     }
     CUDA_CHECK(cudaGetLastError());
+}
+
+bool scatter_copy_launch(const Tensor& src, const Tensor& indices, Tensor& dst, Tensor& frame,
+                         cudaStream_t stream) {
+    constexpr int threads = 128;
+    const int d = src.ne[0], columns = src.ne[1];
+    const auto pointers = reinterpret_cast<std::uintptr_t>(src.data) |
+                          reinterpret_cast<std::uintptr_t>(dst.data) |
+                          reinterpret_cast<std::uintptr_t>(frame.data);
+    if (d % 8 || pointers % 16 || columns > 128) return false;
+    const int tiles = div_up(d / 8, threads);
+    if (tiles > kMaxGridYZ) return false;
+    scatter_vector_tiles<true><<<dim3(columns, tiles), threads, 0, stream>>>(
+        static_cast<const uint4*>(src.data), static_cast<const std::int32_t*>(indices.data),
+        static_cast<uint4*>(dst.data), d / 8, static_cast<uint4*>(frame.data));
+    CUDA_CHECK(cudaGetLastError());
+    return true;
 }
 
 void copy_bf16_rows_launch(const Tensor& source, const Tensor& destination, cudaStream_t stream) {

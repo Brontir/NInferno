@@ -689,7 +689,8 @@ int run(bool ties = false, bool dependent = false) {
                 // Change positions and seeds after capture. In particular
                 // the K=4 direct suffix prepares all counters at once.
                 if (!ties && !dependent &&
-                    ((batch_size == 8 && (kSteps == 1 || kSteps == 7 || kSteps == 15)) ||
+                    ((batch_size == 8 &&
+                      (kSteps == 1 || kSteps == 5 || kSteps == 7 || kSteps == 8 || kSteps == 15)) ||
                      (batch_size == 2 && kSteps == 4))) {
                     auto next_positions = base_positions;
                     for (auto& position : next_positions) position += 4096;
@@ -762,7 +763,8 @@ int run(bool ties = false, bool dependent = false) {
         failures += verify_draws(label + " q without configs", batch_size, candidate_ids, greedy,
                                  base_positions, greedy_drafts[0], greedy_q[0]);
     }
-    if (!ties && !dependent && (kSteps == 1 || kSteps == 7 || kSteps == 15)) {
+    if (!ties && !dependent &&
+        (kSteps == 1 || kSteps == 5 || kSteps == 7 || kSteps == 8 || kSteps == 15)) {
         constexpr std::array<int, 3> order{7, 0, 4};
         const auto pack = [&]<class T>(const std::vector<T>& values, int stride) {
             std::vector<T> out;
@@ -841,11 +843,12 @@ int main() {
         }
         // A matched pair and a mixed pair exercise static and dynamic
         // decoding on both sides of the direct/lattice boundary.
-        for (const auto form : {CodebookForm::Q8Weight, CodebookForm::Q4ToQ8}) {
+        for (const auto form :
+             {CodebookForm::Q8Weight, CodebookForm::Q4_0Weight, CodebookForm::Q4ToQ8}) {
             g_form = form;
-            for (int steps : {4, 5}) {
+            for (int steps : {1, 2, 3, 4, 5}) {
                 kSteps = steps;
-                failures += run(false, true);
+                failures += run(false, steps > 1); // one draft has no predecessor among them
             }
         }
         g_form = CodebookForm::Bf16Tensor;

@@ -516,7 +516,7 @@ apply_conv(const __nv_bfloat16* x, const float* w, const __nv_bfloat16* taps, in
                 out[i] = __float2bfloat16(skip[j] + __bfloat162float(v));
             } else if (filtered) {
                 // A short K/V head is consumed by this block after the BF16 boundary.
-                filtered[t * 128 + threadIdx.x] = __bfloat162float(v);
+                filtered[(t - first) * 128 + threadIdx.x] = __bfloat162float(v);
             } else {
                 out[i] = v;
             }
@@ -552,6 +552,48 @@ __global__ void conv_kernel(const __nv_bfloat16* x, const float* w, const __nv_b
                                           residual);
 }
 
+// Eight warps filter 32 tokens in place, four consecutive samples per lane.
+__global__ void conv_frame_kernel(__nv_bfloat16* data, const float* w, Inkling2ConvState st,
+                                  int channels, int tokens, float scale) {
+    constexpr int Cols = 32, Team = 8, Step = 4, strip = Team * Step;
+    const int b = blockIdx.y, t = threadIdx.x / Cols, lane = threadIdx.x % Cols;
+    const int c = blockIdx.x * Cols + lane;
+    const ConvRing ring(st, b, tokens);
+    const auto offset = std::int64_t(b) * tokens * channels + c;
+    const float w0 = w[4 * c], w1 = w[4 * c + 1], w2 = w[4 * c + 2], w3 = w[4 * c + 3];
+    // Exchange the tail of each time group, keeping all other values local.
+    __shared__ float edge[3 * (Team + 1)][Cols];
+    if (t < 3) edge[t][lane] = ring.read(t - 3, c);
+    for (int start = 0;; start += strip) {
+        const int row = start + t * Step;
+        float x[Step];
+#pragma unroll
+        for (int i = 0; i < Step; i++) {
+            const int pos = row + i;
+            x[i]          = pos < tokens ? bf(data, offset + std::int64_t(pos) * channels) : 0.f;
+            if (i > 0) edge[3 * t + 2 + i][lane] = x[i];
+        }
+        __syncthreads();
+        float u0 = edge[3 * t][lane], u1 = edge[3 * t + 1][lane], u2 = edge[3 * t + 2][lane];
+#pragma unroll
+        for (int i = 0; i < Step; ++i) {
+            const int pos = row + i;
+            if (pos >= tokens) break;
+            const float v                               = x[i];
+            const float y                               = v + w0 * u0 + w1 * u1 + w2 * u2 + w3 * v;
+            data[offset + std::int64_t(pos) * channels] = __float2bfloat16(y * scale);
+            if (ring.whole ? pos < ring.stored : pos >= tokens - 3) ring.write(pos, c, v);
+            u0 = u1;
+            u1 = u2;
+            u2 = v;
+        }
+        if (tokens - start <= strip) break;
+        const float carry = t < 3 ? edge[3 * Team + t][lane] : 0.f;
+        __syncthreads();
+        if (t < 3) edge[t][lane] = carry;
+    }
+}
+
 struct ExpertFilter {
     Inkling2ConvState state;
     const float* weight;
@@ -563,9 +605,10 @@ struct ExpertFilter {
 
 // A warp owns 64 channels of one token, a block their history for the call.
 // Keep both BF16 boundaries of the separate Store and convolution.
+template <bool Window>
 __global__ void expert_filter_kernel(detail::moe::CombineArgs a, ExpertFilter p) {
     constexpr int width = 64;
-    __shared__ float input[8][width];
+    __shared__ float input[Window ? 19 : 8][width];
     const int t = threadIdx.x / 32, lane = 2 * (threadIdx.x % 32);
     const int b = blockIdx.y, c = blockIdx.x * width + lane;
     const int token   = b * p.tokens + t;
@@ -579,6 +622,16 @@ __global__ void expert_filter_kernel(detail::moe::CombineArgs a, ExpertFilter p)
     for (int j = 0; j < 2; ++j) {
         coeff[j]    = reinterpret_cast<const float4*>(p.weight)[c + j];
         residual[j] = bf(p.residual, offset + j);
+    }
+    // For longer calls stage all three history pairs alongside the rank
+    // loads. The same barrier will protect reads of both the halo and
+    // the gathered rows, even when the tail overwrites the entry ring.
+    constexpr int halo = Window ? 3 : 0;
+    if constexpr (Window) {
+        if (t < halo) {
+            input[t][lane]     = ring.read(t - halo, c);
+            input[t][lane + 1] = ring.read(t - halo, c + 1);
+        }
     }
     int slot[8];
     float weight[8];
@@ -602,8 +655,8 @@ __global__ void expert_filter_kernel(detail::moe::CombineArgs a, ExpertFilter p)
         sum.y        = fmaf(weight[i], v.y, sum.y);
     }
     const float2 pair  = __bfloat1622float2(__floats2bfloat162_rn(sum.x, sum.y));
-    input[t][lane]     = pair.x;
-    input[t][lane + 1] = pair.y;
+    input[halo + t][lane]     = pair.x;
+    input[halo + t][lane + 1] = pair.y;
     __syncthreads();
 #pragma unroll
     for (int j = 0; j < 2; ++j) {
@@ -613,19 +666,22 @@ __global__ void expert_filter_kernel(detail::moe::CombineArgs a, ExpertFilter p)
 #pragma unroll
         for (int i = 0; i < 3; ++i) {
             const int u = t + i - 3;
-            prev[i]     = u < 0 ? ring.read(u, c + j) : input[u][lane + j];
+            if constexpr (Window)
+                prev[i] = input[t + i][lane + j];
+            else
+                prev[i] = u < 0 ? ring.read(u, c + j) : input[u][lane + j];
         }
         const float z     = x + w.x * prev[0] + w.y * prev[1] + w.z * prev[2] + w.w * x;
         const auto v      = __float2bfloat16(z * p.scale);
         p.out[offset + j] = __float2bfloat16(residual[j] + __bfloat162float(v));
     }
     // A four-row ring can wrap onto history another warp is still reading.
-    if (!ring.whole) __syncthreads();
+    if (!Window && !ring.whole) __syncthreads();
     if (ring.whole ? t < ring.stored : t >= p.tokens - 3) {
         ring.write(t, c, pair.x);
         ring.write(t, c + 1, pair.y);
     }
-    if (!ring.whole && p.tokens == 2 && t == 0) {
+    if (!Window && !ring.whole && p.tokens == 2 && t == 0) {
         ring.write(-1, c, ring.read(-1, c));
         ring.write(-1, c + 1, ring.read(-1, c + 1));
     }
@@ -1116,6 +1172,44 @@ __global__ void prepare_to_cache_kernel(const __grid_constant__ StripeParams p) 
     if (lane < 16) r[lane] = __float2bfloat16(z * f);
 #pragma unroll
     for (int j = 0; j < 4; j++) q[lane + 32 * j] = __float2bfloat16(values[j] * qr);
+}
+
+// Tile zero reads and updates short history. Every later tile
+// takes its halo from the original projection, which stays immutable.
+template <int Step, bool Dynamic>
+__global__ void filter_cache_kernel(const __grid_constant__ StripeParams p, ConvPlane key,
+                                    ConvPlane value, float scale) {
+    const int row = blockIdx.x, b = blockIdx.y, tokens = p.cache.tokens;
+    const bool v     = row >= p.kv_heads;
+    const int head   = row - (v ? p.kv_heads : 0);
+    const auto plane = v ? value : key;
+    __shared__ float part[Step * 128];
+    apply_conv<Step, Dynamic, false, true>(plane.data, plane.weight, plane.taps, p.kv_heads,
+                                           plane.state, plane.data, p.kv_heads * 128, tokens, scale,
+                                           nullptr, part, head, b);
+    __syncthreads();
+    const auto& a  = p.cache.kv;
+    const int lane = threadIdx.x & 31;
+#pragma unroll
+    for (int j = 0; j < Step; j += 4) {
+        const int i = j + (threadIdx.x >> 5);
+        const int t = blockIdx.z * Step + i;
+        if (t >= tokens || !detail::gemma4_kv_stores(a, b, t)) continue;
+        const int binding = detail::gemma4_kv_binding(a, b);
+        const int slot    = detail::gemma4_kv_slot(a, binding, p.positions[b * tokens + t]);
+        auto* dst = (v ? p.cache.value : p.cache.key) + detail::gemma4_kv_plane_offset(a, binding) +
+                    (std::int64_t(head) * a.capacity + slot) * 128;
+        float z[4], sq = 0.f;
+#pragma unroll
+        for (int d = 0; d < 4; ++d) {
+            z[d] = part[128 * i + 32 * d + lane];
+            sq += z[d] * z[d];
+        }
+        sq                 = warp_sum(sq);
+        const float factor = v ? rsqrtf(sq / 128 + p.eps) : p.qk_clip / fmaxf(sqrtf(sq), p.qk_clip);
+#pragma unroll
+        for (int d = 0; d < 4; ++d) dst[32 * d + lane] = __float2bfloat16(z[d] * factor);
+    }
 }
 
 // One block owns the consecutive inputs of one K or V head. Q and relative
@@ -1892,6 +1986,11 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
         }
     } else if (dynamic) {
         launch(conv_kernel<1, true>);
+    } else if (x.data == out.data && tokens >= 32 && channels % 32 == 0 &&
+               std::int64_t(channels) * batch <= 128 * device_sms()) {
+        conv_frame_kernel<<<dim3(channels / 32, batch), 256, 0, stream>>>(
+            static_cast<__nv_bfloat16*>(out.data), static_cast<const float*>(weight.data), state,
+            channels, tokens, scale);
     } else {
         launch_static_conv(tokens, [&]<int N>() { launch(conv_kernel<N, false>); });
     }
@@ -1918,15 +2017,18 @@ void inkling2_moe_conv(const Tensor& x, const MoeWeights& weights, const MoeConf
         &filter, [](const detail::moe::CombineArgs& a, const void* context, cudaStream_t s) {
             const auto& p = *static_cast<const ExpertFilter*>(context);
             if (a.top_k != 8 || a.add_residual || a.shared || a.shared_gate || a.hidden % 64 ||
-                p.tokens < 1 || p.tokens > 8 || a.tokens >= detail::moe::kMoeBandEdgeTokens ||
+                p.tokens < 1 || p.tokens > 16 ||
+                (p.tokens <= 8 && a.tokens >= detail::moe::kMoeBandEdgeTokens) ||
                 reinterpret_cast<std::uintptr_t>(p.weight) % alignof(float4) != 0) {
                 return false;
             }
             const dim3 grid(a.hidden / 64, a.tokens / p.tokens), block(32 * p.tokens);
+            const auto kernel =
+                p.tokens <= 8 ? expert_filter_kernel<false> : expert_filter_kernel<true>;
             if (a.pdl) {
-                CUDA_CHECK(pdl::launch_dependent({grid, block, 0, s}, expert_filter_kernel, a, p));
+                CUDA_CHECK(pdl::launch_dependent({grid, block, 0, s}, kernel, a, p));
             } else {
-                expert_filter_kernel<<<grid, block, 0, s>>>(a, p);
+                kernel<<<grid, block, 0, s>>>(a, p);
                 CUDA_CHECK(cudaGetLastError());
             }
             return true;
@@ -2185,6 +2287,47 @@ StripeParams prepare_args(Tensor& q, const Tensor& k, const Tensor& v, Tensor& r
     return p;
 }
 } // namespace
+
+// One complete prompt piece. As in inkling2_prepare_to_cache, K and V
+// remain immutable. Filter their projections into the cache and advance
+// both convolution rings. Use the same weights and taps as inkling2_conv_pair.
+void inkling2_filter_to_cache(Tensor& q, const Tensor& k, const Tensor& v, Tensor& r,
+                              const Tensor& q_clip, const Tensor& rel_clip, const Tensor& positions,
+                              const Inkling2PrepareParams& params, const Tensor& key_weight,
+                              const Tensor& value_weight, const Tensor& key_taps,
+                              const Tensor& value_taps, const Inkling2ConvState& key_state,
+                              const Inkling2ConvState& value_state, cudaStream_t stream) {
+    constexpr auto op = "inkling2_filter_to_cache";
+    need(params.append, op, "missing cache");
+    const auto p     = prepare_args(q, k, v, r, q_clip, rel_clip, positions, params);
+    const int tokens = p.cache.tokens, batch = q.ne[2] / tokens;
+    constexpr int step = 4;
+    need(tokens >= step && tokens <= step * 65535 && q.ne[2] <= 65535 && p.q_heads % 4 == 0 &&
+             p.kv_heads >= 2 && p.kv_heads <= 16,
+         op, "a complete prompt with four query rows per block");
+    const auto plane = [&](const Tensor& x, const Tensor& w, const Tensor& taps,
+                           const Inkling2ConvState& st) {
+        const auto rows = x.view({128 * p.kv_heads, tokens, batch});
+        check_conv(rows, w, taps, p.kv_heads, st, rows, nullptr);
+        return ConvPlane{static_cast<__nv_bfloat16*>(x.data), static_cast<const float*>(w.data),
+                         static_cast<const __nv_bfloat16*>(taps.data), st};
+    };
+    const auto key   = plane(k, key_weight, key_taps, key_state);
+    const auto value = plane(v, value_weight, value_taps, value_state);
+    need((key.taps != nullptr) == p.full && (value.taps != nullptr) == p.full &&
+             key_state.rows == value_state.rows && key_state.data != value_state.data &&
+             !overlaps(k, v) && !overlaps(q, k) && !overlaps(q, v) && !overlaps(r, k) &&
+             !overlaps(r, v) && !overlaps(q, r),
+         op, "matched tap modes and disjoint planes");
+    const auto fn     = p.full ? filter_cache_kernel<step, true> : filter_cache_kernel<step, false>;
+    const float scale = 1.f / std::sqrt(p.full ? 9.f : 5.f);
+    fn<<<dim3(2 * p.kv_heads, batch, (tokens + step - 1) / step), 128, 0, stream>>>(p, key, value,
+                                                                                    scale);
+    CUDA_CHECK(cudaGetLastError());
+    // Complete query groups stop exactly at the first key stripe.
+    prepare_to_cache_kernel<<<dim3(p.q_heads / 4, q.ne[2]), 128, 0, stream>>>(p);
+    CUDA_CHECK(cudaGetLastError());
+}
 
 bool try_inkling2_conv_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, const Tensor& q_clip,
                                const Tensor& rel_clip, const Tensor& positions,

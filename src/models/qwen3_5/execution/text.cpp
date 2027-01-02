@@ -967,7 +967,7 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
                                         const Tensor& linear_state_destination_slots,
                                         ops::CausalAttentionExecutionEnvelope envelope,
                                         Tensor& hidden, Tensor& logits,
-                                        const ops::SamplingConfig* sampling) {
+                                        const ops::SamplingConfig* sampling, Tensor* continuation) {
     const std::int32_t batch = ids.ne[0];
     if (batch <= 0 || batch > static_cast<std::int32_t>(kMaximumConcurrency)) {
         throw std::invalid_argument("ordinary decode batch size must be in [1,8]");
@@ -1002,6 +1002,7 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
         Tensor x = work_.alloc(DType::BF16, {dimension(config_.hidden_size), batch});
         ops::embedding(ids, *embed_, x, stream);
         NullTap tap;
+        bool stored = false;
         if (config_.qwen4) {
             const auto* source = static_cast<const std::int32_t*>(linear_state_source_slots.data);
             const auto* destination =
@@ -1022,11 +1023,17 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
                          stream);
         } else {
             run_layers(x, Phase::Verify, tap);
-            ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, hidden, stream);
+            if (continuation)
+                stored = ops::try_rmsnorm_offset_store(x, *final_norm_, config_.rms_norm_eps,
+                                                       hidden, linear_state_destination_slots,
+                                                       *continuation, stream);
+            if (!stored) ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, hidden, stream);
             project_read(hidden, logits,
                          {.configs = sampling, .ids = static_cast<const std::int32_t*>(ids.data)},
                          stream);
         }
+        if (continuation && !stored)
+            ops::scatter(hidden, linear_state_destination_slots, *continuation, stream);
     }
     work_.reset();
 }
@@ -1123,7 +1130,7 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
         if constexpr (requires { tap.capture_positions(cache_positions, stream); }) {
             tap.capture_positions(cache_positions, stream);
         }
-        ops::argmax(flat_logits, flat_tokens, public_tokens, stream);
+        ops::speculative_argmax(flat_logits, flat_tokens, public_tokens, width, sampling, stream);
     }
     work_.reset();
 }
@@ -2089,8 +2096,7 @@ void TextContext::qwen4_recommit_round(const Tensor& ids, const Tensor& cache_po
     cudaStream_t s           = ctx_.stream;
     auto& state              = q4_state();
     const auto* destination  = static_cast<const std::int32_t*>(destination_slots.data);
-    qwen4_return_slots(state, destination, batch, s);
-    qwen4_state_load(state, destination, kv_table_rows, batch, s);
+    qwen4_return_slots(state, destination, kv_table_rows, batch, s);
     qwen4_advance_round(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
                         destination_slots, last);
     if (mtp_kv_table_rows == nullptr || qwen4_indexer(true) == nullptr) { return; }
@@ -2164,7 +2170,8 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
         stage->copy(T, s, table);
         ops::qwen4_ple_gather_staged(stage->table(), stage->heads(), q.ple_table_scale, emb, s);
     } else {
-        ops::qwen4_ple_embed(q.ple_hash, call.tokens, T, *q.ple_table, q.ple_table_scale, emb, s);
+        ops::qwen4_ple_embed(q.ple_hash, call.tokens, T, *q.ple_table, q.ple_table_scale, emb, s,
+                             q.ple_resident);
     }
     dump(emb, T, "ple_emb", s);
     const auto hc = dimension(config_.qwen4->hc.residual_width(config_.hidden_size));
