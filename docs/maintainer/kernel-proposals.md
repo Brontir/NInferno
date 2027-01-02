@@ -1902,6 +1902,46 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   The broader four-tile and multi-token versions were rejected
   after regressions up to 22% and 6% respectively.
 
+### Feed Gemma 4 A16 MMA from compressed operand registers
+
+- **Regime.** The exact Gemma 4 26B-A4B prompt route decodes every
+  128×64 NVFP4 tile into a shared BF16 array before loading it
+  again for tensor cores. The conversion and reuse impose three
+  CTA barriers per K tile and 16 KiB of intermediate shared writes.
+- **Prediction.** Give each warp sixteen output rows and the entire
+  column tile. Decode only its own B fragment directly into MMA
+  registers. Use two or three raw stages with a union for the
+  epilogue. Reload after the next step starts, keeping only one
+  CTA barrier per K tile. Expect 20% lower grouped latency. Check
+  both projections, concentrated and dispersed jobs and all column
+  bounds. Preserve token map, divisor, GELU and BF16 boundaries.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Confirmation.** Use three raw stages with a tiled epilogue for
+  down and for gate/up when at most 32 tokens are available. Across
+  wider grids gate/up was close to stock. The direct quad store
+  epilogue was slower. Validate all three packing transitions,
+  sparse selections and concentrated batches on a new seed.
+- **Correction.** The 16-column down tile lost on RTX 3080. Its
+  original thread layout already gives each warp the full column
+  tile. Keep all 16-column down grids on the old algorithm.
+  Repeat on a third seed and include every fallback region.
+- **Final scope.** Retain only the 32- and 64-column A16 down
+  tiles. The register gate lost on a concentrated pool of eight
+  experts during the boundary check. Keep stock gate everywhere.
+  Include the rejected gate results and repeat on unseen inputs.
+- **Measured.** Final operator comparison across 7 boards in the selected regime,
+  1.126x, 435/560 at 1.05x or better, 4 below 1.0x, minimum 0.99832x. The weakest cell was RTX 3090 activedown64 K=704, rows=256.
+- **Scope.** With 128 candidate experts the down result was
+  1.111x, 80/112 at 1.05x or better, 0 below 1.0x, minimum 1.00587x. The 16-column down screen on the 3080 gave
+  0.940x, 0/20 at 1.05x or better, 17 below 1.0x, minimum 0.79845x. A concentrated gate on the 4070 Ti gave
+  0.845x, 0/9 at 1.05x or better, 9 below 1.0x, minimum 0.84004x. Both retain the original algorithm. The
+  initial 20% latency reduction did not hold across the selected
+  domain. The committed kernel reuses raw storage for the tiled
+  epilogue directly after the final barrier.
+
 ### Keep all eight one-term Gemma combine chains in registers
 
 - **Regime.** Gemma 4, Muse and drafter decode combines with one to eight splits and 64 to 512 features. The gap map has no isolated row for this attention-side
