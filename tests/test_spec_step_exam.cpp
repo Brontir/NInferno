@@ -22,7 +22,8 @@
 //   - the open sets: cells whose price has a known fault, by the issue it is open under (a row's
 //     "open" in steady.json). They are priced and printed every run and judged by none of the
 //     above; once their source would hold its limits of time and choice with them the exam fails,
-//     until they stand among its own cells;
+//     until they stand among its own cells (not in the boards' own build, which may hold them while
+//     the plans of other builds do not: own_board);
 //   - the constants themselves: a refit gains less than kRefitGain on these cells or its choices
 //     lose more, and the small kernels beside the matrices take what profiles of a step show
 //     (tests/fixtures/round_cost/beside.json, tools/bench/step_kernels.py).
@@ -151,6 +152,14 @@ std::string board_name(std::uint32_t board) {
         if (name.starts_with(maker)) { name.erase(0, maker.size()); }
     }
     return name;
+}
+
+// Whether this build multiplies on `board`. It ranks the kernels of its own architecture's boards
+// by the stored races (relative_fit_status) and takes the older rules for any other, so a board's
+// matrices have two prices: the one its server reads, and the one other builds' plans do.
+bool own_board(std::uint32_t board) {
+    const auto* row = ninferno::find_gpu_facts(board);
+    return row != nullptr && row->major * 10 + row->minor == NINFERNO_BUILD_ARCH;
 }
 
 nlohmann::json fixture(const char* name) {
@@ -1652,7 +1661,8 @@ void exam_formats() {
                              ActivationMode::Fast, 8);
         };
         const double more = grouped("u4_g32_zp_fp16") / grouped("u4_g128_zp_fp16");
-        expect(std::abs(more / bench - 1) < 0.12, // the RTX 3060, 1.05 priced
+        // 1.05 priced for the RTX 3060, and in their own build 0.95 for the RTX 3090.
+        expect(std::abs(more / bench - 1) < (own_board(board) ? 0.15 : 0.12),
                "groups of 32 over groups of 128 on " + board_name(board) + ": " +
                    std::to_string(more) + ", timed " + std::to_string(bench));
     }
@@ -1774,7 +1784,10 @@ int main(int argc, char** argv) {
         const bool chooses =
             lose_little(ranked.of_measured, allowed->mean_loss, allowed->worst_loss) &&
             lose_little(ranked.of_derived, kDerivedMeanLoss, kDerivedWorstLoss);
-        expect(!holds(with, *allowed, "") || !chooses,
+        // A fault of the older rules alone is none in the boards' own build.
+        const bool own =
+            std::ranges::all_of(open_cells, [](const Cell* c) { return own_board(c->board); });
+        expect(own || !holds(with, *allowed, "") || !chooses,
                source + " holds its limits with the cells open under " + issue +
                    ": take \"open\" off their rows in steady.json");
     }
