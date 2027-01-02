@@ -4266,6 +4266,15 @@ int check_mx8_wide(const Case& base, std::uint32_t seed) {
                 std::fill_n(x.begin() + begin, 16, 0);
             }
         }
+        if (t == 257 || t == 1030) {
+            // Rotate the only live eight-value part of each group. Some groups are all zeros.
+            for (std::size_t i = 0; i < x.size(); i += 32) {
+                const auto keep = (i / 32) % 5;
+                for (std::size_t j = 0; j < 4; ++j) {
+                    if (j != keep) std::fill_n(x.begin() + i + 8 * j, 8, 0);
+                }
+            }
+        }
         const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
         set(false);
         const Run narrow = run_op(c, l, x, 0, t, residual);
