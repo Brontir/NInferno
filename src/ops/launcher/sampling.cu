@@ -21,6 +21,25 @@ std::size_t sampling_workspace_exact_bytes(std::int32_t token_domain, std::int32
     return make_sampling_workspace_layout(token_domain, columns).bytes;
 }
 
+void token_logprob_lists_launch(const Tensor& logits, const Tensor& sampled, int domain, int wanted,
+                                TokenLogprobs* out, cudaStream_t stream) {
+    const int columns = logits.ne[1];
+    const auto* x     = static_cast<const __nv_bfloat16*>(logits.data);
+    const auto* ids   = static_cast<const int*>(sampled.data);
+    auto launch       = [&]<int K, int Groups>() {
+        logprob_lists<K, Groups><<<dim3(Groups, columns), kLogprobBlock / Groups, 0, stream>>>(
+            x, logits.ne[0], domain, out);
+        CUDA_CHECK(cudaGetLastError());
+        logprob_finish_lists<K, Groups>
+            <<<columns, 32, 0, stream>>>(x, logits.ne[0], domain, ids, wanted, out);
+        CUDA_CHECK(cudaGetLastError());
+    };
+    if (wanted == 2)
+        launch.template operator()<2, 8>();
+    else
+        launch.template operator()<5, 4>();
+}
+
 void sample_batch_launch(const Tensor& logits, Tensor& out, std::int32_t token_domain,
                          const SamplingConfig* configs, const Tensor& logical_positions,
                          std::int32_t purpose, DeviceSpan workspace, cudaStream_t stream) {

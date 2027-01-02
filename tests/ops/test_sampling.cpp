@@ -1599,6 +1599,10 @@ int main() {
     for (const int step : {1024, 1, 32}) {
         failures += token_logprobs_contract(32771, 32769, false, 20, 20, step);
     }
+    // All five leaders share one stripe. Exercise a non-divisible
+    // vocabulary and both sides of the short-list limit.
+    for (int k : {2, 3, 4, 5, 6})
+        failures += token_logprobs_contract(131080, 131073, false, 5, k, 1024);
     failures += token_logprobs_contract(260, 200);
     failures += token_logprobs_contract(8, 3); // fewer tokens than asked
     failures += masked_greedy_contract(248320, 248077);

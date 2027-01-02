@@ -11,6 +11,9 @@
 
 namespace ninferno::ops::detail {
 
+void token_logprob_lists_launch(const Tensor& logits, const Tensor& sampled, int domain, int wanted,
+                                TokenLogprobs* out, cudaStream_t stream);
+
 void sample_batch_launch(const Tensor& logits, Tensor& out, std::int32_t token_domain,
                          const SamplingConfig* configs, const Tensor& logical_positions,
                          std::int32_t purpose, DeviceSpan workspace, cudaStream_t stream);

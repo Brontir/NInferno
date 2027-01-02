@@ -119,6 +119,13 @@ void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t to
     if (alternatives < 0) {
         throw std::invalid_argument("token_logprobs: alternatives must not be negative");
     }
+    // Only host-known short lists fit the request record as temporary
+    // storage. Leave broad grids on the one-block-per-column kernel.
+    if (alternatives >= 2 && alternatives <= 5 && token_domain >= 65536 && logits.ne[1] <= 16) {
+        detail::token_logprob_lists_launch(logits, sampled, token_domain, alternatives, out,
+                                           stream);
+        return;
+    }
     detail::token_logprobs_launch(logits, sampled, token_domain, nullptr, alternatives, out,
                                   stream);
 }
