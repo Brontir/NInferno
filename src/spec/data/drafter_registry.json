@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 470,
+  "version": 473,
   "published": "2027-01-02",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -13086,19 +13086,19 @@
             "tokens_per_round": 1.8545288197621226
           },
           {
-            "acceptance": 0.415929203539823,
-            "accepted": 1128,
+            "acceptance": 0.3604687106861723,
+            "accepted": 50143,
             "config": "dflash:3+head",
-            "drafted": 2712,
+            "drafted": 139105,
             "family": "thinking",
-            "graph_kernels": 440543,
-            "graph_rounds": 912,
-            "prompts": 8,
-            "rounds": 907,
-            "seconds": 22.982543777000004,
-            "tok_s": 88.76302030768018,
-            "tokens": 2040,
-            "tokens_per_round": 2.2436604189636165
+            "graph_kernels": 22610979,
+            "graph_rounds": 46809,
+            "prompts": 192,
+            "rounds": 46552,
+            "seconds": 1179.584760647083,
+            "tok_s": 81.9737616370664,
+            "tokens": 96695,
+            "tokens_per_round": 2.077139542876783
           },
           {
             "acceptance": 0.5430656934306569,
@@ -13146,19 +13146,19 @@
             "tokens_per_round": 1.9272030651340997
           },
           {
-            "acceptance": 0.2963596384070364,
-            "accepted": 1213,
+            "acceptance": 0.2433033546806002,
+            "accepted": 52618,
             "config": "dflash:5+head",
-            "drafted": 4093,
+            "drafted": 216265,
             "family": "thinking",
-            "graph_kernels": 417667,
-            "graph_rounds": 827,
-            "prompts": 8,
-            "rounds": 824,
-            "seconds": 20.612807212000007,
-            "tok_s": 98.96759713603629,
-            "tokens": 2040,
-            "tokens_per_round": 2.4720873786407767
+            "graph_kernels": 22041058,
+            "graph_rounds": 43642,
+            "prompts": 192,
+            "rounds": 43484,
+            "seconds": 1087.7758602021945,
+            "tok_s": 88.34724460803595,
+            "tokens": 96102,
+            "tokens_per_round": 2.2100542728359858
           },
           {
             "acceptance": 0.42961711711711714,
@@ -13206,19 +13206,19 @@
             "tokens_per_round": 1.9564375605033881
           },
           {
-            "acceptance": 0.236659801535293,
-            "accepted": 1264,
+            "acceptance": 0.17933765201815463,
+            "accepted": 53264,
             "config": "dflash:7+head",
-            "drafted": 5341,
+            "drafted": 297004,
             "family": "thinking",
-            "graph_kernels": 391876,
-            "graph_rounds": 776,
-            "prompts": 8,
-            "rounds": 773,
-            "seconds": 19.540129593,
-            "tok_s": 104.40053584551475,
-            "tokens": 2040,
-            "tokens_per_round": 2.6351875808538163
+            "graph_kernels": 21656599,
+            "graph_rounds": 42885,
+            "prompts": 192,
+            "rounds": 42719,
+            "seconds": 1079.863901789608,
+            "tok_s": 88.88434907485272,
+            "tokens": 95983,
+            "tokens_per_round": 2.2468456658629647
           },
           {
             "acceptance": 0.270985401459854,
@@ -13266,19 +13266,19 @@
             "tokens_per_round": 1.9288461538461539
           },
           {
-            "acceptance": 0.15591397849462366,
-            "accepted": 1276,
+            "acceptance": 0.11566830867431009,
+            "accepted": 53349,
             "config": "dflash:11+head",
-            "drafted": 8184,
+            "drafted": 461224,
             "family": "thinking",
-            "graph_kernels": 436248,
-            "graph_rounds": 764,
-            "prompts": 8,
-            "rounds": 762,
-            "seconds": 21.179182927999992,
-            "tok_s": 96.32099627899304,
-            "tokens": 2040,
-            "tokens_per_round": 2.674540682414698
+            "graph_kernels": 24252412,
+            "graph_rounds": 42473,
+            "prompts": 192,
+            "rounds": 42362,
+            "seconds": 1177.418040939548,
+            "tok_s": 81.288885231982,
+            "tokens": 95711,
+            "tokens_per_round": 2.259359803597564
           }
         ],
         "non_thinking": {
@@ -26029,19 +26029,19 @@
             "tokens_per_round": 2.038038038038038
           },
           {
-            "acceptance": 0.7413056741915802,
-            "accepted": 1215,
+            "acceptance": 0.6705915114817776,
+            "accepted": 93915,
             "config": "mtp:2",
-            "drafted": 1639,
+            "drafted": 140048,
             "family": "thinking",
-            "graph_kernels": 319275,
-            "graph_rounds": 825,
-            "prompts": 8,
-            "rounds": 820,
-            "seconds": 3.473634736,
-            "tok_s": 587.2810917215563,
-            "tokens": 2040,
-            "tokens_per_round": 2.481707317073171
+            "graph_kernels": 27307357,
+            "graph_rounds": 70562,
+            "prompts": 189,
+            "rounds": 70134,
+            "seconds": 297.0974372861269,
+            "tok_s": 552.1723832373843,
+            "tokens": 164049,
+            "tokens_per_round": 2.3390794764308325
           },
           {
             "acceptance": 0.739061676331049,
@@ -26089,19 +26089,19 @@
             "tokens_per_round": 2.2524916943521593
           },
           {
-            "acceptance": 0.6332541567695962,
-            "accepted": 1333,
+            "acceptance": 0.5633461239975855,
+            "accepted": 104530,
             "config": "mtp:3",
-            "drafted": 2105,
+            "drafted": 185552,
             "family": "thinking",
-            "graph_kernels": 287749,
-            "graph_rounds": 707,
-            "prompts": 8,
-            "rounds": 704,
-            "seconds": 3.477214814,
-            "tok_s": 586.6764376438666,
-            "tokens": 2040,
-            "tokens_per_round": 2.893465909090909
+            "graph_kernels": 25337444,
+            "graph_rounds": 62254,
+            "prompts": 192,
+            "rounds": 61990,
+            "seconds": 306.1825942043466,
+            "tok_s": 543.8584790645035,
+            "tokens": 166520,
+            "tokens_per_round": 2.6862397160832394
           },
           {
             "acceptance": 0.6468253968253969,
@@ -26149,19 +26149,19 @@
             "tokens_per_round": 2.3379310344827586
           },
           {
-            "acceptance": 0.5723524656426839,
-            "accepted": 1416,
+            "acceptance": 0.47453656327429966,
+            "accepted": 108974,
             "config": "mtp:4",
-            "drafted": 2474,
+            "drafted": 229643,
             "family": "thinking",
-            "graph_kernels": 282048,
-            "graph_rounds": 624,
-            "prompts": 8,
-            "rounds": 622,
-            "seconds": 3.5065785549999995,
-            "tok_s": 581.7636673478146,
-            "tokens": 2040,
-            "tokens_per_round": 3.2765273311897105
+            "graph_kernels": 26108938,
+            "graph_rounds": 57763,
+            "prompts": 192,
+            "rounds": 57578,
+            "seconds": 324.60093253985525,
+            "tok_s": 513.0977249412257,
+            "tokens": 166552,
+            "tokens_per_round": 2.8926326027302096
           },
           {
             "acceptance": 0.5770992366412214,
@@ -26209,19 +26209,19 @@
             "tokens_per_round": 2.4135071090047395
           },
           {
-            "acceptance": 0.485984464707869,
-            "accepted": 1439,
+            "acceptance": 0.39664634036917534,
+            "accepted": 110514,
             "config": "mtp:5",
-            "drafted": 2961,
+            "drafted": 278621,
             "family": "thinking",
-            "graph_kernels": 283672,
-            "graph_rounds": 601,
-            "prompts": 8,
-            "rounds": 600,
-            "seconds": 3.7951909000000006,
-            "tok_s": 537.5223681106528,
-            "tokens": 2040,
-            "tokens_per_round": 3.3983333333333334
+            "graph_kernels": 26441540,
+            "graph_rounds": 56020,
+            "prompts": 192,
+            "rounds": 55927,
+            "seconds": 353.75606910716675,
+            "tok_s": 470.4965215722657,
+            "tokens": 166441,
+            "tokens_per_round": 2.9760401952545283
           }
         ],
         "non_thinking": {
@@ -27273,19 +27273,19 @@
             "tokens_per_round": 2.0482897384305834
           },
           {
-            "acceptance": 0.63794068270845,
-            "accepted": 1140,
+            "acceptance": 0.5786874337166503,
+            "accepted": 55657,
             "config": "mtp:2+head",
-            "drafted": 1787,
+            "drafted": 96178,
             "family": "thinking",
-            "graph_kernels": 851400,
-            "graph_rounds": 900,
-            "prompts": 8,
-            "rounds": 895,
-            "seconds": 10.772293187999999,
-            "tok_s": 189.3747194211625,
-            "tokens": 2040,
-            "tokens_per_round": 2.2737430167597767
+            "graph_kernels": 45840518,
+            "graph_rounds": 48457,
+            "prompts": 192,
+            "rounds": 48188,
+            "seconds": 579.9947085400491,
+            "tok_s": 179.04473691043927,
+            "tokens": 103845,
+            "tokens_per_round": 2.1549970947123764
           },
           {
             "acceptance": 0.7802077638053582,
@@ -27333,19 +27333,19 @@
             "tokens_per_round": 2.2622222222222224
           },
           {
-            "acceptance": 0.5180067001675042,
-            "accepted": 1237,
+            "acceptance": 0.48007205584327856,
+            "accepted": 59696,
             "config": "mtp:3+head",
-            "drafted": 2388,
+            "drafted": 124348,
             "family": "thinking",
-            "graph_kernels": 780516,
-            "graph_rounds": 803,
-            "prompts": 8,
-            "rounds": 799,
-            "seconds": 9.86267803,
-            "tok_s": 206.84037274610293,
-            "tokens": 2040,
-            "tokens_per_round": 2.5481852315394242
+            "graph_kernels": 40613207,
+            "graph_rounds": 41783,
+            "prompts": 192,
+            "rounds": 41575,
+            "seconds": 513.192539545995,
+            "tok_s": 197.33529269461167,
+            "tokens": 101271,
+            "tokens_per_round": 2.435862898376428
           },
           {
             "acceptance": 0.7032348804500703,
@@ -27393,19 +27393,19 @@
             "tokens_per_round": 2.400717703349282
           },
           {
-            "acceptance": 0.4608391608391608,
-            "accepted": 1318,
+            "acceptance": 0.4069928375077333,
+            "accepted": 63812,
             "config": "mtp:4+head",
-            "drafted": 2860,
+            "drafted": 156789,
             "family": "thinking",
-            "graph_kernels": 832466,
-            "graph_rounds": 722,
-            "prompts": 8,
-            "rounds": 719,
-            "seconds": 8.724337401,
-            "tok_s": 233.82864580250776,
-            "tokens": 2040,
-            "tokens_per_round": 2.8331015299026427
+            "graph_kernels": 45567962,
+            "graph_rounds": 39521,
+            "prompts": 192,
+            "rounds": 39357,
+            "seconds": 477.5573673034172,
+            "tok_s": 216.0347783608819,
+            "tokens": 103169,
+            "tokens_per_round": 2.621363416927103
           },
           {
             "acceptance": 0.6396694214876033,
@@ -27453,19 +27453,19 @@
             "tokens_per_round": 2.431137724550898
           },
           {
-            "acceptance": 0.373728813559322,
-            "accepted": 1323,
+            "acceptance": 0.34480454929291415,
+            "accepted": 64515,
             "config": "mtp:5+head",
-            "drafted": 3540,
+            "drafted": 187106,
             "family": "thinking",
-            "graph_kernels": 845343,
-            "graph_rounds": 717,
-            "prompts": 8,
-            "rounds": 713,
-            "seconds": 8.926903427,
-            "tok_s": 228.52269173539926,
-            "tokens": 2040,
-            "tokens_per_round": 2.855539971949509
+            "graph_kernels": 44564871,
+            "graph_rounds": 37799,
+            "prompts": 192,
+            "rounds": 37588,
+            "seconds": 470.6093211978625,
+            "tok_s": 216.9591535928629,
+            "tokens": 102103,
+            "tokens_per_round": 2.7163722464616367
           },
           {
             "acceptance": 0.7331499312242091,
@@ -27513,19 +27513,19 @@
             "tokens_per_round": 2.4037780401416766
           },
           {
-            "acceptance": 0.47282968853545393,
-            "accepted": 1427,
+            "acceptance": 0.3703508587082499,
+            "accepted": 66785,
             "config": "dflash2:5+head",
-            "drafted": 3018,
+            "drafted": 180329,
             "family": "thinking",
-            "graph_kernels": 712919,
-            "graph_rounds": 613,
-            "prompts": 8,
-            "rounds": 610,
-            "seconds": 7.377220082,
-            "tok_s": 276.5269271249593,
-            "tokens": 2040,
-            "tokens_per_round": 3.339344262295082
+            "graph_kernels": 42359076,
+            "graph_rounds": 36422,
+            "prompts": 192,
+            "rounds": 36244,
+            "seconds": 438.32781090493114,
+            "tok_s": 235.0501096138432,
+            "tokens": 103029,
+            "tokens_per_round": 2.842649817900894
           },
           {
             "acceptance": 0.6418371285218063,
@@ -27573,19 +27573,19 @@
             "tokens_per_round": 2.425
           },
           {
-            "acceptance": 0.3876698014629049,
-            "accepted": 1484,
+            "acceptance": 0.28979475823215484,
+            "accepted": 68311,
             "config": "dflash2:7+head",
-            "drafted": 3828,
+            "drafted": 235722,
             "family": "thinking",
-            "graph_kernels": 646628,
-            "graph_rounds": 556,
-            "prompts": 8,
-            "rounds": 552,
-            "seconds": 6.803900131,
-            "tok_s": 299.8280340279145,
-            "tokens": 2040,
-            "tokens_per_round": 3.6884057971014492
+            "graph_kernels": 39703193,
+            "graph_rounds": 34139,
+            "prompts": 192,
+            "rounds": 33893,
+            "seconds": 417.7619332246069,
+            "tok_s": 244.64651245533832,
+            "tokens": 102204,
+            "tokens_per_round": 3.015489924173133
           },
           {
             "acceptance": 0.4876385336743393,
@@ -27633,19 +27633,19 @@
             "tokens_per_round": 2.4078014184397163
           },
           {
-            "acceptance": 0.26903283052351373,
-            "accepted": 1516,
+            "acceptance": 0.1854314965161339,
+            "accepted": 68954,
             "config": "dflash2:11+head",
-            "drafted": 5635,
+            "drafted": 371857,
             "family": "thinking",
-            "graph_kernels": 588452,
-            "graph_rounds": 524,
-            "prompts": 8,
-            "rounds": 523,
-            "seconds": 6.968307705000001,
-            "tok_s": 292.7540066200334,
-            "tokens": 2040,
-            "tokens_per_round": 3.898661567877629
+            "graph_kernels": 38424903,
+            "graph_rounds": 34216,
+            "prompts": 192,
+            "rounds": 34151,
+            "seconds": 455.0185017848089,
+            "tok_s": 226.59518150486386,
+            "tokens": 103105,
+            "tokens_per_round": 3.0190916810635122
           },
           {
             "acceptance": 0.3658796000850883,
@@ -27693,19 +27693,19 @@
             "tokens_per_round": 2.422116527942925
           },
           {
-            "acceptance": 0.1883289124668435,
-            "accepted": 1491,
+            "acceptance": 0.1349397874713098,
+            "accepted": 68610,
             "config": "dflash2:15+head",
-            "drafted": 7917,
+            "drafted": 508449,
             "family": "thinking",
-            "graph_kernels": 616527,
-            "graph_rounds": 549,
-            "prompts": 8,
-            "rounds": 548,
-            "seconds": 7.568690464,
-            "tok_s": 269.531434757853,
-            "tokens": 2040,
-            "tokens_per_round": 3.7208029197080292
+            "graph_kernels": 38647693,
+            "graph_rounds": 34415,
+            "prompts": 192,
+            "rounds": 34352,
+            "seconds": 474.45192485278835,
+            "tok_s": 217.01250349431456,
+            "tokens": 102962,
+            "tokens_per_round": 2.9972636236609222
           }
         ],
         "non_thinking": {
