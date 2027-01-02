@@ -35,11 +35,6 @@ void project(const Tensor& x, const Projection& p, Tensor& out, DeviceArena& wor
     ops::linear(x, p.weight, out, p.policy, work, s);
 }
 
-// The persistent stream planes: two for the stream (each visit writes the one the stream is not
-// in), the residual input, the attention output, the loop's prelude and its last pass's output,
-// the final hidden, then the blocks and the loop's bank.
-enum Plane : std::int32_t { kCur0, kCur1, kX, kAttn, kPrelude, kBankOut, kHidden, kBlocks };
-
 } // namespace
 
 Pass::Pass(const Model& model)
@@ -127,8 +122,10 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                Dr = c_.rel_width;
     const auto KV = D * Hkv;
     const auto& W = model_.weights();
+    using S             = StreamPlanes;
+    constexpr int kAttn = S::kAttn, kX = S::kX;
     // The call's stream planes, in `work` for the call (the caller's scope frees them).
-    const Tensor planes = work.alloc(DType::BF16, {H, n * (kBlocks + max_blocks_ + max_bank_)});
+    const Tensor planes = work.alloc(DType::BF16, {H, n * (S::kBlocks + max_blocks_ + max_bank_)});
     const auto P        = [&](std::int32_t index) {
         return Tensor(static_cast<__nv_bfloat16*>(planes.data) + std::size_t(index) * H * n,
                              DType::BF16, {H, n});
@@ -249,7 +246,8 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     };
 
     // Token embeddings, normalized by tok_norm.
-    std::int32_t stream = kCur0;
+    // The first visit opens a block, including with no loop prelude.
+    std::int32_t stream = S::kBlocks;
     Tensor cur          = P(stream);
     {
         auto scope = work.scope();
@@ -270,18 +268,15 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         const bool core = c_.looped() && v.layer >= c_.core_start && v.layer < c_.core_end;
         if (core && v.layer == c_.core_start) { // a pass starts: every pass starts from the prelude
             if (++pass == 0) {
-                prelude        = copy(cur, P(kPrelude));
+                prelude        = cur;
                 prelude_blocks = blocks;
             } else {
-                // The bank: the previous pass's blocks after the prelude's and the block the
-                // pass opened with (the prelude itself), copied out of the block planes this pass
-                // reuses.
-                bank.clear();
-                for (std::size_t i = prelude_blocks.size() + 1; i < blocks.size(); ++i) {
-                    bank.push_back(copy(blocks[i], P(kBlocks + max_blocks_ +
-                                                     static_cast<std::int32_t>(bank.size()))));
-                }
-                bank_out = copy(cur, P(kBankOut));
+                // The opening block already holds prelude. Only the
+                // subsequent blocks are keys in the previous pass's bank.
+                bank.assign(blocks.begin() + static_cast<std::ptrdiff_t>(prelude_blocks.size() + 1),
+                            blocks.end());
+                bank_out = cur;
+                stream   = S::kBlocks + c_.core_start / c_.block_size;
                 cur      = prelude;
                 blocks   = prelude_blocks;
             }
@@ -494,7 +489,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         // A block starts a new stream. Outside a block boundary the filter
         // writes the rounded sum directly, unless an observer needs the branch.
         if (start) {
-            blocks.push_back(copy(cur, P(kBlocks + static_cast<std::int32_t>(blocks.size()))));
+            blocks.push_back(cur);
         } else if (observe) {
             copy(cur, x);
             ops::residual_add(attn, x, s);
@@ -527,7 +522,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         see("node_108", fn);
         Tensor y = tmp(H);
         // The next plane never aliases the current residual.
-        stream     = cur.data == P(kCur0).data ? kCur1 : kCur0;
+        stream     = S::output(c_, v, stream);
         Tensor out = P(stream);
         {
             auto moe_scope = work.scope();
@@ -557,7 +552,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     // Output: the depth mix of the blocks and the stream, then the final norm, every column.
     auto scope    = work.scope();
     Tensor mixed  = tmp(H);
-    Tensor hidden = P(kHidden);
+    Tensor hidden = P(S::kHidden);
     mix(request(blocks, cur, W.output_query, std::span<Tensor>(&mixed, 1)));
     ops::rmsnorm(mixed, W.final_norm, c_.rms_norm_eps, false, hidden, s);
     give(visits_.size(), hidden);

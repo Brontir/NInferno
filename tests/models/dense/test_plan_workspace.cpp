@@ -848,6 +848,61 @@ void prompt_activations(const art::Directory& measured, const art::Directory& un
           "a model without the mark has no rule");
 }
 
+// Check retention against immutable visit IDs, including an empty prelude,
+// a last core block with no suffix, and repeated use of both plane sets.
+void inkling_stream_planes() {
+    using S = ink::StreamPlanes;
+    for (int bs : {1, 3, 6})
+        for (int start : {0, 1, 2})
+            for (int end : {start + 1, 4})
+                for (int visits : {1, 2, 3, 4, 5}) {
+                    ink::Config c;
+                    c.layers           = 4 * bs;
+                    c.block_size       = bs;
+                    c.core_start       = start * bs;
+                    c.core_end         = end * bs;
+                    c.passes           = visits;
+                    const int max_bank = c.looped() ? end - start : 0;
+                    std::vector<int> data(S::kBlocks + 4 + max_bank, -1);
+
+                    struct Record {
+                        int at, value;
+                    };
+
+                    std::vector<Record> blocks, bank;
+                    Record cur{S::kBlocks, 0}, prelude = cur;
+                    data[cur.at]       = 0;
+                    int id             = 0;
+                    const auto inspect = [&](Record r) {
+                        check(data.at(r.at) == r.value, "Inkling 2: overwritten residual");
+                    };
+                    for (auto v : ink::visit_schedule(c)) {
+                        if (c.looped() && v.layer == c.core_start) {
+                            if (!v.pass)
+                                prelude = cur;
+                            else {
+                                bank.assign(blocks.begin() + start + 1, blocks.end());
+                                bank.push_back(cur);
+                                blocks.resize(start);
+                                cur = prelude;
+                            }
+                        }
+                        if (v.layer % bs == 0) blocks.push_back(cur);
+                        const int next = S::output(c, v, cur.at);
+                        check(next == S::kCur0 || next == S::kCur1 || next == S::kPass0 ||
+                                  next == S::kPass1 || next >= S::kBlocks,
+                              "Inkling 2: reserved plane");
+                        data.at(next) = ++id;
+                        inspect(cur);
+                        for (auto r : blocks) inspect(r);
+                        if (v.layer < c.core_end)
+                            for (auto r : bank) inspect(r);
+                        cur = {next, id};
+                    }
+                    check(id == c.visits() && blocks.size() == 4, "Inkling 2: residual schedule");
+                }
+}
+
 void inkling2_declines(const rt::PlanModelFacts& facts, const DeviceClass& device) {
     const std::string name      = "Inkling-2-Mini";
     const EngineOptions options = options_of(32768, 2048, 1);
@@ -1082,6 +1137,7 @@ void last_output_alone() {
 int main() {
     try {
         // The plan's workspace query (and the tokenizer's), as ninferno-serve registers them.
+        inkling_stream_planes();
         rt::register_plan_workspace_queries();
         int devices   = 0;
         device_hidden = cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0;
