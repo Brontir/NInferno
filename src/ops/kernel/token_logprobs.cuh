@@ -14,6 +14,7 @@
 #include <math_constants.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops {
 
@@ -186,16 +187,27 @@ __device__ __forceinline__ void logprob_raise(unsigned long long* high, unsigned
     if ((threadIdx.x & 31u) == 0) atomicMax(high, key);
 }
 
+template <class Request>
 __launch_bounds__(kLogprobBlock) __global__
     void token_logprobs_kernel(const __nv_bfloat16* logits, std::int32_t physical_rows,
                                std::int32_t token_domain, const std::int32_t* sampled,
-                               const SamplingConfig* configs, std::int32_t alternatives,
-                               TokenLogprobs* out) {
-    const int row  = static_cast<int>(blockIdx.x);
-    const int want = configs != nullptr ? configs[row].logprobs : alternatives;
-    if (want < 0) { return; }
-    const int top              = min(min(want, kMaximumTopLogprobs), token_domain);
-    const __nv_bfloat16* x     = logits + static_cast<std::int64_t>(row) * physical_rows;
+                               const SamplingConfig* configs, Request request, TokenLogprobs* out) {
+    int row    = static_cast<int>(blockIdx.x);
+    int column = row;
+    int want;
+    if constexpr (std::is_same_v<Request, TokenLogprobWindow>) {
+        const auto entry = request.requests[blockIdx.y];
+        if (row >= entry.produced) return;
+        const int base = static_cast<int>(blockIdx.y * gridDim.x);
+        column         = base + (row == entry.produced - 1 ? entry.last_column : row);
+        row += base;
+        want = entry.alternatives;
+    } else {
+        want = configs != nullptr ? configs[row].logprobs : request;
+    }
+    if (want < 0) return;
+    const int top                = min(min(want, kMaximumTopLogprobs), token_domain);
+    const auto* x                = logits + static_cast<std::int64_t>(column) * physical_rows;
     const int lane             = static_cast<int>(threadIdx.x & 31u);
     const int warp             = static_cast<int>(threadIdx.x >> 5);
     constexpr int kBinsPerThread = kLogprobBins / kLogprobBlock;

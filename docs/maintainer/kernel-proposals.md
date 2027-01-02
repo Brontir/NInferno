@@ -1833,6 +1833,31 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
 - A/B: not run.
 - Decision: open.
 
+### Collapse multiple speculative log-probability launches
+
+- **Regime.** Qwen3.5-family MTP and DFlash verification with raw token log probabilities
+  requested. The primary set covers side columns and mixed alternative counts that otherwise
+  need multiple launches. A single uniform launch, both full chains and early stops, is the
+  control.
+- **Counted law.** A first screen that mapped all requests saved launches on side and mixed
+  rounds but regressed the uniform full case. Preserve the existing contiguous kernel whenever a
+  single launch suffices. For requests needing multiple launches use one CTA per requested
+  output, a by-value table of terminal column indices and a per-request early return for
+  rejected columns.
+- **Prediction.** Expect at least 30 percent for multiple launches and neutral single-launch
+  controls. Reuse the same graph replay shapes and compare to the strengthened pending token
+  log-probability kernel.
+- **Check.** Check sampled and alternative records consumed by publication at the bit level and
+  independently against a host FP64 reference. Keep guard checks for mapped output, disabled
+  rows, tails and additional NaN tests. Require exact results and a conservative gain of 5%
+  across the primary grid on at least two GPUs. Reject repeatable control regressions above 2%
+  in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 88.291 to 30.779 us, 2.869x paired and 2.860x
+  against the faster stock repeat. 1680/1680 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.434x on RTX 4060 Ti at `131072_2_16_4_5`. Other confirmation
+  groups include full 1.000x paired and 0.995x strict (533/768 slower, minimum 0.969x), prefix
+  0.999x paired and 0.995x strict (552/768 slower, minimum 0.969x).
+
 ### Pipeline raw log probabilities up to one alternative
 
 - **Regime.** Per-request raw log probabilities with zero or one alternative, 131072 through

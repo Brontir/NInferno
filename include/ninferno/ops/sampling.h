@@ -161,6 +161,25 @@ void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t to
 void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
                     std::int32_t alternatives, TokenLogprobs* out, cudaStream_t stream);
 
+// Flat [width * count] output, one row per request. Positions before
+// produced - 1 use their own column. The terminal token uses last_column,
+// which can be a side draft. Negative alternatives skip a request.
+struct TokenLogprobWindow {
+    static constexpr int kCapacity = 8;
+
+    struct Request {
+        std::int32_t produced;
+        std::int32_t last_column;
+        std::int32_t alternatives;
+    };
+
+    Request requests[kCapacity];
+    std::int32_t count;
+};
+
+void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
+                    const TokenLogprobWindow& window, TokenLogprobs* out, cudaStream_t stream);
+
 // Adds every id in the contiguous non-empty I32 token_ids vector to the contiguous I32
 // [token_domain] committed count array. IDs must be in [0,token_domain).
 void increment_token_counts(const Tensor& token_ids, Tensor& token_counts, cudaStream_t stream);
