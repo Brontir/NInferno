@@ -341,6 +341,28 @@ length, so the sliding gain alone would overstate the benefit.
   The replay compared residual, normalized, history and partial buffers.
   These are isolated cooperative launches with generated inputs.
 
+### Publish DSA stable indices with two warp ballots
+
+- **Regime.** NemoChonk DSA top 2048, 2050 to 8192 visible keys, resident score rows. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  dsa/dsa.cu at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** A CTA writes 1024 positions in strict source order. The current emission
+  uses two five-stage scans and three CTA barriers per 1024 scores. A pair of
+  32-bit ballots gives exact greater and equal ranks locally. Count both in
+  packed integers and combine the 32 warp totals in two reductions on SM80+.
+- **Prediction.** 0.60 to 0.94 of the row selector time. Test split selection as well. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 768 target cases, median stage time moved from
+  6.4000 to 5.5680 us. The geometric mean paired speedup was 1.150x.
+  The confirmation ranged from 1.143x to 1.160x per GPU.
+  768 cases cleared 1.05x, 0 lost and the weakest reached 1.095x.
+  Both arms passed the independent reference and byte checks.
+
 ### Give short standalone FP8 cache appends two warps per CTA
 
 - **Regime.** D256 FP8 E4M3 cache append. The H2 B1 page schedule at
