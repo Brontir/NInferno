@@ -3,6 +3,7 @@
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "models/qwen3_5/program/sparse_bias.h"
 #include "models/qwen3_5/program/context_clock.h"
+#include "models/qwen3_5/program/long_penalty.h"
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/graph_execution.h"
@@ -350,7 +351,10 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
         const std::span<const TokenId> tokens = request.prefill->prompt.token_ids;
         const std::size_t answer              = tokens.size() - answered_tokens;
         if (!install_penalty_counts(static_cast<std::int32_t*>(counts.data),
-                                    model.traits().public_tokens, tokens, answer, device.stream)) {
+                                    model.traits().public_tokens, tokens, answer, device.stream) &&
+            !try_long_penalty_counts(static_cast<std::int32_t*>(counts.data),
+                                     model.traits().public_tokens, tokens, answer, work,
+                                     device.stream)) {
             const auto domain = static_cast<std::size_t>(model.traits().public_tokens);
             token_counts_host_.assign(domain, 0);
             for (std::size_t i = 0; i < tokens.size(); ++i) {
