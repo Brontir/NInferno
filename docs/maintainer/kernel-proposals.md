@@ -5058,6 +5058,25 @@ should clear 1.05× on two boards over the current route without
 systematic losses and save about 21 µs over ten layers at a useful
 verification width.
 
+### Retire serial strided memory walks in DSA partial-head merges
+
+- **Regime.** D256 multihead attention with 2 through 15 splits. Keep sixteen-split shuffle and single-head fallback. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/dsa/dsa.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Issue statistic and numerator pairs together across a bounded panel of 2, 4, 8 or 15 partials. Each thread holds two features. Keep the two serial reductions but make them register-only with independent loads per live split. No exchange or repeated loads.
+- **Prediction.** 0.64 to 0.84 of the runtime-split combine for each measured architecture. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 2998 target cases, median stage time moved from
+  2.7060 to 1.9627 us. The geometric mean paired speedup was 1.406x.
+  The confirmation ranged from 1.347x to 1.462x per GPU.
+  2993 cases cleared 1.05x, 1 lost and the weakest reached 0.993x.
+  Both arms passed the independent reference and byte checks.
+
 ### Holdout for split-local rank expansion
 
 The first 54-cell pilot on each of RTX 3090, 4080 Super and 5070 Ti

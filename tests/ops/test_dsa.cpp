@@ -636,6 +636,10 @@ int main(int argc, char** argv) {
     // Two sequences, one partial key tile and a grid just past the expansion limit.
     run_case(397, 1, 64, 151U, false, kHq, false, 8);
     run_case(4097, 2, 64, 152U, false, kHq, false, 8);
+    // Intermediate non-power-of-two split counts with populated and empty records.
+    run_case(523, 31, 129, 652U, false, 16);
+    run_case(421, 57, 13, 653U, true, 3);
+    run_case(191, 95, 31, 654U, false, 7);
     // Two full BF16 gathers then a single-row tail on both softmax paths.
     run_case(397, 192, 65, 156U, false, 12);
     run_case(397, 192, 65, 157U, false, 13);
