@@ -40,7 +40,7 @@ void shortcut_shared_add(DeviceArena& work, const Config& c, const ShortcutMoe& 
 [[nodiscard]] std::size_t shortcut_routed_bytes(const Config& c, const ShortcutMoe& m,
                                                 std::int32_t tokens);
 // The widest call whose routed half runs beside the mixer (wider: in order, before it).
-constexpr std::int32_t kShortcutOverlapRows = 64;
+constexpr std::int32_t kShortcutOverlapRows = 256;
 // The experts a prefetch takes per token: the next MoE layer's top-16 of its router on the
 // streams one sublayer early cover 85 % of its real top-10 (oracle, 28 layers; top-10: 73 %).
 // kPrefetchTopK bounds the buffers; the default takes 6: v5a (RTX 5090, PCIe5, plain) k 0 / 6 /
