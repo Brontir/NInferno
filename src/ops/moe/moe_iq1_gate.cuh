@@ -11,6 +11,7 @@ using Iq1RowsTile = generic::RmmaSchedule<4, 1, 1, 1>;
 
 template <class Base, class Tile>
 struct Iq1Gate : Base {
+    static constexpr bool kF16  = false; // its bytes are BF16's
     using Run                   = typename Base::Run;
     static constexpr bool kIq1M = std::is_same_v<Base, generic::GgmlIq1MDecoder>;
     static_assert(kIq1M || std::is_same_v<Base, generic::GgmlIq1SDecoder>);
@@ -104,7 +105,9 @@ void launch_iq1_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                                                                             grid, stream)) {
         return;
     }
-    if (stage == Stage::GateUp && args.sub_tiles == 1 && build_features().mma_tensor) {
+    // NINFERNO-SPECIAL(arch:sm75): Turing takes the decoder's own FP16 operands (kF16Operands).
+    if (NINFERNO_BUILD_ARCH != 75 && stage == Stage::GateUp && args.sub_tiles == 1 &&
+        build_features().mma_tensor) {
         const auto tile    = schedule_info(schedule);
         const auto matches = [&](auto t) {
             return tile.warps_m == t.kWarpsM && tile.warps_k == t.kWarpsK &&
