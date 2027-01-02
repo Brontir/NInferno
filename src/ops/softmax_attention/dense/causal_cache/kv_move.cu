@@ -53,6 +53,30 @@ __device__ __forceinline__ void copy_heads(char* plane, int row_bytes, int heads
     }
 }
 
+template <int K, int V, int KS, int VS>
+__global__ __launch_bounds__(kMoveBlock) void causal_kv_move_one_kernel(
+    const __grid_constant__ MoveArgs args) {
+    const int first = args.from[0];
+    if (first < 0) return;
+    const auto& layer = args.layers[blockIdx.x];
+    const auto* table =
+        args.tables + static_cast<std::int64_t>(args.table_rows[0]) * args.table_stride;
+    const auto offset = [&](int position) {
+        return static_cast<std::int64_t>(paged_kv_physical_page(table, position)) * args.heads *
+                   kPagedKVPageSize +
+               (position & kPagedKVPageMask);
+    };
+    const auto from = offset(first), to = offset(args.to[0]);
+    copy_heads<uint4>(layer.plane[0], K, args.heads, from, to);
+    copy_heads<uint4>(layer.plane[1], V, args.heads, from, to);
+    if constexpr (KS != 0) {
+        copy_heads<std::conditional_t<KS == 16, uint4, std::uint16_t>>(layer.plane[2], KS,
+                                                                       args.heads, from, to);
+        copy_heads<std::conditional_t<VS == 16, uint4, std::uint16_t>>(layer.plane[3], VS,
+                                                                       args.heads, from, to);
+    }
+}
+
 // Fixed power-of-two plane widths fold both the head division and the word
 // remainder into shifts and masks. Unknown geometries keep the generic loop.
 template <int K, int V, int KS, int VS>
@@ -175,6 +199,13 @@ void causal_kv_move_launch(std::span<const PagedKVBatchLayerView> layers,
         // Resolve table entries one warp at a time. Fewer than four moves do
         // not repay the ballot and shuffles when every row is suppressed.
         const auto fixed = [&]<int K, int V, int KS, int VS>() {
+            if (args.batch == 1) {
+                const int words   = static_cast<int>(std::min<std::int64_t>(
+                    kMoveBlock, static_cast<std::int64_t>(args.heads) * (K / 16)));
+                const int threads = (words + 31) & ~31;
+                causal_kv_move_one_kernel<K, V, KS, VS><<<blocks, threads, 0, stream>>>(args);
+                return;
+            }
             if (args.batch >= 4) {
                 // A fixed-width key plane is at least as wide in words as every
                 // other plane. Keep complete warps and the original copier stride.

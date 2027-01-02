@@ -137,6 +137,25 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   1516 cases cleared 1.05x, 0 lost and the weakest reached 1.022x.
   Both arms passed the independent reference and byte checks.
 
+### Use a direct single-row cache move
+
+- **Regime.** Qwen 3.x accepted side-draft causal KV moves, single accepted row or a suppressed row, fixed-width cache. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/softmax_attention/dense/causal_cache/kv_move.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The generic launch scans for the first active row then loops. Use one address pair and a block sized to the key plane and avoid all loop tests. Keep the four or more route from #2610.
+- **Prediction.** 0.67 to 0.9 of original time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1120 target cases, median stage time moved from
+  1.2839 to 1.2131 us. The geometric mean paired speedup was 1.065x.
+  The confirmation ranged from 1.048x to 1.078x per GPU.
+  710 cases cleared 1.05x, 0 lost and the weakest reached 1.000x.
+  Both arms passed the independent reference and byte checks.
+
 ### Send Inkling 2 filtered K and V directly to the prompt cache
 
 - **Where.** At D128 and Dr16, a prompt above 128 total columns puts
