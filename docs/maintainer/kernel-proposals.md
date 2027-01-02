@@ -1509,6 +1509,25 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   3060 at T 24 and 32.
 - Decision: prototype after A; adopt only with the law.
 
+### Pack the gated FP8 QSA fold in a single prompt tile
+
+- **Regime.** A single 128-row tile or less, 16 heads, gated masked FP8 path and disjoint pack-aligned gate and output on SM80+. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_qsa/masked_attention.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Fold two float4 half-packets per split, contracting in unchanged order. Fetch a BF16 gate packet before the fold. Round each lane twice, including zero-times-NaN on masked rows. Longer calls showed isolated losses up to 11% on the initial sweep so keep their original final pass.
+- **Prediction.** 0.61 to 0.88 of merge plus standalone gate time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 2650 target cases, median stage time moved from
+  11.6684 to 9.8218 us. The geometric mean paired speedup was 1.259x.
+  The confirmation ranged from 1.154x to 1.422x per GPU.
+  2560 cases cleared 1.05x, 21 lost and the weakest reached 0.967x.
+  Both arms passed the independent reference and byte checks.
+
 ### F. Gated gate/up twin at T = 3-4 (vec kernel)
 - Regime: gated launches at C = 4. The 3060 still loses 3-4 % there; the 5060 Ti is at parity.
 - Law: the vec kernel's bounded twin excludes gated launches (`kVecHasBoundedTwin`): they spill
