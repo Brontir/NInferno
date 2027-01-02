@@ -33,7 +33,7 @@ void mtp_bridge_and_propose(PrefillContext& state, const Tensor& next_token,
     configure_text_card(card, state.execution, state.sampling, state.state_source_slot,
                         state.state_destination_slot, state.mtp_proposal_extent);
 
-    Tensor position_view = state.execution.io.mtp->target_positions.slice(0, 0, 1);
+    Tensor position_view      = state.execution.io.mtp->target_positions.slice(0, 0, 1);
     Tensor mtp_hidden         = state.execution.io.mtp->ar_hidden;
     Tensor logits             = state.execution.io.logits.slice(1, 0, 1);
     Tensor draft0             = state.execution.io.mtp->draft_tokens.slice(0, 0, 1);
