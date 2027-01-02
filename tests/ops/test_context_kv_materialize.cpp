@@ -481,6 +481,17 @@ int main() {
                                          " count=" + std::to_string(count),
                                      width, 8, counts, slots, positions, 0x704U, true);
             }
+        // The last lane of a packed tile can start a shortened request.
+        // Include non-power-of-two envelope bounds and both 16-wide tiles.
+        for (int prefix : {1, 3, 5, 7, 9, 10}) {
+            fixture.reset_cache();
+            std::vector<int> positions(16 * 3, -1), counts = {prefix, 0, prefix - 1};
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < counts[row]; ++col)
+                    positions[16 * row + col] = 4094 + row * 2048 + col;
+            failures += run_case(fixture, "packed quotient", 16, 3, counts,
+                                 {5, -1, prefix > 1 ? 2 : -1}, positions, 0x71BU + prefix, true);
+        }
         // A 12-column launch envelope over physical width 16. The 96 packed
         // columns touch every head and layer, including empty and wrapped rows.
         {

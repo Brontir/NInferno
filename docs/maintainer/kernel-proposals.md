@@ -1905,6 +1905,25 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   3575 cases cleared 1.05x, 15 lost and the weakest reached 0.960x.
   Both arms passed the independent reference and byte checks.
 
+### Use a bounded integer quotient for grouped DFlash projections
+
+- **Regime.** Up to 32 packed context slots over at most eight requests. This includes compact, padded and mixed requests, both KSplit16 grids and KSplit24. Keep all ten projection stages and every key post operation. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/context_kv_materialize/materialize.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** For prefix d and 0<=column<32 the absolute error from rounding 1024/d up is strictly below 31/1024, which is below 1/d. Recover floor(column/d) by one multiply and one shift. Reuse that quotient in the packed epilogue for the request, count and local index. Avoid all division inside the K loop and at store.
+- **Prediction.** 0.68 to 0.93 of baseline with padding, near parity to 0.90 on compact inputs. Keep the aligned and four-byte fallback storage policies independent. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 224 target cases, median stage time moved from
+  208.1920 to 176.5973 us. The geometric mean paired speedup was 1.127x.
+  The confirmation ranged from 1.047x to 1.207x per GPU.
+  148 cases cleared 1.05x, 0 lost and the weakest reached 1.011x.
+  Both arms passed the independent reference and byte checks.
+
 ### Keep all three Gemma 4 vision projections in the same warp
 
 - **Regime.** WFG05 already shares the rotation table among four heads.
