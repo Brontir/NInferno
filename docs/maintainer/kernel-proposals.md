@@ -642,6 +642,26 @@ kernel applies on this capture under both guards.
   separates it from the RTX 5090's refuted cells. The plane comes back with a law for the narrow
   tiles' load chain (step 6 prices it), and a new A/B.
 
+### Merge the CPU expert sums into packed BF16 outputs
+
+- **Regime.** The post-combine waits for the mapped CPU mailbox,
+  fences and loads four host FP32 sums per lane. It then uses four
+  separate BF16 updates to the same aligned packet of the output.
+- **Prediction.** Load the resident packet before issuing the volatile
+  mapped read. Keep the sequence poll and fence, write one uint2 and
+  compare multiple in-flight packets at the same aggregate cap. Expect
+  5–15% when output traffic matters, less on PCIe-limited calls.
+- **Acceptance.** Use real host-mapped memory and a CPU oracle. Verify
+  no-worker calls, guards, misaligned input and output and nonfinite
+  data. Require a second run with 5% or better across two families.
+- **Confirmation.** One packet changed almost nothing. With four
+  packets a smaller grid needs fewer PCIe polls for the same maximum
+  8192 values in flight. Use two CTAs when their first packets would
+  both be full and more work remains. Keep smaller or unaligned calls
+  on stock. Check the original loop at this same grid size too.
+- **Measured.** Final operator comparison across 5 boards in the selected regime,
+  1.203x, 633/695 at 1.05x or better, 13 below 1.0x, minimum 0.950x. The weakest cell was RTX 5080 merge K=1024, rows=3.
+
 ### B. Blackwell MoE expert kernel at 4-8 rows (#619 step 11)
 - Regime: the routed experts on GB20x at 4 and 8 rows. They run at 0.74 and 0.63 of the DRAM-bound
   speed, against Ada's 0.91 and 0.81 (DECISIONS 65). The 5070 Ti IQ3_XXS estimate is 7-13 % slow

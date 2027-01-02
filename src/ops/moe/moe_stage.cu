@@ -746,6 +746,7 @@ constexpr int kSumsPerBlock = kMergeThreads * kSumsPerLane;
 // Waits for the pool's done word to reach this call's sequence (state[1]; 0: no CPU experts),
 // then adds the pool's sums into out. Every CTA's thread 0 waits; ~10 s without an answer traps
 // (a pool that died would otherwise hang the stream).
+template <bool Packed>
 __global__ void cpu_merge_kernel(const void* mailbox, std::size_t y_offset, const unsigned* state,
                                  std::uint16_t* out, int count) {
     const unsigned seq = state[1];
@@ -769,6 +770,46 @@ __global__ void cpu_merge_kernel(const void* mailbox, std::size_t y_offset, cons
     (void)ok;
     const auto* y   = reinterpret_cast<const float*>(static_cast<const char*>(mailbox) + y_offset);
     const int first = (blockIdx.x * blockDim.x + threadIdx.x) * kSumsPerLane;
+    if constexpr (Packed) {
+        // Group four packets to amortize the mapped completion poll and
+        // system fence. All packets are whole and aligned on this path.
+        constexpr int P = 4;
+        for (int v = first; v < count; v += gridDim.x * kSumsPerBlock * P) {
+            uint2 resident[P];
+            float sums[P][4];
+#pragma unroll
+            for (int j = 0; j < P; ++j) {
+                int at = v + j * kSumsPerBlock * gridDim.x;
+                if (at < count) resident[j] = *reinterpret_cast<const uint2*>(out + at);
+            }
+#pragma unroll
+            for (int j = 0; j < P; ++j) {
+                int at = v + j * kSumsPerBlock * gridDim.x;
+                if (at < count) {
+                    asm volatile("ld.volatile.global.v4.f32 {%0,%1,%2,%3},[%4];"
+                                 : "=f"(sums[j][0]), "=f"(sums[j][1]), "=f"(sums[j][2]),
+                                   "=f"(sums[j][3])
+                                 : "l"(y + at)
+                                 : "memory");
+                }
+            }
+#pragma unroll
+            for (int j = 0; j < P; ++j) {
+                int at = v + j * kSumsPerBlock * gridDim.x;
+                if (at >= count) continue;
+                uint2 result;
+#pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    auto pair = __bfloat1622float2(
+                        reinterpret_cast<const __nv_bfloat162*>(&resident[j])[i]);
+                    reinterpret_cast<__nv_bfloat162*>(&result)[i] =
+                        __floats2bfloat162_rn(pair.x + sums[j][i * 2], pair.y + sums[j][i * 2 + 1]);
+                }
+                *reinterpret_cast<uint2*>(out + at) = result;
+            }
+        }
+        return;
+    }
     for (int v = first; v < count; v += gridDim.x * kSumsPerBlock) {
         float sums[kSumsPerLane];
         if (v + kSumsPerLane <= count && (reinterpret_cast<std::uintptr_t>(y) & 15U) == 0) {
@@ -872,7 +913,16 @@ void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state
     constexpr int kBlocks = 8192 / kSumsPerBlock;
     const int count = tokens * hidden;
     const int grid        = std::clamp((count + kSumsPerBlock - 1) / kSumsPerBlock, 1, kBlocks);
-    cpu_merge_kernel<<<grid, kMergeThreads, 0, stream>>>(mailbox, y_offset, state, out, count);
+    constexpr int packed_blocks = kBlocks / 4;
+    if (count > packed_blocks * kSumsPerBlock && count % kSumsPerLane == 0 &&
+        (reinterpret_cast<std::uintptr_t>(out) & 7U) == 0 &&
+        ((reinterpret_cast<std::uintptr_t>(mailbox) + y_offset) & 15U) == 0) {
+        cpu_merge_kernel<true>
+            <<<packed_blocks, kMergeThreads, 0, stream>>>(mailbox, y_offset, state, out, count);
+    } else {
+        cpu_merge_kernel<false>
+            <<<grid, kMergeThreads, 0, stream>>>(mailbox, y_offset, state, out, count);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
