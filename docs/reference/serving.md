@@ -121,6 +121,11 @@ Refusals come before any weight is downloaded. Each says what to do instead:
   The weights themselves are read with `O_DIRECT` on local disks and leave no page cache. The
   state count is `max(8, 2 * private continuations)` (an endpoint
   and an edit point for each conversation).
+  Beyond the tier the server pins one state's size more for each request it serves at once
+  (`--max-concurrency`), 0.5 GiB for eight requests of Qwen3.5 9B with its DFlash drafter: room for
+  copies of the states that move there next, so that no request waits for them. They come after the
+  tier and never make it smaller. Where the host cannot spare them under the same limit, the server
+  makes do with fewer, or none, and starts all the same.
 - **Pages of the page-locked memory.** The GPU reads the experts of `--expert-offload`, a host
   table and the Host tier out of page-locked host memory. On Linux the server makes that memory
   itself and has the driver lock it, in pages of 2 MiB while the host has such pieces free. The GPU
