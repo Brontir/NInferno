@@ -407,6 +407,14 @@ int full_append_case(int kv_heads, KvCacheStorage storage, int tokens = 3,
         host_v[full_input_index(kFullGroup + i, 0, 0, kv_heads)] = 0.0f;
     }
     if (storage == KvCacheStorage::Nvfp4Group16) {
+        // The rotation divides an impulse by 16 and the raw group
+        // scale divides it by another 6. Cover E4M3 midpoints across
+        // the subnormal boundary with exactly representable inputs.
+        for (int t = 1; t <= 16 && t < tokens; t++) {
+            const float impulse = (static_cast<float>(t) - 0.5f) * 0.1875f;
+            for (int d = 0; d < kFullHeadDim; d++)
+                host_v[full_input_index(d, 1, t, kv_heads)] = d == 1 ? impulse : 0.f;
+        }
         // An impulse transforms to constant groups. Alternating signs exercise
         // both signs of the same represented magnitude.
         for (int d = 0; d < kFullHeadDim; ++d) {
@@ -2039,6 +2047,14 @@ int main(int argc, char** argv) {
     for (const int tokens : {1, 16, 33, 65}) {
         failures += full_append_case(4, KvCacheStorage::Nvfp4Group16, tokens);
         failures += full_append_case(4, KvCacheStorage::Fp8KeyNvfp4Value, tokens);
+    }
+    // All packet starts are aligned except for an explicit BF16 view.
+    // The two-head route handles page tiles, the other uses row tiles.
+    for (const int heads : {2, 4}) {
+        const int threshold = 32 * device_class().sms / heads;
+        for (int t : {threshold - 1, threshold, threshold + 1})
+            failures += full_append_case(heads, KvCacheStorage::Fp8KeyNvfp4Value, t);
+        failures += full_append_case(heads, KvCacheStorage::Fp8KeyNvfp4Value, threshold, true);
     }
     failures += full_append_case(2, KvCacheStorage::Int8Group64, 129);
     // Both INT8 kernels accept BF16 source slices off a 16-byte address.

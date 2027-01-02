@@ -3699,6 +3699,10 @@ int main() {
                 if (mins) check(op, 196, 2816, t, true);
             }
         }
+        // Packet preparation, both register bands and the return to shared rows.
+        for (const int k : {1024, 2048, 2112, 2304, 4032, 4096, 4352}) {
+            if (generic::wide_takes_k(f.qtype, k)) check(Op::Linear, 64, k, 39);
+        }
         check(Op::SwiGlu, 196, 2816, generic::kWidePassTokens + 40);
         for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
             failures += check_wide_widths(f, op, 520, 2816, 230, 67U);
@@ -4126,6 +4130,9 @@ int main() {
         std::cout << "group-sums plane: " << plane_taken << " of " << plane_calls
                   << " prefill calls read it, each within one BF16 ulp of the MMA with ones\n";
     }
+    // Three blocks in the last CTA and a complete row far wider than one CTA.
+    failures += check_fp8_a8(QType::FP8_E4M3FN_B128_F32, Op::Linear, 256, 1408, 17, true, 318U);
+    failures += check_fp8_a8(QType::FP8_E4M3FN_B128_F32, Op::Add, 256, 5120, 33, true, 319U);
     // FP8 at prefill widths on the E4M3 MMA (block scales: #1254): every epilogue, a partial token
     // tile, two K blocks and more, and the speed profile keeping A16.
     for (const QType fp8 :
@@ -4135,6 +4142,10 @@ int main() {
             failures += check_fp8_a8(fp8, op, 128, 384, 17, true, 307U);
             failures += check_fp8_a8(fp8, op, 256, 512, 32, false, 311U);
         }
+    }
+    // Generic FP8 row packing at the first partial packet of each wider band.
+    for (const int k : {2176, 4224, 8320, 16512}) {
+        failures += check_fp8_a8(QType::FP8_E4M3FN_ROW_F32, Op::Linear, 256, k, 17, true, 320U);
     }
     // Two terms: a width that ends inside eight tokens, and rows that end inside a tile.
     for (const QType fp8 : {QType::FP8_E4M3FN_ROW_F32, QType::FP8_E4M3FN_ROW_BF16}) {

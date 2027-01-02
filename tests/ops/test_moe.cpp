@@ -32,6 +32,7 @@
 #include "ops/generic/generic_ring.h"
 #include "ops/prefill_widths.h"
 #include "ops/host_moe/expert_fetch.h"
+#include "ops/host_moe/host_moe.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/moe/moe_shared_gate.h"
 #include "ops/quantized_weight.h"
@@ -748,6 +749,16 @@ int check_shared_gate() {
             std::vector<std::uint16_t> x(33 * k);
             for (auto& v : x)
                 v = exact ? dyadic() : to_bf16((static_cast<int>(rng() % 2001) - 1000) / 1000.0);
+            // Make a transposition or exchange of adjacent splits visible.
+            // These exact dyadic lanes exercise both ends of each 32-value step.
+            if (exact) {
+                for (int t = 0; t < 33; ++t) {
+                    for (int i = 0; i + 63 < k; i += 64) {
+                        x[t * k + i]      = to_bf16((t + 1) / 64.0);
+                        x[t * k + i + 63] = to_bf16(-(t + 1) / 128.0);
+                    }
+                }
+            }
             std::array<std::uint16_t, 33> oracle{};
             if (exact) {
                 for (int j = 0; j < 33; ++j) {
@@ -1441,13 +1452,21 @@ int check_s8_groups() {
     }
     DeviceBuffer input(2 * x.size()), output(codes.size()), factors(groups * sizeof(float)),
         values(groups * sizeof(float));
-    check(cudaMemcpy(input.p, x.data(), input.bytes, cudaMemcpyHostToDevice), "s8 rows");
+    cudaStream_t stream = nullptr;
+    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "s8 stream");
+    check(cudaMemcpyAsync(input.p, x.data(), input.bytes, cudaMemcpyHostToDevice, stream),
+          "s8 rows");
     const moe::MoeW4a8Buffers out{static_cast<std::int8_t*>(output.p),
                                   static_cast<float*>(factors.p), static_cast<float*>(values.p), k};
-    moe::launch_moe_w4a8_quantize(input.p, k, k, rows, out, nullptr);
-    check(cudaMemcpy(codes.data(), output.p, output.bytes, cudaMemcpyDeviceToHost), "s8 codes");
-    check(cudaMemcpy(scales.data(), factors.p, factors.bytes, cudaMemcpyDeviceToHost), "s8 scales");
-    check(cudaMemcpy(sums.data(), values.p, values.bytes, cudaMemcpyDeviceToHost), "s8 sums");
+    moe::launch_moe_w4a8_quantize(input.p, k, k, rows, out, stream);
+    check(cudaMemcpyAsync(codes.data(), output.p, output.bytes, cudaMemcpyDeviceToHost, stream),
+          "s8 codes");
+    check(cudaMemcpyAsync(scales.data(), factors.p, factors.bytes, cudaMemcpyDeviceToHost, stream),
+          "s8 scales");
+    check(cudaMemcpyAsync(sums.data(), values.p, values.bytes, cudaMemcpyDeviceToHost, stream),
+          "s8 sums");
+    check(cudaStreamSynchronize(stream), "s8 sync");
+    check(cudaStreamDestroy(stream), "s8 destroy");
     if (codes != expected || sums != totals ||
         !std::all_of(scales.begin(), scales.end(), [](float s) { return s == 1.0F; })) {
         std::cerr << "W4A8 expert codes, scales or sums differ at unit scale\n";
@@ -2104,7 +2123,7 @@ int check_combine_order(int tokens, int hidden) {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
     DeviceContext context;
-    for (const int k : {1, 2, 3, 4, 6, 7, 8, 9, 12}) {
+    for (int k = 1; k <= 16; ++k) {
         const int slots = tokens * k;
         std::vector<std::uint16_t> y(slots * hidden), out(tokens * hidden), expected(out.size());
         std::vector<std::uint16_t> shared(out.size()), gate(tokens);
@@ -2692,6 +2711,76 @@ int check_sixteens(const Case& c, std::uint32_t seed) {
 
 // Each bank's refusal per stage (#311), from facts of the format alone: no weights are read, so
 // the banks are descriptions at an aligned stand-in address.
+// An offset window straddles the change from plane lanes to slot lanes.
+// Each live plane is one chunk. Empty slots have no table entry on return.
+int check_borrowed_slots() {
+    namespace m     = ops::detail::moe;
+    using Byte      = std::uint8_t;
+    using Ptr       = const Byte*;
+    constexpr int n = 268, planes = 9, stride = planes * 16;
+    DeviceBuffer bank(n * stride), arena(n * stride), owners(n * sizeof(int)),
+        tables(n * planes * sizeof(Ptr)), plan(ops::kMoeStagePlanBytes);
+    const DeviceContext dev;
+    const auto s = dev.stream;
+    m::StageArgs a{};
+    a.experts         = n;
+    a.planes          = planes;
+    a.slot_bytes      = stride;
+    a.cache.slot_base = static_cast<Byte*>(arena.p);
+    a.cache.slots     = n;
+    a.cache.expert_of = static_cast<int*>(owners.p);
+    a.plan            = plan.p;
+    std::vector<int> owner(n);
+    std::vector<Byte> source(bank.bytes);
+    std::iota(source.begin(), source.end(), Byte{0});
+    for (int i = 0; i < n; ++i) owner[i] = i % 5 == 0 ? -1 : n - 1 - i;
+    check(cudaMemcpyAsync(bank.p, source.data(), bank.bytes, cudaMemcpyHostToDevice, s),
+          "cache bank");
+    check(cudaMemcpyAsync(owners.p, owner.data(), owners.bytes, cudaMemcpyHostToDevice, s),
+          "cache owners");
+    for (int q = 0; q < planes; ++q) {
+        if (q % 3 == 0) a.tables[q / 3] = static_cast<Ptr*>(tables.p) + q * n;
+        if (q % 3 == 1) continue;
+        a.cache.bank[q]  = static_cast<Byte*>(bank.p) + 16 * q;
+        a.cache.plane[q] = stride;
+        a.at[q]          = 16 * q;
+        a.chunks[q]      = 1;
+        ++a.chunks_per_expert;
+    }
+    constexpr int first = 4;
+    for (int count : {63, 64, 65, 257}) {
+        check(cudaMemsetAsync(tables.p, 0, tables.bytes, s), "clear cache table");
+        check(cudaMemsetAsync(arena.p, 0xcc, arena.bytes, s), "clear cache slots");
+        m::launch_lend(a, first, count, s);
+        std::vector<Ptr> lent(n * planes), restored(n * planes);
+        std::vector<Byte> bytes(arena.bytes), want(arena.bytes, 0xcc);
+        check(cudaMemcpyAsync(lent.data(), tables.p, tables.bytes, cudaMemcpyDeviceToHost, s),
+              "lent slots");
+        m::launch_take_back(a, first, count, 3, s);
+        check(cudaMemcpyAsync(restored.data(), tables.p, tables.bytes, cudaMemcpyDeviceToHost, s),
+              "returned slots");
+        check(cudaMemcpyAsync(bytes.data(), arena.p, arena.bytes, cudaMemcpyDeviceToHost, s),
+              "restored payload");
+        check(cudaStreamSynchronize(s), "check cache");
+        std::vector<Ptr> expected_lent(n * planes), expected_restored(n * planes);
+        for (int i = first; i < first + count; ++i)
+            for (int q = 0; q < planes; ++q) {
+                if (q % 3 == 1) continue;
+                const int e = owner[i], to = i * stride + 16 * q;
+                std::copy_n(source.data() + std::max(e, 0) * stride + 16 * q, 16, want.data() + to);
+                if (e < 0) continue;
+                expected_lent[q * n + e]     = a.cache.bank[q] + e * stride;
+                expected_restored[q * n + e] = a.cache.slot_base + to;
+            }
+        if (lent != expected_lent || restored != expected_restored || bytes != want) {
+            std::cerr << "borrowed expert window of " << count
+                      << " slots changed the wrong bytes\n";
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Expert relocation (MoeWeights::gate_up_experts / down_experts: the expert offload's tables).
 // Every expert is copied to a shuffled place, odd ones into mapped pinned host memory, and the
 // banks are zeroed; the call's bytes equal the banks' at each width, under the plan the op picks
@@ -3312,6 +3401,86 @@ Weight stand_in_weight(QType q, std::int32_t n, std::int32_t k) {
     return qw::make_patterned_weight(q, n, k, 7U, options).device_weight(payload);
 }
 
+// Compare the mailbox selection and ordered entries against a stable CPU sort.
+// The last few experts can fit even after a larger one exceeded the budget.
+int check_cpu_priority() {
+    namespace m     = ops::detail::moe;
+    using Header    = ops::host_moe::Mailbox;
+    using Byte      = std::uint8_t;
+    using Ptr       = const Byte*;
+    constexpr int n = 64, top = 8, tokens = 16, total = top * tokens, hidden = 256;
+    DeviceContext dev;
+    const auto s = dev.stream;
+    DeviceBuffer input(tokens * hidden * 2), state(8), indices(total * 4), weights(total * 4),
+        in(n * 6 * sizeof(Ptr)), out(in.bytes), zero(16), plan(ops::kMoeStagePlanBytes);
+    PinnedHostBuffer mailbox(sizeof(Header) + input.bytes);
+    m::StageArgs a{};
+    a.plan          = plan.p;
+    a.mailbox       = mailbox.device();
+    a.x_offset      = sizeof(Header);
+    a.experts       = n;
+    a.tokens        = tokens;
+    a.top_k         = top;
+    a.hidden        = hidden;
+    a.assignments   = total;
+    a.planes        = 6;
+    a.pcie_share256 = 64;
+    a.x             = static_cast<std::uint16_t*>(input.p);
+    a.state         = static_cast<unsigned*>(state.p);
+    a.ids           = static_cast<int*>(indices.p);
+    a.weights       = static_cast<float*>(weights.p);
+    a.zero          = static_cast<Byte*>(zero.p);
+    a.arena_begin   = a.zero;
+    a.arena_end     = a.zero + 16;
+    std::vector<Ptr> base(n * 6, static_cast<Byte*>(input.p));
+    for (int q = 0; q < 2; ++q) {
+        a.tables[q] = static_cast<Ptr*>(in.p) + 3 * q * n;
+        a.out[q]    = static_cast<Ptr*>(out.p) + 3 * q * n;
+    }
+    std::vector<float> logits(total);
+    std::iota(logits.begin(), logits.end(), 0.f);
+    check(cudaMemcpyAsync(in.p, base.data(), in.bytes, cudaMemcpyHostToDevice, s), "bank");
+    check(cudaMemcpyAsync(weights.p, logits.data(), weights.bytes, cudaMemcpyHostToDevice, s),
+          "weights");
+    check(cudaMemsetAsync(input.p, 0, input.bytes, s), "activations");
+    for (int distinct : {15, 16, 17, 37, 48, 63}) {
+        std::vector<int> ids(total), count(distinct), order(distinct);
+        for (int i = 0; i < total; ++i) {
+            ids[i] = (i + 3) % distinct;
+            ++count[ids[i]];
+        }
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(),
+                         [&](int i, int j) { return count[i] > count[j]; });
+        int slots = 0;
+        std::vector<bool> cpu(distinct);
+        for (int j = distinct / 4; j < distinct; ++j) {
+            int e = order[j];
+            if (slots + count[e] > ops::host_moe::kMaxEntries) continue;
+            slots += count[e];
+            cpu[e] = true;
+        }
+        check(cudaMemsetAsync(state.p, 0, state.bytes, s), "state");
+        check(cudaMemcpyAsync(indices.p, ids.data(), indices.bytes, cudaMemcpyHostToDevice, s),
+              "experts");
+        m::launch_stage(a, 2, false, s);
+        check(cudaStreamSynchronize(s), "mailbox priority");
+        const auto* box = static_cast<const Header*>(mailbox.data());
+        if (box->entries != slots || box->seq != 1) return 1;
+        int j = 0;
+        for (int i = 0; i < total; ++i)
+            if (cpu[ids[i]]) {
+                if (box->expert[j] != ids[i] || box->token[j] != i / top ||
+                    box->weight[j] != logits[i]) {
+                    std::cerr << "CPU priority mismatch with " << distinct << " misses\n";
+                    return 1;
+                }
+                ++j;
+            }
+    }
+    return 0;
+}
+
 // Where a prompt's shared expert runs under the invariant profile (shared_in_ring_passes): behind
 // the experts if a matrix of its gate and up is one of the exact ring's, whichever of the two holds
 // it where they have two formats.
@@ -3344,6 +3513,69 @@ int check_shared_order() {
     is("the up on the ring", up, 1024, ring);
     is("neither on the ring", none, 1024, false);
     return failures;
+}
+
+// Exercise both complete packets and the scalar fallback with a real mapped
+// CPU mailbox. Reserve a page for its header, no worker needs to be running.
+int check_cpu_activations() {
+    namespace m     = ops::detail::moe;
+    using Byte      = std::uint8_t;
+    using Ptr       = const Byte*;
+    constexpr int n = 8, tokens = 3, top = 4, assignments = top * tokens;
+    DeviceContext dev;
+    const auto s = dev.stream;
+    DeviceBuffer indices(assignments * 4), weights(assignments * 4), state(8), zero(16),
+        in(n * 6 * sizeof(Ptr)), out(in.bytes), plan(ops::kMoeStagePlanBytes);
+    m::StageArgs a{};
+    a.plan          = plan.p;
+    a.experts       = n;
+    a.planes        = 6;
+    a.state         = static_cast<unsigned*>(state.p);
+    a.zero          = static_cast<Byte*>(zero.p);
+    a.arena_begin   = a.zero;
+    a.arena_end     = a.zero + 16;
+    a.assignments   = assignments;
+    a.top_k         = top;
+    a.tokens        = tokens;
+    a.pcie_share256 = 0;
+    a.ids           = static_cast<int*>(indices.p);
+    a.weights       = static_cast<float*>(weights.p);
+    std::vector<int> ids(assignments);
+    for (int i = 0; i < assignments; ++i) ids[i] = i % n;
+    std::vector<Ptr> bank(n * 6, static_cast<Byte*>(indices.p));
+    for (int q = 0; q < 2; ++q) {
+        a.tables[q] = static_cast<Ptr*>(in.p) + 3 * q * n;
+        a.out[q]    = static_cast<Ptr*>(out.p) + 3 * q * n;
+    }
+    check(cudaMemcpyAsync(indices.p, ids.data(), indices.bytes, cudaMemcpyHostToDevice, s),
+          "indices");
+    check(cudaMemcpyAsync(in.p, bank.data(), in.bytes, cudaMemcpyHostToDevice, s), "tables");
+    check(cudaMemsetAsync(weights.p, 0, weights.bytes, s), "weights");
+    for (int hidden : {1024, 1027})
+        for (int shift : {0, 1, 2}) {
+            a.hidden   = hidden;
+            a.x_offset = 4096 + (shift == 1 ? 2 : 0);
+            std::vector<std::uint16_t> x(tokens * hidden);
+            std::iota(x.begin(), x.end(), std::uint16_t{177});
+            DeviceBuffer input(2 * x.size() + 16);
+            auto* start = static_cast<std::uint16_t*>(input.p) + (shift == 2 ? 1 : 0);
+            a.x         = start;
+            PinnedHostBuffer mailbox(a.x_offset + 2 * x.size() + 16);
+            auto* begin = static_cast<Byte*>(mailbox.data()) + a.x_offset;
+            std::memset(mailbox.data(), 0x41, mailbox.size());
+            a.mailbox = mailbox.device();
+            check(cudaMemsetAsync(state.p, 0, state.bytes, s), "state");
+            check(cudaMemcpyAsync(start, x.data(), 2 * x.size(), cudaMemcpyHostToDevice, s),
+                  "input");
+            m::launch_stage(a, 2, false, s);
+            check(cudaStreamSynchronize(s), "mailbox activation");
+            if (begin[-1] != 0x41 || begin[2 * x.size()] != 0x41 ||
+                std::memcmp(begin, x.data(), 2 * x.size())) {
+                std::cerr << "CPU mailbox activation mismatch with width " << hidden << '\n';
+                return 1;
+            }
+        }
+    return 0;
 }
 
 int check_bank_refusals() {
@@ -3502,6 +3734,80 @@ int check_bank_refusals() {
     return failures;
 }
 
+// Distinct counts straddle the independent planner's publication boundary.
+// Priority ties follow the increasing expert id, including the last partial tile.
+int check_stage_priority() {
+    namespace m     = ops::detail::moe;
+    using Byte      = std::uint8_t;
+    using Ptr       = const Byte*;
+    constexpr int n = 273, planes = 6, stride = 16 * planes, slots = 79;
+    const DeviceContext dev;
+    const auto s = dev.stream;
+    DeviceBuffer bank(n * stride), staging(slots * stride), in(n * planes * sizeof(Ptr)),
+        out(in.bytes), ids(n * 3 * sizeof(int)), plan(ops::kMoeStagePlanBytes);
+    m::StageArgs a{};
+    a.plan          = plan.p;
+    a.planes        = planes;
+    a.experts       = n;
+    a.staging       = static_cast<Byte*>(staging.p);
+    a.slot_bytes    = stride;
+    a.staging_slots = slots;
+    a.arena_begin   = a.staging;
+    a.arena_end     = a.staging + staging.bytes;
+    a.ids           = static_cast<int*>(ids.p);
+    std::vector<Ptr> source(n * planes);
+    std::vector<Byte> payload(bank.bytes);
+    std::iota(payload.begin(), payload.end(), Byte{1});
+    for (int q = 0; q < planes; ++q) {
+        if (q % 3 == 0) {
+            a.tables[q / 3] = static_cast<Ptr*>(in.p) + q * n;
+            a.out[q / 3]    = static_cast<Ptr*>(out.p) + q * n;
+        }
+        a.at[q]     = 16 * q;
+        a.chunks[q] = 1;
+        ++a.chunks_per_expert;
+        for (int e = 0; e < n; ++e)
+            source[q * n + e] = static_cast<Byte*>(bank.p) + stride * e + 16 * q;
+    }
+    check(cudaMemcpyAsync(in.p, source.data(), in.bytes, cudaMemcpyHostToDevice, s),
+          "bank pointers");
+    check(cudaMemcpyAsync(bank.p, payload.data(), bank.bytes, cudaMemcpyHostToDevice, s),
+          "bank bytes");
+    for (int count : {127, 128, 129, 273}) {
+        std::vector<int> request, order(count);
+        for (int e = count; e-- > 0;) request.insert(request.end(), 1 + e % 3, e);
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [](int l, int r) { return l % 3 > r % 3; });
+        std::vector<Ptr> expect(n * planes), actual(n * planes);
+        std::vector<Byte> bytes(staging.bytes), want(staging.bytes);
+        for (int rank = 0; rank < count; ++rank) {
+            const int e = order[rank];
+            if (rank < slots)
+                std::copy_n(payload.data() + stride * e, stride, want.data() + stride * rank);
+            for (int q = 0; q < planes; ++q)
+                expect[q * n + e] =
+                    rank < slots ? a.staging + stride * rank + 16 * q : source[q * n + e];
+        }
+        a.assignments = static_cast<int>(request.size());
+        check(cudaMemcpyAsync(ids.p, request.data(), request.size() * sizeof(int),
+                              cudaMemcpyHostToDevice, s),
+              "stage ids");
+        check(cudaMemsetAsync(out.p, 0, out.bytes, s), "clear stage table");
+        check(cudaMemsetAsync(staging.p, 0, staging.bytes, s), "clear staging slots");
+        m::launch_stage(a, 3, false, s);
+        check(cudaMemcpyAsync(actual.data(), out.p, out.bytes, cudaMemcpyDeviceToHost, s),
+              "stage pointers");
+        check(cudaMemcpyAsync(bytes.data(), staging.p, staging.bytes, cudaMemcpyDeviceToHost, s),
+              "stage payload");
+        check(cudaStreamSynchronize(s), "independent priority");
+        if (actual != expect || bytes != want) {
+            std::cerr << "stage order or payload mismatch at " << count << " distinct experts\n";
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // The columns of a prompt's experts on the register MMA go by the slots an expert has, where their
 // weights are light enough to be read twice (moe.cpp rmma_columns): a layer of 256 experts, eight
 // a token.
@@ -3541,7 +3847,10 @@ int check_prestage_order() {
         DeviceBuffer table(6 * e * sizeof(Ptr)), slots(e * sizeof(int));
         std::vector<std::uint8_t> data(16 * e), packed(16 * cap), expected(16 * cap);
         for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<std::uint8_t>(i / 16);
-        bank.copy_from_host(data.data(), bank.bytes);
+        cudaStream_t stream = nullptr;
+        check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "create stream");
+        check(cudaMemcpyAsync(bank.p, data.data(), bank.bytes, cudaMemcpyHostToDevice, stream),
+              "upload bank");
         std::vector<Ptr> source(6 * e, nullptr);
         std::vector<int> order(e, -1), got(e);
         int next = 0;
@@ -3552,7 +3861,8 @@ int check_prestage_order() {
             order[i] = next;
             std::copy_n(data.data() + 16 * i, 16, expected.data() + 16 * next++);
         }
-        table.copy_from_host(source.data(), table.bytes);
+        check(cudaMemcpyAsync(table.p, source.data(), table.bytes, cudaMemcpyHostToDevice, stream),
+              "upload table");
         m::StageArgs a{};
         a.experts       = e;
         a.plan          = plan.p;
@@ -3564,11 +3874,14 @@ int check_prestage_order() {
         a.staging_slots = cap;
         a.slot_bytes    = 16;
         a.chunks[0] = a.chunks_per_expert = 1;
-        m::launch_prestage(a, static_cast<int*>(slots.p), 1, nullptr);
-        check(cudaMemcpy(got.data(), slots.p, slots.bytes, cudaMemcpyDeviceToHost),
+        m::launch_prestage(a, static_cast<int*>(slots.p), 1, stream);
+        check(cudaMemcpyAsync(got.data(), slots.p, slots.bytes, cudaMemcpyDeviceToHost, stream),
               "prestage order");
-        check(cudaMemcpy(packed.data(), staging.p, staging.bytes, cudaMemcpyDeviceToHost),
+        check(cudaMemcpyAsync(packed.data(), staging.p, staging.bytes, cudaMemcpyDeviceToHost,
+                              stream),
               "prestage payload");
+        check(cudaStreamSynchronize(stream), "wait for results");
+        check(cudaStreamDestroy(stream), "destroy stream");
         if (got != order || packed != expected) {
             std::cerr << "Prestage order or copied bytes differ at E=" << e << "\n";
             return 1;
@@ -3598,12 +3911,14 @@ int check_cache_prestage() {
     c.shared_gate    = false;
     c.epilogue       = ops::MoeEpilogue::Store;
     if (filtered_out(c.label)) { return 0; }
+    if (check_borrowed_slots() != 0) return 1;
     constexpr std::int32_t kWide = 128; // 16 assignments an expert: a prompt's call
     const auto x = random_bf16(static_cast<std::size_t>(kWide) * c.hidden, 71, -1.0, 1.0);
     std::vector<Layer> layers;
     std::vector<std::vector<std::uint16_t>> want;
     for (std::uint32_t i = 0; i < 3; ++i) { layers.push_back(make_layer(c, 81 + 20 * i)); }
     for (const Layer& l : layers) { want.push_back(run_op(c, l, x, 0, kWide, {}).out); }
+    if (check_stage_priority()) return 1;
     // The banks in mapped host memory, where the offload keeps them.
     std::vector<PinnedHostBuffer> banks;
     for (Layer& l : layers) {
@@ -3620,6 +3935,7 @@ int check_cache_prestage() {
             mapped(w->scales, plane[2] * c.experts);
         }
     }
+    if (check_cpu_priority()) return 1;
     // Eight slots a layer.
     const std::size_t slot = ops::moe_expert_slot(layers[0].weights, c.experts).bytes;
     models::ExpertCache cache({&layers[0].weights, &layers[1].weights, &layers[2].weights},
@@ -3636,6 +3952,8 @@ int check_cache_prestage() {
     expect(pre.pending == &layers[1].weights, "no copies for the target's next layer");
     expect(run_op(c, layers[1], x, 0, kWide, {}).out == want[1], "with its copies: bytes differ");
     expect(pre.pending == nullptr, "copies for a drafter's block, which no prompt call takes");
+
+    failures += check_cpu_activations();
 
     // A prompt call that ends before the layer its copies are for. They stand behind a host
     // function here, as they do behind a slow link; the next round has to wait for them.
@@ -3720,22 +4038,32 @@ int check_prestaged_tables() {
             if (q % 3 != 1)
                 source[q * e + i] = i == 0 ? a.arena_begin : static_cast<Ptr>(bank.p) + 16 * i;
     }
-    table.copy_from_host(source.data(), table.bytes);
-    out.copy_from_host(expected.data(), out.bytes);
-    slots.copy_from_host(index.data(), slots.bytes);
-    ids.copy_from_host(routed.data(), ids.bytes);
-    check(cudaMemset(stats.p, 0, stats.bytes), "clear counters");
+    cudaStream_t stream = nullptr;
+    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "create stream");
+    check(cudaMemcpyAsync(table.p, source.data(), table.bytes, cudaMemcpyHostToDevice, stream),
+          "upload table");
+    check(cudaMemcpyAsync(out.p, expected.data(), out.bytes, cudaMemcpyHostToDevice, stream),
+          "upload out");
+    check(cudaMemcpyAsync(slots.p, index.data(), slots.bytes, cudaMemcpyHostToDevice, stream),
+          "upload slots");
+    check(cudaMemcpyAsync(ids.p, routed.data(), ids.bytes, cudaMemcpyHostToDevice, stream),
+          "upload ids");
+    check(cudaStreamSynchronize(stream), "finish reading expected sentinel");
+    check(cudaMemsetAsync(stats.p, 0, stats.bytes, stream), "clear counters");
     for (int i : routed)
         for (int q = 0; q < 9; ++q) {
             auto p = source[q * e + i];
             expected[q * e + i] =
                 (index[i] >= 0 && p) ? a.prestage + a.slot_bytes * index[i] + a.at[q] : p;
         }
-    m::launch_stage(a, 1, false, nullptr);
+    m::launch_stage(a, 1, false, stream);
     std::array<unsigned long long, 8> counters{};
-    check(cudaMemcpy(got.data(), out.p, out.bytes, cudaMemcpyDeviceToHost), "prestaged tables");
-    check(cudaMemcpy(counters.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost),
+    check(cudaMemcpyAsync(got.data(), out.p, out.bytes, cudaMemcpyDeviceToHost, stream),
+          "prestaged tables");
+    check(cudaMemcpyAsync(counters.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost, stream),
           "prestaged stats");
+    check(cudaStreamSynchronize(stream), "wait for results");
+    check(cudaStreamDestroy(stream), "destroy stream");
     if (got != expected || counters != std::array<unsigned long long, 8>{0, 0, 0, 0, 1, 4, 3, 0}) {
         std::cerr << "Prestaged tables or counters differ\n";
         return 1;
@@ -4055,13 +4383,18 @@ int check_padded_input() {
     std::vector<std::uint16_t> x(rows * h + 1), y(rows * k + 2);
     for (std::size_t i = 0; i < x.size(); ++i) x[i] = static_cast<std::uint16_t>(i);
     DeviceBuffer input(x.size() * 2), out(y.size() * 2);
-    check(cudaMemcpy(input.p, x.data(), input.bytes, cudaMemcpyHostToDevice), "padded input");
+    cudaStream_t stream = nullptr;
+    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "create stream");
+    check(cudaMemcpyAsync(input.p, x.data(), input.bytes, cudaMemcpyHostToDevice, stream),
+          "padded input");
     for (int offset : {0, 1}) {
-        check(cudaMemset(out.p, 0x55, out.bytes), "padded guard");
+        check(cudaMemsetAsync(out.p, 0x55, out.bytes, stream), "padded guard");
         ops::detail::moe::launch_padded_input(static_cast<std::uint16_t*>(input.p) + offset, h, k,
                                               rows, static_cast<std::uint16_t*>(out.p) + offset,
-                                              nullptr);
-        check(cudaMemcpy(y.data(), out.p, out.bytes, cudaMemcpyDeviceToHost), "widened row");
+                                              stream);
+        check(cudaMemcpyAsync(y.data(), out.p, out.bytes, cudaMemcpyDeviceToHost, stream),
+              "widened row");
+        check(cudaStreamSynchronize(stream), "wait for results");
         for (std::size_t i = 0; i < y.size(); ++i) {
             const auto at   = i - offset;
             const auto want = at >= rows * k ? 0x5555U
@@ -4069,10 +4402,12 @@ int check_padded_input() {
                                              : x[offset + (at / k) * h + at % k];
             if (y[i] != want) {
                 std::cerr << "Padded BF16 input differs at " << i << "\n";
+                check(cudaStreamDestroy(stream), "destroy stream");
                 return 1;
             }
         }
     }
+    check(cudaStreamDestroy(stream), "destroy stream");
     return 0;
 }
 
@@ -4652,8 +4987,14 @@ int main(int argc, char** argv) {
         if (runs("layers")) {
             // Partial CTA, decode, and both sides of the 96-CTA boundary.
             // Cross it once by adding a token and once by adding eight columns.
-            for (const auto& [tokens, hidden] :
-                 {std::pair{3, 520}, {1, 2048}, {16, 2816}, {17, 2816}, {24, 2048}, {24, 2056}}) {
+            for (const auto& [tokens, hidden] : {std::pair{3, 520},
+                                                 {1, 2048},
+                                                 {4, 2048},
+                                                 {5, 2048},
+                                                 {16, 2816},
+                                                 {17, 2816},
+                                                 {24, 2048},
+                                                 {24, 2056}}) {
                 failures += check_combine_order(tokens, hidden);
             }
         }

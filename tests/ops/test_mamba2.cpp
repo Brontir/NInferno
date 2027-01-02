@@ -729,8 +729,15 @@ int main() {
         failures += check_bf16_state(geometries[0], 1, 64, true, seed += 10);
         failures += check_bf16_state(geometries[0], 1, 8, true, seed += 10);
         failures += check_bf16_state(geometries[0], 3, 40, false, seed += 10);
+        for (const int width : {1025, 1536, 1537, 2048, 2049, 3072, 3073, 4096}) {
+            failures += check_gated_norm(width, 3, 7, 5, seed += 10);
+        }
         failures += check_bf16_state(geometries[1], 3, 256, true, seed += 10);
         failures += check_bf16_state(geometries[2], 3, 17, true, seed += 10);
+        for (const int width : {64, 120, 128}) {
+            failures += check_gated_norm(width, 32, 113, 8, seed += 10);
+        }
+        failures += check_gated_norm(128, 18, 173, 0, seed += 10);
         for (const int group : {36, 40, 64, 128, 256, 512, 1024}) {
             for (const int T : {1, 5}) {
                 for (const int z_offset : {0, 8, 1}) {

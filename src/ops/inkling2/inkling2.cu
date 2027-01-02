@@ -688,6 +688,19 @@ __global__ void conv_pair_kernel(ConvPlane key, ConvPlane value, int channels, i
 // ---------------------------------------------------------------------------------------------
 // controller, norm pair
 
+__global__ void control_packet_kernel(const __nv_bfloat162* cur, const __nv_bfloat162* msg,
+                                      const __nv_bfloat162* gain, const __nv_bfloat162* forget,
+                                      __nv_bfloat162* out, std::int64_t pairs) {
+    const std::int64_t i = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;
+    if (i >= pairs) return;
+    const auto x = __bfloat1622float2(cur[i]);
+    const auto v = __bfloat1622float2(msg[i]);
+    const auto u = __bfloat1622float2(gain[i]);
+    const auto z = __bfloat1622float2(forget[i]);
+    out[i]       = __floats2bfloat162_rn(x.x - tanhf(z.x) * x.x + tanhf(u.x) * v.x,
+                                         x.y - tanhf(z.y) * x.y + tanhf(u.y) * v.y);
+}
+
 __global__ void control_kernel(const __nv_bfloat16* cur, const __nv_bfloat16* msg,
                                const __nv_bfloat16* gain, const __nv_bfloat16* forget,
                                __nv_bfloat16* out, std::int64_t n) {
@@ -743,6 +756,48 @@ __global__ void norm_pair_resident_kernel(const __nv_bfloat16* a, const __nv_bfl
         }
     }
 }
+
+// Each lane represents two adjacent scalar lanes. XOR 16..2 becomes
+// XOR 8..1, then the channels meet for the last addition.
+template <int Items>
+__global__ void norm_pair_packets_kernel(const __nv_bfloat16* a, const __nv_bfloat16* b,
+                                         __nv_bfloat16* dest, int hidden) {
+    const std::int64_t t = blockIdx.y;
+    const int half       = blockIdx.x;
+    const auto* in       = reinterpret_cast<const __nv_bfloat162*>((half ? b : a) + t * hidden);
+    auto* out            = reinterpret_cast<__nv_bfloat162*>(dest + (2 * t + half) * hidden);
+    __shared__ float sums[8];
+    float2 values[Items];
+    float lo = 0, hi = 0;
+#pragma unroll
+    for (int j = 0; j < Items; ++j) {
+        const int c = threadIdx.x + 128 * j;
+        float2 v    = make_float2(0, 0);
+        if (c < hidden / 2) v = __bfloat1622float2(in[c]);
+        values[j] = v;
+        lo += v.x * v.x;
+        hi += v.y * v.y;
+    }
+#pragma unroll
+    for (int d = 8; d > 0; d >>= 1) {
+        lo += __shfl_xor_sync(0xffffffffU, lo, d, 16);
+        hi += __shfl_xor_sync(0xffffffffU, hi, d, 16);
+    }
+    if (threadIdx.x % 16 == 0) sums[threadIdx.x / 16] = lo + hi;
+    __syncthreads();
+    float sq = 0;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) sq += sums[j];
+    const float inv = rsqrtf(sq / hidden + 1e-6F);
+#pragma unroll
+    for (int j = 0; j < Items; ++j) {
+        const int c = threadIdx.x + 128 * j;
+        if (c >= hidden / 2) continue;
+        const auto v = __floats2bfloat162_rn(values[j].x * inv, values[j].y * inv);
+        out[c]       = v;
+    }
+}
+
 
 struct ControllerNorm {
     const __nv_bfloat162 *cur, *msg, *gain, *forget, *weight;
@@ -1167,8 +1222,13 @@ __device__ __forceinline__ AttnPair fetch_attn_pair(const AttnParams& p, int bin
 // The batch row's keys through its binding (kv_address.h: a ring image or a page table row). Lane
 // l keeps dims 4l..4l+3 of every head of the group; each warp walks its split's keys two at a
 // time; the block's warps then join, and either write the output (one split) or the partial.
-template <int G, bool Wide = false>
-__global__ void attention_kernel(AttnParams p) {
+template <int G, bool Wide = false, bool Gate = false>
+__global__ void attention_kernel(AttnParams p, const __nv_bfloat16* gate = nullptr) {
+    // Replace the dependent trigger of the separate sigmoid multiply.
+    if constexpr (Gate) {
+        static_assert(Wide && G == 3);
+        if (!threadIdx.x) pdl::trigger_dependents();
+    }
     const int D = Wide ? 128 : p.d;
     const int g = blockIdx.x, col = p.first + blockIdx.y, split = blockIdx.z,
               lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -1176,7 +1236,7 @@ __global__ void attention_kernel(AttnParams p) {
     const int pos  = p.positions[col];
     const int low  = p.window ? max(0, pos - p.window + 1) : 0;
     const int n    = pos - low + 1;
-    const int span = (n + p.splits - 1) / p.splits;
+    const int span = Gate ? n : (n + p.splits - 1) / p.splits;
     const int k0 = low + split * span, k1 = min(pos + 1, k0 + span);
     // Keep the runtime rsqrt rounding, even for the full-width load path.
     const float sc          = rsqrtf(static_cast<float>(p.d));
@@ -1308,7 +1368,7 @@ __global__ void attention_kernel(AttnParams p) {
     float mt = -INFINITY;
     for (int w = 0; w < kAttnWarps; ++w) { mt = fmaxf(mt, sm[w][hh]); }
     const std::int64_t qh = static_cast<std::int64_t>(col) * p.q_heads + h;
-    if (p.splits == 1) {
+    if (Gate || p.splits == 1) {
         const float sink = __bfloat162float(p.sink[qh]);
         mt               = fmaxf(mt, sink);
     }
@@ -1317,7 +1377,7 @@ __global__ void attention_kernel(AttnParams p) {
         cw[w] = sm[w][hh] == -INFINITY ? 0.0F : expf(sm[w][hh] - mt);
         zt += sz[w][hh] * cw[w];
     }
-    if (p.splits == 1) {
+    if (Gate || p.splits == 1) {
         zt += expf(__bfloat162float(p.sink[qh]) - mt);
         __nv_bfloat16* o = p.out + qh * D;
 #pragma unroll
@@ -1325,7 +1385,13 @@ __global__ void attention_kernel(AttnParams p) {
             if (i + j >= D) { continue; }
             float sum = 0;
             for (int w = 0; w < kAttnWarps; ++w) { sum += sacc[w][hh][i + j] * cw[w]; }
-            o[i + j] = __float2bfloat16(sum / zt);
+            // The unfused multiply consumes a BF16 context.
+            const auto y = __float2bfloat16(sum / zt);
+            if constexpr (Gate)
+                o[i + j] = __float2bfloat16_rn(__bfloat162float(y) *
+                                               sigmoid(__bfloat162float(gate[qh * D + i + j])));
+            else
+                o[i + j] = y;
         }
         return;
     }
@@ -1410,13 +1476,23 @@ __global__ void attention_join_pairs_kernel(AttnParams p, const __nv_bfloat16* g
     constexpr unsigned mask = 0xffffffffU;
     const int lane = threadIdx.x, col = p.first + blockIdx.y;
     const std::int64_t qh = static_cast<std::int64_t>(col) * p.q_heads + blockIdx.x;
-    const float* part     = p.part + qh * p.splits * kAttnPart;
+    const float* part     = p.part + qh * S * kAttnPart;
     const float sink      = __bfloat162float(p.sink[qh]);
     static_assert(kAttnPart % 2 == 0 && S <= 32);
-    float ms = -INFINITY, zs = 0.0F;
-    if (lane < S) {
-        ms = part[lane * kAttnPart];
-        zs = part[lane * kAttnPart + 1];
+    // D=128 and the split stride of 130 floats both preserve
+    // pair alignment. Start the gate and partial reads together.
+    const auto* gates  = reinterpret_cast<const __nv_bfloat162*>(gate + qh * 128);
+    const float2 stats = lane < S ? *reinterpret_cast<const float2*>(part + lane * kAttnPart)
+                                  : make_float2(-INFINITY, 0.f);
+    const float ms = stats.x, zs = stats.y;
+    float2 g[2], x[S][2];
+#pragma unroll
+    for (int j = 0; j < 2; ++j) g[j] = __bfloat1622float2(gates[lane + 32 * j]);
+#pragma unroll
+    for (int i = 0; i < S; ++i) {
+        const auto* row = reinterpret_cast<const float2*>(part + i * kAttnPart + 2);
+#pragma unroll
+        for (int j = 0; j < 2; ++j) x[i][j] = row[lane + 32 * j];
     }
     float mt = sink;
 #pragma unroll
@@ -1428,22 +1504,19 @@ __global__ void attention_join_pairs_kernel(AttnParams p, const __nv_bfloat16* g
     for (int s = 0; s < S; ++s) {
         const float c   = __shfl_sync(mask, w, s);
         zt              = __fmaf_rn(__shfl_sync(mask, zs, s), c, zt);
-        const auto* row = reinterpret_cast<const float2*>(part + s * kAttnPart + 2);
 #pragma unroll
         for (int j = 0; j < 2; ++j) {
-            const float2 v = row[lane + 32 * j];
+            const float2 v = x[s][j];
             acc[j].x       = __fmaf_rn(v.x, c, acc[j].x);
             acc[j].y       = __fmaf_rn(v.y, c, acc[j].y);
         }
     }
-    auto* out         = reinterpret_cast<__nv_bfloat162*>(p.out + qh * p.d);
-    const auto* gates = reinterpret_cast<const __nv_bfloat162*>(gate + qh * p.d);
+    auto* out = reinterpret_cast<__nv_bfloat162*>(p.out + qh * 128);
 #pragma unroll
     for (int j = 0; j < 2; ++j) {
         const int i    = lane + 32 * j;
-        const float2 g = __bfloat1622float2(gates[i]);
         const float2 y = __bfloat1622float2(__floats2bfloat162_rn(acc[j].x / zt, acc[j].y / zt));
-        out[i]         = __floats2bfloat162_rn(y.x * sigmoid(g.x), y.y * sigmoid(g.y));
+        out[i]         = __floats2bfloat162_rn(y.x * sigmoid(g[j].x), y.y * sigmoid(g[j].y));
     }
 }
 
@@ -1500,7 +1573,10 @@ void launch_attention(const AttnParams& p, int columns, const __nv_bfloat16* gat
         launch.template operator()<2>();
         break;
     case 3:
-        launch.template operator()<3>();
+        if (p.splits == 1 && gate) {
+            attention_kernel<3, true, true><<<grid, 32 * kAttnWarps, 0, stream>>>(p, gate);
+        } else
+            launch.template operator()<3>();
         break;
     default:
         launch.template operator()<4>();
@@ -1853,11 +1929,26 @@ void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& ga
         need(t->numel() == cur.numel(), op, "every tensor has cur's shape");
     }
     const std::int64_t n = cur.numel();
-    control_kernel<<<static_cast<unsigned>((n + 255) / 256), 256, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(cur.data),
-        static_cast<const __nv_bfloat16*>(message.data),
-        static_cast<const __nv_bfloat16*>(gain.data),
-        static_cast<const __nv_bfloat16*>(forget.data), static_cast<__nv_bfloat16*>(out.data), n);
+    // Keep at least 32 warps per SM when halving the thread count.
+    const auto aligned = [](const Tensor& x) {
+        return reinterpret_cast<std::uintptr_t>(x.data) % alignof(__nv_bfloat162) == 0;
+    };
+    if (n % 2 == 0 && n >= 8LL * 256 * device_class().sms && aligned(cur) && aligned(message) &&
+        aligned(gain) && aligned(forget) && aligned(out)) {
+        control_packet_kernel<<<static_cast<unsigned>((n + 255) / 256), 128, 0, stream>>>(
+            static_cast<const __nv_bfloat162*>(cur.data),
+            static_cast<const __nv_bfloat162*>(message.data),
+            static_cast<const __nv_bfloat162*>(gain.data),
+            static_cast<const __nv_bfloat162*>(forget.data), static_cast<__nv_bfloat162*>(out.data),
+            n / 2);
+    } else {
+        control_kernel<<<static_cast<unsigned>((n + 255) / 256), 256, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(cur.data),
+            static_cast<const __nv_bfloat16*>(message.data),
+            static_cast<const __nv_bfloat16*>(gain.data),
+            static_cast<const __nv_bfloat16*>(forget.data), static_cast<__nv_bfloat16*>(out.data),
+            n);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -1874,11 +1965,26 @@ void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStrea
         const auto* y = static_cast<const __nv_bfloat16*>(b.data);
         auto* z       = static_cast<__nv_bfloat16*>(out.data);
         const dim3 grid(2, a.ne[1]);
-        if (a.ne[0] <= kNormThreads * 8) {
-            norm_pair_resident_kernel<8><<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
-        } else if (a.ne[0] == kNormThreads * kFullPairItems && a.ne[1] <= 8) {
+        const auto address = reinterpret_cast<std::uintptr_t>(x) |
+                             reinterpret_cast<std::uintptr_t>(y) |
+                             reinterpret_cast<std::uintptr_t>(z);
+        if (a.ne[0] == kNormThreads * kFullPairItems && a.ne[1] <= 8) {
             norm_pair_resident_kernel<kFullPairItems>
                 <<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
+        } else if (a.ne[0] % 2 == 0 && address % alignof(__nv_bfloat162) == 0) {
+            const auto launch = [&](auto kernel) {
+                kernel<<<grid, kNormThreads / 2, 0, stream>>>(x, y, z, static_cast<int>(a.ne[0]));
+            };
+            if (a.ne[0] <= kNormThreads * 8)
+                launch(norm_pair_packets_kernel<8>);
+            else if (a.ne[0] <= kNormThreads * 10)
+                launch(norm_pair_packets_kernel<10>);
+            else if (a.ne[0] <= kNormThreads * 12)
+                launch(norm_pair_packets_kernel<12>);
+            else
+                launch(norm_pair_packets_kernel<16>);
+        } else if (a.ne[0] <= kNormThreads * 8) {
+            norm_pair_resident_kernel<8><<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
         } else {
             norm_pair_resident_kernel<16><<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
         }
@@ -2157,8 +2263,9 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
         need(!gate.data || !overlaps(gate, scratch), op, "gate outside the partials");
         p.part = static_cast<float*>(scratch.data);
     }
-    const auto* fuse =
-        d == 128 && p.splits > 1 ? static_cast<const __nv_bfloat16*>(gate.data) : nullptr;
+    const auto* fuse = d == 128 && (p.splits > 1 || hq / hkv == 3)
+                           ? static_cast<const __nv_bfloat16*>(gate.data)
+                           : nullptr;
     const int most = attention_launch_columns(columns);
     for (; p.first < columns; p.first += most) {
         launch_attention(p, std::min(most, columns - p.first), fuse, stream);

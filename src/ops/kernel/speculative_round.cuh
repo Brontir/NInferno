@@ -649,8 +649,24 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
     sampling_acquire_token_mask(cfg);
     const std::uint32_t* stage = nullptr;
     if (cfg.token_mask != nullptr) {
-        sampling_stage_mask_words(cfg, col, tile_start, kSamplerPartialTileItems, mask_stage);
+        if (!sampling_stage_tile_mask(cfg, col, partial, mask_stage)) {
+            // Every in-domain score ties at minus infinity. A missing
+            // tail id is still padding, strictly below any live key.
+            const int rank = threadIdx.x;
+            if (rank < cap) {
+                const int v   = tile_start + rank;
+                const int off = sampling_partial_offset(workspace, col, partial, rank);
+                workspace.partial_keys[off] =
+                    v < token_domain ? sampling_sort_key(-CUDART_INF_F, v) : 0ull;
+            }
+            return;
+        }
         stage = mask_stage;
+    }
+    if (stage != nullptr && !sampling_has_penalties(cfg)) {
+        sampling_store_masked_tile(logits + base, token_domain, tile_start, cap, stage, workspace,
+                                   col, partial, false, topk_storage);
+        return;
     }
     // The round's tokens before column col are the first `col` drafts (see accept loop), and in a
     // side column the chain through its parent and its own token; applying the penalties before
@@ -679,6 +695,46 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
         sampling_store_tile_topk(keys, cap, workspace, col, partial, topk_storage.small);
     } else {
         sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.fp32);
+    }
+}
+
+// Four warps each collapse eight lists of up to eight keys.
+// Every group of eight lanes holds a complete descending run.
+__device__ __forceinline__ void
+speculative_merge_short(SamplingWorkspace workspace, int col, int begin, int count, int cap,
+                        SamplingMergeScratch& storage,
+                        unsigned long long (&keys)[kSamplerGroupItemsPerThread]) {
+    static_assert(kSamplerPartialsPerGroup == 32);
+    const int lane    = threadIdx.x & 31;
+    const int warp    = threadIdx.x >> 5;
+    const int j       = lane & 7;
+    const auto finish = [&](unsigned long long key) {
+#pragma unroll
+        for (int d = 4; d; d /= 2) {
+            const auto v = __shfl_xor_sync(0xffffffffu, key, d);
+            key          = (j & d) ? min(v, key) : max(v, key);
+        }
+        return key;
+    };
+    const auto reduce = [&](unsigned long long x) {
+        x = finish(max(x, __shfl_xor_sync(0xffffffffu, x, 15)));
+        return finish(max(x, __shfl_xor_sync(0xffffffffu, x, 31)));
+    };
+    if (warp < 4) {
+        const auto read = [&](int p, int rank) {
+            return p < count && rank < cap
+                       ? workspace
+                             .partial_keys[sampling_partial_offset(workspace, col, begin + p, rank)]
+                       : 0ull;
+        };
+        const int p  = warp * 8 + 2 * (lane >> 3);
+        const auto v = reduce(finish(max(read(p, j), read(p + 1, 7 - j))));
+        if (lane < 8) storage.keys[warp * 8 + lane] = v;
+    }
+    __syncthreads();
+    if (warp == 0) {
+        keys[0] = reduce(storage.keys[lane]);
+        keys[1] = 0;
     }
 }
 
@@ -771,8 +827,12 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
         keys[0] = sampling_block_max_key(best, sort_storage.keys);
         keys[1] = 0ull;
     } else {
-        sampling_merge_group<true>(workspace, col, group_begin, group_partials, cap, sort_storage,
-                                   keys);
+        if (cap <= 8)
+            speculative_merge_short(workspace, col, group_begin, group_partials, cap, sort_storage,
+                                    keys);
+        else
+            sampling_merge_group<true>(workspace, col, group_begin, group_partials, cap,
+                                       sort_storage, keys);
         sampling_store_group_topk(keys, cap, workspace, col, partial_blocks + group);
         __syncthreads();
 
@@ -784,8 +844,12 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
         __syncthreads();
         if (!is_last_group) { return; }
 
-        sampling_merge_group<true>(workspace, col, partial_blocks, group_count, cap, sort_storage,
-                                   keys);
+        if (cap <= 8)
+            speculative_merge_short(workspace, col, partial_blocks, group_count, cap, sort_storage,
+                                    keys);
+        else
+            sampling_merge_group<true>(workspace, col, partial_blocks, group_count, cap,
+                                       sort_storage, keys);
     }
 #pragma unroll
     for (int item = 0; item < kSamplerGroupItemsPerThread; ++item) {
@@ -864,14 +928,19 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
             return;
         }
 
-        sampling_normalize_support(cfg, cand_val, cand_idx, prob, &n_support, cap);
+        // A one-candidate stochastic support always draws rank zero.
+        // The skipped random variate has no persistent state.
+        int rank = 0;
+        if (cap > 1) {
+            sampling_normalize_support(cfg, cand_val, cand_idx, prob, &n_support, cap);
 
-        // A column draws the token plain decoding draws there. A side column stands at its
-        // parent's place in the text, not at its storage slot's.
-        if (tid >= 32) return;
-        const int place = col <= extent ? col : sides.parent(row, cols, col) + 1;
-        const int rank  = sampling_draw_rank(cand_idx, prob, n_support, cfg, lengths[row] + place,
-                                             kSamplePurposeDecode);
+            // A column draws the token plain decoding draws there. A side column stands at its
+            // parent's place in the text, not at its storage slot's.
+            if (tid >= 32) return;
+            const int place = col <= extent ? col : sides.parent(row, cols, col) + 1;
+            rank = sampling_draw_rank(cand_idx, prob, n_support, cfg, lengths[row] + place,
+                                      kSamplePurposeDecode);
+        }
         if (tid == 0) {
             // This branch consumes no proposal probabilities: its private distribution size holds
             // the drawn token.

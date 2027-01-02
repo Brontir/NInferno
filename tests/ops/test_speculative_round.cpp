@@ -1184,7 +1184,7 @@ int greedy_penalty_case(int token_domain) {
 
 // A verify column of NaN logits (a numerically failed forward) still selects an id of the domain:
 // NaN ranks as -inf, so the correction is id 0 and the count it increments stays in its buffer.
-int greedy_nan_column_case(int token_domain) {
+int greedy_nan_column_case(int token_domain, bool sampled = false) {
     constexpr int k = 2;
     const std::vector<std::int32_t> drafts{1, 1};
     const std::vector<std::int32_t> raw_targets{1, 1, 3};
@@ -1192,13 +1192,14 @@ int greedy_nan_column_case(int token_domain) {
                                     f32_to_bf16(-20.0F));
     std::fill(bits.begin(), bits.begin() + token_domain, std::uint16_t{0x7fc0u});
     ops::SamplingConfig config{};
-    config.temperature      = 0.0F;
+    config.temperature = sampled ? 0.75f : 0.0f;
+    if (sampled) config.top_k = 1;
     config.presence_penalty = 1.0F;
     const std::vector<std::int32_t> counts(static_cast<std::size_t>(token_domain), 0);
     const auto expected = accept_state_oracle(drafts, 0, 0, 100);
     return execute_accept_case(
-        "speculative greedy NaN column token-domain=" + std::to_string(token_domain), raw_targets,
-        bits, token_domain, drafts, 100, token_domain, config, counts, expected);
+        "speculative NaN column token-domain=" + std::to_string(token_domain), raw_targets, bits,
+        token_domain, drafts, 100, token_domain, config, counts, expected);
 }
 
 // Per-column allowed-token masks on the verify columns. The raw target argmax is deliberately
@@ -1227,7 +1228,7 @@ private:
 };
 
 int masked_accept_case(int physical_rows, int token_domain, float temperature,
-                       bool all_drafts_valid) {
+                       bool all_drafts_valid, bool sparse = false) {
     constexpr int k       = 3;
     constexpr int columns = k + 1;
     const int words       = ((((token_domain + 31) / 32) + 7) & ~7);
@@ -1250,7 +1251,13 @@ int masked_accept_case(int physical_rows, int token_domain, float temperature,
     MappedMaskWords release(1);
     for (int column = 0; column < columns; ++column) {
         std::uint32_t* row = masks.host() + static_cast<std::size_t>(column) * words;
-        for (int token = 0; token < token_domain; ++token) { row[token >> 5] |= 1u << (token & 31); }
+        if (sparse) {
+            constexpr int allowed[] = {6, 7, 11, 13};
+            row[0]                  = 1u << allowed[column];
+        } else {
+            for (int token = 0; token < token_domain; ++token)
+                row[token >> 5] |= 1u << (token & 31);
+        }
     }
     const auto disallow = [&](int column, int token) {
         masks.host()[static_cast<std::size_t>(column) * words + (token >> 5)] &=
@@ -1263,7 +1270,7 @@ int masked_accept_case(int physical_rows, int token_domain, float temperature,
 
     ops::SamplingConfig config{};
     config.temperature        = temperature;
-    config.top_k              = 1;
+    config.top_k              = sparse ? 33 : 1;
     config.seed               = 0x5eed;
     config.token_mask         = masks.device();
     config.token_mask_release = release.device();
@@ -1557,10 +1564,19 @@ int main(int argc, char** argv) {
     failures += greedy_penalty_case(257);
     failures += greedy_nan_column_case(64);
     failures += greedy_nan_column_case(257);
+    // A one-candidate stochastic column must emit its only id even
+    // when the score and the former normalization are nonfinite.
+    failures += greedy_nan_column_case(248077, true);
     failures += deterministic_sampling_case();
     failures += deterministic_sampling_case(31, 31);
     failures += deterministic_sampling_case(63, 50);
-    for (const int cap : {1, 8, 9, 20, 32, 33}) {
+    // Short supports, incomplete last groups and a winner at the
+    // end of the last group in the widest supported domain.
+    for (int cap : {2, 3, 4, 5, 6, 7, 8}) {
+        failures += deterministic_wide_topk_case(cap, false, true);
+        failures += deterministic_wide_topk_case(cap, true, true);
+    }
+    for (const int cap : {1, 2, 5, 8, 9, 20, 32, 33}) {
         failures += deterministic_wide_topk_case(cap);
         failures += deterministic_wide_topk_case(cap, true);
     }
@@ -1573,6 +1589,10 @@ int main(int argc, char** argv) {
         for (float temperature : {0.0f, 1.0f}) {
             for (bool all_valid : {false, true}) {
                 failures += masked_accept_case(physical_rows, token_domain, temperature, all_valid);
+                // Only one allowed id in the first tile. The final tile
+                // has one real token and 511 padding positions.
+                if (token_domain > 64)
+                    failures += masked_accept_case(131584, 131073, temperature, all_valid, true);
             }
         }
     }
