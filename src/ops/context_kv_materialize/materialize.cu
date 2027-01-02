@@ -325,6 +325,12 @@ void launch_mma(const Tensor& x, const Tensor& positions, const Tensor& counts, 
     CUDA_CHECK(cudaGetLastError());
 }
 
+// Only the two K-split routes use this map. The prefix is positive and
+// packed columns 0..31 are the only arguments. Multiplication by the
+// rounded-up reciprocal adds less than 31/1024 to the exact quotient.
+// That is less than 1/prefix, so truncation gives the original request.
+__device__ __forceinline__ int prefix_reciprocal(int prefix) { return (1023 + prefix) / prefix; }
+
 struct MaterializeProjectionEpilogue {
     DeviceLayerView layer;
     const int* positions;
@@ -333,12 +339,15 @@ struct MaterializeProjectionEpilogue {
     float* scratch;
     int layer_index, width, batch, min_count, max_count;
     bool value;
+    int inv = prefix_reciprocal(max_count);
 
     __device__ void store(int row, int packed_column, float result) const {
         if (packed_column >= max_count * batch) return;
-        const int column  = context_column(packed_column, width, max_count);
-        const int request = column / width, count = counts[request];
-        if (count < min_count || count > max_count || column % width >= count) return;
+        const int request = packed_column * inv >> 10;
+        const int local   = packed_column - request * max_count;
+        const int count   = counts[request];
+        if (count < min_count || count > max_count || local >= count) return;
+        const int column = request * width + local;
         if (!value)
             scratch[row + 1024LL * (packed_column + max_count * batch * layer_index)] = result;
         else {
@@ -365,9 +374,10 @@ struct MaterializeProjectionEpilogue {
 
 struct ContextPrefixColumns {
     int width, prefix;
+    int inv = prefix_reciprocal(prefix);
 
     __device__ __forceinline__ int operator()(int column) const {
-        return context_column(column, width, prefix);
+        return column + (column * inv >> 10) * (width - prefix);
     }
 };
 

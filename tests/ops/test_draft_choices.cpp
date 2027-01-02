@@ -7,6 +7,7 @@
 #include "core/decode_graph.h"
 #include "core/device.h"
 #include "ninferno/ops/argmax.h"
+#include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/speculative_round.h"
 #include "ops/op_tester.h"
 
@@ -205,6 +206,40 @@ void weigh(Expected& expected, const std::vector<ops::SamplingConfig>& configs,
             p[r]      = weighed[r].first * before / after;
         }
     }
+}
+
+int run_capped(int rows, int batch, bool active) {
+    constexpr float cap = 20.0F, scale = 0.19611614F;
+    const auto host = make_logits(rows, batch, Fill::Normal, 2725);
+    auto data       = to_device(host);
+    Tensor logits(data.p, DType::BF16, {rows, batch});
+    GuardedDeviceBuffer next_bytes(batch * 4), tokens(batch * kBest * 4), probs(batch * kBest * 4);
+    auto arrived = to_device(std::vector<int>(batch, 0));
+    ops::DraftChoices choices{.tokens        = Tensor(tokens.data(), DType::I32, {kBest, batch}),
+                              .probabilities = Tensor(probs.data(), DType::FP32, {kBest, batch}),
+                              .arrived       = Tensor(arrived.p, DType::I32, {batch})};
+    Tensor next(next_bytes.data(), DType::I32, {batch});
+    WorkspaceArena work(ops::draft_choices_workspace_bytes(rows, batch) + 256);
+    DeviceContext device;
+    const bool taken = ops::try_capped_draft_choices(logits, rows, nullptr, next, choices, work,
+                                                     cap, scale, device.stream);
+    if (active != taken) return 1;
+    device.synchronize();
+    if (work.used() != 0 || from_device<std::uint16_t>(data, host.size()) != host) return 1;
+    if (!taken) return 0;
+    const auto n = from_device<int>(next_bytes.data(), batch);
+    const auto t = from_device<int>(tokens.data(), batch * kBest);
+    const auto p = from_device<std::uint32_t>(probs.data(), batch * kBest);
+    ops::logit_softcap(logits, cap, device.stream, scale);
+    ops::draft_choices(logits, rows, nullptr, next, choices, work, device.stream);
+    device.synchronize();
+    if (n != from_device<int>(next_bytes.data(), batch) ||
+        t != from_device<int>(tokens.data(), batch * kBest) ||
+        p != from_device<std::uint32_t>(probs.data(), batch * kBest) ||
+        from_device<int>(arrived, batch) != std::vector<int>(batch, 0))
+        return 1;
+    return tokens.verify_guards("capped tokens") + probs.verify_guards("capped probabilities") +
+           next_bytes.verify_guards("capped draft");
 }
 
 // `beyond`: rows of the logits past those a draft may have, all above every other. `steps`: columns
@@ -454,6 +489,9 @@ int main() {
         return 77;
     }
     int failures = rejections();
+    failures += run_capped(131072, 15, false);
+    failures += run_capped(131072, 16, true);
+    failures += run_capped(248077, 9, true);
     // The heads of the shipped drafters (a 131072-row shortlist, the whole 262144-row vocabulary),
     // then rows that end inside a tile, a thread's sixteen and the first list.
     std::uint32_t seed = 1;

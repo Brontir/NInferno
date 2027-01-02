@@ -298,6 +298,25 @@ Measured against 81784a18b on generated inputs. All / 3.235 / 2.986 / 1.083× / 
   0.999x paired and 0.996x strict (346/540 slower, minimum 0.973x), singleton 1.260x paired
   and 1.253x strict (173/576 slower, minimum 0.945x).
 
+### Retire the longest walks early for a single Inkling prompt
+
+- **Regime.** Inkling 2 full prompt G3, single sequence only. Require a wide grid larger than the SM count, retaining the existing two-page override. Controls include interleaved requests and sliding windows. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/prompt_attention.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Each later CTA sees a longer causal history. On a single image reverse the row tile coordinate to leave short work in the partial final wave. Never interleave requests. Extra concurrency between distinct images caused cache pressure in the earlier prototype.
+- **Prediction.** 0.62 to 0.96 of original on a long request, approaching parity under very long prior context. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 376 target cases, median stage time moved from
+  261.8240 to 218.2080 us. The geometric mean paired speedup was 1.180x.
+  The confirmation ranged from 1.058x to 1.319x per GPU.
+  320 cases cleared 1.05x, 0 lost and the weakest reached 1.001x.
+  Both arms passed the independent reference and byte checks.
+
 ### Let the Inkling 2 prompt warps walk bias, scores and values without meeting
 
 Before measuring at 67c01e161 (#2493 and #2510). A CTA on a wide
@@ -886,6 +905,29 @@ Measured against 09c65fda6 on generated inputs. All / 4.452 / 3.699 / 1.204× / 
   first group and +5.90% and +0.45% in a second group. Worst full-rotation
   change -1.05% vs dispatch and -3.18% vs forced. Generated inputs,
   isolated activation, no inference timing.
+
+### Save Qwen ordinary continuations in the terminal offset RMS kernel
+
+- **Regime.** Qwen3.5-family ordinary decode, excluding Qwen4 carried states. Pair-aligned
+  contiguous BF16 rows of even width 512 through 8192, batches 1 through 8 with indexed
+  continuation slots.
+- **Counted law.** The terminal offset RMS writes a frame and a later scatter re-reads those
+  bytes after head projection. Use the existing pair kernel with another output type so a
+  rounded pair reaches both the frame and the continuation store directly. Preserve the active
+  reduction tree and one indexed row per request. No extra block and no workspace.
+- **Prediction.** Expect more than thirty percent from removing the scatter node. Compare to the
+  real offset RMS dispatcher including the short 5120 route and the strongest scatter. Keep
+  unaligned and odd width controls.
+- **Check.** Compare all result bits and all unselected slots against the two production
+  launches, check host RMS and indexed destinations plus canaries. Vary epsilon, row alignment,
+  widths and order. Require exact results and a conservative gain of 5% across the primary grid
+  on at least two GPUs. Reject repeatable control regressions above 2% in the aggregate. Report
+  slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 2.632 to 1.863 us, 1.414x paired and 1.406x
+  against the faster stock repeat. 1088/1088 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.071x on RTX 3060 at `8192_0_1_0_0`. Other confirmation groups
+  include odd 1.000x paired and 0.999x strict (46/64 slower, minimum 0.996x), offset 1.000x
+  paired and 0.998x strict (88/128 slower, minimum 0.989x).
 
 ### One channel per lane below one Qwen gate wave
 
@@ -1860,6 +1902,46 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   The broader four-tile and multi-token versions were rejected
   after regressions up to 22% and 6% respectively.
 
+### Feed Gemma 4 A16 MMA from compressed operand registers
+
+- **Regime.** The exact Gemma 4 26B-A4B prompt route decodes every
+  128×64 NVFP4 tile into a shared BF16 array before loading it
+  again for tensor cores. The conversion and reuse impose three
+  CTA barriers per K tile and 16 KiB of intermediate shared writes.
+- **Prediction.** Give each warp sixteen output rows and the entire
+  column tile. Decode only its own B fragment directly into MMA
+  registers. Use two or three raw stages with a union for the
+  epilogue. Reload after the next step starts, keeping only one
+  CTA barrier per K tile. Expect 20% lower grouped latency. Check
+  both projections, concentrated and dispersed jobs and all column
+  bounds. Preserve token map, divisor, GELU and BF16 boundaries.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Confirmation.** Use three raw stages with a tiled epilogue for
+  down and for gate/up when at most 32 tokens are available. Across
+  wider grids gate/up was close to stock. The direct quad store
+  epilogue was slower. Validate all three packing transitions,
+  sparse selections and concentrated batches on a new seed.
+- **Correction.** The 16-column down tile lost on RTX 3080. Its
+  original thread layout already gives each warp the full column
+  tile. Keep all 16-column down grids on the old algorithm.
+  Repeat on a third seed and include every fallback region.
+- **Final scope.** Retain only the 32- and 64-column A16 down
+  tiles. The register gate lost on a concentrated pool of eight
+  experts during the boundary check. Keep stock gate everywhere.
+  Include the rejected gate results and repeat on unseen inputs.
+- **Measured.** Final operator comparison across 7 boards in the selected regime,
+  1.126x, 435/560 at 1.05x or better, 4 below 1.0x, minimum 0.99832x. The weakest cell was RTX 3090 activedown64 K=704, rows=256.
+- **Scope.** With 128 candidate experts the down result was
+  1.111x, 80/112 at 1.05x or better, 0 below 1.0x, minimum 1.00587x. The 16-column down screen on the 3080 gave
+  0.940x, 0/20 at 1.05x or better, 17 below 1.0x, minimum 0.79845x. A concentrated gate on the 4070 Ti gave
+  0.845x, 0/9 at 1.05x or better, 9 below 1.0x, minimum 0.84004x. Both retain the original algorithm. The
+  initial 20% latency reduction did not hold across the selected
+  domain. The committed kernel reuses raw storage for the tiled
+  epilogue directly after the final barrier.
+
 ### Keep all eight one-term Gemma combine chains in registers
 
 - **Regime.** Gemma 4, Muse and drafter decode combines with one to eight splits and 64 to 512 features. The gap map has no isolated row for this attention-side
@@ -1880,6 +1962,25 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   2.0367 to 1.7860 us. The geometric mean paired speedup was 1.173x.
   The confirmation ranged from 1.135x to 1.216x per GPU.
   3575 cases cleared 1.05x, 15 lost and the weakest reached 0.960x.
+  Both arms passed the independent reference and byte checks.
+
+### Use a bounded integer quotient for grouped DFlash projections
+
+- **Regime.** Up to 32 packed context slots over at most eight requests. This includes compact, padded and mixed requests, both KSplit16 grids and KSplit24. Keep all ten projection stages and every key post operation. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/context_kv_materialize/materialize.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** For prefix d and 0<=column<32 the absolute error from rounding 1024/d up is strictly below 31/1024, which is below 1/d. Recover floor(column/d) by one multiply and one shift. Reuse that quotient in the packed epilogue for the request, count and local index. Avoid all division inside the K loop and at store.
+- **Prediction.** 0.68 to 0.93 of baseline with padding, near parity to 0.90 on compact inputs. Keep the aligned and four-byte fallback storage policies independent. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 224 target cases, median stage time moved from
+  208.1920 to 176.5973 us. The geometric mean paired speedup was 1.127x.
+  The confirmation ranged from 1.047x to 1.207x per GPU.
+  148 cases cleared 1.05x, 0 lost and the weakest reached 1.011x.
   Both arms passed the independent reference and byte checks.
 
 ### Keep all three Gemma 4 vision projections in the same warp
@@ -2150,6 +2251,27 @@ Earlier screen on three GPUs for a scalar shift gave 2.607 to 1.929 µs, 1.351×
   The confirmation ranged from 1.052x to 1.077x per GPU.
   1416 cases cleared 1.05x, 2 lost and the weakest reached 0.999x.
   Both arms passed the independent reference and byte checks.
+
+### Fuse soft-capping into the complete multi-wave DFlash ranking grid
+
+- **Regime.** Dense DFlash draft blocks with at least 512 full 4096-token tiles across all
+  columns. Include uncapped and smaller launches as controls.
+- **Counted law.** The first screen found a crossover at small grids, and register pressure on
+  ordinary uncapped heads. Specialize the tile transformation at compile time. Require enough
+  independent tiles to amortize the extra FP32 work. Keep smaller or uncapped launches on the
+  prior kernel. Cap and BF16-round before any comparison or exponential.
+- **Prediction.** Expect more than twenty percent on large draft slabs by avoiding an extra read
+  and write of all logits. Check both cap and scale combinations for all architectures.
+- **Check.** Check every weighted candidate and probability bit and independently sort
+  transformed BF16 scores on CPU. Exercise remapping, NaN, negative infinity, odd lengths,
+  guards and counters. Check small and uncapped controls separately. Require exact results and a
+  conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
+  control regressions above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 31.976 to 26.743 us, 1.195x paired and 1.185x
+  against the faster stock repeat. 410/544 primary cells reached 1.05x, 12 were slower. The
+  lowest primary ratio was 0.955x on RTX 5080 at `262144_1_48_2_8`. Other confirmation groups
+  include short 1.001x paired and 0.985x strict (222/544 slower, minimum 0.834x), uncapped
+  1.001x paired and 0.988x strict (202/424 slower, minimum 0.822x).
 
 ### E. Narrow-T (17-64) register-MMA load chain: a deeper ring or split loads (#619 step 12)
 - Regime: the register MMA at T 17-64. On four cards the winner is latency-bound at 2-4 warps per
@@ -5068,6 +5190,28 @@ production choice. Look for an occupancy or input-traffic explanation before dis
   1.296×, minimum 1.0513×. Whole-request ratios on the
   4090 ranged from 0.9989× to 1.0022×.
 
+### Form the complete normalized verify record in stream-local CTAs
+
+Recording a Qwen4 chain round leaves the nine state planes read-only. Move one or two warps per chunk into a single stream CTA, retain each raw value through the exact two-level sum, then write the full record. A second grid can read delayed taps directly. With at most three tokens the delayed taps all come from old history and fit in the first launch. Target at least 1.3x for 1 to 8 rows per sequence against the cooperative path. Check output, read-only state and normalized record, including remapped slots and in-place residuals. Exclude trees.
+
+Check the residual, normalized record and entire history allocation bit for bit against the stock cooperative kernel. Also check the residual and record against a separate FP64 host recurrence with absolute tolerance 0.0007. The actual operator test entry in the kit passed twice on all four GPUs with the previous PLE drafts applied on top of the reviewer branch at c100984a1. It exercises both widths, trees, short chains, range boundaries and in-place use. The probe reads device occupancy and stubs the weight-walk reservation for normal and constrained runs.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 84.178 | 64.062 | 1.314× | 372/372 | 0 | 1.095× |
+| RTX 3080 | 38.031 | 29.882 | 1.272× | 372/372 | 0 | 1.058× |
+| RTX 5080 | 23.677 | 14.599 | 1.622× | 372/372 | 0 | 1.295× |
+| RTX 5090 | 17.196 | 10.742 | 1.601× | 372/372 | 0 | 1.210× |
+| All | 33.789 | 23.408 | 1.443× | 1488/1488 | 0 | 1.058× |
+
+Keys encode hidden width, columns, batch and mode. Mode 4 is verification with separate output and direct slots. Mode 7 adds in-place output and reversed slots. Timing compares both new kernels together against the original size-selected cooperative implementation. The domain was fixed before the 11-pair repeat.
+
+CUDA 12.8.93. Isolated operators from `016320005cffdffbe23c87a0277f0f85c59404f3` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. CUDA events bracket graph replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 983711 and 11 pairs. The lowest primary ratio is on RTX 3080 at `2048-21-1-4`.
+
+The larger screen on RTX 3060, 4060 Ti and 5090 gave 33.133 to 23.553 µs, 1.407×, 972/972 at 1.05× or better, 0 slower, minimum 1.090× inside the selected range. On 4060 Ti above 256 positions the same candidate gave 267.864 to 261.224 µs, 1.025×, 6/24 at 1.05× or better, 17 slower, minimum 0.874×. These inputs keep the old path. The exploratory code includes a short-chain variant that is not shipped.
+
+Outside the primary interval, 9.892 to 8.602 µs, 1.150×, 130/192 at 1.05× or better, 54 slower, minimum 0.826×.
+
 ### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather
@@ -5119,6 +5263,32 @@ production choice. Look for an occupancy or input-traffic explanation before dis
 - **Decision.** Kept as the first form. Open: a double-buffered conv state (two 9-column halves
   and a parity word) would remove the plain call's second barrier (~2 us a step, 0.02 % of a
   ~10 ms token); not worth the state-contract change before the family runs e2e.
+
+### Keep Gemma 4's split router moving across K tiles
+
+- **Regime.** Gemma 4 26B-A4B prefill produces two exact
+  partials per logit. Every 64 channels the block waits for all
+  weight copies. A pending input and two FP32 scale vectors must
+  also arrive before the next tile can start.
+- **Prediction.** Use a fixed pair of K slices. Overlap three or
+  four activation packets per lane with a deeper asynchronous
+  weight pipeline. Keep head and tail double buffered. Recycle a
+  weight slot only after every warp has crossed the next barrier.
+  Expect at least 25% savings at moderate token counts. Check
+  larger grids for pressure on resident blocks.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Revision.** Four slots (three pending steps) and a
+  fully unrolled 22-step K split through one grid wave. Preserve
+  the two-stage walk for larger grids and uncommon split counts.
+  Repeat with the shared implementation and probe both sides of
+  the wave on each GPU. The later waves lost on Ada.
+- **Measured.** Final operator comparison across 7 boards in the selected regime,
+  1.208x, 267/267 at 1.05x or better, 0 below 1.0x, minimum 1.094x. The weakest cell was RTX 3080 active K=2816, rows=255.
+- **Scope.** Selected widths from the normal prefill threshold
+  T=17 gave 1.208x, 204/204 at 1.05x or better, 0 below 1.0x, minimum 1.094x. Selection and expert layers were excluded.
 
 ### Gemma 4 router locality in pairs of token blocks
 
@@ -5878,6 +6048,29 @@ On DFlash and DFlash2, full or clipped proposals, batch 1 to 8, the anchor looku
 
 Measured against 4f786813b on generated inputs. All / 1.350 / 1.212 / 1.114× / 6974/7920 / 345 / 0.870× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Reuse alone did not clear the multi-GPU threshold in screening. Cycling 16 addresses varies locality without guaranteeing cold cache. The extra CTA can cost more than it saves on individual shapes. The controls and slow cases are retained.
 
+### Advance short GDP prompts directly in the selected FP32 slot
+
+On row-major NemoChonk prefill the ordinary recurrence reads and writes a temporary 128 x 128 FP32 matrix for each head. For a short recurrent tail, try selecting the slot inside the transition and publishing only token-end readouts. Preserve row order, including repeated slots. Predict at least 1.05x over both vectorized transfers and the actual recurrence. Require bitwise agreement on consumed BF16 positions and the entire FP32 pool. Test wider rows against the actual staged or lanes dispatch before extending the gate.
+
+Compare the entire FP32 pool including unselected slots and every BF16 token-end readout bitwise with stock. Earlier positions have zero queries. Check that stock writes zero and the new kernel leaves a 0xc1c1 canary. The initial checker compared these intentionally different scratch cells and stopped. No times from it are used. The production op fixture also checks the FP64 recurrence, repeated slots, read-only verification, alias rejection and fallback cases. It passed 51 calls per run in 8 runs across 6 cards with the probe in the kit.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 67.407 | 32.912 | 2.048× | 189/189 | 0 | 1.515× |
+| RTX 3080 | 35.175 | 19.260 | 1.827× | 189/189 | 0 | 1.426× |
+| RTX 3090 | 34.524 | 19.259 | 1.793× | 189/189 | 0 | 1.476× |
+| RTX 4060 Ti | 34.566 | 18.525 | 1.866× | 189/189 | 0 | 1.558× |
+| RTX 4070 Ti | 27.258 | 15.096 | 1.805× | 189/189 | 0 | 1.488× |
+| RTX 5080 | 22.569 | 13.708 | 1.647× | 189/189 | 0 | 1.321× |
+| RTX 5090 | 18.824 | 11.754 | 1.601× | 189/189 | 0 | 1.303× |
+| All | 31.783 | 17.727 | 1.793× | 1323/1323 | 0 | 1.303× |
+
+Keys encode heads, tokens per row, steps, batch and repeated-slot mode. A zero mode selects distinct reversed slots. Use 64 live value rows out of 128, including full padded state updates. At 24 heads, three steps, two tokens and distinct slots the result was 36.630 to 19.258 µs, 1.902×, 35/35 at 1.05× or better, 0 slower, minimum 1.581×. The timing includes both original vectorized transfers and the staged or lanes kernel selected for the actual SM count. It excludes expansion, gather and host allocation.
+
+CUDA 12.8.93. Isolated operators from `016320005cffdffbe23c87a0277f0f85c59404f3` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. CUDA events bracket graph replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 73915 and 11 pairs. The lowest primary ratio is on RTX 5090 at `4-3-2-3-0`.
+
+The wider ps3 run gave 30.566 to 16.739 µs, 1.826×, 189/189 at 1.05× or better, 0 slower, minimum 1.303× through six steps and 34.168 to 27.115 µs, 1.260×, 528/567 at 1.05× or better, 10 slower, minimum 0.952× beyond six. RTX 4060 Ti above six steps gave 36.920 to 31.066 µs, 1.189×, 69/81 at 1.05× or better, 5 slower, minimum 0.952×. The predeclared short limit keeps that entire regime on stock. The separate ps4 repeat uses the formatted production kernel with a different seed and additional heads, batches and alias patterns.
+
 ### Publish wide expert picks directly to the short assignment planner
 
 The generic fused route above 256 experts reloads each selected id
@@ -6585,6 +6778,32 @@ control is excluded from all D256 speedup counts.
   control cases outside the 96-CTA boundary.
 - **Measured.** Final operator comparison across 4 boards in the selected regime,
   1.359x, 4057/4144 at 1.05x or better, 1 below 1.0x, minimum 0.987x. The weakest cell was RTX 4060 Ti top2f0 K=3584, rows=13.
+
+### Feed the sparse 257-row router from a private rotating K32 ring
+
+- **Regime.** The short BF16 MMA route (Qwen sparse prefill)
+  uses 48 KiB to double-buffer K256. Four warps share the
+  columns. Even a one-token tail pays for all 32 columns.
+- **Prediction.** Decouple the warp schedules with four, six or
+  eight K32 stages in 6–12 KiB, aligned for the paired activation
+  matrix load introduced by the prior router. Rotate each eight-
+  value sector to avoid bank conflicts. Expect at least 20% shorter
+  on underfilled grids. Test all three stock regions. Preserve the
+  contiguous K16 accumulation order, 257th gate score and padding.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Confirmation.** Keep eight K32 stages while all 17×ceil(T/8)
+  warp tiles fit on distinct SMs and within the first original
+  32-column block. Repeated reads past that point lost throughput.
+  Wider asynchronous slabs lost on a 4060 Ti. Check every width
+  through the cap using the original narrow and both long grids as
+  controls. The 4060 Ti has not yet run the K32 screen.
+- **Measured.** Final operator comparison across 7 boards in the selected regime,
+  1.398x, 160/160 at 1.05x or better, 0 below 1.0x, minimum 1.058x. The weakest cell was RTX 3090 activen1 K=2048, rows=25.
+- **Scope.** Selected widths from the ordinary Q8 prompt threshold
+  of 20 tokens gave 1.303x, 44/44 at 1.05x or better, 0 below 1.0x, minimum 1.058x. Preserve the short NVFP4 SIMT path.
 
 ### Split generic R64 rotation into eight-head tiles on short grids
 
@@ -11977,6 +12196,27 @@ The comparison including A8 preparation cost yielded 96/192 at least 1.05×, min
   order, bias and activation semantics. Require model coverage and
   a gain over the best previous eligible implementation on more
   than one GPU. Do not select by GPU name or model identifier.
+
+### Reuse quantized lattice successors immediately and native ones from 128 pairs
+
+- **Regime.** DFlash2 lattices with matched Q8 or GGML Q4_0 codebooks under 128 predecessor
+  pairs, and with BF16 books between 128 and 383 pairs. Other sizes are controls.
+- **Counted law.** With tiny BF16 grids the extra occupancy of staging outweighed reuse. Keep
+  this route below the existing quantized boundary of 128 pairs. For statically quantized books
+  eliminate the repeated decode even on small grids. Keep dynamic readers and the existing
+  paired reader elsewhere.
+- **Prediction.** Expect more than fifteen percent for both active codec categories. Require
+  control neutrality across both the small BF16 route and larger paired grids.
+- **Check.** Check every probability and id bit against the stock dispatcher including its
+  original pair cutoff. Check double precision host dequantization, candidate sets, guards and
+  total probability. Include dependent, capped and noised draws. Require exact results and a
+  conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
+  control regressions above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 3 GPUs gave 8.211 to 6.497 us, 1.263x paired and 1.256x
+  against the faster stock repeat. 1511/1533 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.021x on RTX 3090 at `6_1_1_3_0`. Other confirmation groups
+  include large 1.000x paired and 0.996x strict (2431/3654 slower, minimum 0.962x), short
+  1.000x paired and 0.994x strict (224/357 slower, minimum 0.952x).
 
 ### BL.1. Remove selector masks and separate the shared-memory lane pair
 

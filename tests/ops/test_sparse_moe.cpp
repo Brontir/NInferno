@@ -1133,6 +1133,14 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
     int failures        = 0;
     std::size_t witness = 0;
     if (profile.routed_gate_up == QType::Q8_G32_FP16) {
+        // A 257-row router needs 17 warps for each eight-token packet.
+        const int edge = std::min(32, execution.multiprocessor_count / 17 * 8);
+        if (edge > 0) {
+            const ops::ScopedPrefillRoutes prefill;
+            for (int n : {edge - 1, edge, edge + 1}) {
+                failures += fixture.run(execution, n, 0, n == edge);
+            }
+        }
         // Both sides of the short router grid limit on this device.
         const int boundary = execution.multiprocessor_count / 17 * 32;
         if (boundary >= 32 && boundary <= 4096) {

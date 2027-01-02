@@ -25,6 +25,12 @@ namespace ninferno::ops {
 void rmsnorm(const Tensor& x, const Tensor& weight, float eps, bool unit_offset, Tensor& out,
              cudaStream_t stream);
 
+// Offset RMS into the frame and the corresponding continuation slots.
+// Destinations are distinct, valid slot indices as for scatter. Returns
+// false without launching if this layout or epilogue is unsupported.
+bool try_rmsnorm_offset_store(const Tensor& x, const Tensor& weight, float eps, Tensor& out,
+                              const Tensor& destinations, Tensor& store, cudaStream_t stream);
+
 /**
  * Try to write [rmsnorm(a, wa), rmsnorm(b, wb)] into one contiguous BF16 [2D,T]
  * output, first a then b within each token. Inputs are contiguous BF16 [D,T] and

@@ -313,6 +313,16 @@ bool try_gdp_decode(const GdpPlanes& in, Tensor& states, const Tensor& slots, Te
     return true;
 }
 
+bool try_gdp_prefill(const GdpPlanes& in, Tensor& states, const Tensor& slots, int steps,
+                     Tensor& out, cudaStream_t stream) {
+    if (!valid_gdp_planes(in, states, slots, out)) return false;
+    const int n = in.q.ne[2] / slots.ne[0];
+    if (steps < 2 || steps > 4 || n < 2 * steps || n % steps || n > 6 || !takes_recurrent_path(n))
+        return false;
+    detail::gated_delta_net::launch_gdp_prefill(in, states, slots, steps, out, stream);
+    return true;
+}
+
 bool try_gdp_verify(const GdpPlanes& in, const Tensor& states, const Tensor& slots, int steps,
                     int value_dim, Tensor& out, cudaStream_t stream) {
     if (!valid_gdp_planes(in, states, slots, out)) return false;

@@ -1275,6 +1275,15 @@ int main() {
                 fixture.dead_routed(), kPool);
     int failures = fixture.dead_routed() > 0 ? 0 : 1;
     failures += check_dead_expert(fixture);
+    // Two K splits and two expert blocks per token tile.
+    // Check the final single-wave tile and the first wider grid.
+    const int boundary = 16 * (device_class().sms / 4);
+    if (boundary > 16 && boundary < g4::kSliceMax) {
+        for (const int tokens : {boundary - 1, boundary, boundary + 1}) {
+            failures += run_case(fixture, tokens, true, g4::Route::PrefillA16,
+                                 g4::A4Input::PerExpert, tokens == boundary);
+        }
+    }
     failures += check_route_boundaries();
     // Every router logit ties. Keep expert inputs distinct so a map
     // error is visible in the output at each warp-count transition.
@@ -1342,9 +1351,9 @@ int main() {
     failures += check_prefill_token_invariance(fixture, ops::Gemma4MoeActivations::A16Only);
     // The invariant route profile: the A16 prefill route at every width, against the oracle at
     // the live-column transitions, and every width against the widest call.
-    for (const int tokens : {1, 4, 16, 17, 32, 33}) {
-        failures +=
-            run_case(fixture, tokens, true, g4::Route::PrefillA16, g4::A4Input::PerExpert, false);
+    for (const int tokens : {1, 4, 15, 16, 17, 31, 32, 33, 63, 64, 65}) {
+        failures += run_case(fixture, tokens, true, g4::Route::PrefillA16, g4::A4Input::PerExpert,
+                             tokens == 32 || tokens == 65);
     }
     failures += check_prefill_token_invariance(fixture, ops::Gemma4MoeActivations::A16Only, true);
     failures += check_prefill_token_invariance(fixture, ops::Gemma4MoeActivations::Recorded, true);

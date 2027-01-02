@@ -81,6 +81,13 @@ void draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* 
                    Tensor& next, DraftChoices& choices, WorkspaceArena& workspace,
                    cudaStream_t stream);
 
+// Same contract as draft_choices on logits transformed by logit_softcap
+// and rounded back to BF16. Leaves logits unmodified. Returns false
+// without writing anything when the grid is too small to fuse.
+bool try_capped_draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
+                              Tensor& next, DraftChoices& choices, WorkspaceArena& workspace,
+                              float cap, float scale, cudaStream_t stream);
+
 /**
  * Whether chains that have `done` drafts each draft one more.
  *

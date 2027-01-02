@@ -464,10 +464,10 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
             constexpr int tile   = 2;
             constexpr int groups = kCandidates / tile;
             const int pair_tiles = (args.steps - 1) * groups;
-            // Grouping trades active blocks for reuse. Static quantized
-            // books also eliminate a full successor decode per pair.
-            const bool paired =
-                (!Generic || Fixed != Codec::Bf16) && pair_tiles * batch >= (Generic ? 128 : 384);
+            // Static quantized books save a full successor decode per
+            // predecessor pair. BF16 benefits from more active blocks
+            // when the entire lattice has fewer than 128 pairs.
+            const bool paired = Generic ? Fixed != Codec::Bf16 : pair_tiles * batch >= 128;
             if (paired) {
                 const dim3 grid(1 + pair_tiles, batch);
                 selector_transition_tile_kernel<tile, Fixed><<<grid, 512, 0, stream>>>(args, edges);

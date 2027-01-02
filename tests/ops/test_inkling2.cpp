@@ -1243,8 +1243,9 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
 // q.k / sqrt(128) below -180 or a bias of -128, so its exponential rounds to zero.
 // V counts the surviving keys by residue. Check the right boundary of the bias
 // and multiple turns through the two tiles without a quadratic dot product oracle.
+template <int t, int prior>
 int attention_wide() {
-    constexpr int t = 1025, prior = 1087, keys = prior + t, d = 128, dr = 16;
+    constexpr int keys = prior + t, d = 128, dr = 16;
     constexpr int hq = 24, hkv = 8, extent = 1024;
     std::vector<int> pos(t);
     std::vector<float> q(t * hq * d), r(t * hq * dr), sink(t * hq), b(extent * dr);
@@ -1475,7 +1476,10 @@ int main() {
     // supported devices. Exercise a page boundary and a single image.
     failures += attention_case(0, 68, 274u, KvLayout::Paged, 35);
     failures += attention_case(17, 17, 275u, KvLayout::Ring, 42);
-    failures += attention_wide();
+    failures += attention_wide<1025, 1087>();
+    // Reverse the grid over a full prompt without history. This ends
+    // one token before a complete group of thirty wide tiles.
+    failures += attention_wide<1279, 0>();
     failures += attention_case(37, 37, 157u, KvLayout::Images, 45);
     failures += attention_case(70, 33, 158u, KvLayout::Ring, 61);
     failures += attention_case(0, 200, 159u, KvLayout::Paged, 140);
