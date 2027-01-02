@@ -3723,6 +3723,10 @@ int main() {
         // up rows off a tile of scales, calls of less than a tile of tokens, of some and of two
         // passes.
         if (f.qtype == QType::NVFP4) {
+            // The first row requiring a ninth warp and the last row fitting twelve.
+            check(Op::Linear, 1060, 4160, 65);
+            check(Op::Add, 1060, 6144, 129);
+            check(Op::Linear, 1060, 6208, 63);
             for (const std::int32_t k : {512, 2688, 2880, 4096}) {
                 for (const std::int32_t t : {17, 64, 97, 200, generic::kWidePassTokens + 9}) {
                     check(Op::Linear, 1060, k, t);
