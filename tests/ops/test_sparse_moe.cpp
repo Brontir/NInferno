@@ -1181,6 +1181,13 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
             failures += fixture.run(execution, t, 0, t == 8 || t == 9 || t == 16);
         }
     }
+    if (profile.routed_gate_up == QType::Q8_G32_FP16) {
+        // Cross the last 8-column packet and the 64-column limit.
+        const ops::ScopedPrefillRoutes prefill;
+        for (int t : {55, 56, 57, 63, 64, 65}) {
+            failures += fixture.run(execution, t, 0, t == 56 || t == 64);
+        }
+    }
     if (profile.routed_gate_up != QType::Q8_G32_FP16) {
         // Decode and the adaptive path would hide some of these shapes.
         // Seven experts occur in every row, forcing a second job above 32 columns.
