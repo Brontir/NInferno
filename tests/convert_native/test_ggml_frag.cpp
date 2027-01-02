@@ -16,6 +16,7 @@
 #include "convert/expert_layout.h"
 #include "convert/gguf.h"
 #include "convert/relayout.h"
+#include "core/ggml_block_layout.h"
 #include "core/ggml_frag.h"
 #include "core/weight_view.h"
 
@@ -157,6 +158,35 @@ void test_random_rows() {
             // A Q4_0 row of fewer than four blocks is all tail.
             check(changed == (format != QType::GGML_Q4_0 || k >= 128), what + ": changed");
         }
+    }
+}
+
+void test_split_planes() {
+    // Decompose three rows independently and reconstruct the third
+    // from unaligned planes with guard bytes on the output.
+    constexpr int groups = 7;
+    for (const auto& facts : kFormatFacts) {
+        const auto f = facts.q;
+        if (!ggml_plane_bytes(f).code) continue;
+        const auto r  = ggml_block_ranges(f);
+        const auto cb = r.code_end - r.code_begin, hb = r.high_end - r.high_begin,
+                   db    = r.d_end - r.d_begin;
+        const int stride = groups * r.size;
+        auto raw         = random_bytes(3 * stride, static_cast<std::uint32_t>(f) + 73);
+        std::vector<std::uint8_t> code(3 * groups * cb + 1), high(3 * groups * hb + 1),
+            scale(3 * groups * db + 1), out(stride + 2, 0xa7);
+        for (int i = 0; i < 3 * groups; i++) {
+            const auto* src = raw.data() + i * r.size;
+            std::copy_n(src + r.code_begin, cb, code.data() + 1 + i * cb);
+            if (hb) std::copy_n(src + r.high_begin, hb, high.data() + 1 + i * hb);
+            if (db) std::copy_n(src + r.d_begin, db, scale.data() + 1 + i * db);
+        }
+        ggml_published_row(f, QuantLayout::GgmlPlanes, ggml_block_values(f) * groups,
+                           code.data() + 1, hb ? high.data() + 1 : nullptr,
+                           db ? scale.data() + 1 : nullptr, 2, out.data() + 1);
+        check(std::equal(out.begin() + 1, out.end() - 1, raw.begin() + 2 * stride),
+              "packed GGML row");
+        check(out.front() == 0xa7 && out.back() == 0xa7, "GGML plane guards");
     }
 }
 
@@ -730,6 +760,7 @@ int main(int argc, char** argv) {
         test_maps();
         test_random_rows();
         test_geometry();
+        test_split_planes();
         test_rule();
         test_relayout();
         test_restored_copy();
