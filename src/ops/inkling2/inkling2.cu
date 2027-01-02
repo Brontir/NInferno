@@ -2071,7 +2071,9 @@ void inkling2_message_pairs(const Tensor (&cur)[3], const Tensor (&msg)[4], Tens
         h <= 2048
             ? (common ? controller_pairs_kernel<8, true> : controller_pairs_kernel<8, false>)
             : (common ? controller_pairs_kernel<16, true> : controller_pairs_kernel<16, false>);
-    if (h == kNormThreads * kFullPairItems && t <= 8) {
+    // The full nine-stripe form also avoids the partially populated
+    // sixteen-stripe pass on a prompt that fits the L2 guard above.
+    if (h == kNormThreads * kFullPairItems) {
         kernel = common ? controller_pairs_kernel<kFullPairItems, true>
                         : controller_pairs_kernel<kFullPairItems, false>;
     }

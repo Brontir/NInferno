@@ -1544,6 +1544,25 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   groups include singleton 0.995x (105/192 slower, minimum 0.938x), wide 0.995x (529/768
   slower, minimum 0.909x).
 
+### Keep independent message planes resident past decode
+
+- **Regime.** Inkling 2 message pairs, H2304, t>8, six or four controller planes under the existing L2 limit. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The resident nine-term path drops one publication fence, seven predicates per lane and runtime index arithmetic. Outside tiny decode the 16-term form does seven zero accumulations on each row. Neither the grid nor the existing L2 fallback changes.
+- **Prediction.** 0.72 to 0.9 of current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 548 target cases, median stage time moved from
+  3.4643 to 2.7977 us. The geometric mean paired speedup was 1.209x.
+  The confirmation ranged from 1.160x to 1.276x per GPU.
+  540 cases cleared 1.05x, 0 lost and the weakest reached 1.020x.
+  Both arms passed the independent reference and byte checks.
+
 ### Load Inkling 2 attention gate and value stripes beside split statistics
 
 - **Regime.** D128 attention decode, aligned gated split joins, every split count from two through sixteen. The gap map has no isolated row for this attention-side
