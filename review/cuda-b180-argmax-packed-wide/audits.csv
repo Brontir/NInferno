@@ -1,0 +1,15 @@
+phase,gpu,cuda,log
+screen,RTX 3080,12.8.93,arg audits passed
+screen,RTX 3090,12.8.93,arg audits passed
+screen,RTX 4090,12.8.93,arg audits passed
+screen,RTX 5060 Ti,12.8.93,arg audits passed
+screen,RTX 5070 Ti,12.8.93,arg audits passed
+confirm,RTX 3060,12.8.93,arg audits passed
+confirm,RTX 3070,12.8.93,arg audits passed
+confirm,RTX 4060 Ti,12.8.93,arg audits passed
+confirm,RTX 4070 Ti,12.8.93,arg audits passed
+confirm,RTX 5080,12.8.93,arg audits passed
+confirm,RTX 2080 Ti,12.8.93,arg audits passed
+confirm,RTX 3090,12.8.93,arg audits passed
+confirm,RTX 5060 Ti,12.8.93,arg audits passed
+confirm,RTX 5070 Ti,12.8.93,arg audits passed
