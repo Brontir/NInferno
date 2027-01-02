@@ -218,7 +218,6 @@ struct PrefillWorkspace {
     Tensor router_square; // FP32 [rows]
     Tensor local_rank;    // I32 [8C]
     Tensor tile_counts;   // I32 [tiles*128]
-    Tensor tile_bases;    // I32 [tiles*128]
     Tensor offsets;       // I32 [129]
     Tensor job_experts;   // I32 [max jobs]
     Tensor job_columns;   // I32 [max jobs]
@@ -253,7 +252,6 @@ PrefillWorkspace allocate_prefill_workspace(Arena& arena, std::int32_t capacity)
     out.router_square              = arena.alloc(DType::FP32, {rows}, 256);
     out.local_rank                 = arena.alloc(DType::I32, {assignments}, 256);
     out.tile_counts                = arena.alloc(DType::I32, {kExperts * tiles}, 256);
-    out.tile_bases                 = arena.alloc(DType::I32, {kExperts * tiles}, 256);
     out.offsets                    = arena.alloc(DType::I32, {kExperts + 1}, 256);
     out.job_experts                = arena.alloc(DType::I32, {jobs}, 256);
     out.job_columns                = arena.alloc(DType::I32, {jobs}, 256);
