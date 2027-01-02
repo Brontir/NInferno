@@ -3605,6 +3605,26 @@ L2. Compare all ids, actual route weights, metadata, inverse
 maps and endpoint FMAs. Cover ties, signed zero, nonfinite
 values and the unchanged forced route in the same trials.
 
+### Make the four pool warps publish QSA prefill masks
+
+- **Regime.** QSA prefill selecting all completed pools (at most 512) instead of taking a dense causal route. Includes the 24-head geometry and invariant prefill. Target 3x on wide prompts from 512 rows, test all widths through 2051 visible keys. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_qsa/index.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The screen favored four warps per pool. Only the first warp needs the retained pool and key phase. Have each emit one selection row with integer rank arithmetic. Keep raw and normalized keys bitwise identical and skip both the query GEMM and a launch. Time only joint preparation plus selection, excluding any GEMM savings.
+- **Prediction.** 0.25 to 0.70 of joint preparation plus selection, with more gain at large widths. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 760 target cases, median stage time moved from
+  3.9667 to 2.1721 us. The geometric mean paired speedup was 2.258x.
+  The confirmation ranged from 1.909x to 2.883x per GPU.
+  760 cases cleared 1.05x, 0 lost and the weakest reached 1.363x.
+  Both arms passed the independent reference and byte checks.
+  On wide prefill at W >= 512 the confirmation measured 3.452x over 208 cases.
+
 ### Fill adjacent small QSA pool masks in subwarps
 
 - **Regime.** Qwen4 QSA all-pools prefix, 128 to 1023 rows, up to 8 mask words. The gap map has no isolated row for this attention-side

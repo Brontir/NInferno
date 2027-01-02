@@ -796,6 +796,25 @@ int check_prepare_tails(cudaStream_t stream, int width = 3) {
         std::fprintf(stderr, "prepare tail: pool-only output differs\n");
         return 1;
     }
+    // The mask-producing path has no query or query scratch. Use the
+    // widest admissible visibility envelope to check trailing zeroes.
+    constexpr int words = 17;
+    DeviceBuffer scores(512 * batch * 4), bits(std::size_t(words) * width * batch * 4);
+    const ops::Qwen4QsaSelection sel{Tensor(scores.p, DType::FP32, {512, 1, batch}),
+                                     Tensor(bits.p, DType::I32, {words, width, batch}), 2051};
+    CUDA_CHECK(cudaMemsetAsync(f.d_pooled.p, 0x7f, f.d_pooled.bytes, stream));
+    CUDA_CHECK(cudaMemsetAsync(bits.p, 0x55, bits.bytes, stream));
+    ops::qwen4_qsa_index_prepare(Tensor{}, Tensor(dk.p, DType::BF16, {128, width, batch}),
+                                 f.norms(), rows, f.index_cache(), no_query, stream, &sel);
+    cuda_synchronize(stream);
+    if (pools != from_device<std::uint16_t>(f.d_pooled.p, pools.size())) return 1;
+    const auto mask = from_device<std::uint32_t>(bits.p, bits.bytes / 4);
+    for (int col = 0; col < width * batch; ++col) {
+        const int count = col % width < valid[col / width] ? pos[col] / 4 + 1 : 0;
+        for (int i = 0; i < words * 32; ++i) {
+            if (((mask[col * words + i / 32] >> (i % 32)) & 1u) != unsigned(i < count)) return 1;
+        }
+    }
     std::vector<double> expected(q.size(), 0.0);
     int errors = 0;
     for (int b = 0; b < batch; ++b) {
