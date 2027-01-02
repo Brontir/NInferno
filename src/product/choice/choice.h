@@ -240,6 +240,9 @@ struct ModelFacts {
     // The output head's weights (vocabulary x hidden): what a step reads once whatever the
     // schedule.
     double head_params = 0;
+    // The rows of an output head stored as BF16, of which a narrow step leaves out those that
+    // cannot win (ops::head_call); 0: of another format, or unknown.
+    double bf16_head_rows = 0;
     // A family without a launch census of its own that runs on another family's decode graph
     // (PlanTargetShape::decode_graph: Qwen4 on the Qwen 3.5 executor): that graph's census
     // (kDecodeLaunches) and the kernels its own ops add a step, counted from its geometry.
