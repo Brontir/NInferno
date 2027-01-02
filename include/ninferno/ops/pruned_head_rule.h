@@ -3,7 +3,7 @@
 // Which calls of an output head leave out the rows that cannot win (ops/pruned_head.h). The
 // engine's verify and the price of a round ask the same rule (spec/round_cost.h). No device, no Op.
 
-#include "ninferno/types.h"
+#include "core/format_facts.h"
 
 #include <cstdint>
 
