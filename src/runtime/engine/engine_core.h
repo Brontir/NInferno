@@ -1895,7 +1895,7 @@ private:
         // What a call for this prompt alone is about to read; 0: it reads others too, or the step
         // takes what an earlier call has read and runs nothing.
         const std::uint32_t read_alone = beside_it.empty() ? joint_tokens(*request) : 0;
-        auto progress = instance_.program->advance_prefill(
+        auto progress                  = instance_.program->advance_prefill(
             *request->sequence, &program_call.failed_timing(), masks.source(), widest, beside_it);
         const auto unit_ns =
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
