@@ -1830,8 +1830,13 @@ void TextContext::qwen4_qsa_attend(const Qwen4IndexerParameters& indexer, std::i
     const ops::Qwen4QsaIndexNorms norms{indexer.query_norm, indexer.key_norm, config_.rms_norm_eps,
                                         config_.rope_parameters->rope_theta};
     const auto raw = queries.data ? queries.view({dim, heads, view.width, view.batch}) : Tensor{};
+    // The INT8 prefill cut passes only the remaining rows to the selector.
+    // Keep the projection width and all raw keys, including any pool that
+    // spans this cut. Reserve the packed grid for long, mostly dense calls.
+    const bool suffix = ph == Phase::Prefill && view.batch == 1 && !view.rows.valid_columns.data &&
+                        dense < view.width && view.width >= 1024 && 8LL * dense >= 7LL * view.width;
     ops::qwen4_qsa_index_prepare(raw, keys.view({dim, view.width, view.batch}), norms, view.rows,
-                                 cache, query, s);
+                                 cache, query, s, suffix ? dense : 0);
     if (dense == view.width * view.batch) { return; }
     // The rows past the dense context: all of them, or one sequence's last.
     const std::int32_t width = view.width - dense;

@@ -90,11 +90,16 @@ struct Qwen4QsaIndexNorms {
  * slots of the completed pools are the only cache bytes written; their pages must be
  * materialized. CUDA Graph capturable for fixed W, B and tensor views; one launch.
  *
+ * query_begin > 0 restricts query writes to [query_begin, W). This takes
+ * one unpadded sequence, both query tensors and query_begin < W.
+ * All completed pools are still prepared from the original ranks.
+ *
  * index_q and query both empty: the pools alone, for rows no attention of this call asks for.
  */
 void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
                              const Qwen4QsaIndexNorms& norms, const Qwen4QsaRows& rows,
-                             const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream);
+                             const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream,
+                             std::int32_t query_begin = 0);
 
 /**
  * The selection of a call, caller-owned device buffers sized by max_keys, the largest r + 1 of a
