@@ -2109,8 +2109,9 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
         auto state    = call.state;
         state.data    = call.state.data + call.state.slot_stride * row.state_slot;
         Tensor of_row = res.slice(2, row.begin, row.count);
-        ops::qwen4_ple_post(key.slice(1, row.begin, row.count), value.slice(1, row.begin, row.count),
-                            of_row, of_row, pp.post, state, call.round, row.count, 1, ws, s);
+        ops::qwen4_ple_post(key.slice(1, row.begin, row.count),
+                            value.slice(1, row.begin, row.count), of_row, of_row, pp.post, state,
+                            call.round, row.count, 1, ws, s);
     }
     dump(residual, T, "ple_res", s);
 }
@@ -2708,10 +2709,10 @@ void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x
         slots.push_back(row.state_destination_slot);
         counts.push_back(static_cast<std::int32_t>(row.tokens));
     }
-    const auto count  = static_cast<std::int32_t>(rows.size());
-    Tensor context    = work_.alloc(DType::I32, {ngram * len});
-    Tensor slot_ids   = work_.alloc(DType::I32, {count});
-    Tensor committed  = work_.alloc(DType::I32, {count});
+    const auto count = static_cast<std::int32_t>(rows.size());
+    Tensor context   = work_.alloc(DType::I32, {ngram * len});
+    Tensor slot_ids  = work_.alloc(DType::I32, {count});
+    Tensor committed = work_.alloc(DType::I32, {count});
     copy_from_host(tokens.data(), context, s);
     copy_from_host(slots.data(), slot_ids, s);
     copy_from_host(counts.data(), committed, s);
@@ -2720,10 +2721,9 @@ void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x
     auto* conv = static_cast<float*>(state.conv_history.data);
     for (const PrefillRow& row : rows) {
         if (row.state_source_slot == row.state_destination_slot) { continue; }
-        CUDA_CHECK(cudaMemcpyAsync(conv + stride * row.state_destination_slot,
-                                   conv + stride * row.state_source_slot,
-                                   static_cast<std::size_t>(stride) * sizeof(float),
-                                   cudaMemcpyDeviceToDevice, s));
+        CUDA_CHECK(cudaMemcpyAsync(
+            conv + stride * row.state_destination_slot, conv + stride * row.state_source_slot,
+            static_cast<std::size_t>(stride) * sizeof(float), cudaMemcpyDeviceToDevice, s));
     }
     const auto* slot_ptr = static_cast<const std::int32_t*>(slot_ids.data);
     qwen4_state_load(state, slot_ptr, table_rows, count, s);
@@ -2808,7 +2808,7 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
                                   .count     = static_cast<std::int32_t>(rows[r].tokens),
                                   .table_row = table_rows.slice(0, static_cast<std::int32_t>(r), 1),
                                   .envelope  = {keys, keys},
-                                  .dense      = 0,
+                                  .dense     = 0,
                                   .state_slot = rows[r].state_destination_slot});
     }
     ScopedPositions scoped_cache(active_cache_positions_, positions);
@@ -2822,7 +2822,8 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
     Tensor xf = prefill_hidden_.data != nullptr ? matrix_window(prefill_hidden_, len)
                                                 : work_.alloc(DType::BF16, {carried_hidden(), len});
     // What the head reads: of Qwen4 the head mixer's output, xf carries its final residual.
-    Tensor xh = config_.qwen4 ? work_.alloc(DType::BF16, {dimension(config_.hidden_size), len}) : xf;
+    Tensor xh =
+        config_.qwen4 ? work_.alloc(DType::BF16, {dimension(config_.hidden_size), len}) : xf;
     if (config_.qwen4) {
         qwen4_prefill_rows(rows, x, tap, xh, xf, table_rows);
     } else {
