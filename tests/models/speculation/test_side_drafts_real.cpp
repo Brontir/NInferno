@@ -1,5 +1,5 @@
-// Side drafts (SpeculativeOptions::side_draft_tokens) on a real model with its MTP drafter or a
-// DFlash2 one.
+// Side drafts (SpeculativeOptions::side_draft_tokens) on a real model with its MTP drafter, a
+// DFlash or a DFlash2 one.
 //
 // A round gives a row's verify columns to the likeliest places of its chain and beside it. Where
 // the chain breaks it may go on from a column beside it, whose keys, values and recurrent state
@@ -29,7 +29,8 @@
 // NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT names a Gemma 4, NINFERNO_TEST_GEMMA4_SIDE_DRAFTER its MTP
 // assistant; NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT a Qwen 3.5, 3.6 or 3.8 with its MTP layer;
 // NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT one of them with a DFlash2 drafter in it, or beside
-// it in NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_DRAFTER; NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT a
+// it in NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_DRAFTER; NINFERNO_TEST_QWEN3_5_DFLASH_SIDE_ARTIFACT and
+// _DRAFTER the same with a DFlash one (no copies); NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT a
 // Muse Glimmer 1.5, NINFERNO_TEST_DENSE_DFLASH2_SIDE_DRAFTER its DFlash2 drafter (one row's copy
 // alone without side drafts too). A model without its variables is left out, and
 // with none the test skips.
@@ -72,6 +73,11 @@ struct Subject {
     ninferno::SpeculativeBackend backend = ninferno::SpeculativeBackend::Mtp;
     std::uint32_t depth                  = 5; // the drafts of its chain
     bool copies_alone                    = false; // its rounds verify one without side drafts too
+
+    // The copy window of `tokens`: none behind a DFlash drafter, whose rounds verify no copies.
+    [[nodiscard]] std::uint32_t copies(std::uint32_t tokens) const {
+        return backend == ninferno::SpeculativeBackend::DFlash ? 0 : tokens;
+    }
 
     // The side drafts that fill a verify of sixteen columns.
     [[nodiscard]] std::uint32_t most() const { return 15 - depth; }
@@ -388,7 +394,7 @@ void together(const Subject& subject, std::span<const Reference> references) {
     ninferno::EngineOptions options        = options_for(subject, sides);
     options.max_concurrency                = 4;
     options.kv_capacity                    = ninferno::KvCapacityPolicy::explicit_capacity(16384);
-    options.speculative.ngram_draft_tokens = 15;
+    options.speculative.ngram_draft_tokens = subject.copies(15);
     options.context_cache.enabled          = true;
     options.context_cache.host_state_slots = 4;
     options.context_cache.host_kv_capacity_bytes = std::size_t{256} << 20;
@@ -410,7 +416,8 @@ void together(const Subject& subject, std::span<const Reference> references) {
         copies += first.back().speculative.copy_rounds;
     }
     std::cout << "four at once: " << mended << " mended rounds, " << copies << " copy rounds\n";
-    check(mended > 0 && copies > 0, "four at once: no mended round or no copy round");
+    check(mended > 0 && (copies > 0 || subject.copies(15) == 0),
+          "four at once: no mended round or no copy round");
     for (std::size_t i = 0; i < references.size(); ++i) {
         // The next turn resumes from what the first one's rounds left, and says the same as a
         // request that computes it all.
@@ -524,7 +531,7 @@ void roomy(const Subject& subject, std::span<const Reference> references) {
             options_for(subject, ninferno::SpeculativeOptions::kSideDraftsAuto);
         options.speculative.side_drafts = {
             {.draft_tokens = subject.depth, .rows = 1, .columns = 4}};
-        options.speculative.ngram_draft_tokens = 63;
+        options.speculative.ngram_draft_tokens = subject.copies(63);
         options.max_concurrency                = places;
         // Two contexts at most: one request runs, and the 27B's eight lanes fit a card of 16 GB.
         options.kv_capacity = ninferno::KvCapacityPolicy::explicit_capacity(std::min(places, 2U) *
@@ -578,8 +585,10 @@ void run(const Subject& subject) {
         alone(subject, sides, references);
     }
     context_end(subject, references.front(), 0, subject.most());
-    context_end(subject, passage, 63, subject.most());
-    copying(subject, passage, references.front(), subject.most());
+    if (subject.copies(63) != 0) {
+        context_end(subject, passage, 63, subject.most());
+        copying(subject, passage, references.front(), subject.most());
+    }
     together(subject, std::span<const Reference>(references).last(4));
     joined(subject, references.front(), std::span<const Reference>(references).last(3));
     references.push_back(passage);
@@ -614,6 +623,14 @@ int main() {
           .turn     = "<|im_end|>\n<|im_start|>user\n",
           .backend  = ninferno::SpeculativeBackend::DFlash2,
           .depth    = 7},
+        {.name     = "Qwen 3.5 with DFlash",
+          .artifact = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH_SIDE_ARTIFACT"),
+          .drafter  = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH_SIDE_DRAFTER"),
+          .user     = "<|im_start|>user\n",
+          .answer   = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          .turn     = "<|im_end|>\n<|im_start|>user\n",
+          .backend  = ninferno::SpeculativeBackend::DFlash,
+          .depth    = 7},
         {.name         = "Muse Glimmer with DFlash2",
           .artifact     = std::getenv("NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT"),
           .drafter      = dense_drafter != nullptr ? dense_drafter : "",
@@ -638,7 +655,8 @@ int main() {
     if (!ran) {
         std::cout << "SKIP: set NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT and "
                      "NINFERNO_TEST_GEMMA4_SIDE_DRAFTER, NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT, "
-                     "NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT, or "
+                     "NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT, "
+                     "NINFERNO_TEST_QWEN3_5_DFLASH_SIDE_ARTIFACT, or "
                      "NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT and "
                      "NINFERNO_TEST_DENSE_DFLASH2_SIDE_DRAFTER\n";
         return 77;
