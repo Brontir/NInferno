@@ -123,4 +123,17 @@ void qwen4_ple_advance_tokens(Qwen4RuntimeState& state, const std::int32_t* toke
                               std::int32_t rows, std::int32_t sequences, const std::int32_t* slots,
                               cudaStream_t stream);
 
+// The state, history and column-count selectors for up to eight pieces.
+// Each pointed-to scalar is a separate I32 allocated in the prompt's workspace.
+struct Qwen4PieceWords {
+    struct Word {
+        std::int32_t* address;
+        std::int32_t value;
+    };
+
+    Word words[24];
+};
+
+void qwen4_write_piece_words(const Qwen4PieceWords& pack, int count, cudaStream_t stream);
+
 } // namespace ninferno::models::qwen3_5::execution
