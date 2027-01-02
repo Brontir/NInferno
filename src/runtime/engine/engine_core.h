@@ -1761,6 +1761,11 @@ private:
         return std::min(kJointPromptTokens, instance_.program->prefill_chunk());
     }
 
+    [[nodiscard]] bool have_waiting_requests() const {
+        std::lock_guard lock(queue_mutex_);
+        return !pending_.empty();
+    }
+
     // Whether the admitted prompts wait for a request whose state is being copied in, to be read
     // with it.
     [[nodiscard]] bool prompts_wait_for_another() const noexcept {
@@ -2963,6 +2968,13 @@ private:
                         prompts_open) &&
                     consume_admission_check()) {
                     (void)try_admit_one();
+                    // One that had nothing to copy is there already: then the next.
+                    if (!materializing_ && admission_check_pending_.load(std::memory_order_acquire) &&
+                        have_waiting_requests() && joint_prompts().open) {
+                        set_host_work_class(HostWorkClass::Control);
+                        finish_engine_phase(boundary, EngineHostPhase::Boundary);
+                        continue;
+                    }
                     membership = scheduler_.build_round_membership(slots_, max_concurrency_);
                 }
                 copy_ahead();
