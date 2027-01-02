@@ -615,8 +615,8 @@ struct ExactSums {
         }
     }
 
-    // Sets share `mine` of the memory back, once its sums are in the outputs: a wide tile has no
-    // register left for it before.
+    // Sets share `mine` of the memory back, once its sums are in the outputs: before, a tile of 80
+    // columns on sm_120a has no register left for it.
     template <class Parts>
     __device__ __forceinline__ void set_back(const Parts& parts_of, int lane, int mine) const {
         uint4* const part = parts_of(mine);
@@ -1074,7 +1074,9 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
         const int warp = row_at / 16 + l.warp;
         return x.parts + static_cast<std::size_t>((i * (Rows / 16) + warp) * kTiles) * 32 + l.lane;
     };
-    constexpr bool kLate = Planes == 2 && Columns > kRingMaxColumns;
+    // A tile past kRingMaxColumns sets its sums' memory back once its outputs are stored.
+    constexpr bool kSetsBack = Direct || M::kSetsBack;
+    constexpr bool kLate     = kSetsBack && Columns > kRingMaxColumns;
     // Ends a tile whose units of this share are done: into the outputs with the sums of the shares
     // it goes on in, or for the CTA it began in. The first half of a pair speaks for both.
     const auto close = [&](int tile) {
@@ -1088,8 +1090,7 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
                 sums.leave(parts_of, l.lane, mine, [&] { return share_of(begin); });
             } else {
                 const int last = share_of(begin + grid.steps - 1);
-                sums.template gather<(Direct || M::kSetsBack) && !kLate>(parts_of, l.lane, mine,
-                                                                         last);
+                sums.template gather<kSetsBack && !kLate>(parts_of, l.lane, mine, last);
                 int skip = 0;
                 if constexpr (Args::kPasses) skip = pass_of(a) * a.tokens;
                 a.store(tile * Rows + row_at + l.warp * 16 + l.q, l, sums, skip);
