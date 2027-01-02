@@ -1991,9 +1991,9 @@ private:
         // The next turns are expected over 32 requests. Where fewer have been seen a conversation
         // that began counts for that many too, or a young server's system prompt gives way to the
         // ends of chats nobody comes back to (DECISIONS 528).
-        const std::uint32_t begins_alike = static_cast<std::uint32_t>(
-            std::uint64_t{kDemandWindowCapacity} * kPaceUnit /
-            std::max(out.records.size(), kFewestSeen));
+        const std::uint32_t begins_alike =
+            static_cast<std::uint32_t>(std::uint64_t{kDemandWindowCapacity} * kPaceUnit /
+                                       std::max(out.records.size(), kFewestSeen));
         for (std::size_t index = 0; index < out.records.size(); ++index) {
             const PrefixDemandRecord& demand = *out.records[index];
             if (demand.begins || &demand == planned) {

@@ -3974,8 +3974,8 @@ void test_a_beginning_counts_as_a_share_of_the_requests_seen() {
         usual.nameless.observe(0);
         const std::uint32_t share = request <= 8 ? 4 * kPaceUnit : 32 * kPaceUnit / request;
         require(manager.prefix_expected_uses(system) ==
-                    share + expected_uses(RetentionClass::RecentPrivate, pace_of({1}),
-                                          request + 1U, usual),
+                    share + expected_uses(RetentionClass::RecentPrivate, pace_of({1}), request + 1U,
+                                          usual),
                 "a beginning did not count as its share of the requests seen");
     }
 }
@@ -5921,8 +5921,7 @@ int main() {
     run_test("way of a capture", test_a_capture_saves_the_way_from_the_shared_beginning);
     run_test("prompt end", test_a_prompt_end_is_published_in_spare_room);
     run_test("beginnings", test_a_beginning_counts_by_the_conversations_behind_it);
-    run_test("share of the requests seen",
-             test_a_beginning_counts_as_a_share_of_the_requests_seen);
+    run_test("share of the requests seen", test_a_beginning_counts_as_a_share_of_the_requests_seen);
     run_test("own anchors", test_a_capture_takes_the_place_of_an_own_anchor);
     run_test("take-over", test_a_request_takes_only_its_conversation_over);
     run_test("own checkpoint", test_request_does_not_ask_for_its_own_checkpoint);
