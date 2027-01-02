@@ -146,9 +146,9 @@ namespace {
 // 02.12). A wider call keeps the one flushed call.
 constexpr std::int32_t kCopiesMaxTokens = 32;
 static_assert(kCopiesMaxTokens == ninferno::ops::route_analyzer::kMaxTokens);
-// A fit race times every speed-profile width as the round runs it, layer after layer over the
-// weight copies: up to eight sequences of fifteen drafts and their verified token.
-constexpr std::int32_t kFitRaceMaxTokens = 128;
+// A measurement plan times every speed-profile width as the round runs it, layer after layer over
+// the weight copies: up to eight sequences of fifteen drafts and their verified token.
+constexpr std::int32_t kPlanMaxTokens = 128;
 
 using namespace ninferno;
 namespace generic = ninferno::ops::detail::generic;
@@ -276,7 +276,7 @@ int route_tune_main(int argc, char** argv) {
                                             "byte count");
         }
         const bool fit_races                 = opt.count("--fit-races") != 0;
-        const std::int32_t copies_max_tokens = fit_races ? kFitRaceMaxTokens : kCopiesMaxTokens;
+        const std::int32_t copies_max_tokens = measure_only ? kPlanMaxTokens : kCopiesMaxTokens;
         if (fit_races && (!measure_only || opt.at("--fit-races") != "1" || !opt.count("--graph") ||
                           opt.at("--graph") != "1")) {
             throw std::invalid_argument("--fit-races 1 requires --measure-only and --graph 1");
