@@ -1300,6 +1300,8 @@ ResolvedSpeculation resolve_planned_speculation(
                                               : *best->round_facts;
         }
     }
+    // Without such a pair the file's own weights still price a plain step and its experts' misses.
+    if (!out.planned_facts && options.facts) { out.planned_facts = *options.facts; }
     return out;
 }
 
