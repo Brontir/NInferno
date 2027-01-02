@@ -64,6 +64,19 @@ struct Qwen4RuntimeState {
 // Whether this build has the QSA Ops (until then Qwen4 attends densely).
 [[nodiscard]] bool qwen4_qsa_available() noexcept;
 
+// MTP consumes the next token in each independent prompt. Only the last
+// token of a span can come from the host or a compact sampling result.
+struct Qwen4Shift {
+    struct Boundary {
+        int last, sample, next, backend;
+    };
+
+    Boundary ends[8];
+};
+
+void qwen4_prepare_backend(const Qwen4Shift& shift, int rows, int tokens, const int* ids,
+                           const int* sampled, int* shifted, int* backend, cudaStream_t stream);
+
 // Binds the history plane (conv_rows PLE rows, then the aux row) and allocates the working token
 // history for its slots and the QSA tails of trunk_layers + mtp_layers layers over table_rows KV
 // table rows (again whenever the plane or the geometry differs from the bound one).

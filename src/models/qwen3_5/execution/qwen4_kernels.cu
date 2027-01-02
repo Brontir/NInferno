@@ -480,6 +480,35 @@ Tensor qwen4_round_index_keys(const Qwen4RuntimeState& state, std::int32_t colum
     return Tensor(keys.data, DType::BF16, {keys.ne[0], columns, layers});
 }
 
+namespace {
+
+__global__ void prepare_backend(const __grid_constant__ Qwen4Shift shift, int rows, int tokens,
+                                const int* ids, const int* sampled, int* shifted, int* backend) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < rows) backend[i] = shift.ends[i].backend;
+    if (i >= tokens) return;
+    for (int j = 0; j < rows; ++j) {
+        const auto e = shift.ends[j];
+        if (e.last == i) {
+            shifted[i] = e.sample < 0 ? e.next : sampled[e.sample];
+            return;
+        }
+    }
+    shifted[i] = ids[i + 1];
+}
+
+} // namespace
+
+void qwen4_prepare_backend(const Qwen4Shift& shift, int rows, int tokens, const int* ids,
+                           const int* sampled, int* shifted, int* backend, cudaStream_t stream) {
+    if (rows < 1 || rows > 8 || tokens < rows || shift.ends[rows - 1].last != tokens - 1) {
+        throw std::invalid_argument("Qwen4 MTP prompt boundaries");
+    }
+    prepare_backend<<<(static_cast<unsigned>(tokens) + 255) / 256, 256, 0, stream>>>(
+        shift, rows, tokens, ids, sampled, shifted, backend);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_t conv_rows,
                       std::int32_t trunk_layers, std::int32_t mtp_layers, std::int32_t table_rows) {
     const Tensor& conv_history    = plane;
