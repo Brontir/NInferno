@@ -747,6 +747,11 @@ int main() {
         for (const int width : {64, 120, 128}) {
             failures += check_gated_norm(width, 32, 113, 8, seed += 10);
         }
+        for (int group : {504, 512, 520, 1016, 1024, 1032}) {
+            for (int tokens : {1, 8, 64}) {
+                failures += check_gated_norm(group, 8, tokens, 8, seed += 10);
+            }
+        }
         failures += check_gated_norm(128, 18, 173, 0, seed += 10);
         for (const int group : {36, 40, 64, 128, 256, 512, 1024}) {
             for (const int T : {1, 5}) {

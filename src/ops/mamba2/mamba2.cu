@@ -533,12 +533,16 @@ __device__ const __nv_bfloat16* norm_group(GroupedInput y, int, int, int gi) {
 // the wait; y and z after it - z is the input projection's, and the projection, the conv and the
 // scan each release their dependent early, so only the scan's completion orders it. y and z are not
 // const __restrict__: nvcc hoisted their read-only loads above griddepcontrol.wait (Runs = 4).
-template <int Runs, int Groups = 1, class Input = const __nv_bfloat16*>
+template <int Runs, int Groups = 1, class Input = const __nv_bfloat16*, bool Full = false>
 __global__ void __launch_bounds__(Groups == 4 ? 64 : 32)
     gated_norm_warp_kernel(Input y, const __nv_bfloat16* z, std::int64_t ldz,
                            const __nv_bfloat16* __restrict__ w, int rows, int group, float eps,
                            __nv_bfloat16* __restrict__ out) {
     if (threadIdx.x == 0) pdl::trigger_dependents();
+    if constexpr (Full) {
+        static_assert(Groups == 1);
+        group = Runs * 256;
+    }
     // Up to 128 features need only sixteen lanes. The omitted
     // XOR 16 adds the unused half warp's zero to a sum of squares.
     static_assert(Groups == 1 || (Groups == 4 && Runs == 1));
@@ -582,13 +586,24 @@ __global__ void __launch_bounds__(Groups == 4 ? 64 : 32)
     for (int i = 0; i < Runs; ++i) {
         const int f = (lane + 32 * i) * 8;
         if (f >= group) continue;
-        const auto* wh = reinterpret_cast<const __nv_bfloat16*>(&wr[i]);
         uint4 packed;
-        auto* o = reinterpret_cast<__nv_bfloat16*>(&packed);
+        if constexpr (Full) {
+            // Preserve the round to BF16 before the gain. Each product
+            // of two BF16 inputs rounds directly to BF16 as before.
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const auto v2 = __floats2bfloat162_rn(v[i][2 * j] * inv, v[i][2 * j + 1] * inv);
+                reinterpret_cast<__nv_bfloat162*>(&packed)[j] =
+                    __hmul2(v2, reinterpret_cast<const __nv_bfloat162*>(&wr[i])[j]);
+            }
+        } else {
+            const auto* wh = reinterpret_cast<const __nv_bfloat16*>(&wr[i]);
+            auto* o        = reinterpret_cast<__nv_bfloat16*>(&packed);
 #pragma unroll
         for (int j = 0; j < 8; ++j) {
             const float n = __bfloat162float(__float2bfloat16_rn(v[i][j] * inv));
             o[j]          = __float2bfloat16_rn(bf(wh[j]) * n);
+        }
         }
         *reinterpret_cast<uint4*>(out + col * rows + r0 + f) = packed;
     }
@@ -974,6 +989,10 @@ void mamba2_gated_norm(const Tensor& y, const Tensor& z, const Tensor& weight, s
                                    yp, zp, ldz, wp, rows, group, eps, op));
         } else if (runs == 1) {
             launch(gated_norm_warp_kernel<1>);
+        } else if (group == 512) {
+            launch(gated_norm_warp_kernel<2, 1, const __nv_bfloat16*, true>);
+        } else if (group == 1024) {
+            launch(gated_norm_warp_kernel<4, 1, const __nv_bfloat16*, true>);
         } else if (runs == 2) {
             launch(gated_norm_warp_kernel<2>);
         } else {
