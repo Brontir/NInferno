@@ -1,0 +1,5 @@
+gpu,decode_graph_parts,acceptance_profile_checks
+RTX_3060,passed,45
+RTX_4070_Ti,passed,45
+RTX_5080,passed,45
+RTX_5090,passed,45

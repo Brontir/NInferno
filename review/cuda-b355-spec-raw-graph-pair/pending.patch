@@ -1,0 +1,84 @@
+--- a/src/ops/kernel/sampling_device.cuh
++++ b/src/ops/kernel/sampling_device.cuh
+@@ -269,22 +269,22 @@
+     }
+ }
+ 
+-// Two descending half-runs per warp. A loser of two oppositely
+-// paired lists of sixteen is already outside the first sixteen.
+-template <class Key>
+-__device__ __forceinline__ Key sampling_tile_sixteen(Key a, Key b, Key* scratch) {
++// A loser of oppositely paired lists of Width is outside the first Width.
++// At four ranks all eight warp lists can be folded by warp zero.
++template <int Width, class Key>
++__device__ __forceinline__ Key sampling_tile_short(Key a, Key b, Key* scratch) {
+     const int lane    = threadIdx.x & 31;
+     const int warp    = threadIdx.x >> 5;
+     const auto finish = [&](Key x) {
+ #pragma unroll
+-        for (int delta = 8; delta; delta /= 2) {
++        for (int delta = Width / 2; delta; delta /= 2) {
+             const Key other = __shfl_xor_sync(0xffffffffu, x, delta);
+             x               = lane & delta ? min(x, other) : max(x, other);
+         }
+         return x;
+     };
+ #pragma unroll
+-    for (int width = 2; width <= 16; width *= 2) {
++    for (int width = 2; width <= Width; width *= 2) {
+ #pragma unroll
+         for (int delta = width / 2; delta; delta /= 2) {
+             const bool low = bool(lane & width) != bool(lane & delta);
+@@ -294,17 +294,29 @@
+             b              = low ? max(b, y) : min(b, y);
+         }
+     }
+-    a = finish(max(a, b));
+-    a = finish(max(a, __shfl_xor_sync(0xffffffffu, a, 31)));
+-#pragma unroll
+-    for (int n = kSamplingTileWarps; n > 1; n /= 2) {
+-        if (warp < n && lane < 16) scratch[warp * 16 + lane] = a;
++    const auto collapse = [&](Key key) {
++#pragma unroll
++        for (int d = 2 * Width; d <= 32; d *= 2)
++            key = finish(max(key, __shfl_xor_sync(0xffffffffu, key, d - 1)));
++        return key;
++    };
++    a = collapse(finish(max(a, b)));
++    if constexpr (Width == 4) {
++        if (lane < 4) scratch[warp * 4 + lane] = a;
+         __syncthreads();
+-        if (warp < n / 2) {
+-            const Key* pair = scratch + warp * 32;
+-            a               = finish(max(pair[lane], pair[31 - lane]));
+-        }
+-        scratch += n * 16;
++        if (warp == 0) a = collapse(scratch[lane]);
++    } else {
++        static_assert(Width == 16);
++#pragma unroll
++        for (int n = kSamplingTileWarps; n > 1; n /= 2) {
++            if (warp < n && lane < 16) scratch[warp * 16 + lane] = a;
++            __syncthreads();
++            if (warp < n / 2) {
++                const Key* pair = scratch + warp * 32;
++                a               = finish(max(pair[lane], pair[31 - lane]));
++            }
++            scratch += n * 16;
++        }
+     }
+     return a;
+ }
+@@ -317,8 +329,10 @@
+     const int lane = threadIdx.x & 31;
+     // Create a bitonic 64-key run from two oppositely ordered halves in each warp.
+     Key a = keys[0], b = keys[1];
+-    if (cap <= 16) {
+-        a = sampling_tile_sixteen(a, b, scratch);
++    if (cap <= 4) {
++        a = sampling_tile_short<4>(a, b, scratch);
++    } else if (cap <= 16) {
++        a = sampling_tile_short<16>(a, b, scratch);
+     } else {
+ #pragma unroll
+         for (int width = 2; width <= 32; width *= 2) {
