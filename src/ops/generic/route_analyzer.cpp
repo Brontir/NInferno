@@ -639,7 +639,8 @@ constexpr double kL2Held       = 0.7;    // of the L2, what a call's weight or i
 bool queue_scored(const Card& c, QType q, const KernelFacts& r) {
     if (c.cc < 75 || !r.loop || !r.loop->stream || emulated(r)) return false;
     return q == QType::Q4_G64_FP16 || q == QType::Q5_G64_FP16 || q == QType::Q6_G64_FP16 ||
-           q == QType::BF16 || (is_ggml_block(q) && r.loop->stream->chain);
+           q == QType::BF16 || format_facts(q).u4_zp_group != 0 ||
+           (is_ggml_block(q) && r.loop->stream->chain);
 }
 
 // The loads of a K trip that wait for the DRAM one after another: a lone warp's trip beside its
