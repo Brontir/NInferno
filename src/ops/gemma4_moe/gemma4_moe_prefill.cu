@@ -727,7 +727,7 @@ struct DownOutput {
 #endif // !NINFERNO_WITHOUT_NVFP4: the A4 tier
 
 // ---- A16 grouped GEMM ---------------------------------------------------------------------------
-// BF16 activations against NVFP4 weights decoded in shared memory. e2m1 times
+// BF16 activations against NVFP4 weights decoded to BF16. e2m1 times
 // an e4m3 scale has at most five significant bits and stays inside the BF16
 // exponent range, so the decoded tile is the stored weight exactly; the divisor
 // is applied to the FP32 accumulator.
@@ -755,11 +755,15 @@ struct A16Traits<A16Mode::Down> {
     static constexpr int kRowBlocks  = kHidden / kA16BN;
 };
 
+template <int Columns, int Depth>
+struct A16Raw {
+    __nv_bfloat16 activation[Depth][Columns * kA16BK];
+    std::uint8_t codes[Depth][kA16BN * kA16BK / 2];
+    std::uint8_t scales[Depth][kA16BN * 4];
+};
+
 template <int Columns>
-struct A16Shared {
-    __nv_bfloat16 activation[kA16Stages][Columns * kA16BK];
-    std::uint8_t codes[kA16Stages][kA16BN * kA16BK / 2];
-    std::uint8_t scales[kA16Stages][kA16BN * 4];
+struct A16Expanded : A16Raw<Columns, kA16Stages> {
     __nv_bfloat16 weight[kA16BN * kA16BK];
 };
 
@@ -770,15 +774,20 @@ __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
     const std::uint8_t* __restrict__ scales, const float* __restrict__ divisors,
     __nv_bfloat16* __restrict__ output) {
     static_assert(Columns == 16 || Columns == 32 || Columns == 64);
-    // Keep eight warps and the same K16 accumulation order. Each warp
-    // computes 16x16, 16x32 or 32x32 according to the live column bound.
-    constexpr int kMmaM     = Columns == 64 ? 2 : 1;
-    constexpr int kMmaN     = Columns == 16 ? 2 : 4;
-    constexpr int kRowWarps = kA16BN / (kMmaN * 8);
-    constexpr int kLoads    = Columns == 64 ? 2 : 1;
-    using Traits            = A16Traits<Mode>;
-    constexpr int kKTiles = Traits::kK / kA16BK;
-    __shared__ __align__(16) A16Shared<Columns> shared;
+    // Each down warp reuses its register pairs across the entire
+    // column tile. The 16-column tile already had this mapping.
+    // Keep that and both gate sizes on the expansion path.
+    constexpr bool fragments = NINFERNO_BUILD_ARCH >= 80 && Mode == A16Mode::Down && Columns >= 32;
+    constexpr int depth      = fragments ? 3 : kA16Stages;
+    constexpr int pending    = fragments ? depth - 1 : depth;
+    constexpr int kMmaM      = fragments ? Columns / 16 : (Columns == 64 ? 2 : 1);
+    constexpr int kMmaN      = fragments || Columns == 16 ? 2 : 4;
+    constexpr int kRowWarps  = kA16BN / (kMmaN * 8);
+    constexpr int kLoads     = Columns == 64 ? 2 : 1;
+    using Traits             = A16Traits<Mode>;
+    constexpr int kKTiles    = Traits::kK / kA16BK;
+    using Storage = std::conditional_t<fragments, A16Raw<Columns, depth>, A16Expanded<Columns>>;
+    __shared__ __align__(16) Storage shared;
     if (!jobs.live()) { return; }
     const int tid         = static_cast<int>(threadIdx.x);
     const int warp        = tid >> 5;
@@ -864,29 +873,37 @@ __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
                              pack_bf16x2(value[2] * scale, value[3] * scale),
                              pack_bf16x2(value[4] * scale, value[5] * scale),
                              pack_bf16x2(value[6] * scale, value[7] * scale)};
-            store_vec(&shared.weight[row * kA16BK + gemm_swz64(row, chunk * 8)], bits);
+            if constexpr (!fragments)
+                store_vec(&shared.weight[row * kA16BK + gemm_swz64(row, chunk * 8)], bits);
         }
     };
 
 #pragma unroll
-    for (int s = 0; s < kA16Stages; ++s) {
+    for (int s = 0; s < pending; ++s) {
         stage(s, s);
         cp_commit();
     }
 
     float acc[kMmaM][kMmaN][4] = {};
-    const int a_row    = (lane & 7) + (((lane >> 3) & 1) << 3);
-    const int a_col    = (lane >> 4) << 3;
-    const int b_row    = lane & 7;
-    const int b_col    = ((lane >> 3) & 1) << 3;
+    const int a_row            = (lane & 7) + (((lane >> 3) & 1) << 3);
+    const int a_col            = (lane >> 4) << 3;
+    const int b_row            = fragments ? lane / 4 : lane & 7;
+    const int b_col            = fragments ? lane % 4 : ((lane >> 3) & 1) << 3;
 
 #pragma unroll 1
     for (int k_tile = 0; k_tile < kKTiles; ++k_tile) {
-        const int slot = k_tile % kA16Stages;
-        cp_wait<kA16Stages - 1>();
+        const int slot = k_tile % depth;
+        cp_wait<pending - 1>();
         __syncthreads();
-        decode(slot);
-        __syncthreads();
+        const int next = k_tile + pending;
+        if constexpr (fragments) {
+            // Every warp has released the previous slot.
+            if (next < kKTiles) stage(next % depth, next);
+            cp_commit();
+        } else {
+            decode(slot);
+            __syncthreads();
+        }
 #pragma unroll
         for (int k16 = 0; k16 < kA16BK / 16; ++k16) {
             unsigned a[kMmaM][4];
@@ -901,9 +918,20 @@ __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
             for (int n = 0; n < kMmaN; ++n) {
                 const int row = warp_n * (kMmaN * 8) + n * 8 + b_row;
                 unsigned b[2];
-                ldmatrix_x2(
-                    b[0], b[1],
-                    smem_addr(&shared.weight[row * kA16BK + gemm_swz64(row, k16 * 16 + b_col)]));
+                if constexpr (fragments) {
+                    const float scale = decode_nvfp4_e4m3(shared.scales[slot][row * 4 + k16]);
+                    const auto* bits  = &shared.codes[slot][row * 32 + k16 * 8 + b_col];
+#pragma unroll
+                    for (int i = 0; i < 2; ++i) {
+                        const float2 pair = decode_nvfp4_e2m1x2(bits[4 * i]);
+                        b[i]              = pack_bf16x2(pair.x * scale, pair.y * scale);
+                    }
+                } else {
+                    ldmatrix_x2(
+                        b[0], b[1],
+                        smem_addr(
+                            &shared.weight[row * kA16BK + gemm_swz64(row, k16 * 16 + b_col)]));
+                }
 #pragma unroll
                 for (int m = 0; m < kMmaM; ++m) {
                     mma_bf16(acc[m][n][0], acc[m][n][1], acc[m][n][2], acc[m][n][3], a[m][0],
@@ -911,16 +939,18 @@ __global__ __launch_bounds__(kA16Threads, 2) void a16_grouped_kernel(
                 }
             }
         }
-        __syncthreads();
-        if (k_tile + kA16Stages < kKTiles) { stage(slot, k_tile + kA16Stages); }
-        cp_commit();
+        if constexpr (!fragments) {
+            __syncthreads();
+            if (next < kKTiles) stage(slot, next);
+            cp_commit();
+        }
     }
     cp_wait<0>();
     __syncthreads();
 
     // Epilogue through shared memory: [Columns][128 rows] FP32 after the
     // divisor.
-    static_assert(sizeof(A16Shared<Columns>) >= Columns * (kA16BN + 4) * sizeof(float));
+    static_assert(sizeof(Storage) >= Columns * (kA16BN + 4) * sizeof(float));
     auto* tile          = reinterpret_cast<float*>(&shared);
     constexpr int kPad  = kA16BN + 4;
     const float inverse = 1.0F / divisors[expert];
