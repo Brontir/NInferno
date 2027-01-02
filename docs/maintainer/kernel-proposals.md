@@ -3506,6 +3506,12 @@ Keep the original byte, gain and round-value acceptance.
   fixed CPU set per layer, never cached) to make CPU experts deterministic; overlap of prefill
   copies with compute; the miss price in the cost model.
 
+### Let one CTA publish the entire masked draft row
+
+On DFlash and DFlash2, full or clipped proposals, batch 1 to 8, the anchor lookup gates metadata writes and scatters positions across 1 to 16 CTAs. Dedicate one CTA to the 1 to 16 metadata pairs, entirely parallel to the dependent table reads. Dense masks now use the same four-column reuse as the quantized ones. Count one extra CTA per group with only the first doing work. After the failed single-CTA broadcast screen, expect 7 to 17% across BF16, Q6, Q8 and FP8 widths 4 to 16 on RTX 30 through 50. Require 5% geometric on multiple generations for actual rows, exact CPU outputs and no mean loss above 1% in any device group. Check boundary widths separately and rotate source rows.
+
+Measured against 4f786813b on generated inputs. All / 1.350 / 1.212 / 1.114× / 6974/7920 / 345 / 0.870× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Reuse alone did not clear the multi-GPU threshold in screening. Cycling 16 addresses varies locality without guaranteeing cold cache. The extra CTA can cost more than it saves on individual shapes. The controls and slow cases are retained.
+
 ### Publish wide expert picks directly to the short assignment planner
 
 The generic fused route above 256 experts reloads each selected id
