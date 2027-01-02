@@ -309,7 +309,7 @@ __device__ __forceinline__ Key sampling_tile_sixteen(Key a, Key b, Key* scratch)
     return a;
 }
 
-template <class Key>
+template <class Key, bool Exact = false>
 __device__ __forceinline__ void sampling_store_tile(Key (&keys)[kSamplerItemsPerThread], int cap,
                                                     int tile_start, SamplingWorkspace workspace,
                                                     int col, int partial, Key* scratch) {
@@ -350,13 +350,39 @@ __device__ __forceinline__ void sampling_store_tile(Key (&keys)[kSamplerItemsPer
         if (rank < cap) {
             const Key key = i ? b : a;
             const int off = sampling_partial_offset(workspace, col, partial, rank);
-            if constexpr (sizeof(Key) == 4) {
+            if constexpr (Exact) {
+                // Restore the nine discarded score bits and the full inverted id.
+                const auto score = (key & ~511u) | (key >> 31 ? 0u : 511u);
+                const auto id    = static_cast<unsigned>(tile_start) + 511u - (key & 511u);
+                workspace.partial_keys[off] =
+                    key ? (static_cast<unsigned long long>(score) << 32) | ~id : 0ull;
+            } else if constexpr (sizeof(Key) == 4) {
                 workspace.partial_keys[off] = sampling_expand_bf16_tile_sort_key(key, tile_start);
             } else {
                 workspace.partial_keys[off] = key;
             }
         }
     }
+}
+
+// A sparse bias or count history often leaves whole tiles exactly
+// representable. Test the unmodified FP32 residue, after all penalties and masks.
+// Ordering complements the trailing zeroes on negative scores.
+__device__ __forceinline__ bool
+sampling_exact_tile(const unsigned long long (&keys)[kSamplerItemsPerThread], unsigned residue,
+                    int cap, int start, SamplingWorkspace workspace, int col, int partial,
+                    SamplingPartialTopKStorage& storage) {
+    static_assert(kSamplerItemsPerThread == 2 && kSamplingTileIndexBits == 9);
+    if (__syncthreads_or((residue & 511u) != 0)) return false;
+    unsigned compact[2];
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const unsigned high = static_cast<unsigned>(keys[i] >> 32);
+        const unsigned low  = static_cast<unsigned>(keys[i]) & 511u;
+        compact[i]          = (high & ~511u) | low;
+    }
+    sampling_store_tile<unsigned, true>(compact, cap, start, workspace, col, partial, storage.bf16);
+    return true;
 }
 
 union SamplingMergeScratch {
@@ -659,11 +685,12 @@ __device__ __forceinline__ float draft_adjustment(float logit, int token, const 
 
 // Load both stripe tokens, their biases and their counts before consuming either. The draft
 // prefix belongs to the column, so one walk supplies both counts.
-__device__ __forceinline__ void
+__device__ __forceinline__ unsigned
 sampling_adjusted_tile_keys(const __nv_bfloat16* logits, int vocab, int start,
                             const SamplingConfig& cfg, const std::uint32_t* stage,
                             unsigned long long (&keys)[kSamplerItemsPerThread],
                             const SamplingRoundPrefix& prefix = {}) {
+    unsigned residue = 0;
     static_assert(kSamplerItemsPerThread == 2);
     const int first   = start + threadIdx.x;
     const bool counts = sampling_uses_counts(cfg);
@@ -709,8 +736,10 @@ sampling_adjusted_tile_keys(const __nv_bfloat16* logits, int vocab, int start,
         const float x      = allowed
                                  ? sampling_apply_penalties(raw[i], cfg, bias[i], stored[i], added[i])
                                  : -CUDART_INF_F;
+        residue |= __float_as_uint(x);
         keys[i]            = v < vocab ? sampling_sort_key(x, v) : 0ull;
     }
+    return residue;
 }
 
 __device__ __forceinline__ float sampling_adjusted_logit(float raw, int v, const SamplingConfig& c,
