@@ -467,6 +467,12 @@ int main() {
         seed += 20;
     }
     failures += run_case(131072 + kBest, 3, Fill::OneLane, true, seed);
+    // Split the eight equal maxima across the last two tiles, and
+    // separately put all eight in the short last tile. Exercise the
+    // mapped, penalized and ordinary draws in each call.
+    for (const int tail : {3, kBest}) {
+        failures += run_case(131072 + tail, 15, Fill::OneLane, true, seed + 1, 3, 5, true);
+    }
     // Qwen's head has rows past its vocabulary (248320 of which 248077 are tokens); one more ends
     // no thread's sixteen, one starts no column on 16 bytes.
     for (const auto& [rows, beyond] : {std::pair{248077, 243}, {4096, 1}, {4099, 4}}) {

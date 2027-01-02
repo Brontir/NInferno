@@ -274,6 +274,25 @@ length, so the sliding gain alone would overstate the benefit.
   This measures generated data and standalone writes. Grouped attention
   can fuse the write at short widths. No end-to-end speedup is implied.
 
+### Gather the winning draft rows in one warp
+
+- **Regime.** DFlash, Gemma and MTP draft top eight. The final block holds up to 256 lists of
+  eight, one list per thread.
+- **Counted law.** The block currently lets each thread scan eight winners and uses a variable
+  rank to index its own list. Gather the eight original row slots in the final warp instead.
+  Drop that per-thread dynamic index and the last cross-warp handoff. Preserve the existing sum,
+  noise and adjustment order.
+- **Prediction.** Expect 5 to 15% off the full draft kernel including the last CTA on sampled
+  columns, with id lookup costing extra where present.
+- **Check.** Audit token ids with a host top-eight oracle, compare all three outputs bytewise
+  with the current kernel, preserve arrivals, and include greedy and noise plus bias cases.
+  Require exact results and at least 5% paired speedup on multiple GPUs in the stated regime.
+  Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 9.983 to 8.992 us, 1.110x paired and 1.105x
+  against the faster stock repeat. 296/360 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.013x on RTX 3090 at `248320_0_24_1_0`. Other confirmation groups
+  include greedy 1.130x (0/120 slower, minimum 1.028x).
+
 ### Transpose Q scales once per eight rows in parallel INT8 prompt attention
 
 - **Regime.** The parallel D256 INT8 prompt kernel encodes each query
