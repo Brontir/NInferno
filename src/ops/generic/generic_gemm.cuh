@@ -169,9 +169,9 @@ __device__ __forceinline__ void byte_codes(unsigned w, unsigned& lo, unsigned& h
 // NINFERNO-SPECIAL(arch:sm75): Turing's MMA takes FP16, not BF16 (ops/common/mma.cuh rounds every
 // BF16 operand register to FP16 and composes each k16 from two k8). A decoder whose weight values
 // are exact in either element (small integers, codebook entries, NVFP4's and FP8's values) declares
-// kF16 = kF16Operands: in the sm_75 device pass its codes are built as FP16 and mma_step converts the
-// activations once per step instead of every operand of every MMA (A16 there measured 3.2x slower
-// than R8: Llama 3.1 8B Q4_K_M 27.3 against 85.9 tok/s). Every other build keeps BF16; the
+// kF16 = kF16Operands: in the sm_75 device pass its codes are built as FP16 and mma_step converts
+// the activations once per step instead of every operand of every MMA (A16 there measured 3.2x
+// slower than R8: Llama 3.1 8B Q4_K_M 27.3 against 85.9 tok/s). Every other build keeps BF16; the
 // sm_70 build too, whose MMA is FP32 FMAs that read BF16 as cheaply as FP16 (ops/common/mma.cuh).
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750 && __CUDA_ARCH__ < 800
 inline constexpr bool kF16Operands = true;
@@ -1328,7 +1328,7 @@ template <Ggml32 F>
 struct Ggml32Decoder {
     // Its kernel-facts key (kernel_facts.h decoder_name).
     static constexpr int kKeyArgument = static_cast<int>(F);
-    static constexpr bool kF16       = kF16Operands;
+    static constexpr bool kF16        = kF16Operands;
     static constexpr bool kFive      = F == Ggml32::Q5_0 || F == Ggml32::Q5_1;
     static constexpr bool kWithMin   = F == Ggml32::Q4_1 || F == Ggml32::Q5_1;
     static constexpr int kRun        = 32;
@@ -1693,6 +1693,7 @@ constexpr unsigned kIq1PlusHalfLow   = 0x00800000U;
 constexpr unsigned kIq1PlusHalfHigh  = 0x003c30bbU;
 constexpr unsigned kIq1MinusHalfLow  = 0x00000080U;
 constexpr unsigned kIq1MinusHalfHigh = 0x003bb0bcU;
+
 // The operands of four codes of a grid word, its delta negative (`minus`) or not.
 template <bool F16>
 __device__ __forceinline__ void iq1_words(unsigned sel, bool minus, unsigned& lo, unsigned& hi) {
