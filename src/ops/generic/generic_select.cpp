@@ -357,7 +357,8 @@ std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass& board, QTy
 }
 
 int ring_call_schedule(const Problem& p, std::int32_t tokens) {
-    return allows_a8(p.policy) ? heuristic_ring(p, tokens) : kRingExact;
+    const bool wide = format_facts(p.qtype).u4_zp_group == 0 || tokens > kRingU4ZpExactTokens;
+    return allows_a8(p.policy) && wide ? heuristic_ring(p, tokens) : kRingExact;
 }
 
 std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
@@ -427,7 +428,10 @@ std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) 
     if (p.qtype == QType::NVFP4) return std::nullopt;
     // Q4_G64's prompts have the same bytes at every width without the tile, those of a layer that
     // computes in 16 bits too (prefill_a8_policy), and nothing was timed that is worth losing it.
-    if (p.qtype == QType::Q4_G64_FP16) return std::nullopt;
+    // Nor of the published int4 weights with zero points (DECISIONS 497).
+    if (p.qtype == QType::Q4_G64_FP16 || format_facts(p.qtype).u4_zp_group != 0) {
+        return std::nullopt;
+    }
     const int schedule = heuristic_ring(p, prefill_route_tokens(tokens));
     return tokens <= ring_pass_tokens(schedule) ? std::optional(schedule) : std::nullopt;
 }
@@ -462,13 +466,18 @@ std::optional<Route> ring_prefill_route(const Problem& p, const Weight& w, std::
     return ring_route(ring_prefill_schedule(p, tokens), p, w);
 }
 
+bool ring_exact_profile(QType qtype) { return qtype != QType::NVFP4; }
+
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (!ring_on_device()) return false;
-    if (invariant_routes_active()) return schedule == kRingExact && p.qtype != QType::NVFP4;
+    if (invariant_routes_active()) return schedule == kRingExact && ring_exact_profile(p.qtype);
     if (prefill_routes_active()) return schedule == ring_prefill_schedule(p, tokens);
     const bool followed = weight_walk_rule(device_class()).has_value();
     if (const auto whole = ring_verify_schedule(p, tokens, followed)) return schedule == *whole;
-    return tokens <= kRingContestedTokens && schedule == ring_call_schedule(p, tokens);
+    // The int4 weights with zero points have it from their band on: below, 16 bits on the tile take
+    // more than on the register MMA for most of their matrices.
+    return tokens <= kRingContestedTokens && format_facts(p.qtype).u4_zp_group == 0 &&
+           schedule == ring_call_schedule(p, tokens);
 }
 
 // Of the int8 schedules, split rows where they pay (ring_splits_rows), and pairs of superblocks.

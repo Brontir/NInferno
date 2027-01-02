@@ -66,13 +66,13 @@ std::string board_label(const Board& b) {
 // The invariant profile: one kernel's sums per problem at every width, no int8 activations whatever
 // the policy allows. The ring's 16-bit schedule wherever it reads the weight: it adds a token up in
 // integers (generic_ring.cuh ExactSums), so its bytes are the same at every width, a pass at a
-// time, and on every board. Else invariant_a16_answer(), as for NVFP4: its register MMA has one
-// summation order at every width too, and reads a long prompt whole, not in passes of 48 tokens.
+// time, and on every board. Else invariant_a16_answer(), as for the formats the tile does not have
+// here (ring_exact_profile).
 std::optional<RouteAnswer> invariant_profile(const Ask& ask, const Problem& problem,
                                              const Weight& weight) {
     if (ask.profile != Profile::Invariant) return std::nullopt;
     const Route ring{Family::RingMma, kRingExact};
-    if (problem.qtype != QType::NVFP4 && route_admits(ring, weight, problem.policy)) {
+    if (ring_exact_profile(problem.qtype) && route_admits(ring, weight, problem.policy)) {
         return by_rule(ring, "invariant-profile");
     }
     return invariant_a16_answer(problem, weight, ask.tokens);

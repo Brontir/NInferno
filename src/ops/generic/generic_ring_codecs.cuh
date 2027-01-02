@@ -661,6 +661,88 @@ struct Q4 : NoTable {
     }
 };
 
+// The published int4 weights of AWQ, GPTQ and compressed-tensors: nibbles of consecutive values, as
+// Q4_G64's (codes), and for each Group values an FP16 scale (scales) and a zero point, a byte under
+// 128 (high). The code is the nibble less its zero, an int8. Of the planes beside the codes a chunk
+// serves several superblocks where they have less than 16 bytes each, copied with each of them.
+template <int Group>
+struct U4Zp : NoTable {
+    static_assert(Group == 32 || Group == 128);
+    using Scale                 = float;
+    static constexpr int kGroup = 32, kPair = 1, kOrder = 1;
+    static constexpr int kMins = 0;
+    static constexpr int kRow  = 128 + 16 + 16;
+    // The superblocks a chunk of the scales serves, and of the zeros.
+    static constexpr unsigned kScaled = Group / 32, kZeroed = Group / 16;
+
+    // Rows q (0) and q + 8 (1): the scales and the zeros of the superblock's groups.
+    struct St {
+        unsigned d[2][128 / Group], zero[2][Group == 32 ? 2 : 1]; // two scales a word, four zeros
+    };
+
+    template <class Copies, class Args>
+    __device__ __forceinline__ static void stage(Copies& copies, const Args& a, int row0, int s,
+                                                 unsigned to, int tid, int rows) {
+        stage_plane<8>(copies, a, a.codes + static_cast<std::size_t>(s) * 128,
+                       static_cast<std::size_t>(a.k / 2), row0, to, tid, rows);
+        if (tid < rows) {
+            const std::size_t block = block_of(a, row0 + tid, s);
+            copies.copy16(to + rows * 128 + tid * 16, a.scales + block / kScaled * 16);
+            copies.copy16(to + rows * 144 + tid * 16, a.high + block / kZeroed * 16);
+        }
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static void begin(const Args& a, int row0, int s, unsigned at,
+                                                 int rows, const Lane& l, St& x) {
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const int row        = l.warp * 16 + l.q + 8 * i;
+            const unsigned block = block_of(a, row0 + row, s);
+            const unsigned d = at + rows * 128 + row * 16, zero = at + rows * 144 + row * 16;
+            if constexpr (Group == 32) {
+                const uint4 scales = shared_load<uint4>(d);
+                const uint2 zeros  = shared_load<uint2>(zero + block % kZeroed * 8);
+                x.d[i][0]          = scales.x;
+                x.d[i][1]          = scales.y;
+                x.d[i][2]          = scales.z;
+                x.d[i][3]          = scales.w;
+                x.zero[i][0]       = zeros.x;
+                x.zero[i][1]       = zeros.y;
+            } else {
+                x.d[i][0]    = shared_load<unsigned>(d + block % kScaled * 4);
+                x.zero[i][0] = shared_load<std::uint16_t>(zero + block % kZeroed * 2);
+            }
+        }
+    }
+
+    // Four nibbles in bytes, less the zero of each: the sign bit set holds the borrow in its byte.
+    __device__ __forceinline__ static unsigned less(unsigned nibbles, unsigned zeros) {
+        return (((nibbles & 0x0f0f0f0fU) | 0x80808080U) - zeros) ^ 0x80808080U;
+    }
+
+    __device__ __forceinline__ static void pair(unsigned at, int /*rows*/, const Lane& l, int j,
+                                                St& x, unsigned (&codes)[2][4],
+                                                Scale (&scales)[2][2][2]) {
+        const uint4 w       = load_chunks<8>(at, l, 2 * j);
+        const unsigned v[4] = {w.x, w.y, w.z, w.w};
+#pragma unroll
+        for (int g = 0; g < 2; ++g) {
+            const int group = (2 * j + g) * 32 / Group;
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                const unsigned word = v[2 * g + i];
+                const unsigned zeros =
+                    __byte_perm(x.zero[i][group >> 2], 0U, 0x1111U * (group & 3));
+                const unsigned even = less(word, zeros), odd = less(word >> 4, zeros);
+                codes[g][i]     = __byte_perm(even, odd, 0x5140);
+                codes[g][2 + i] = __byte_perm(even, odd, 0x7362);
+                scales[g][0][i] = half_value((x.d[i][group >> 1] >> (16 * (group & 1))) & 0xffffU);
+            }
+        }
+    }
+};
+
 // NVFP4: 128 bytes of E2M1 codes a superblock (codes), two consecutive values a byte, and an E4M3
 // scale a 16 values (scales) in tiles of 128 rows by four groups (nvfp4_scale_offset); a row's
 // divisor beside them. A 16-byte chunk is a block of 32 values, so a lane's word of it is eight

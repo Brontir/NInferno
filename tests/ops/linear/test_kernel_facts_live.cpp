@@ -79,6 +79,11 @@ generic::LiveCheckResult host_device_check() {
                         // One CTA always fits, including on parts with fewer SMs.
                         (void)generic::rmma_resources(i, w, e, 24, 16);
                     }
+                    if (qtype == QType::NVFP4) {
+                        for (const std::int32_t t : {16, 24}) {
+                            (void)generic::rmma_resources(i, w, e, t);
+                        }
+                    }
                     for (const std::int32_t t : {1, 8, 32}) {
                         (void)generic::rmma_resources(i, w, e, t);
                     }

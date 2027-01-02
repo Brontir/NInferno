@@ -161,7 +161,8 @@ See the [CUDA input list](../../src/ops/generic/relative_fit_inputs.txt).
 
 A build whose feature identity differs from the fit's reports `stale`. An architecture
 outside the fit's scope reports `unsupported`. Both states suppress the relative scores and
-use Evidence for route selection. Startup reports the inactive fit. The analyzer can still
+use Evidence for route selection. Startup reports the inactive fit, and the host test fails on
+a `stale` one. The analyzer can still
 export raw features and list admitted schedules for lab measurement.
 
 A build whose kernels changed since the races keeps ranking. Every route the fit can name

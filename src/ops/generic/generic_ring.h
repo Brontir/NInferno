@@ -47,6 +47,12 @@ inline constexpr std::int32_t kRingMinTokens = 2;
 // the ranking; past it the tile takes the formats of the rule and no others.
 inline constexpr std::int32_t kRingContestedTokens = 8;
 
+// The widest call of the int4 weights with zero points (AWQ, GPTQ) the tile computes in 16 bits
+// under a policy that allows eight: to it most of their matrices ran the register MMA in 16 bits
+// before the tile had them. In eight, Qwen3.5 4B at 32 tokens was 40 % further from exact than
+// before (DECISIONS 497).
+inline constexpr std::int32_t kRingU4ZpExactTokens = 32;
+
 // The next launch of a call with `tokens` tokens to go into `rows` output rows on the current
 // device: all of them where a pass takes them. SwiGLU's gate and up rows are both the grid's,
 // interleaved in eights, so one lane holds the two factors of an output.
