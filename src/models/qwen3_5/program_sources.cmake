@@ -8,6 +8,7 @@ target_sources(ninferno_model_runtime PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/program/planning/workspace_plan.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/program.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/program_impl.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/program/long_bias.cu"
   "${CMAKE_CURRENT_LIST_DIR}/program/numeric_status.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/qwen3_5_execution.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/context_work.cpp"
