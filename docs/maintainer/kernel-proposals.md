@@ -912,6 +912,29 @@ names, grids, blocks and call counts and average two run medians per arm.
   including odd and unaligned inputs, overlap, invalid axes and grids
   exceeding 65,535 positions in either direction.
 
+### Load Inkling 2 attention gate and value stripes beside split statistics
+
+- **Regime.** D128 attention decode, aligned gated split joins, every split count from two through sixteen. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** A butterfly for the maximum and earlier gate loads gained 4% on the large
+  panels. Keep the two original FP32 accumulations, prefetch every value,
+  combine a pair of BF16 sigmoid reads independently of the column sum
+  and use the known D=128 stride. The 130-float records admit float2
+  reads for both the statistics and the values.
+- **Prediction.** 0.83 to 0.94 of the current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 2026 target cases, median stage time moved from
+  2.0275 to 1.9107 us. The geometric mean paired speedup was 1.065x.
+  The confirmation ranged from 1.052x to 1.077x per GPU.
+  1416 cases cleared 1.05x, 2 lost and the weakest reached 0.999x.
+  Both arms passed the independent reference and byte checks.
+
 ### E. Narrow-T (17-64) register-MMA load chain: a deeper ring or split loads (#619 step 12)
 - Regime: the register MMA at T 17-64. On four cards the winner is latency-bound at 2-4 warps per
   SMSP, with DRAM at 28-50 % and tensor at 25-63 %.
