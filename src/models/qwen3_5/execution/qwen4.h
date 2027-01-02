@@ -123,9 +123,17 @@ struct Qwen4TailPrompt {
 
 // Slots of a plane with the layout of Qwen4RuntimeState::conv_history: a state the sequence takes
 // later (PrefillAheadLayout::history).
+
+// On a prompt with no intermediate image, the final two tokens are known
+// on the host. Carry them through the store instead of staging an H2D copy.
+struct Qwen4TokenTail {
+    int latest, previous;
+};
+
 struct Qwen4StatePlace {
     float* plane              = nullptr; // null: conv_history, at the call's own slots
     const std::int32_t* slots = nullptr; // device I32 [B]
+    const Qwen4TokenTail* prompt = nullptr; // host pair, one trunk row only
 };
 
 struct Qwen4Sources {

@@ -171,6 +171,22 @@ bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp, bool 
     return true;
 }
 
+bool check_stored_pair(DeviceContext& device) {
+    constexpr int width = 8192;
+    DeviceBuffer plane(std::size_t(width) * 10 * 2 * 4);
+    plane.fill(0);
+    ex::Qwen4RuntimeState state;
+    ex::qwen4_bind_state(state, Tensor(plane.p, DType::FP32, {width, 10, 2}), 9, 0, 0, 2);
+    auto slot = to_device_i32({1}), row = to_device_i32({0});
+    const ex::Qwen4TokenTail tail{19273, -1};
+    ex::qwen4_state_store(state, static_cast<const int*>(slot.p), Tensor(row.p, DType::I32, {1}), 1,
+                          1, device.stream, false, {.prompt = &tail});
+    device.synchronize();
+    auto ids = from_device<int>(state.token_history.data, 4);
+    auto aux = from_device<int>(static_cast<int*>(plane.p) + 19 * width, 2);
+    return ids[2] == 19273 && ids[3] == -1 && aux == std::vector<int>{19273, -1};
+}
+
 bool check_slot_transfer(DeviceContext& device, int channels, bool keep) {
     constexpr int slots = 4;
     const int stride    = channels * 10;
@@ -209,6 +225,7 @@ bool check_slot_transfer(DeviceContext& device, int channels, bool keep) {
 int main() {
     DeviceContext device;
     if (!check_prompt_images(device)) return 1;
+    if (!check_stored_pair(device)) return 1;
     for (int channels : {1024, 8192, 8196})
         for (bool keep : {false, true})
             if (!check_slot_transfer(device, channels, keep)) {

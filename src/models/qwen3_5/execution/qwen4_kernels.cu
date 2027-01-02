@@ -736,6 +736,23 @@ void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_
 
 namespace {
 
+
+__global__ void store_prompt_tail(SyncArgs a, Qwen4TokenTail tail) {
+    if (blockIdx.y == 0 && threadIdx.x < 2) {
+        const int slot = a.slots[0];
+        if (slot >= 0) {
+            const int token                  = threadIdx.x ? tail.previous : tail.latest;
+            a.tokens[2 * slot + threadIdx.x] = token;
+            if (a.rows[0] >= 0) {
+                auto* aux = a.plane + slot * a.slot_stride + a.aux_offset;
+                reinterpret_cast<int*>(aux)[threadIdx.x] = token;
+            }
+        }
+    }
+    a.tokens_too = false;
+    sync_layer<true, true>(a, 0, blockIdx.y, gridDim.y);
+}
+
 template <bool Store, bool Restore = false>
 void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
                 std::int32_t sequences, std::int32_t axes, bool mtp, cudaStream_t stream,
@@ -779,6 +796,10 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
         const int stripes = slot_grid(a.slot_stride, sequences).x;
         restore_parallel<<<dim3(stripes + layers, sequences), 256, 0, stream>>>(
             a, static_cast<float*>(state.round_slots.data), stripes);
+    } else if (Store && place.prompt) {
+        if (mtp || sequences != 1 || place.plane)
+            throw std::invalid_argument("Qwen4 token tail requires one prompt in its own slot");
+        store_prompt_tail<<<dim3(1, layers), 256, 0, stream>>>(a, *place.prompt);
     } else if (layers > 1) {
         state_sync_kernel<Store, true><<<dim3(sequences, layers), 256, 0, stream>>>(a);
     } else {
