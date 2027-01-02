@@ -47,6 +47,7 @@ inline constexpr std::string_view kGeneration    = "src/core/generation.h";
 inline constexpr std::string_view kRoundCost     = "src/spec/round_cost.h";
 inline constexpr std::string_view kCostConstants = "src/core/cost_constants.h";
 inline constexpr std::string_view kMoeSpread     = "src/spec/moe_spread.h";
+inline constexpr std::string_view kHeadCopy      = "include/ninferno/ops/head_copy_price.h";
 inline constexpr std::string_view kOffloadPrice  = "src/spec/offload_price.h";
 inline constexpr std::string_view kWave          = "src/ops/common/sm_wave_rules.h";
 inline constexpr std::string_view kWideShape     = "src/ops/generic/generic_wide_shape.h";
@@ -628,6 +629,13 @@ inline constexpr Holdout h_moe_spread = Holdout::checked(
     "distinct experts read / the law's, rms over the calls' means", "9.8 %",
     "tests/test_spec_step_exam.cpp");
 
+// The kernel of an output head's copy: one law for all boards, its constants by the token tiles.
+inline constexpr Holdout h_head_copy = Holdout::checked(
+    "the copies of heads of 248,320 and 262,144 rows, 2,560 to 4,096 values wide, by calls of 1 to "
+    "32 columns on eight boards (tests/fixtures/round_cost/head_copy.json)",
+    "each board in turn left out of the fit", "measured / the law's, rms over the calls", "5.1 %",
+    "tests/test_spec_step_exam.cpp");
+
 // The experts a side draft reads: a share of a row of its chain, one for every model.
 inline constexpr Holdout h_moe_sides = Holdout::checked(
     "the experts that verify calls of one request select, one to six side drafts beside chains of "
@@ -669,6 +677,9 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kRoundCost, "kRowWork", h_step},
     {kRoundCost, "kExpertRow", h_step},
     {kRoundCost, "kRecurrentRow", h_step},
+    {kHeadCopy, "kHeadCopyOneTile", h_head_copy},
+    {kHeadCopy, "kHeadCopyTwoTiles", h_head_copy},
+    {kHeadCopy, "kHeadCopyFourTiles", h_head_copy},
     {kMoeSpread, "kMoePopularity", h_moe_spread},
     {kMoeSpread, "kMoeRowPower", h_moe_spread},
     {kMoeSpread, "kMoeSideRow", h_moe_sides},
@@ -728,7 +739,9 @@ inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
          "routes on the RTX 3060 and 1.0 on the RTX 3090, by the rule before it 11.8 and 9.8; "
          "three more of Q8_0, 198 calls: 1.1 and 0.3. Each board scored with the other's best "
          "numbers, in that order: 1.5 and 0.8 without a table, 1.1 and 1.4 with one, 1.1 and 1.1 "
-         "for Q8_0. The timings are not in the repository",
+         "for Q8_0. The second launch's 1.5, held against an RTX 3090's calls, on five shapes of "
+         "2.4 to 4.9 units in seven formats at 72 tokens on an RTX 3060: 1.7 % by it, 2.8 without. "
+         "The timings are not in the repository",
          "route_rules.h at kRingVerifyUnits; generic_ring_shape.h at ring_verify_pays")},
     {kRouteRules, "kRingSplitWork",
      Holdout::quoted(

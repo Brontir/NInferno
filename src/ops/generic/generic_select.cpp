@@ -15,6 +15,7 @@
 #include "core/measured_boards.h"
 #include "core/per_device.h"
 #include "core/tensor.h"
+#include "core/weight_view.h"
 #include "core/weight_walk_shape.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/arch_limits.h"
@@ -367,10 +368,11 @@ std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
     if (!from || tokens < *from || !ring_round_whole(schedule, tokens, rich)) return std::nullopt;
     // Past a pass no race holds NVFP4, and Q6_K's tile on Blackwell is busy with its values: 64
     // tokens take the time of two calls of 32, and sharing the read brings nothing (RTX 5070 Ti,
-    // nine heads: +1 % in the mean and +8 % at 248320x5120; RTX 5090: -5 %).
+    // nine heads: +1 % in the mean and +8 % at 248320x5120; RTX 5090: -5 %). Past 64 the other
+    // kernels take a second tile, and it leads again (-47 to +3 % at 72 to 128).
     if (tokens > ring_pass_tokens(schedule) &&
-        (p.qtype == QType::NVFP4 ||
-         (p.qtype == QType::GGML_Q6_K && device_class().compute_capability() >= 120))) {
+        (p.qtype == QType::NVFP4 || (p.qtype == QType::GGML_Q6_K && tokens <= kRingMaxColumns &&
+                                     device_class().compute_capability() >= 120))) {
         return std::nullopt;
     }
     // NVFP4 with 16-bit activations takes four products a block of 32 values, so the tile leads by
@@ -438,6 +440,21 @@ std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) 
 
 bool ring_verify_reads(const Problem& p, const Weight& w, std::int32_t tokens) {
     return ring_route(ring_verify_band(p, tokens), p, w).has_value();
+}
+
+// The tile reads a call's gate rows and its up rows together. On an RTX 4090 it waits where they
+// lie a multiple of this apart. To 16 tokens 64 rows between the halves take 5 to 18 % off it on
+// gates and ups of 12288 and 24576 rows in 4 and 8 bits a value, and 2 to 4 % on rows of 8192
+// values (#2690). No other board timed has it (RTX 3090, 4060 Ti, 4070 Ti, 5070 Ti and 5090).
+constexpr std::uint64_t kHalvesApart = 24ULL << 20;
+constexpr std::int32_t kHalvesTokens = 16;
+
+bool ring_halves_collide(const Problem& p, const Weight& w, std::int32_t tokens) {
+    if (p.epilogue != Epilogue::SwiGlu || tokens > kHalvesTokens || device_class().chip != "ad102")
+        return false;
+    const std::array shape{static_cast<std::uint64_t>(w.n), static_cast<std::uint64_t>(w.k)};
+    const auto row = weight_geometry(w.qtype, w.layout, shape).code_bytes_per_row;
+    return row * static_cast<std::uint64_t>(p.n) % kHalvesApart == 0;
 }
 
 std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens,
@@ -2425,7 +2442,7 @@ std::optional<Route> few_rows_route(const Problem& problem, const Weight& weight
 
 namespace {
 
-// A call of 17..volta_hmma_max_tokens() tokens (none inside a prefill or the invariant profile) of
+// A call of 17..volta_hmma_max_tokens() tokens (none in the invariant profile) of
 // a format Volta's HMMA kernel reads (whole K runs).
 bool volta_hmma_band(const Weight& weight, std::int32_t tokens, bool speed) {
     return tokens >= kPrefillBandMinTokens && tokens <= volta_hmma_max_tokens(speed) &&
@@ -2460,8 +2477,7 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     // Through kVoltaHmmaMaxTokens a format the HMMA kernel reads keeps it (volta_hmma_route): it
     // reads the quantized weight once, where the tiled route's copy writes and reads it again as
     // f16 (GV100 MTP3 C = 8 verify at T = 32: the copy and its GEMM 82 % of the step, #1260).
-    // Only under the speed profile (verify): a prefill chunk (and the invariant profile) of 17
-    // tokens or more takes the tiled route, so the prefill width invariance still starts at 17.
+    // The invariant profile does not from 17 tokens on (volta_hmma_max_tokens).
     if (volta_hmma_band(weight, tokens, speed)) return std::nullopt;
     // So does BF16 with the register MMA, through the widths it was timed at (volta_bf16_route).
     if (volta_bf16_band(weight, tokens, speed)) return std::nullopt;

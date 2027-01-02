@@ -123,7 +123,7 @@ HostTierSpec resolve_host_tier_spec(const ContextCacheOptions& cache, std::uint3
 PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                    bool host_states_configured, std::uint64_t class_reserve, std::uint64_t warm_up,
                    std::uint32_t experts, std::uint32_t experts_per_token,
-                   std::string_view model_type, std::uint32_t ring_pages) {
+                   std::string_view model_type, std::uint32_t ring_pages, int compute_capability) {
     PlanAxes axes;
     axes.context_ceiling    = plan_context_ceiling(options, native_context);
     axes.context_automatic  = options.max_context_automatic;
@@ -141,7 +141,7 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
     // A family not yet started wide (plan_family_widens) keeps its configured chunk too.
     axes.widest_chunk       = options.prefill_chunk_automatic && options.prefill_chunk_widens &&
                                 plan_family_widens(model_type)
-                                  ? plan_widest_chunk(experts, experts_per_token)
+                                  ? plan_widest_chunk(experts, experts_per_token, compute_capability)
                                   : 0U;
     axes.narrowed_from = options.prefill_chunk_automatic ? options.prefill_chunk_narrowed_from : 0U;
     axes.class_reserve      = class_reserve;
@@ -1239,14 +1239,9 @@ std::shared_ptr<const Ladder> ladder_of(const PlanModelFacts& model, const Engin
 namespace {
 
 // The bytes of the bound a start may put beside the output head (models/common/verify_head.h):
-// under speculation, in the families whose verify reads one.
+// a scorer reads every logit.
 std::uint64_t head_bound_bytes_of(const PlanModelFacts& model, const EngineOptions& options) {
-    const models::StateFamily family = model.state.family;
-    if (options.speculative.backend == SpeculativeBackend::None || model.head_format != "bf16" ||
-        (family != models::StateFamily::Qwen35 && family != models::StateFamily::Qwen4 &&
-         family != models::StateFamily::Gemma4)) {
-        return 0;
-    }
+    if (options.purpose != EnginePurpose::Generation || model.head_format != "bf16") { return 0; }
     return models::verify_head_bound_bytes(QType::BF16, static_cast<std::int32_t>(model.head_rows),
                                            static_cast<std::int32_t>(model.hidden));
 }
@@ -1342,7 +1337,8 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     out.axes               = plan_axes(options, model.native_context, host_states, class_reserve,
                                        plan_warm_up_allowance(card, model.experts != 0), model.experts,
                                        model.experts_used, model.model_type,
-                                       models::qwen3_5::detail::shared_ring_pages(model.state));
+                                       models::qwen3_5::detail::shared_ring_pages(model.state),
+                                       card.compute_capability());
     out.margins            = plan_margins(out.axes);
 
     const GraphCard graphs{card.compute_capability(), card.sms};
@@ -1354,6 +1350,7 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
                            plan_ladder_inputs(out.axes, out.axes.concurrency, true, chunk_pinned),
                            out.margins, graphs, true, !out.axes.kv_automatic, family_planner);
         const std::uint64_t bound = head_bound_bytes_of(model, options);
+        out.head_bound_refused    = bound != 0;
         if (bound != 0 && bound < out.free_after_weights) {
             const auto rung_in = [&](std::uint64_t bytes) {
                 const auto picked = served->select(bytes);
@@ -1365,7 +1362,8 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
             const auto with    = rung_in(out.free_after_weights - bound);
             if (plan_gives(bound, out.free_after_weights, without ? &*without : nullptr,
                            with ? &*with : nullptr)) {
-                out.head_bound_bytes = bound;
+                out.head_bound_bytes   = bound;
+                out.head_bound_refused = false;
                 out.free_after_weights -= bound;
             }
         }

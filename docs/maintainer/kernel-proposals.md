@@ -12262,6 +12262,40 @@ dipped to 0.992× there. The timings cover just the operation.
   RTX 50, in the gates of IQ3_S. Several CTAs an SM were up to 31 % slower: L1 cannot hold their lines.
 - **Decision.** 478.
 
+### MXFP4 experts of nine to sixteen tokens in a round
+
+- **Seen.** A drafted round of gpt-oss-20b with eight chats has 64 tokens, eight for each of the 32
+  experts. The step tile took 69 % of it on an RTX 3090. An expert of more than eight tokens had two
+  jobs, and each read and decoded the weights.
+- **Count.** 45 jobs become 32, 29 % fewer bytes and about 19 % fewer instructions.
+- **Prediction.** 857 us a call to 640 or 690.
+- **Measured.** 732 us: a job of 16 slots, each job by its own count. The counters then showed 16 warps an
+  SM that waited for loads, at 68 % of the memory's speed. Asking for the next step ahead gave nothing.
+  By instruction, more than half of the waits were for the four exponents of a step, read one after the
+  other where K is no multiple of 128. Two reads of 16 bits instead, and no check between the groups of
+  two tiles: 640 us, and 6 to 9 % at every width from one token on.
+- **Decision.** Kept on RTX 30 and 40: 495.
+
+### NVFP4's packed signs in every stage of the step tile
+
+- **Seen.** RTX 30 spreads four signs of an NVFP4 bank in software. Of the step tile's kernels only the
+  Down of two by two warps did it by one permutation. #2609 proposed the same for the other Downs.
+- **Prediction.** The gate and up too: 3 to 7 % of them on an RTX 3060, 2 to 5 % on an RTX 3090, nothing on
+  RTX 40.
+- **Measured.** Gate and up 10 % shorter on the RTX 3060, 6 to 9 % on the RTX 3090 from eight tokens on, Down
+  0 to 3 %. RTX 40 level. Only with 16-bit activations: under `fast` the int8 tile takes these gates.
+  In the Down of 512 values, which the general tile of four warps by one takes, 0 to 2 %: not built.
+- **Decision.** Kept on RTX 30: 503.
+
+### Two runs of a Q4_K Down by one load
+
+- **Seen.** Two runs of a chunk lie in 16 bytes in a row, and the FP16 tile of a prompt's experts reads them
+  by two loads of eight (#2632).
+- **Prediction.** 5 to 12 % of the Down.
+- **Measured.** 5 to 8 % at 43 and 135 tokens on an RTX 3060 and 3090, 0 to 3 % from 426 on, 1 % on an
+  RTX 4090. The gates gained nothing. Under 1 % of a prompt.
+- **Decision.** Kept for Downs on RTX 30: 503.
+
 ### Half-row bands and full K steps for grouped Inkling controllers
 
 - **Count.** Three rank-64 Down projections at input width 4608

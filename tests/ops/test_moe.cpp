@@ -987,8 +987,12 @@ int check_single_subtile_down(const Case& c, std::uint32_t seed) {
 int check_invariance(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label)) return 0;
     const Layer l = make_layer(c, seed);
-    const std::int32_t apart =
-        l.has_shared ? test::ring_prefill_tokens(l.weights.shared_down, c.shared_policy) : 0;
+    std::int32_t apart =
+        l.has_shared ? test::narrow_prefill_tokens(l.weights.shared_down, c.shared_policy) : 0;
+    if (l.has_shared && !device_class().features.mma_tensor) { // Volta: by the format of each
+        apart =
+            std::max(apart, test::narrow_prefill_tokens(l.weights.shared_gate_up, c.shared_policy));
+    }
     const std::int32_t wide = 300;
     const auto x        = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
@@ -2557,7 +2561,7 @@ int check_router_route(int H) {
     return failures;
 }
 
-// Keep the gate and down schedules and K order. Two sub-tiles per
+// Keep the gate and down schedules and K order. Four sub-tiles per
 // job force the generic decoder at otherwise identical geometry.
 int check_iq3_block(const Case& c, std::uint32_t seed,
                     const char* schedules = "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16") {
@@ -2565,7 +2569,7 @@ int check_iq3_block(const Case& c, std::uint32_t seed,
     namespace moe   = ops::detail::moe;
     const auto plan = moe::parse_plan(schedules, c.hidden).value();
     auto control    = plan;
-    control.job_columns *= 2;
+    control.job_columns *= 4;
     const Layer l = make_layer(c, seed);
     const auto x  = random_bf16(32U * c.hidden, seed + 21, -1.0, 1.0);
     int failures  = 0;
@@ -2575,7 +2579,42 @@ int check_iq3_block(const Case& c, std::uint32_t seed,
         const auto label = c.label + " full block T=" + std::to_string(t);
         failures += compare_run(c, l, x, {}, 0, t, run, a8_stages(c, plan), label);
         if (ref.out != run.out) {
-            std::cerr << label << ": bytes differ from the two-subtile A16 plan\n";
+            std::cerr << label << ": bytes differ from the four-subtile A16 plan\n";
+            ++failures;
+        }
+    }
+    return failures;
+}
+
+// A round of gpt-oss in jobs of 16 slots: MXFP4's step tile takes a job of more than eight in one
+// CTA, and a token's bytes are those of jobs of eight and of the generic tile's four CTAs a job.
+// The plan asks for such jobs from four slots an expert on.
+int check_sixteens(const Case& c, std::uint32_t seed) {
+    if (filtered_out(c.label + " sixteens")) return 0;
+    namespace moe        = ops::detail::moe;
+    const auto eights    = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16", c.hidden).value();
+    auto sixteens        = eights;
+    auto generic         = eights;
+    sixteens.job_columns = 16;
+    generic.job_columns  = 32;
+    const Layer l        = make_layer(c, seed);
+    const auto x         = random_bf16(80U * c.hidden, seed + 21, -1.0, 1.0);
+    const auto residual  = random_bf16(x.size(), seed + 22, -2.0, 2.0);
+    int failures         = 0;
+    for (const int t : {5, 8, 31, 32, 64, 80}) {
+        const auto label = c.label + " sixteens T=" + std::to_string(t);
+        const Run run    = run_op(c, l, x, 0, t, residual, &sixteens);
+        failures += compare_run(c, l, x, residual, 0, t, run, a8_stages(c, sixteens), label);
+        if (run.out != run_op(c, l, x, 0, t, residual, &eights).out ||
+            run.out != run_op(c, l, x, 0, t, residual, &generic).out) {
+            std::cerr << label << ": bytes differ from jobs of 8 or 32 slots\n";
+            ++failures;
+        }
+        const auto round = moe::select_plan(l.weights, c.config, t, false);
+        const bool step  = build_features().mma_bf16_native && !build_features().mma_mxf4nvf4;
+        if (!round.w4a8() && round.job_columns <= 16 &&
+            round.job_columns != (step && t >= 32 ? 16 : 8)) {
+            std::cerr << label << ": a round's jobs have " << round.job_columns << " slots\n";
             ++failures;
         }
     }
@@ -3795,13 +3834,14 @@ int check_expert_filter() {
 
 // With both experts selected each token, force one or two subtiles of the same K split.
 // Both calls use A16 and the same weights. The wider job uses the original decoder.
-int check_nvfp4_down_shift(int inter, int down, bool split, bool bias = false) {
+int check_nvfp4_down_shift(int inter, int down, bool split, bool bias = false, int hidden = 512) {
     Case c{};
     c.label = "NVFP4 Down shift F" + std::to_string(inter) + " schedule " + std::to_string(down) +
-              (split ? " split" : " global") + (bias ? " biased" : "");
+              (split ? " split" : " global") + (bias ? " biased" : "") +
+              (hidden != 512 ? " H" + std::to_string(hidden) : "");
     if (filtered_out(c.label)) return 0;
     c.experts = c.top_k = c.config.top_k = 2;
-    c.hidden                             = 512;
+    c.hidden                             = hidden;
     c.inter                              = inter;
     c.gate_up = c.down  = QType::NVFP4;
     c.config.activation = ops::MoeActivation::SwiGlu;
@@ -4465,6 +4505,10 @@ int main(int argc, char** argv) {
             failures += check_q20_short(512, 640, true);
             failures += check_q20_short(512, 768, false);
             failures += check_q20_short(2560, 640, true);
+            failures += check_sixteens(oss_like(), 86U);
+            Case half_down  = oss_like(); // five steps of Down for its four warps
+            half_down.inter = 640;
+            failures += check_sixteens(half_down, 87U);
             failures += check_nvfp4_down_shift(448, 2, false);
             failures += check_expert_filter();
             failures += check_nvfp4_down_shift(512, 2, true);
@@ -4475,6 +4519,11 @@ int main(int argc, char** argv) {
             failures += check_nvfp4_down_shift(832, 2, false);
             failures += check_nvfp4_down_shift(704, 2, true, true);
             failures += check_nvfp4_down_shift(704, 1, false);
+            // The step tile with the packed signs, every stage of it, under both divisor layouts.
+            // The two-subtile control always uses the ordinary NVFP4 decoder.
+            failures += check_nvfp4_down_shift(1152, 1, true, false, 2304);
+            failures += check_nvfp4_down_shift(1152, 0, true, false, 2048);
+            failures += check_nvfp4_down_shift(1024, 0, false, true);
             // 2. Shipped-class geometries (oss_like, qwen3_like) on the default routes.
             // 1b. A gate/up bank zero-padded past H (Nemotron-H's padded GGUF: H 2688, K 2816): the
             //     Op widens x with zeros, at decode (R8 and A16) and prefill widths.

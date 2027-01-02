@@ -216,6 +216,19 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "and 0.00177 with it at eight bits, top-1 98.79 and 98.56 % (ninferno-perplexity, the "
      "accuracy dial's slice)",
      ""},
+    {"kHalvesApart", Basis::Measured, "generic_select.cpp",
+     "constexpr std::uint64_t kHalvesApart = 24ULL << 20;", 24 << 20, "ad102:128sm", "RTX 4090",
+     "#2685 and #2690: the ring tile on gates and ups with the halves together and 64 rows apart. "
+     "Halves 24 and 48 MiB apart gain 2 to 18 % in ten cells of format and shape, seven other "
+     "distances at most 2 %. No choice of a route: the calls whose duel has another kernel beside "
+     "the tile",
+     ""},
+    {"kHalvesTokens", Basis::Measured, "generic_select.cpp",
+     "constexpr std::int32_t kHalvesTokens = 16;", 16, "ad102:128sm", "RTX 4090",
+     "#2690: IQ4_XS and Q4_0 of 12288 x 4096 by the int8 tile and the best other kernel: at 8 to "
+     "16 "
+     "tokens the tile is 4 to 24 % behind, at 24 and 32 it is 14 % ahead",
+     ""},
     {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
      "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",
      "the widest tile the kernel is compiled for, one CTA of 256 threads an SM: a lane's sums of "
@@ -229,6 +242,19 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "and Q5_K's stages of 128 rows 98.7 of a block's 99 KiB. The last pass of a call takes them "
      "where that saves a pass (ring_next_pass)",
      ""},
+    {"kRingRoundTokens", Basis::Structural, "generic_ring_shape.h",
+     "inline constexpr int kRingRoundTokens = 128;", 128, "none recorded", "none recorded",
+     "the widest round a start makes, eight sequences of sixteen tokens: past it a call is no "
+     "round's (ring_round_whole, decision 493)",
+     ""},
+    {"kRingSetsBackColumns", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr int kRingSetsBackColumns = 80;", 80,
+     "gb202:170sm, gb203:70sm, ad102:128sm, ad103:66sm, ga106:28sm",
+     "RTX 5090, RTX 5070 Ti, RTX 4090, RTX 4070 Ti SUPER, RTX 3060",
+     "its own comment: rounds of 40 rows, traced on three boards and served on all five, "
+     "2027-01-02 (DECISIONS 492): -2.0 and -1.4 % on RTX 50, level on RTX 30 and 40. At 88 and 96 "
+     "columns four formats of sm_120a have no register left for it",
+     ""},
     {"kRingVerifyQuarters", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
      "inline constexpr int kRingVerifyQuarters = 7;", 7, "ad102:128sm, gb203:70sm",
      "RTX 4090, RTX 5070 Ti",
@@ -241,8 +267,8 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "and the boards of HBM go by kRingVerifyUnits",
      ""},
     {"kRingVerifyUnits", Basis::Fitted, "generic_ring_shape.h",
-     "inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{22.0, 1.5, 1.5, 0.0, 24}, {32.0, "
-     "0.0, 1.5, 0.0, 24}, {100.0, 0.0, 1.0, 0.125, 48}};",
+     "inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{22.0, 1.5, 1.5, 0.0, 24, {1.5, "
+     "1.5}}, {32.0, 0.0, 1.5, 0.0, 24, {1.5, 1.5}}, {100.0, 0.0, 1.0, 0.125, 48, {11.0, 0.0}}};",
      0, "ga106:28sm, ga102:82sm", "RTX 3060, RTX 3090",
      "ring_verify_pays's comment: the 16-bit tile against what the board runs without it, on one "
      "build's kernels, 2026-12-24. Fourteen formats on eight shapes and more a board of 0.8 to 4.6 "
@@ -252,7 +278,10 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "for the 22 leave the same within a tenth, 24 twice that; 30 to 34 for the 32 0.7 to 1.0. The "
      "third row: Q8_0 on sixteen shapes a board of 0.6 to 31 units an SM, 5 to 48 tokens, three "
      "epilogues, 960 calls: 0.7 and 1.1 % by it, 2.4 and 3.4 by the first row; 95 to 105 for the "
-     "100 leave 0.8 to 1.0 in the mean of the two",
+     "100 leave 0.8 to 1.0 in the mean of the two. The last column, a second launch of 49 to "
+     "63 tokens and past 64: the first row's own 1.5 for one, held against five shapes in seven "
+     "formats at 72 tokens on an RTX 3090 (decision 493) and five a board in six at 56. Q8_0's 11 "
+     "by the 55 races of 56 tokens stored with decision 462: 10.7 to 12.0 pick the same",
      ""},
     {"kRingVerifyWork", Basis::Fitted, "generic_ring_shape.h",
      "inline constexpr long long kRingVerifyWork = 700000;", 700000,

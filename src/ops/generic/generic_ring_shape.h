@@ -102,20 +102,29 @@ inline constexpr int kRingA8 = 0, kRingSplit = 1, kRingExact = 2, kRingSchedules
     return ring_max_columns(schedule) / ring_planes_of(schedule);
 }
 
+// The widest round a start makes: eight sequences of sixteen tokens.
+inline constexpr int kRingRoundTokens = 128;
+
 // Whether a rule gives a round's call of `tokens` tokens to the schedule whole: one pass, or at 16
-// bits two whole ones, which go in one launch and read the weight once (kRingBatchPasses). 49 to 63
-// tokens are two launches. Those pay on the boards whose memory brings an SM more than its warps
-// take (ring_rich_boards), DECISIONS 462.
+// bits a wider call whose whole passes go in one launch and read the weight once
+// (kRingBatchPasses). What is left of it is a launch more, and another read. At 64 tokens nothing
+// is left. Past them every other kernel has a second tile of tokens too, so the launch more costs
+// nothing against it (DECISIONS 493). Of 49 to 63 tokens the others take one, and there the tile
+// pays on the boards whose memory brings an SM more than its warps take (ring_rich_boards),
+// DECISIONS 462.
 [[nodiscard]] constexpr bool ring_round_whole(int schedule, int tokens, bool rich) noexcept {
     const int whole = kRingMaxColumns / ring_planes_of(schedule);
     return tokens <= ring_pass_tokens(schedule) ||
-           (ring_planes_of(schedule) == 2 && tokens <= 2 * whole && (rich || tokens == 2 * whole));
+           (ring_planes_of(schedule) == 2 && tokens <= kRingRoundTokens &&
+            (rich || tokens >= 2 * whole));
 }
 
 static_assert(ring_round_whole(kRingExact, 48, false) && !ring_round_whole(kRingExact, 56, false) &&
               ring_round_whole(kRingExact, 56, true) && ring_round_whole(kRingExact, 64, false) &&
-              !ring_round_whole(kRingExact, 65, true) && ring_round_whole(kRingA8, 64, false) &&
-              !ring_round_whole(kRingA8, 65, true));
+              ring_round_whole(kRingExact, 65, false) &&
+              ring_round_whole(kRingExact, kRingRoundTokens, false) &&
+              !ring_round_whole(kRingExact, kRingRoundTokens + 1, true) &&
+              ring_round_whole(kRingA8, 64, false) && !ring_round_whole(kRingA8, 65, true));
 
 // The tokens of a call's next pass, with `left` of them to go: all of them where one tile takes
 // them, else those of the tile of kRingMaxColumns. A 16-bit tile past those columns saves a read
@@ -306,13 +315,22 @@ inline constexpr double kRingDirectShare = 0.9;
     return run <= kRingDirectShare * read;
 }
 
+// The columns to which a 16-bit tile sets back the memory of its sums on Blackwell
+// (ring_sets_back): those of 40 tokens, beside those of a long call's passes. In a round of 40 rows
+// of Gemma 4 12B the quantizers of an RTX 5090 take 0.8 ms less so and the tiles 0.1 more, of 10.4.
+// On an RTX 4090 and a 4070 Ti SUPER the tiles take what the quantizers save, 0.2 to 0.4 ms. Wider
+// ones have no register left for it on sm_120a: four formats' (IQ1_M, IQ2_XS, IQ2_S, IQ3_S) kept up
+// to 16 words of their loop in the frame.
+inline constexpr int kRingSetsBackColumns = 80;
+
 // Whether the tile sets back the memory it reads other CTAs' sums from (generic_ring.cuh, "Who
 // quantizes"), which then nobody has to set before it: one that quantizes its activation itself
-// (`direct`), and a 16-bit one of the columns a long call's passes have. The wider ones, which only
-// end a call, have no register left for it: on Blackwell IQ2_S's of 96 columns kept 16 words of its
-// loop in the frame.
+// (`direct`), and a 16-bit one to kRingMaxColumns, on Blackwell to kRingSetsBackColumns. The
+// quantizer sets all of it, 7 MB a call for the tile of 80 columns of an RTX 5090, of which that
+// tile reads 30 CTAs' of 170 for a matrix of 3,840 rows.
 [[nodiscard]] constexpr bool ring_sets_back(const RingTile& tile, bool direct) noexcept {
-    return direct || (tile.planes == 2 && tile.columns <= kRingMaxColumns);
+    const int most = kRingBuildArch >= 120 ? kRingSetsBackColumns : kRingMaxColumns;
+    return direct || (tile.planes == 2 && tile.columns <= most);
 }
 
 // The bytes of a pass's activation in the workspace, a launch before the tile's: its codes, scales
@@ -1212,14 +1230,18 @@ inline constexpr int kRingVerifyQuarters = 7;
 // weight. The third is for one of a byte a value and more: a matrix kernel has nothing to decode
 // there, and to few tokens both only wait for the weight. `idle` of a row of tiles an SM counts for
 // the tile there besides: a matrix kernel takes a row's K whole, and of few rows it leaves SMs
-// without work.
+// without work. `rest` is for the second launch of a call past one pass whose last pass is not a
+// whole one (ring_round_whole): its CTAs have a first and a last unit too. Of 49 to 63 tokens and
+// past 64, where the other kernels have a second tile of tokens as well.
 struct RingVerifyUnits {
     double once, more, end, idle;
     int most;
+    double rest[2];
 };
 
-inline constexpr RingVerifyUnits kRingVerifyUnits[] = {
-    {22.0, 1.5, 1.5, 0.0, 24}, {32.0, 0.0, 1.5, 0.0, 24}, {100.0, 0.0, 1.0, 0.125, 48}};
+inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{22.0, 1.5, 1.5, 0.0, 24, {1.5, 1.5}},
+                                                       {32.0, 0.0, 1.5, 0.0, 24, {1.5, 1.5}},
+                                                       {100.0, 0.0, 1.0, 0.125, 48, {11.0, 0.0}}};
 
 [[nodiscard]] constexpr const RingVerifyUnits& ring_verify_units(const RingCodec& codec) noexcept {
     return kRingVerifyUnits[codec.table_bytes > 0 ? 1 : codec.row_bytes > kRingStageK ? 2 : 0];
@@ -1229,7 +1251,7 @@ inline constexpr RingVerifyUnits kRingVerifyUnits[] = {
 // whole (ring_verify_pays).
 inline constexpr long long kRingVerifyWork = 700000;
 
-// Whether the tile leads the routes a ranking has for a verify of `tokens` tokens, a pass at most.
+// Whether the tile leads the routes a ranking has for a round's call of `tokens` tokens.
 // Its launch, its quantizer and its CTAs' first and last units are work a matrix kernel does not
 // have, repaid by what its units do faster; on a small weight they are not, at any width. Each
 // kind against the ranking's first other route on single matrices, as the mean over the cells of
@@ -1252,6 +1274,12 @@ inline constexpr long long kRingVerifyWork = 700000;
 //   own row 0.7 and 1.1, by the first 2.4 and 3.4. IQ4_NL, 180 calls timed after the fit: 3.4 and
 //   2.0, of which the ranking has a half (at 9 to 16 tokens another schedule of the register MMA is
 //   up to 17 % faster than its pick).
+//   A second launch. Past 64 tokens, RTX 3090, seven formats, calls of 72 tokens, 32 and 40: with
+//   2.8 units an SM the tile takes -6 to +32 % of the time but for Q8_0 (-40), with 3.3 -11 to +27,
+//   with 4.2 -2 to -19, with 5.7 -20 to +10. Calls of 96, which have no rest, -13 to -59 % from 2.8
+//   units on (DECISIONS 493). At 56 tokens, 32 and 24, percent over the faster of the two with a
+//   launch counted and with both, RTX 3060 and RTX 3090: six formats on five shapes of 2.4 to 6.2
+//   units each 6.4 and 5.7, 3.1 and 1.3; Q8_0, 33 and 22 stored races, 9.7 and 6.4, 0.4 and 1.1.
 // - 16-bit activations on Ada and Blackwell, whose tiles leave the weight walk its marks
 //   (ring_marks): where the CTAs of the call's first pass have kRingVerifyQuarters quarters of a
 //   unit each. Seven formats, 20 matrices of 0.5 to 59 M weights, 980 cells a board: the tile
@@ -1274,8 +1302,11 @@ inline constexpr long long kRingVerifyWork = 700000;
     if (ring_rich_boards(board.arch)) {
         const RingVerifyUnits& law = ring_verify_units(codec);
         const int whole            = (tokens + 7) / 8 * 8;
+        const bool rest            = tokens > ring_pass_tokens(schedule) &&
+                          ring_last_pass(schedule, tokens) != ring_next_pass(schedule, tokens);
         return ((rows + 127) / 128 + law.idle * board.sms) * (k / 256.0 - law.end) >=
-               board.sms * (law.once / (whole < law.most ? whole : law.most) + law.more);
+               board.sms * (law.once / (whole < law.most ? whole : law.most) + law.more +
+                            (rest ? law.rest[tokens > kRingMaxColumns] : 0.0));
     }
     return ring_shares_of(
         codec, work,

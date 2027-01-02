@@ -52,7 +52,8 @@ public:
     Inkling2Execution(const Model& model, const speculation::DFlashDrafter* drafter,
                       std::int32_t public_tokens, std::vector<TokenId> suppressed_tokens,
                       ActivationMode activations, EnginePurpose purpose)
-        : model_(model), c_(model.config()), pass_(model), kinds_(slot_kinds(c_)),
+        : model_(model), c_(model.config()), pass_(model),
+          verify_head_(model.weights().output_head.weight), kinds_(slot_kinds(c_)),
           invariant_(activations == ActivationMode::Exact), purpose_(purpose),
           traits_{.hidden            = c_.hidden_size,
                   .output_rows       = c_.vocab_rows,
@@ -90,6 +91,8 @@ public:
                                         .suppressed_tokens = traits_.suppressed_tokens});
         }
     }
+
+    [[nodiscard]] models::VerifyHead* verify_head() const override { return &verify_head_; }
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
 
@@ -288,8 +291,8 @@ private:
     }
 
     void verify_logits(WorkspaceArena& work, const Tensor& hidden, Tensor& logits,
-                       cudaStream_t stream) const override {
-        pass_.head(work, hidden, logits, stream);
+                       const ops::HeadReading* reading, cudaStream_t stream) const override {
+        pass_.head(work, hidden, logits, stream, {&verify_head_, reading});
     }
 
     // --- the target ---
@@ -345,14 +348,17 @@ private:
                                      {.kv = kv, .conv = conv, .batch = batch_size},
                                      core.device.stream);
             },
-            [this, &state](auto& work, const Tensor& hidden, Tensor& logits) {
-                pass_.head(work, hidden, logits, state.execution.device.stream);
+            [this, &state](auto& work, const Tensor& hidden, Tensor& logits,
+                           const ops::HeadReading* reading) {
+                pass_.head(work, hidden, logits, state.execution.device.stream,
+                           {&verify_head_, reading});
             });
     }
 
     const Model& model_;
     const Config& c_;
     mutable Pass pass_;
+    mutable models::VerifyHead verify_head_; // its bound is reserved at the start
     std::vector<LayerKind> kinds_; // a visit slot's kind
     bool invariant_;               // ActivationMode::Exact: the invariant route profile
     EnginePurpose purpose_;

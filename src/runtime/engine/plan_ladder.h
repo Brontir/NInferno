@@ -111,12 +111,15 @@ inline constexpr std::uint32_t kPlanWidestAutomaticChunk     = 4096;
 // nothing left to save.
 inline constexpr std::uint32_t kPlanWidestOffloadChunk = 32768;
 
-// The widest automatic chunk of a model: none (0) for a dense model (experts 0), whose configured
-// chunk stays the top; else the narrowest power of two from the floor quality's chunk at which
-// every routed expert takes
-// kPlanSaturatedTokensPerExpert tokens on average, at most kPlanWidestAutomaticChunk.
+// The widest automatic chunk of a model. A mixture of experts: the narrowest power of two from the
+// floor quality's chunk at which every routed expert takes kPlanSaturatedTokensPerExpert tokens on
+// average, at most kPlanWidestAutomaticChunk. A dense model (experts 0): none (0), its configured
+// chunk stays the top; on Volta kPlanWidestAutomaticChunk, for there each call first decodes its
+// matrix to FP16, whatever its width: 1.2 s of the 7.9 s a GV100 reads 23,500 tokens in at 1024 a
+// call (Qwen3.5 9B Q4_K_M; decision 494).
 [[nodiscard]] std::uint32_t plan_widest_chunk(std::uint32_t experts,
-                                              std::uint32_t experts_per_token) noexcept;
+                                              std::uint32_t experts_per_token,
+                                              int compute_capability = 0) noexcept;
 
 // The families (family_registry.cpp model types; a test holds each to that table, so a rename fails
 // it instead of widening again) whose MoE keeps its configured chunk: no real start at the wide

@@ -537,7 +537,8 @@ void test_seams() {
     }
     // #1483: an MoE at one stream starts at its widest automatic chunk (each of 256 experts takes
     // 128 tokens of 4096 at 8 a token) and serves it where the memory has room after the context;
-    // at two streams, with --prefill-chunk, or a dense model, the top keeps the configured 1024.
+    // at two streams, with --prefill-chunk, or a dense model off Volta, the top keeps the
+    // configured 1024.
     {
         rt::PlanModelFacts moe = moe35b(10 * kGiB);
         moe.experts            = 256;
@@ -560,6 +561,15 @@ void test_seams() {
         check(top_chunk(moe, pinned) == 1024, "an explicit chunk is kept");
         check(top_chunk(qwen27b(15 * kGiB), serve_like(32768, 1)) == 1024,
               "a dense model keeps 1024");
+        // But on Volta, where each call decodes its matrix first (decision 494).
+        rt::PlanDeviceFacts volta = card(32, 70, false, false);
+        volta.sms                 = 80;
+        const rt::DryRunPlan dense_on_volta =
+            rt::dry_run_plan(qwen27b(15 * kGiB), volta, serve_like(32768, 1));
+        check(dense_on_volta.fits && !dense_on_volta.ladder.empty() &&
+                  dense_on_volta.ladder[dense_on_volta.rung].rung.prefill_chunk == 4096 &&
+                  dense_on_volta.ladder[dense_on_volta.rung].rung.max_context == 32768,
+              "a dense model on a GV100 reads 4096 a call beside the asked context");
         // Nemotron-H (128 experts, 6 a token) takes the widest like Qwen's; NemoChonk has not been
         // started wide yet: its configured chunk stays the top (plan_family_widens).
         rt::PlanModelFacts nemotron = nemotron30b(10 * kGiB);
@@ -1964,9 +1974,11 @@ void test_choice_activations() {
             };
             pr::SpeculationSubject subject = in(asked);
             std::vector<Mode> resolved;
-            subject.at_activations = [&](Mode mode) {
-                resolved.push_back(mode);
-                return in(mode);
+            subject.at_key = [&](const auto& change) {
+                ninferno::spec::GpuKey key;
+                change(key);
+                resolved.push_back(key.activations);
+                return in(key.activations);
             };
             const pr::LaunchPlanOptions o =
                 pr::launch_options({.max_context = 32768, .max_concurrency = 1});

@@ -337,7 +337,7 @@ qwen27b_on(const char* board,
 }
 
 // A choice may take another activation mode than was asked, and its drafter is then the one
-// resolved for that mode (SpeculationSubject::at_activations; test_plan_dry_run checks that the
+// resolved for that mode (SpeculationSubject::at_key; test_plan_dry_run checks that the
 // plan asks for it): the rounds are priced by the kernels of the mode.
 void test_subject_in_another_mode() {
     using Mode        = ninferno::ActivationMode;

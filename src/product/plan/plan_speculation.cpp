@@ -335,10 +335,9 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
                                 .has_value();
     }
     apply_builtin_default(out, gpu);
-    out.at_activations = [target = std::make_shared<const PlannedTarget>(target),
-                          gpu](ActivationMode mode) {
+    out.at_key = [target = std::make_shared<const PlannedTarget>(target), gpu](const auto& change) {
         spec::GpuKey other = gpu;
-        other.activations  = mode;
+        change(other);
         return planned_subject(*target, other);
     };
     return out;
@@ -355,10 +354,10 @@ SpeculationSubject hub_quant_subject(const PlannedTarget& target, const spec::Gp
         present.drafter_downloads = true;
         out.attached_drafters     = declared_drafters(present).attached;
     } catch (const std::exception&) {} // the drafters not planned: none counted
-    out.at_activations = [target = std::make_shared<const PlannedTarget>(target), gpu, cached,
-                          spec_profile](ActivationMode mode) {
+    out.at_key = [target = std::make_shared<const PlannedTarget>(target), gpu, cached,
+                  spec_profile](const auto& change) {
         spec::GpuKey other = gpu;
-        other.activations  = mode;
+        change(other);
         return hub_quant_subject(*target, other, cached, spec_profile);
     };
     return out;
@@ -575,6 +574,58 @@ void attach_drafter(runtime::PlanModelFacts& m, const SpeculationSubject* subjec
          speculative.backend == SpeculativeBackend::DFlash2)) {
         m.state.drafter = drafter_state;
     }
+}
+
+std::optional<SpeculationSubject>
+subject_by_memory(const SpeculationSubject& subject, const runtime::PlanModelFacts& model,
+                  const runtime::PlanDeviceFacts& device, const EngineOptions& options,
+                  const SpeculationAsk& ask, std::uint64_t drafter_bytes,
+                  const std::optional<models::DrafterStateShape>& drafter_state) {
+    if (model.head_format != "bf16" || !subject.at_key) { return std::nullopt; }
+    const runtime::ScopedPlanWorkspaceMemo memo;
+    const runtime::ScopedPlanProbe probe;
+    // By an idle card of the class, as the configuration choice: a drafter does not move with the
+    // memory another process has taken.
+    runtime::PlanDeviceFacts idle = device;
+    idle.free_bytes.reset();
+    spec::ModeSet whole;
+    for (const spec::Mode mode :
+         {spec::Mode::None, spec::Mode::Mtp, spec::Mode::DFlash, spec::Mode::DFlash2}) {
+        SpeculativeOptions speculative;
+        if (mode != spec::Mode::None) {
+            const SpeculationSubject one = subject_of_mode(subject, mode);
+            if (!one.resolved || !spec::drafting_modes(one.resolved->profile).contains(mode)) {
+                continue;
+            }
+            const auto served = served_speculation(one, ask.thinking, per_request_of(ask, &one));
+            if (!served) { continue; }
+            speculative = with_given_settings(served->engine, ask.given);
+        }
+        EngineOptions planned             = options;
+        planned.speculative               = speculative;
+        planned.speculative.proposal_head = planned_proposal_head(model, speculative);
+        runtime::PlanModelFacts m         = model;
+        attach_drafter(m, &subject, speculative, drafter_bytes, drafter_state);
+        if (runtime::dry_run_plan(m, idle, planned).head_bound_refused) { whole.add(mode); }
+    }
+    if (whole == spec::ModeSet{}) { return std::nullopt; }
+    return subject_of_heads(subject, whole);
+}
+
+SpeculationSubject subject_by_memory(SpeculationSubject subject, const EngineOptions& options,
+                                     const SpeculationAsk& ask) {
+    if (subject.artifact.empty()) { return subject; }
+    try {
+        const PlanSourceFacts facts = plan_facts_of_artifact(subject.artifact);
+        if (facts.model.head_format != "bf16") { return subject; }
+        const AttachedDrafterMemory drafter = resolved_drafter_memory(subject, facts.model.hidden);
+        if (auto at =
+                subject_by_memory(subject, facts.model, plan_device_of_cuda(options.device, false),
+                                  options, ask, drafter.bytes, drafter.state)) {
+            return std::move(*at);
+        }
+    } catch (const std::exception&) {} // the loader names what it cannot read
+    return subject;
 }
 
 PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,

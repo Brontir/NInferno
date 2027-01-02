@@ -1,9 +1,12 @@
 #include "spec/round_cost.h"
 
 #include "core/ascii.h"
+#include "core/device_class.h"
 #include "core/format_facts.h"
 #include "core/launch_facts.h"
 #include "core/machine_facts.h"
+#include "ninferno/ops/head_copy_price.h"
+#include "ninferno/ops/pruned_head_rule.h"
 #include "spec/profile.h"
 
 #include <algorithm>
@@ -203,6 +206,7 @@ CardRates card_rates(const GpuKey& gpu) {
     out.pci_device_id = gpu.pci_device_id;
     out.l2_bytes      = gpu.l2_bytes;
     out.activations   = gpu.activations;
+    out.whole_heads   = gpu.whole_heads;
     return out;
 }
 
@@ -342,6 +346,11 @@ double joint_seconds(double one, double one_work, double other, double other_wor
     return std::max({one, other, one_work + other_work});
 }
 
+double head_kept_share(double keeps, std::int32_t streams, std::int32_t rows) noexcept {
+    if (!(keeps > 0) || streams < 1 || rows < 1) { return 0; }
+    return 1 - std::exp(-keeps * std::sqrt(double(streams) * double(rows)));
+}
+
 void set_linear_price(LinearPriceNs price) {
     linear_price() = std::move(price);
     const std::lock_guard<std::mutex> lock(asked().mutex);
@@ -366,6 +375,42 @@ struct StepPrices::Impl {
         for (const auto& [mode, d] : facts.drafters) {
             drafters.emplace(mode, dense_of(d.pass, card));
         }
+    }
+
+    // The target's matrices as a step of `mode` over `rows` rows reads them. Where it leaves rows
+    // of the output head out (ops::head_call), the head's copy stands in its place, and the rows
+    // kept with it: `copy` seconds. A step costs no more than the whole head, as the op gives the
+    // bound up where it does not pay.
+    struct Read {
+        std::shared_ptr<Matrices> matrices;
+        double copy = 0;
+    };
+
+    [[nodiscard]] Read target_of(Mode mode, std::int32_t rows, std::int32_t streams) const {
+        if (!target || card.whole_heads.has(mode)) { return {target}; }
+        const bool native =
+            device_features_for(card.compute_capability / 10, card.compute_capability % 10)
+                .mma_bf16_native;
+        const auto phase  = mode == Mode::None ? ops::HeadPhase::PlainStep : ops::HeadPhase::Verify;
+        PassFacts read    = facts.target;
+        const double lone = ops::kLoneHeadRow * head_kept_share(facts.head_keeps, streams, rows);
+        double copy       = 0;
+        std::erase_if(read.linears, [&](const LinearGroup& g) {
+            const auto format = g.head ? format_of_facts(g.format) : std::nullopt;
+            if (!format || !ops::head_call(phase, *format, g.n, g.k, rows, native).bound) {
+                return false;
+            }
+            double one =
+                ops::head_copy_seconds(ops::head_copy_law(rows), double(g.n), double(g.k), rows,
+                                       card.sms, card.clock_hz, card.dram_bytes_per_s);
+            if (lone > 0) {
+                const double whole = linear_price() ? linear_price()(card, g, rows) * 1e-9 : 0;
+                one                = std::max(one, std::min(one + lone * whole, whole));
+            }
+            copy += g.count * one;
+            return true;
+        });
+        return copy > 0 ? Read{dense_of(read, card), copy} : Read{target};
     }
 
     // Adds `times` passes over `rows` rows, `rows / streams` of each request; false where its
@@ -510,9 +555,11 @@ std::optional<StepTerms> StepPrices::terms(const SpecConfig& config, const Propo
         std::int64_t(streams) * (drafts ? std::int64_t(config.k) + 1 + sides : 1);
     if (rows > kMostPricedRows) { return std::nullopt; }
     StepTerms step;
-    if (!impl_->add(step, target, impl_->target, std::int32_t(rows), streams, 1, sides)) {
+    const auto read = impl_->target_of(config.mode, std::int32_t(rows), streams);
+    if (!impl_->add(step, target, read.matrices, std::int32_t(rows), streams, 1, sides)) {
         return std::nullopt;
     }
+    step.matrices += read.copy;
     step.states = impl_->states(streams, drafts);
     if (!drafts) { return step; }
     const std::string mode = mode_name(config.mode);

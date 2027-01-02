@@ -24,6 +24,8 @@ namespace ninferno::ops {
  *   - The formats the wide tile does not read, and all of them on RTX 20, run ggml's int8 matrix
  *     kernel (Family::GgmlMmq) in slices of kMmqPrefillSlice tokens. When a slice's tiles leave
  *     the last wave under 90 % full it splits K across SMs by the slice's tile count (stream-k).
+ *   - On Volta a call of up to 128 tokens runs the kernel of a round of that width, which reads the
+ *     weight as it lies. A longer one decodes it to FP16 first, whatever its own width.
  * A few keep the kernels of the call's own width, the faster ones, and there a token's last bits
  * follow the width: Qwen's attention where prefill_attention_ignores_width below is false; up to 16
  * tokens the router of the fused NVFP4 MoE; and those 16-bit kernels of registered shapes that

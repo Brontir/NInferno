@@ -204,7 +204,7 @@ std::size_t ring_signal_bytes() {
                 for (const int k : {2 * kRingStageK, kRingAnyK}) {
                     RingLaunch full{.codec = ring_codec(c.codec)};
                     full.tile = ring_schedule_tile(full.codec, schedule, columns, k);
-                    if (!ring_direct(full.codec, full.tile)) continue;
+                    if (!ring_sets_back(full.tile, ring_direct(full.codec, full.tile))) continue;
                     full.grid.ctas =
                         ring_most_ctas(full.codec, {c.group, c.decode}, full.tile, board);
                     most = std::max(most, ring_planes(full, 0).parts);
@@ -261,7 +261,7 @@ std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int
         // need not grow with the call.
         const int widest = invariant_routes_active() || ring_planes_of(schedule) == 1
                                ? ring_pass_tokens(schedule)
-                               : kRingMaxColumns;
+                               : kRingRoundTokens;
         for (std::int32_t t = from; t <= std::min(max_tokens, widest); ++t) {
             if (!ring_dispatched(schedule, p, t)) continue;
             most = std::max(most, ring_workspace_bytes(schedule, *format_facts(p.qtype).codec, p.k,

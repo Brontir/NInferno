@@ -674,16 +674,22 @@ SpeculationSubject speculation_subject(const std::filesystem::path& artifact,
     out.components        = startable_components(artifact, gpu);
     out.proposal_drafters = proposal_head_drafters(artifact);
     out.support       = engine_support(artifact);
-    out.at_activations    = [artifact, gpu, local_profile](ActivationMode mode) {
+    out.at_key            = [artifact, gpu, local_profile](const auto& change) {
         spec::GpuKey other = gpu;
-        other.activations  = mode;
+        change(other);
         return speculation_subject(artifact, other, local_profile);
     };
     return out;
 }
 
 SpeculationSubject subject_at(const SpeculationSubject& subject, ActivationMode mode) {
-    return subject.at_activations ? subject.at_activations(mode) : subject;
+    if (!subject.at_key) { return subject; }
+    return subject.at_key([mode](spec::GpuKey& key) { key.activations = mode; });
+}
+
+SpeculationSubject subject_of_heads(const SpeculationSubject& subject, spec::ModeSet modes) {
+    if (!subject.at_key) { return subject; }
+    return subject.at_key([modes](spec::GpuKey& key) { key.whole_heads = modes; });
 }
 
 void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu) {

@@ -16,6 +16,7 @@
 #include "ops/pruned_head/pruned_head_launch.h"
 
 #include "core/device.h"
+#include "ninferno/ops/head_copy_price.h"
 #include "ops/common/math.h"
 #include "ops/common/warp.cuh"
 #include "ops/generic/generic_gemm.cuh"
@@ -39,6 +40,7 @@ constexpr int kBoundThreads = 256; // eight rows, a warp each
 constexpr int kGroup        = 64;  // values a scale
 constexpr int kBarThreads   = 256;
 constexpr int kBarWarps     = kBarThreads / 32;
+constexpr int kBarEach      = 4; // rows a thread of it offers
 // Four rows a thread: one vector of errors and one of a column's logits.
 constexpr int kMarkThreads = 128;
 constexpr int kMarkRows    = 4;
@@ -104,7 +106,7 @@ __global__ __launch_bounds__(kBoundThreads) void head_bound_kernel(const __nv_bf
         const float s                = __half2float(scale);
         const unsigned c0            = static_cast<unsigned>(copy_code(w[0], s));
         const unsigned c1            = static_cast<unsigned>(copy_code(w[1], s));
-        const std::int64_t group     = row * (k / kGroup) + g;
+        const std::int64_t group     = row * out.groups + g;
         out.codes[group * 32 + lane] = static_cast<std::uint8_t>((c0 & 15U) | ((c1 & 15U) << 4));
         // The codes' top two bits, in the values' order: eight lanes a word.
         const unsigned high = ((c0 >> 4) & 3U) | (((c1 >> 4) & 3U) << 2);
@@ -171,11 +173,13 @@ __device__ __forceinline__ bool suppressed(const HeadReading& reading, int token
     return false;
 }
 
-// One CTA a column: of each thread's rows the best by the copy, of these the best `cap`, and the
-// least of those rows' products with the head. A lane that reports log probabilities or has a token
+// One CTA a column: of each thread's rows the best few by the copy, of these the best `cap`, and
+// the least of those rows' products with the head. Any rows give a bar; the nearer they are to the
+// column's `cap` best, the higher it is. A lane that reports log probabilities or has a token
 // mask keeps every row, and so does one that may raise a logit, which the bound does not hold for.
+template <int Each>
 __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a) {
-    __shared__ int order[kBarThreads];
+    __shared__ int order[kBarThreads * Each];
     __shared__ int seeds[kSamplerCandidateCap];
     __shared__ float part[kBarWarps];
     __shared__ int unsafe;
@@ -208,8 +212,23 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     }
 
     const int* turns     = a.best + static_cast<std::int64_t>(column) * a.turns;
-    int best             = INT_MIN;
-    int row              = -1;
+    int best[Each], row[Each];
+#pragma unroll
+    for (int i = 0; i < Each; ++i) {
+        best[i] = INT_MIN;
+        row[i]  = -1;
+    }
+    const auto keep = [&](int value, int token) {
+#pragma unroll
+        for (int i = 0; i < Each; ++i) {
+            if (value <= best[i]) continue;
+            const int lower = best[i], of = row[i];
+            best[i] = value;
+            row[i]  = token;
+            value   = lower;
+            token   = of;
+        }
+    };
     if (!adjusts && a.reading.suppressed_count == 0) {
         // Every row may be taken: no look at a list keeps the loads apart. Four turns a vector, and
         // of equal logits the first turn's stays.
@@ -219,9 +238,8 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 const int token = (first + j) * 16 + (items[j] & 15);
-                if (items[j] > best && token < a.reading.token_domain) {
-                    best = items[j];
-                    row  = token;
+                if (items[j] > best[Each - 1] && token < a.reading.token_domain) {
+                    keep(items[j], token);
                 }
             }
         }
@@ -242,27 +260,32 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
                     const int value = i == 0 ? v[j].x : i == 1 ? v[j].y : i == 2 ? v[j].z : v[j].w;
                     const int turn  = first + j * 4 * kBarThreads + i;
                     const int token = turn * 16 + (value & 0xffff);
-                    if (value > best && token < a.reading.token_domain &&
+                    if (value > best[Each - 1] && token < a.reading.token_domain &&
                         !suppressed(a.reading, token) &&
                         (!adjusts || unadjusted(a, cfg, column, token))) {
-                        best = value;
-                        row  = token;
+                        keep(value, token);
                     }
                 }
             }
         }
     }
     // One comparison ranks the threads' rows, the lower thread first among equals: ranked() leaves
-    // bits 4 to 15 free, so the place moves up and the thread, counted down, goes below it.
-    static_assert(kBarThreads == 256);
-    const int key = (best & ~0xffff) | ((best & 15) << 8) | (255 - tid);
+    // bits 4 to 15 free, so the place moves up, and the thread and its row's number, counted down,
+    // go below it.
+    static_assert(kBarThreads * Each <= 4096);
+    int key[Each];
+#pragma unroll
+    for (int i = 0; i < Each; ++i)
+        key[i] = (best[i] & ~0xffff) | ((best[i] & 15) * (kBarThreads * Each)) |
+                 ((kBarThreads - 1 - tid) * Each + Each - 1 - i);
     if (cap == 1) {
         // Only the largest key survives. The norm barrier below also publishes the
         // eight warp winners. Flip the sign bit for the unsigned reduction.
-        const unsigned winner = lanes_max<0xffffffffU>(static_cast<unsigned>(key) ^ 0x80000000U);
+        const unsigned winner = lanes_max<0xffffffffU>(static_cast<unsigned>(key[0]) ^ 0x80000000U);
         if (lane == 0) order[warp] = static_cast<int>(winner ^ 0x80000000U);
     } else {
-        order[tid] = key;
+#pragma unroll
+        for (int i = 0; i < Each; ++i) order[tid + i * kBarThreads] = key[i];
     }
 
     const auto* h =
@@ -280,18 +303,26 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     for (int w = 0; w < kBarWarps; ++w) norm += part[w];
     norm = sqrtf(norm);
 
-    int rank = 0;
+    int rank[Each]{};
     if (cap == 1) {
         int winner = order[0];
 #pragma unroll
         for (int w = 1; w < kBarWarps; ++w) winner = max(winner, order[w]);
-        rank = key != winner;
+        rank[0] = key[0] != winner;
+#pragma unroll
+        for (int i = 1; i < Each; ++i) rank[i] = cap;
     } else {
 #pragma unroll 16
-        for (int other = 0; other < kBarThreads; ++other) rank += order[other] > key;
+        for (int other = 0; other < kBarThreads * Each; ++other) {
+            const int of = order[other];
+#pragma unroll
+            for (int i = 0; i < Each; ++i) rank[i] += of > key[i];
+        }
     }
     __syncthreads();
-    if (rank < cap) seeds[rank] = row; // -1: fewer than `cap` rows to take one from
+#pragma unroll
+    for (int i = 0; i < Each; ++i)
+        if (rank[i] < cap) seeds[rank[i]] = row[i]; // -1: fewer than `cap` rows to take one from
     if (lane == 0) part[warp] = CUDART_INF_F;
     __syncthreads();
 
@@ -469,12 +500,12 @@ __device__ __forceinline__ void tile_sums(const generic::GemmArgs& args, const i
     }
 }
 
-// A turn's candidate: the upper half of its logit's FP32 bits above its row in the turn. As an int
-// it orders like the logit, but for two negative ones, and a bar may come from any rows.
+// A turn's candidate: the upper half of its logit's FP32 bits above its row in the turn, a negative
+// logit's magnitude inverted. As an int it orders like the logit: a column may have fewer positive
+// logits than a lane reads.
 __device__ __forceinline__ int ranked(int row, float logit, int place) {
-    return row < 0 ? INT_MIN
-                   : static_cast<int>((__float_as_uint(logit) & 0xffff0000U) |
-                                      static_cast<unsigned>(place));
+    const int bits = __float_as_int(logit);
+    return row < 0 ? INT_MIN : ((bits ^ ((bits >> 31) & 0x7fffffff)) & ~0xffff) | place;
 }
 
 // The copy's product with every row, or the head's with the rows kept (every row where they are too
@@ -485,22 +516,26 @@ __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadC
     constexpr bool kCopy = !std::is_same_v<Decoder, generic::Bf16Decoder>;
     // Whole: the copy's rows are whole turns, and launch_rows gives each a CTA. So a CTA has one
     // turn, and no row is missing.
-    static_assert(!Whole || (kCopy && NT == 4 && WK == 4));
+    static_assert(!Whole || (kCopy && NT == 4));
     __shared__ float partial[WK > 1 ? WK - 1 : 1][NT][4][32];
     if (kCopy && *a.rest > 0) return;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int quad = lane & 3, group = lane >> 2;
     const int token0 = static_cast<int>(blockIdx.y) * NT * 8;
-    // The copy took two fifths of the whole head's time, and a kept row, which lies alone, takes
-    // half as much again as it does there: past three eighths of the rows nothing is won, and all
-    // of them are quicker than most.
+    // All rows are quicker than most of them, which lie alone.
     const int kept                   = *a.count;
-    const bool wide                  = kept > a.rows / 8 * 3;
-    const bool all                   = kCopy || kept < 0 || wide;
+    const float cost = kLoneHeadRow * static_cast<float>(kept) / static_cast<float>(a.rows);
+    const bool all   = kCopy || kept < 0 || cost > 1.0F;
     [[maybe_unused]] const int count = all ? a.rows : kept;
     if (!kCopy && kept >= 0 && blockIdx.x + blockIdx.y + threadIdx.x == 0) {
-        if (wide) *a.rest = *a.pause;
-        *a.pause = wide ? min(2 * *a.pause + 1, kRestRounds) : 0;
+        const float credit = *a.credit + a.leaves - fminf(cost, 1.0F);
+        if (credit < 0.0F) {
+            *a.rest  = *a.pause;
+            *a.pause = min(2 * *a.pause + 1, kRestRounds);
+        } else if (credit >= kMostCredit) {
+            *a.pause /= 2;
+        }
+        *a.credit = fminf(fmaxf(credit, 0.0F), kMostCredit);
     }
     const auto* x = static_cast<const __nv_bfloat16*>(a.hidden);
     const __nv_bfloat16* col[NT];
@@ -573,15 +608,25 @@ void launch_rows(const PrunedHeadCall& call, int ranks, int sm_count, cudaStream
     } else if (call.columns <= 16) {
         launch(head_rows_kernel<Decoder, WK, 2>, 2);
     } else {
-        if constexpr (kCopy && WK == 4) {
-            // NINFERNO-SPECIAL(arch:sm89): four steps ahead pay for their registers from Ada on
-            // (DECISIONS 428).
-            if (NINFERNO_BUILD_ARCH >= 89 && call.rows % 16 == 0) {
-                launch(head_rows_kernel<Decoder, WK, 4, true>, 4);
-                return;
-            }
-        }
         launch(head_rows_kernel<Decoder, WK, 4>, 4);
+    }
+}
+
+// The copy's product, in any order of its sums.
+void launch_copy(const PrunedHeadCall& call, HeadCopyTile tile, int sm_count, cudaStream_t stream) {
+    using Copy = generic::GroupwiseG64Decoder<6>;
+    if (!tile.whole_turns) {
+        return tile.warps == 8 ? launch_rows<Copy, 8>(call, 1, sm_count, stream)
+                               : launch_rows<Copy, 4>(call, 1, sm_count, stream);
+    }
+    const auto launch = [&](auto kernel) {
+        kernel<<<static_cast<unsigned>(call.rows / 16), tile.warps * 32, 0, stream>>>(call, 1);
+        CUDA_CHECK(cudaGetLastError());
+    };
+    if (tile.warps == 2) {
+        launch(head_rows_kernel<Copy, 2, 4, true>);
+    } else {
+        launch(head_rows_kernel<Copy, 4, 4, true>);
     }
 }
 
@@ -594,16 +639,11 @@ void head_bound_launch(const void* head, std::int32_t rows, std::int32_t k,
     CUDA_CHECK(cudaGetLastError());
 }
 
-void pruned_head_launch(const PrunedHeadCall& call, SumOrder order, int sm_count,
+void pruned_head_launch(const PrunedHeadCall& call, SumOrder order, HeadCopyTile copy, int sm_count,
                         cudaStream_t stream) {
-    // Any order of the copy's sums will do. Four token tiles leave eight warps too few CTAs an SM.
-    using Copy = generic::GroupwiseG64Decoder<6>;
-    if (call.columns <= 16) {
-        launch_rows<Copy, 8>(call, 1, sm_count, stream);
-    } else {
-        launch_rows<Copy, 4>(call, 1, sm_count, stream);
-    }
-    head_bar_kernel<<<static_cast<unsigned>(call.columns), kBarThreads, 0, stream>>>(call);
+    launch_copy(call, copy, sm_count, stream);
+    head_bar_kernel<kBarEach>
+        <<<static_cast<unsigned>(call.columns), kBarThreads, 0, stream>>>(call);
     CUDA_CHECK(cudaGetLastError());
     head_mark_kernel<<<static_cast<unsigned>(div_up(call.rows, kMarkThreads * kMarkRows)),
                        kMarkThreads, 0, stream>>>(call);

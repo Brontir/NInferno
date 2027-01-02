@@ -343,6 +343,7 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
     if (t == sums.end() || t->second.bytes <= 0) { return std::nullopt; }
 
     RoundFacts out;
+    out.head_keeps            = engine_support(model_type).head_keeps;
     out.target                = pass_of(t->second, dir.component(target).config);
     const PassFacts head_pass = head_pass_of(head);
     if (head_pass.bytes > 0) { out.head = head_pass; }

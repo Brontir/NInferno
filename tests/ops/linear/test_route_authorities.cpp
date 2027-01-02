@@ -573,11 +573,11 @@ void check_known() {
         // its 16-bit schedule; under the invariant profile that one at every width
         {"rtx5090", q4k, big, LinearPolicy::AllowA8, 5, false, 0, "ring-verify-rule", "", "ring"},
         {"rtx5090", q4k, big, a16, 9, false, 0, "ring-verify-rule", "", "ring.exact"},
-        {"rtx4090", q8, big, a16, 64, false, 0, "ring-verify-rule", "", "ring.exact"},
+        {"rtx4090", q8, big, a16, 128, false, 0, "ring-verify-rule", "", "ring.exact"},
         {"rtx5090", q4k, big, a16, 1, false, 1, "invariant-profile", "", "ring.exact"},
         {"rtx5090", q4k, big, a16, 512, true, 1, "invariant-profile", "", "ring.exact"},
         // the cost model, the rules, the MMQ gate: what the tiles of a prefill leave them
-        {"rtx4090", q8, big, a16, 128, false, 0, "cost-model"},
+        {"rtx4090", q8, big, a16, 129, false, 0, "cost-model"},
         {"rtx4090", q8, big, a16, 1, false, 0, "rmma-rule"},
         {"rtx4090", QType::GGML_Q5_0, big, a16, 24, true, 0, "rmma-rule"},
         {"rtx4090", QType::GGML_IQ1_S, big, a16, 24, true, 0, "wide-prefill-rule"},

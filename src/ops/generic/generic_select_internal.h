@@ -177,6 +177,10 @@ bool ring_verify_reads(const Problem& problem, const Weight& weight, std::int32_
 //   `followed`: a companion of the graph reads the weight ahead of the call where the tile takes it
 // (Ask::followed). Past kRingContestedTokens the int8 tile takes such a call whatever its work.
 std::optional<int> ring_verify_schedule(const Problem& problem, std::int32_t tokens, bool followed);
+// Whether the tile's two reads of a SwiGLU call wait for each other, on the chip and at the
+// distance where they do. Neither the ranking nor the tile's rule knows it, so a duel decides
+// (duel_menu).
+bool ring_halves_collide(const Problem& problem, const Weight& weight, std::int32_t tokens);
 // Its route, where the tile reads the weight.
 std::optional<Route> ring_verify_route(const Problem& problem, const Weight& weight,
                                        std::int32_t tokens, bool followed);
