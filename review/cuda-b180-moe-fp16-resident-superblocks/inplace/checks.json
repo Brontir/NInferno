@@ -1,0 +1,37 @@
+{
+  "RTX_3090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3090 sm86 sms 82 L2 6291456",
+    "check": "PASS stock and proposed production preparation. Aliasing, source, guards, tails, poison, finite CPU oracle."
+  },
+  "RTX_4090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4090 sm89 sms 128 L2 75497472",
+    "check": "PASS stock and proposed production preparation. Aliasing, source, guards, tails, poison, finite CPU oracle."
+  },
+  "RTX_5060_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5060 Ti sm120 sms 36 L2 33554432",
+    "check": "PASS stock and proposed production preparation. Aliasing, source, guards, tails, poison, finite CPU oracle."
+  },
+  "RTX_5090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5090 sm120 sms 170 L2 100663296",
+    "check": "PASS stock and proposed production preparation. Aliasing, source, guards, tails, poison, finite CPU oracle."
+  },
+  "RTX_3080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3080 sm86 sms 68 L2 5242880",
+    "check": "PASS stock and proposed production preparation. Aliasing, source, guards, tails, poison, finite CPU oracle."
+  },
+  "RTX_4070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4070 Ti sm89 sms 60 L2 50331648",
+    "check": "PASS stock and proposed production preparation. Aliasing, source, guards, tails, poison, finite CPU oracle."
+  },
+  "RTX_5080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5080 sm120 sms 84 L2 67108864",
+    "check": "PASS stock and proposed production preparation. Aliasing, source, guards, tails, poison, finite CPU oracle."
+  }
+}

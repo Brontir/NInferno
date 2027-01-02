@@ -1,0 +1,15 @@
+### Give each FP16 expert superblock a warp of its own
+
+- **Regime.** The grouped FP16 activation copy at K of 256 to 4,096 visits one token per warp,
+  first to find its peak then to write FP16 quartets in operand order. A warp scans K / 256
+  chunks twice and moves 4K bytes through shared memory. The four concurrent staging rows cost
+  16 KiB at K=2,048 and 32 KiB at 4,096.
+- **Prediction.** Give each 256 values a warp. Each lane keeps its eight values live across a
+  reduction of 1 to 16 peaks. Only one 32-bit word per warp goes to shared memory. Two shuffles
+  complete the permutation of nonadjacent quartets. The one barrier also protects in-place Down.
+  Expect 20% at K >= 2,048 and 10% at 512, with smaller gains when the row exceeds L2 in total.
+- **Acceptance.** Against the present launch and an identical repeat, require at least 1.05x
+  geometric mean on at least two GPUs. Compare every byte, including aliases, padding, signed
+  zeros and nonfinite rows. Check the finite results independently on CPU. Exercise each
+  permutation and probe an alternative of two 8-byte requests. Report individual regressions.
+  Only the preparation is timed.

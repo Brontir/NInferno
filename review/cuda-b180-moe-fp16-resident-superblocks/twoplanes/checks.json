@@ -1,0 +1,22 @@
+{
+  "RTX_3060": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3060 sm86 sms 28 L2 2359296",
+    "check": "PASS stock and proposed production preparation. Aliasing, source, guards, tails, poison, finite CPU oracle."
+  },
+  "RTX_4060_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4060 Ti sm89 sms 34 L2 33554432",
+    "check": "PASS stock and proposed production preparation. Aliasing, source, guards, tails, poison, finite CPU oracle."
+  },
+  "RTX_4090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4090 sm89 sms 128 L2 75497472",
+    "check": "PASS stock and proposed production preparation. Aliasing, source, guards, tails, poison, finite CPU oracle."
+  },
+  "RTX_5070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5070 Ti sm120 sms 70 L2 50331648",
+    "check": "PASS stock and proposed production preparation. Aliasing, source, guards, tails, poison, finite CPU oracle."
+  }
+}
