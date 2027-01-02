@@ -3364,14 +3364,25 @@ inline constexpr bool kRmmaAhead =
 // Q2_K w1x4 152 (sm_89) / 146 (sm_120), Q5_K w1x4 129 (sm_120); capped, none spills on sm_75,
 // sm_89 or sm_120 (cuobjdump: no rmma kernel gains stack or local memory). Not the two-warp-M
 // ones: U4Zp w2x2 went from 159 registers to 128 and 16 bytes of stack on sm_75.
+// NVFP4's SwiGLU on eight K warps and 24 or 32 columns too: the exact profile's tile from 17 tokens
+// on. Uncapped it took 137 to 155 registers, and an SM held one CTA where its 128 x 2 threads
+// leave room for two. At 28 and 32 tokens, RTX 4060 Ti, 24576 x 4096 654 and 659 us against 446
+// and 448, 34816 x 5120 1069 and 1082 against 819 and 831 (DECISIONS 524). From sm_80 on no
+// capped kernel has a stack; sm_75's would take 120 bytes and sm_70's 168 and 224.
+template <class Decoder, class Schedule, Epilogue E>
+inline constexpr bool kRmmaTwoBlocks =
+    NINFERNO_BUILD_ARCH >= 80 && std::is_same_v<Decoder, Nvfp4Decoder> && E == Epilogue::SwiGlu &&
+    Schedule::kWarpsM == 1 && Schedule::kWarpsK == 8 && Schedule::kMTiles == 1 &&
+    Schedule::kNTiles >= 3;
 template <class Decoder, class Schedule, Epilogue E, bool Latency = false>
-inline constexpr int kRmmaMinBlocks =
-    (FinishOf<Decoder>::value || kRmmaAhead<Decoder, Schedule, E, Latency> ||
-     (Schedule::kWarpsM == 1 && Schedule::kNTiles == 1)) &&
-            Schedule::kMTiles == 1 &&
-            E != Epilogue::SwiGlu && 65536 / (Schedule::kThreads * 128) > Schedule::kMinBlocks
-        ? 65536 / (Schedule::kThreads * 128)
-        : Schedule::kMinBlocks;
+inline constexpr int
+    kRmmaMinBlocks = kRmmaTwoBlocks<Decoder, Schedule, E> ? 2
+                     : (FinishOf<Decoder>::value || kRmmaAhead<Decoder, Schedule, E, Latency> ||
+                        (Schedule::kWarpsM == 1 && Schedule::kNTiles == 1)) &&
+                             Schedule::kMTiles == 1 && E != Epilogue::SwiGlu &&
+                             65536 / (Schedule::kThreads * 128) > Schedule::kMinBlocks
+                         ? 65536 / (Schedule::kThreads * 128)
+                         : Schedule::kMinBlocks;
 
 // The schedules and decoders with an add-sums instance (rmma_kernel's AddSums). Host-side too, so
 // no architecture condition: the sm_70 and sm_75 passes compile it as their plain kernel (Volta's
