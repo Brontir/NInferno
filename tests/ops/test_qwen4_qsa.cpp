@@ -1616,6 +1616,18 @@ int main(int argc, char** argv) {
             c.seed    = seed++;
             cases.push_back(c);
         }
+        // One gated FP8 tile, the last column of a tile, then the second tile.
+        for (int w : {73, 128, 129}) {
+            Case probe;
+            probe.name     = "fp8_masked_gate_tile_" + std::to_string(w);
+            probe.width    = w;
+            probe.contexts = {3139, 2770};
+            probe.valid    = {w, w - 13};
+            probe.storage  = KvCacheStorage::Fp8E4M3Row256;
+            probe.gate     = true;
+            probe.seed     = 15734 + w;
+            cases.push_back(probe);
+        }
         // Wide quantized prefill: INT8 on the row kernel; on sm < 80 the union-sparse kernel serves
         // it (240 groups of 8 rows: one split a group on 60 SMs, the output written by the main
         // kernel, no merge).
