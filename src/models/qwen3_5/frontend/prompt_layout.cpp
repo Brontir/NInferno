@@ -74,6 +74,18 @@ std::optional<std::size_t> source_boundary(const text::TemplateOutput& output, s
     return result;
 }
 
+// Leading instructions of this many bytes, about 250 tokens, end at an execution boundary. Shorter
+// ones are read again with each chat in less time than the call of their own takes that a family
+// without joined calls (ModelTraits::joined_prefill) would make there.
+constexpr std::size_t kSharedInstructionBytes = 1024;
+
+// Whether every message so far is a system or developer message.
+bool leads(std::span<const MessageLayout> messages) {
+    return std::all_of(messages.begin(), messages.end(), [](const MessageLayout& message) {
+        return message.role == ChatRole::System || message.role == ChatRole::Developer;
+    });
+}
+
 PromptLayout inspect_prompt_layout(const text::TemplateOutput& output,
                                    std::span<const Modality> media,
                                    const chat::ChatConventions& conventions) {
@@ -132,16 +144,18 @@ PromptLayout inspect_prompt_layout(const text::TemplateOutput& output,
             // that replaces a tool result, which almost never reuses. Every rule reads only the
             // turns up to this one, so each prompt sharing the prefix splits it alike.
             result.execution_boundaries.push_back(pos);
+        } else if (pos >= kSharedInstructionBytes && *role == ChatRole::User &&
+                   !result.messages.empty() && leads(result.messages)) {
+            // The end of long leading instructions, where the cache keeps them for other chats: a
+            // state kept there is taken as it is, and not up to 80 tokens earlier, on the grid.
+            result.execution_boundaries.push_back(pos);
         }
         // A user or tool turn can end a request, and so can a system or developer message after
         // the conversation began (a mid-conversation instruction). The leading instructions do
         // not: every system and developer message before the first other turn (harmony renders
         // a system then a developer message ahead of the first user turn), as no request ends
         // there.
-        const bool leading_instruction =
-            std::all_of(result.messages.begin(), result.messages.end(), [](const auto& message) {
-                return message.role == ChatRole::System || message.role == ChatRole::Developer;
-            });
+        const bool leading_instruction = leads(result.messages);
         request_could_end_before =
             *role == ChatRole::User || *role == ChatRole::Tool ||
             ((*role == ChatRole::System || *role == ChatRole::Developer) && !leading_instruction);

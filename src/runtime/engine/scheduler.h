@@ -233,20 +233,23 @@ public:
 
     [[nodiscard]] bool should_attempt_admission(bool have_pending, bool admission_check_pending,
                                                 bool have_decode, bool previous_unit_was_decode,
-                                                bool context_transaction) const noexcept {
+                                                bool context_transaction,
+                                                bool round_can_wait = false) const noexcept {
         return have_pending && admission_check_pending && !context_transaction &&
                (concurrent_prefill_ || prefill_lanes_ == 0) &&
-               (!have_decode || previous_unit_was_decode);
+               (!have_decode || previous_unit_was_decode || round_can_wait);
     }
 
     // decode_owed: under --concurrent-prefill the decoding requests are still owed decode for the
     // last prefill unit (fair_decode_credit, interleave_cost.h), so decode goes on before the next
-    // chunk.
+    // chunk. prompt_joins: the runnable prompt is a short one that the next round waits for
+    // (prompt_joins_next_round, interleave_cost.h).
     [[nodiscard]] ExecutionAction choose_execution(bool have_decode, bool prefill_runnable,
                                                    bool previous_unit_was_decode,
-                                                   bool decode_owed = false) const noexcept {
+                                                   bool decode_owed  = false,
+                                                   bool prompt_joins = false) const noexcept {
         if (prefill_runnable) {
-            return have_decode && (!previous_unit_was_decode || decode_owed)
+            return have_decode && !prompt_joins && (!previous_unit_was_decode || decode_owed)
                        ? ExecutionAction::Decode
                        : ExecutionAction::Prefill;
         }

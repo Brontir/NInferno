@@ -650,6 +650,11 @@ void test_closed_in_a_capture(bool keyed) {
             leaving.reset();
         }
     };
+    // A round waits for a capture unless the prompt has held it up too long already.
+    engine.model().after_call = [&](std::uint32_t, std::uint32_t, std::size_t) {
+        const std::lock_guard lock(mutex);
+        if (leaving) { std::this_thread::sleep_for(kPastTheWait); }
+    };
     const Served::Core::Submission beside = engine.submit(prompt(1, 64), 300, true, request);
     while (engine.stats().decode_rounds == 0) { std::this_thread::yield(); }
     const auto ask = [&](Chat& chat) {
