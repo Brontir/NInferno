@@ -12245,6 +12245,23 @@ dipped to 0.992× there. The timings cover just the operation.
   one to eight chunks. Its worst synthetic full pair measured 0.990×.
   CUDA 13.4.59 matched all 80 other entry points on three targets.
 
+### Experts of few tokens on the FP16 tile
+
+- **Seen.** In a prompt of 20 to 400 tokens an expert has 1 to 12. The FP16 tile multiplied 32 columns
+  for them, and its look-ahead of one run does not cover a read of memory. These calls are 46 % of a
+  prompt of 219 tokens of Qwen3.6 35B UD-IQ3_XXS (RTX 4070 Ti SUPER).
+- **Idea.** #2604 computes the groups of eight columns in use and keeps the sums in registers, for
+  NVFP4 Downs. Every format and stage has the same waste. While a run is multiplied, the same run of
+  the next superblock can be on its way, one read between two products.
+- **Prediction.** A third off these calls, 8 % off such a prompt.
+- **Measured.** A gate and up + Down of 135 tokens 23 to 37 % shorter in one and two bits, 2 to 20 %
+  in three to five (RTX 3060, 3090, 4060 Ti, 4070 Ti SUPER). Such prompts +3 to +18 %. NVFP4 lost up to
+  6 % of a prompt on an RTX 4090 and stays as it was on RTX 40. A list of jobs cut at 16 slots won
+  under 200 tokens and lost over 300, where a busy expert has more: each job looks at its own count.
+  Asking for a whole superblock at once lost in NVFP4, Q5_K and IQ3, and won in IQ2_S, IQ2_XS and, on
+  RTX 50, in the gates of IQ3_S. Several CTAs an SM were up to 31 % slower: L1 cannot hold their lines.
+- **Decision.** 478.
+
 ### Half-row bands and full K steps for grouped Inkling controllers
 
 - **Count.** Three rank-64 Down projections at input width 4608
