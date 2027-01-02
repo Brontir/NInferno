@@ -1,0 +1,319 @@
+--- a/src/models/qwen3_5/execution/text.cpp
++++ b/src/models/qwen3_5/execution/text.cpp
+@@ -1459,6 +1459,32 @@
+         dump(z_flat, T, "z", s);
+         // Each column's convolution is its own, so a launch covers the parts that end in one state.
+         const auto layer   = static_cast<std::uint32_t>(gidx);
++        const auto captured = [&] {
++            if (!config_.qwen4 || prefill_parts_.size() < 5 || prefill_parts_.size() > 24 ||
++                !passed_states_)
++                return false;
++            ops::CausalConvHistoryRows prompts{};
++            int begin = 0;
++            for (std::size_t i = 0; i < prefill_parts_.size(); i++) {
++                const auto& part = prefill_parts_[i];
++                if (part.source >= 0) {
++                    if (prompts.count == 8) return false;
++                    prompts.rows[prompts.count++].input = state_.conv_slot(layer, part.source);
++                }
++                if (!prompts.count) return false;
++                if (i + 1 < prefill_parts_.size() && prefill_parts_[i + 1].source < 0 &&
++                    prefill_parts_[i + 1].state == part.state)
++                    continue;
++                auto& row = prompts.rows[prompts.count - 1];
++                if (row.count == 3) return false;
++                row.lengths[row.count]     = part.end - begin;
++                row.snapshots[row.count++] = part.state < 0
++                                                 ? state_.conv_slot(layer, part.destination)
++                                                 : passed_states_->conv_slot(layer, part.state);
++                begin                      = part.end;
++            }
++            return ops::try_causal_conv1d_histories(qkv, p.convolution, prompts, qc, kc, vc, s);
++        };
+         const auto joined  = [&] {
+             if (!config_.qwen4 || prefill_parts_.size() < 4 || prefill_parts_.size() > 8 ||
+                 prefill_parts_.size() != attended_rows_.size())
+@@ -1476,7 +1502,7 @@
+             return ops::try_causal_conv1d_short_prompts(
+                 qkv, p.convolution, {rows, static_cast<std::size_t>(count)}, qc, kc, vc, s);
+         };
+-        if (!joined()) {
++        if (!captured() && !joined()) {
+             Tensor state;
+             std::int32_t begin = 0;
+             for (std::size_t at = 0; at < prefill_parts_.size(); ++at) {
+--- a/include/ninferno/ops/causal_conv1d_silu.h
++++ b/include/ninferno/ops/causal_conv1d_silu.h
+@@ -74,4 +74,23 @@
+                                  const Tensor& snapshot_base_slots, Tensor& out,
+                                  cudaStream_t stream);
+ 
++// Independent sequences, each with up to three consecutive checkpointed
++// pieces. Lengths count columns in the individual piece. The first state
++// may alias its original input. Every other snapshot must be disjoint.
++struct CausalConvHistoryRows {
++    struct Prompt {
++        Tensor input;
++        Tensor snapshots[3];
++        int lengths[3];
++        int count;
++    };
++
++    Prompt rows[8];
++    int count;
++};
++
++[[nodiscard]] bool try_causal_conv1d_histories(const Tensor& x, const Tensor& weight,
++                                               const CausalConvHistoryRows& prompts, Tensor& q,
++                                               Tensor& k, Tensor& v, cudaStream_t stream);
++
+ } // namespace ninferno::ops
+--- a/src/ops/wrapper/causal_conv1d_silu.cpp
++++ b/src/ops/wrapper/causal_conv1d_silu.cpp
+@@ -393,4 +393,59 @@
+                                           initial_state_slots, snapshot_base_slots, out, stream);
+ }
+ 
++bool try_causal_conv1d_histories(const Tensor& x, const Tensor& weight,
++                                 const CausalConvHistoryRows& prompts, Tensor& q, Tensor& k,
++                                 Tensor& v, cudaStream_t stream) {
++    if (prompts.count < 4 || prompts.count > 8 || x.ne[0] != 8192 || q.ne[0] != 2048 ||
++        k.ne[0] != 2048 || v.ne[0] != 4096 || x.dtype != DType::BF16 || weight.dtype != DType::BF16)
++        return false;
++    int columns  = 0;
++    bool capture = false;
++    for (int i = 0; i < prompts.count; i++) {
++        const auto& row = prompts.rows[i];
++        if (row.count < 1 || row.count > 3) return false;
++        capture |= row.count > 1;
++        for (int j = 0; j < row.count; j++) {
++            if (row.lengths[j] < 1 || row.lengths[j] > 32) return false;
++            columns += row.lengths[j];
++        }
++    }
++    if (!capture || columns != x.ne[1]) return false;
++    require_x_shape(x);
++    require_weight_shape(weight, x.ne[0]);
++    require_split_partition(x, q, k, v);
++    const Tensor* inputs[] = {&x, &weight, &q, &k, &v};
++    for (const Tensor* arg : inputs) {
++        require_accessible(*arg, "checkpoint operand");
++        require_pair_aligned(*arg, "checkpoint operand");
++    }
++    for (int i = 0; i < prompts.count; i++) {
++        const auto& row = prompts.rows[i];
++        for (int j = -1; j < row.count; j++) {
++            const auto& state = j < 0 ? row.input : row.snapshots[j];
++            if (state.dtype != DType::BF16) return false;
++            require_state_shape(state, x.ne[0]);
++            require_accessible(state, "checkpoint history");
++            require_pair_aligned(state, "checkpoint history");
++            if (j >= 0) require_split_nonoverlap(x, weight, row.input, state, q, k, v);
++        }
++    }
++    for (int i = 0; i < prompts.count; i++) {
++        const auto& row = prompts.rows[i];
++        for (int j = 0; j < row.count; j++) {
++            const auto& dest = row.snapshots[j];
++            for (int u = 0; u < prompts.count; u++) {
++                const auto& other = prompts.rows[u];
++                if (!(u == i && j == 0 && dest.data == row.input.data) &&
++                    overlaps(dest, other.input))
++                    return false;
++                for (int p = 0; p < other.count; p++)
++                    if ((u != i || p != j) && overlaps(dest, other.snapshots[p])) return false;
++            }
++        }
++    }
++    detail::causal_conv1d_histories_launch(x, weight, prompts, q, k, v, stream);
++    return true;
++}
++
+ } // namespace ninferno::ops
+--- a/src/ops/launcher/causal_conv1d.h
++++ b/src/ops/launcher/causal_conv1d.h
+@@ -36,4 +36,8 @@
+                                    const Tensor& snapshot_base_slots, Tensor& out,
+                                    cudaStream_t stream);
+ 
++void causal_conv1d_histories_launch(const Tensor& x, const Tensor& weight,
++                                    const CausalConvHistoryRows& prompts, Tensor& q, Tensor& k,
++                                    Tensor& v, cudaStream_t stream);
++
+ } // namespace ninferno::ops::detail
+--- a/src/ops/launcher/causal_conv1d.cu
++++ b/src/ops/launcher/causal_conv1d.cu
+@@ -374,4 +374,35 @@
+     CUDA_CHECK(cudaGetLastError());
+ }
+ 
++void causal_conv1d_histories_launch(const Tensor& x, const Tensor& weight,
++                                    const CausalConvHistoryRows& prompts, Tensor& q, Tensor& k,
++                                    Tensor& v, cudaStream_t stream) {
++    CausalConvHistoryGrid grid{};
++    int at = 0, max_length = 0;
++    for (int i = 0; i < prompts.count; i++) {
++        const auto& row = prompts.rows[i];
++        auto& r         = grid.prompts[i];
++        r.begin         = at;
++        r.source        = static_cast<const __nv_bfloat16*>(row.input.data);
++        r.count         = row.count;
++        for (int j = 0; j < row.count; j++) {
++            at += row.lengths[j];
++            r.end[j]       = at - r.begin;
++            r.snapshots[j] = static_cast<__nv_bfloat16*>(row.snapshots[j].data);
++        }
++        max_length = std::max(max_length, at - r.begin);
++    }
++    const CausalConvSplitOutputRuntime<__nv_bfloat16> out{static_cast<__nv_bfloat16*>(q.data),
++                                                          static_cast<__nv_bfloat16*>(k.data),
++                                                          static_cast<__nv_bfloat16*>(v.data),
++                                                          2048,
++                                                          2048,
++                                                          4096};
++    causal_conv1d_history_kernel<<<dim3(8192 / 128, prompts.count, (max_length + 7) / 8), 128, 0,
++                                   stream>>>(static_cast<const __nv_bfloat16*>(x.data),
++                                             static_cast<const __nv_bfloat16*>(weight.data), grid,
++                                             out);
++    CUDA_CHECK(cudaGetLastError());
++}
++
+ } // namespace ninferno::ops::detail
+--- a/src/ops/kernel/causal_conv1d.cuh
++++ b/src/ops/kernel/causal_conv1d.cuh
+@@ -87,6 +87,66 @@
+ };
+ 
+ } // namespace detail
++
++struct CausalConvHistoryGrid {
++    struct Prompt {
++        const __nv_bfloat16* source;
++        __nv_bfloat16* snapshots[3];
++        int end[3];
++        int count, begin;
++    };
++
++    Prompt prompts[8];
++};
++
++__global__ void
++causal_conv1d_history_kernel(const __nv_bfloat16* x, const __nv_bfloat16* w,
++                             const __grid_constant__ CausalConvHistoryGrid grid,
++                             detail::CausalConvSplitOutputRuntime<__nv_bfloat16> out) {
++    constexpr int channels = 8192, steps = 8;
++    if (threadIdx.x == 0) pdl::trigger_dependents();
++    const auto& row = grid.prompts[blockIdx.y];
++    const int c     = blockIdx.x * blockDim.x + threadIdx.x;
++    const int at    = blockIdx.z * steps;
++    const int n     = row.end[row.count - 1];
++    if (at >= n) return;
++    const auto* base = x + row.begin * channels + c;
++    const auto read  = [&](int relative) {
++        return relative < 0 ? row.source[(relative + 3) * channels + c] : base[relative * channels];
++    };
++    auto a = read(at - 3), b = read(at - 2), d = read(at - 1);
++    const auto w0 = w[c], w1 = w[c + channels], w2 = w[c + 2 * channels], w3 = w[c + 3 * channels];
++    const auto col = out.column(c);
++#pragma unroll
++    for (int j = 0; j < steps; j++) {
++        const int t  = at + j;
++        const auto v = base[(t < n ? t : 0) * channels];
++        if (t < n) {
++            float f = 0.f;
++            f += __bfloat162float(w0) * __bfloat162float(a);
++            f += __bfloat162float(w1) * __bfloat162float(b);
++            f += __bfloat162float(w2) * __bfloat162float(d);
++            f += __bfloat162float(w3) * __bfloat162float(v);
++            *col.at(row.begin + t) = __float2bfloat16_rn(silu(f));
++            a                      = b;
++            b                      = d;
++            d                      = v;
++        }
++    }
++    // The histories are independent of every computed output. Only tile
++    // zero sees any mutable input. Walk back so the first state can alias
++    // the source, loading its three words before the stores.
++    if (at == 0) {
++        for (int p = row.count - 1; p >= 0; p--) {
++            const auto end = row.end[p];
++            const auto a0 = read(end - 3), b0 = read(end - 2), c0 = read(end - 1);
++            auto* dst         = row.snapshots[p] + c;
++            dst[0]            = a0;
++            dst[channels]     = b0;
++            dst[2 * channels] = c0;
++        }
++    }
++}
+ 
+ template <class Output>
+ __global__ void causal_conv1d_prefill_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
+--- a/tests/ops/test_causal_conv1d_silu.cpp
++++ b/tests/ops/test_causal_conv1d_silu.cpp
+@@ -737,6 +737,58 @@
+     return failures;
+ }
+ 
++int captured_prompts_case() {
++    constexpr int c = 8192, total = (1 + 4 + 7) * 4;
++    const auto input = make_input(c, total, 491u);
++    auto dx = to_device_bf16(input.x), dw = to_device_bf16(input.weight);
++    Tensor x(dx.p, DType::BF16, {c, total}), w(dw.p, DType::BF16, {c, 4});
++    DeviceBuffer outs(total * c * 2);
++    auto* data = static_cast<std::uint16_t*>(outs.p);
++    Tensor q(data, DType::BF16, {2048, total}), k(data + 2048 * total, DType::BF16, {2048, total}),
++        v(data + 4096 * total, DType::BF16, {4096, total});
++    ops::CausalConvHistoryRows prompts{};
++    prompts.count = 4;
++    std::vector<std::vector<float>> histories;
++    std::vector<DeviceBuffer> states;
++    for (int i = 0; i < 4; i++) {
++        auto& row = prompts.rows[i];
++        row.count = 3;
++        histories.push_back(make_state(c, 750u + i));
++        for (int j = 0; j < 3; j++) {
++            states.push_back(to_device_bf16(histories.back()));
++            row.snapshots[j] = Tensor(states.back().p, DType::BF16, {c, 3});
++            row.lengths[j]   = 1 + j * 3;
++        }
++        row.input = row.snapshots[0];
++    }
++    const auto old               = prompts.rows[3].snapshots[1];
++    prompts.rows[3].snapshots[1] = prompts.rows[0].snapshots[0];
++    if (ops::try_causal_conv1d_histories(x, w, prompts, q, k, v, nullptr)) return 1;
++    prompts.rows[3].snapshots[1] = old;
++    if (!ops::try_causal_conv1d_histories(x, w, prompts, q, k, v, nullptr)) return 1;
++    cuda_synchronize();
++    int failures = 0, at = 0;
++    for (int i = 0; i < 4; i++)
++        for (int j = 0; j < 3; j++) {
++            const auto begin = input.x.begin() + c * at;
++            const auto n     = 1 + j * 3;
++            const std::vector<float> slice(begin, begin + c * n);
++            const auto oracle = causal_conv_oracle(slice, input.weight, histories[i], c, n, false);
++            failures +=
++                verify_bits("cut history", states[3 * i + j].p, bf16_bits(oracle.final_state));
++            histories[i] = oracle.final_state;
++            for (auto offset : {0, 2048, 4096}) {
++                const int width = offset == 4096 ? 4096 : 2048;
++                failures +=
++                    verify_output("cut convolution",
++                                  from_device_bf16(data + offset * total + at * width, n * width),
++                                  oracle_slice(oracle.output, c, n, offset, width));
++            }
++            at += n;
++        }
++    return failures;
++}
++
+ } // namespace
+ 
+ int main() {
+@@ -844,6 +896,7 @@
+     failures += short_prompts_case();
+     failures += split_rejection_case(16);
+     failures += split_rejection_case(128);
++    failures += captured_prompts_case();
+     failures += packed_rejection_case(16);
+     failures += packed_rejection_case(128);
+ 
