@@ -30,7 +30,7 @@ MOST = 1000  # tokens of one text's thinking
 
 def ask(port: int, text: str, tokens: int, seconds: float) -> dict:
     body = {"model": "x", "messages": [{"role": "user", "content": text}], "seed": 1,
-            "max_tokens": tokens}
+            "max_tokens": tokens, "chat_template_kwargs": {"enable_thinking": True}}
     request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",
                                      json.dumps(body).encode(), {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=seconds) as reply:
@@ -93,6 +93,10 @@ def main() -> None:
     for thread in threads:
         thread.join()
     print(f"{len(lost)} lost" + "".join(f"\n{line}" for line in lost[:3]))
+    # Gemma 4 thinks only when it is asked to: lengths of two tokens would make a run of nothing.
+    if not args.out and sum(length > 2 for length in known.values()) * 2 < len(known):
+        args.lengths.unlink()
+        raise SystemExit("most of these texts have no thinking in the answer")
 
 
 if __name__ == "__main__":
