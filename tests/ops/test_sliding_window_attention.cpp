@@ -715,6 +715,11 @@ int qualify() {
             failures += append_int8_case(2048, width, 4, 2040);
             failures += append_int8_case(4096, width, 4, 4088);
         }
+        // The last two-token CTA can be half live on either plane.
+        for (int width : {1, 3, 7, 9, 41, 42, 43}) {
+            failures += append_int8_case(2048, width, 3, 2046);
+            failures += append_int8_case(4096, width, 3, 4085);
+        }
         failures += append_int8_case(2048, 16, 3, 2040);
         failures += append_int8_case(4096, 7, 8, 0);
         failures += append_int8_case(2048, 1, 2, 5);
