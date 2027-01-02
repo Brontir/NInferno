@@ -186,6 +186,111 @@ void launch_windows(const PlanArgs& a, cudaStream_t stream) {
     CUDA_CHECK(cudaGetLastError());
 }
 
+template <int Experts>
+__global__ __launch_bounds__(512) void vote_window(PlanArgs a) {
+    constexpr int Threads = 512;
+    constexpr int warps   = Threads / 32;
+    constexpr int stripes = 4;
+    // A window handles at most 32768 assignments across the grid.
+    // The high half counts earlier assignments. The low half counts
+    // all assignments outside this CTA. Neither count can carry.
+    __shared__ unsigned side[stripes][Experts];
+    __shared__ unsigned short pos[warps][Experts];
+    __shared__ unsigned bases[Experts];
+    __shared__ unsigned short total[Experts];
+    __shared__ unsigned starts[warps];
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int begin = blockIdx.x * Threads, after = begin + Threads;
+    const int j         = begin + tid;
+    const bool live     = j < a.assignments;
+    const int id        = live ? a.ids[j] : -1;
+    const unsigned same = __match_any_sync(0xffffffffu, id);
+    const int rank      = __popc(same & ((1u << lane) - 1));
+    if (blockIdx.x == 0)
+        for (int i = tid; i < a.zero_count; i += Threads) a.zero_tickets[i] = 0;
+#pragma unroll
+    for (int i = tid; i < stripes * Experts; i += Threads) side[i / Experts][i % Experts] = 0;
+#pragma unroll
+    for (int e = lane; e < Experts; e += 32) pos[warp][e] = 0;
+    __syncthreads();
+    // Leaders update their warp bins, so the final scatter does
+    // not have to reread IDs or advance a shared cursor.
+    if (live && !rank) pos[warp][id] = __popc(same);
+    for (int i = tid; i < begin; i += Threads) atomicAdd(&side[warp % stripes][a.ids[i]], 0x10001u);
+    for (int i = after + tid; i < a.assignments; i += Threads)
+        atomicAdd(&side[warp % stripes][a.ids[i]], 1u);
+    __syncthreads();
+    int count = 0;
+    if (tid < a.experts) {
+        unsigned all = 0;
+#pragma unroll
+        for (int p = 0; p < stripes; ++p) all += side[p][tid];
+        const int earlier = all >> 16;
+        int n             = earlier;
+#pragma unroll
+        for (int w = 0; w < warps; ++w) {
+            int m       = pos[w][tid];
+            pos[w][tid] = n;
+            n += m;
+        }
+        count      = (all & 65535u) + (n - earlier);
+        total[tid] = count;
+    }
+    const int width = a.job_columns;
+    const int jobs  = count == 0 ? 0 : 1 + (count - 1) / width;
+    // Both the slot count and job count are bounded by the same
+    // assignment total, including when every job has width one.
+    const unsigned value = (static_cast<unsigned>(jobs) << 16) | count;
+    unsigned sum         = value;
+#pragma unroll
+    for (int d = 1; d < 32; d *= 2) {
+        unsigned v = __shfl_up_sync(0xffffffffu, sum, d);
+        if (lane >= d) sum += v;
+    }
+    if (lane == 31) starts[warp] = sum;
+    __syncthreads();
+    unsigned previous = lane < warp ? starts[lane] : 0;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    previous = __reduce_add_sync(0xffffffffu, previous);
+#else
+#    pragma unroll
+    for (int d = 16; d; d /= 2) previous += __shfl_xor_sync(0xffffffffu, previous, d);
+#endif
+    const auto offset = previous + sum - value;
+    if (tid < a.experts) bases[tid] = offset;
+    if (blockIdx.x == 0 && tid == a.experts - 1) *a.job_total = (offset + value) >> 16;
+    __syncthreads();
+    if (live) {
+        const unsigned base  = bases[id];
+        const int index      = pos[warp][id] + rank;
+        const int slot       = (base & 65535u) + index;
+        a.slot_of[j]         = slot;
+        a.packed_token[slot] = j / a.top_k;
+        // Only the assignment at the first slot publishes each
+        // job. The offset includes all preceding CTAs.
+        if (index % width == 0) {
+            int job           = (base >> 16) + index / width;
+            a.job_expert[job] = id;
+            a.job_begin[job]  = slot;
+            a.job_count[job]  = min(width, static_cast<int>(total[id]) - index);
+        }
+    }
+}
+
+bool vote_window_fits(const PlanArgs& a) {
+    // Few choices per token can concentrate updates on the same counters.
+    return a.top_k >= 8 && a.assignments >= 16 * 512 && a.assignments <= 64 * 512 &&
+           a.experts <= 512;
+}
+
+void launch_vote_window(const PlanArgs& a, cudaStream_t stream) {
+    const auto f = a.experts <= 128   ? vote_window<128>
+                   : a.experts <= 256 ? vote_window<256>
+                                      : vote_window<512>;
+    f<<<(a.assignments + 511) / 512, 512, 0, stream>>>(a);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 // A call of at most kPlanWarps tokens selects and plans in one CTA, one launch fewer: warp t
 // selects token t as select_kernel's warp does, and after the barrier the CTA plans, up to 128
 // assignments as a short call does (plan_short), more as plan_kernel does.
@@ -745,6 +850,7 @@ void launch_plan(const PlanArgs& args, cudaStream_t stream) {
     constexpr int lanes = 32 * (kPlanWarps / 2);
     if (args.assignments >= 8 * lanes && args.assignments <= std::numeric_limits<int>::max() / 2 &&
         args.experts <= 2 * lanes) {
+        if (vote_window_fits(args)) return launch_vote_window(args, stream);
         if (args.experts <= lanes && args.assignments >= kMaxWindows * lanes)
             return launch_windows<2 * kPlanWarps>(args, stream);
         return launch_windows<kPlanWarps>(args, stream);
