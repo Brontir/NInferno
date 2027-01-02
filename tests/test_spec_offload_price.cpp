@@ -495,7 +495,7 @@ int main() {
                 expect(falls && depths.contains(3) && depths.contains(0) && depths.size() > 2,
                        "fewer experts in the cache, fewer drafts, and none in the end");
             }
-            const auto plain = [](const Profile& p) {
+            const auto plain  = [](const Profile& p) {
                 double s = 0;
                 for (const auto& m : p.measurements) {
                     if (!m.config.enabled()) { s += m.seconds; }

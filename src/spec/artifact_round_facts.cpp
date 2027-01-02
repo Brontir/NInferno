@@ -113,8 +113,8 @@ using Slice = std::tuple<std::size_t, std::uint64_t, std::uint64_t>;
 
 struct Sums {
     double bytes = 0, params = 0, expert_bytes = 0, expert_params = 0;
-    double expert_run = 0;            // the experts' parameters, once a run of their layer
-    double recurrent  = 0;            // PassFacts::recurrent
+    double expert_run = 0;             // the experts' parameters, once a run of their layer
+    double recurrent = 0;             // PassFacts::recurrent
     std::vector<LinearGroup> linears; // its matrices by shape, the output head marked
     // The matrix of `linears` the slices of a published one went to (published_matrix, its format
     // and activations).

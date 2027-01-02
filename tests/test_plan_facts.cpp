@@ -171,14 +171,13 @@ int gguf_qwen35() {
     failures += check(s.model.weight_basis == rt::WeightBasis::FileSize, "split gguf basis");
     failures += same(s.model.weight_bytes, 16999999990ULL, "split gguf bytes");
     failures += same(s.model.full_layers, 16, "split gguf shape kept");
-    failures +=
-        check(s.model.weight_elements == 0 &&
-                  s.model.bits_per_weight(8) == (s.model.params > 0 ? 64 / s.model.params : 0),
-              "a split part's elements unknown: the parameter count");
+    failures += check(s.model.weight_elements == 0 &&
+                          s.model.bits_per_weight(8) == (s.model.params > 0 ? 64 / s.model.params : 0),
+                      "a split part's elements unknown: the parameter count");
     // Its part 0's token table kept whether or not it is the head (Codex on #199).
     GgufFile split0 = split;
     split0.tensors.erase(split0.tensors.begin() + 1); // output.weight in a later part
-    const auto s0 = pr::plan_facts_of_gguf(split0, 17000000000ULL);
+    const auto s0   = pr::plan_facts_of_gguf(split0, 17000000000ULL);
     failures += same(s0.model.token_table_bytes, 1000, "split part 0's token table");
     failures += same(s0.model.head_bytes, 0, "split part 0: the head not known");
     failures += same(s0.model.embedding_bytes, 0, "split part 0: the embedding not known");
@@ -256,21 +255,19 @@ int gguf_qwen35() {
         check(es.model.expert_prefill == rt::ExpertPrefill::Int8 && es.model.expert_prefill_assumed,
               "a split part's banks: the route kept, assumed");
     GgufFile iq3 = file;
-    iq3.tensors.push_back(tensor("blk.0.ffn_gate_exps.weight", {5120, 512, 64},
-                                 ninferno::convert::ggml::IQ3_XXS, 200));
+    iq3.tensors.push_back(
+        tensor("blk.0.ffn_gate_exps.weight", {5120, 512, 64}, ninferno::convert::ggml::IQ3_XXS, 200));
     iq3.tensors.push_back(
         tensor("blk.0.ffn_down_exps.weight", {512, 5120, 64}, ninferno::convert::ggml::IQ3_S, 100));
-    failures +=
-        check(pr::plan_facts_of_gguf(iq3, 999999).model.expert_prefill == rt::ExpertPrefill::A16,
-              "IQ3_XXS banks: the register MMA");
+    failures += check(pr::plan_facts_of_gguf(iq3, 999999).model.expert_prefill == rt::ExpertPrefill::A16,
+                      "IQ3_XXS banks: the register MMA");
     GgufFile mx = file;
     mx.tensors.push_back(
         tensor("blk.0.ffn_gate_exps.weight", {5120, 512, 64}, ninferno::convert::ggml::MXFP4, 200));
     mx.tensors.push_back(
         tensor("blk.0.ffn_down_exps.weight", {512, 5120, 64}, ninferno::convert::ggml::MXFP4, 100));
-    failures +=
-        check(pr::plan_facts_of_gguf(mx, 999999).model.expert_prefill == rt::ExpertPrefill::Mxfp4,
-              "MXFP4 banks");
+    failures += check(pr::plan_facts_of_gguf(mx, 999999).model.expert_prefill == rt::ExpertPrefill::Mxfp4,
+                      "MXFP4 banks");
     // The op's block rule (core/moe_w4a8_blocks.h): a gate/up bank zero-padded to K 1024 over a
     // hidden size of 1000 (a multiple of 8, not of 32) quantizes x of 1000 values, not whole
     // blocks, so the op refuses its W4A8 and the bank runs the 16-bit register MMA; the down bank
@@ -305,8 +302,7 @@ int gguf_qwen35() {
             "MXFP4 banks over a padded x of " + std::to_string(hidden) +
                 " values: the op's block rule");
     }
-    failures += check(pr::plan_facts_of_gguf(file, 999999).model.expert_prefill ==
-                          rt::ExpertPrefill::Unknown,
+    failures += check(pr::plan_facts_of_gguf(file, 999999).model.expert_prefill == rt::ExpertPrefill::Unknown,
                       "a dense model: no route");
 
     // The routed layers by kind, as the MoE op's route query is asked for them (#616 step 7): two
@@ -677,20 +673,14 @@ int qwen35_moe() {
         // DeltaNet's in-projection 12288 x 2048 and output 2048 x 4096 (30), the shared expert's
         // 1024 x 2048 and 2048 x 512 (40), the experts' the same at 8 picks a token.
         const auto has = [&](double n, double k, double per, bool expert) {
-            return std::any_of(f.model.linears.begin(), f.model.linears.end(),
-                               [&](const rt::PlanLinear& l) {
-                                   return l.n == n && l.k == k &&
-                                          std::abs(l.per_token - per) < 1e-9 && l.expert == expert;
-                               });
+            return std::any_of(f.model.linears.begin(), f.model.linears.end(), [&](const rt::PlanLinear& l) {
+                return l.n == n && l.k == k && std::abs(l.per_token - per) < 1e-9 && l.expert == expert;
+            });
         };
-        failures += check(has(9216, 2048, 1, false) && has(2048, 4096, 1, false),
-                          where + ": attention linears");
-        failures += check(has(12288, 2048, 30, false) && has(2048, 4096, 30, false),
-                          where + ": recurrent linears");
-        failures += check(has(1024, 2048, 40, false) && has(2048, 512, 40, false),
-                          where + ": shared expert linears");
-        failures += check(has(1024, 2048, 320, true) && has(2048, 512, 320, true),
-                          where + ": expert linears");
+        failures += check(has(9216, 2048, 1, false) && has(2048, 4096, 1, false), where + ": attention linears");
+        failures += check(has(12288, 2048, 30, false) && has(2048, 4096, 30, false), where + ": recurrent linears");
+        failures += check(has(1024, 2048, 40, false) && has(2048, 512, 40, false), where + ": shared expert linears");
+        failures += check(has(1024, 2048, 320, true) && has(2048, 512, 320, true), where + ": expert linears");
         failures += same(f.model.linears.size(), 26, where + ": 20 attention + 6 others");
     }
     return failures;
@@ -1937,7 +1927,7 @@ int gguf_linear_formats() {
     file.tensors.push_back(tensor("blk.3.attn_q.weight", {5120, 12288}, g::Q4_K, 500));
     file.tensors.push_back(tensor("blk.0.ffn_down.weight", {17408, 5120}, g::Q4_K, 500));
     file.tensors.push_back(tensor("blk.1.ffn_down.weight", {17408, 5120}, g::Q6_K, 500));
-    const auto f    = pr::plan_facts_of_gguf(file, 999999);
+    const auto f = pr::plan_facts_of_gguf(file, 999999);
     const auto find = [&](rt::LinearRole role, const std::string& format) -> const rt::PlanLinear* {
         for (const rt::PlanLinear& l : f.model.linears) {
             if (l.role == role && l.format == format) { return &l; }
@@ -1949,22 +1939,15 @@ int gguf_linear_formats() {
     const rt::PlanLinear* query = find(rt::LinearRole::AttentionIn, "ggml_q4_k");
     const rt::PlanLinear* down4 = find(rt::LinearRole::FfnDown, "ggml_q4_k");
     const rt::PlanLinear* down6 = find(rt::LinearRole::FfnDown, "ggml_q6_k");
-    failures +=
-        check(mixer != nullptr && mixer->per_token == 48, "the recurrent layers' input in Q3_K");
-    failures +=
-        check(out != nullptr && out->per_token == 48, "the recurrent layers' output in Q5_K");
-    const auto queries =
-        std::count_if(f.model.linears.begin(), f.model.linears.end(), [](const rt::PlanLinear& l) {
-            return l.role == rt::LinearRole::AttentionIn && l.format == "ggml_q4_k" &&
-                   l.per_token == 1;
-        });
-    failures +=
-        check(query != nullptr && queries == 16, "the full layers' inputs in Q4_K, one a layer");
-    failures += check(down4 != nullptr && down6 != nullptr && down4->per_token == 32 &&
-                          down6->per_token == 32,
+    failures += check(mixer != nullptr && mixer->per_token == 48, "the recurrent layers' input in Q3_K");
+    failures += check(out != nullptr && out->per_token == 48, "the recurrent layers' output in Q5_K");
+    const auto queries = std::count_if(f.model.linears.begin(), f.model.linears.end(), [](const rt::PlanLinear& l) {
+        return l.role == rt::LinearRole::AttentionIn && l.format == "ggml_q4_k" && l.per_token == 1;
+    });
+    failures += check(query != nullptr && queries == 16, "the full layers' inputs in Q4_K, one a layer");
+    failures += check(down4 != nullptr && down6 != nullptr && down4->per_token == 32 && down6->per_token == 32,
                       "the FFN down split by its layers' formats");
-    failures += check(find(rt::LinearRole::FfnUp, "") != nullptr &&
-                          find(rt::LinearRole::AttentionOut, "") != nullptr,
+    failures += check(find(rt::LinearRole::FfnUp, "") != nullptr && find(rt::LinearRole::AttentionOut, "") != nullptr,
                       "a role without tensors keeps the label's format");
     return failures;
 }

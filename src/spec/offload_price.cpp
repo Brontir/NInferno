@@ -339,9 +339,9 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     if (!offload_priced(facts, price)) { return false; }
     measure_by_choices(p);
     // The bounds without the offload cap those with it (Profile::load_cap).
-    p.load_asked   = 0;
-    p.load_cap     = facts_load(p);
-    p.load_asked   = std::clamp(price.streams, 1, kPricedStreams);
+    p.load_asked = 0;
+    p.load_cap   = facts_load(p);
+    p.load_asked = std::clamp(price.streams, 1, kPricedStreams);
     const auto own = plain_step_of(p, facts, card);
     if (!own) { return false; }
     const auto [plain, units] = *own;

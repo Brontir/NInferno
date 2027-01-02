@@ -494,16 +494,16 @@ int main() {
         const auto pair_again = sp::parse_pair(sp::pair_json(q9));
         expect(pair_again.round_facts == q9.round_facts && pair_again.lab_board == 0x2782,
                "a pair's round facts and lab board round-trip");
-        auto bad                  = sp::round_facts_json(*q9.round_facts);
-        bad["drafters"]["eagle9"] = bad["drafters"]["mtp"];
+        auto bad                       = sp::round_facts_json(*q9.round_facts);
+        bad["drafters"]["eagle9"]      = bad["drafters"]["mtp"];
         expect(sp::parse_round_facts(bad).drafters.size() == q9.round_facts->drafters.size(),
                "a drafter of a mode this build does not know is left out, the facts kept");
-        auto no_used                       = sp::round_facts_json(*q9.round_facts);
-        no_used["target"]["expert_bytes"]  = 10.0;
-        no_used["target"]["expert_params"] = 10.0;
-        no_used["target"]["experts"]       = 8;
-        no_used["target"]["experts_used"]  = 0;
-        bool refused                       = false;
+        auto no_used                              = sp::round_facts_json(*q9.round_facts);
+        no_used["target"]["expert_bytes"]          = 10.0;
+        no_used["target"]["expert_params"]         = 10.0;
+        no_used["target"]["experts"]               = 8;
+        no_used["target"]["experts_used"]          = 0;
+        bool refused                              = false;
         try {
             (void)sp::parse_round_facts(no_used);
         } catch (const std::runtime_error&) { refused = true; }
@@ -614,7 +614,7 @@ int main() {
         art::Directory dir;
         dir.components["text"].config                = {{"model_type", "qwen3_5_moe_text"},
                                                         {"moe", {{"num_experts", 4}, {"num_experts_per_tok", 2}}}};
-        dir.components["mtp"].target                 = "text";
+        dir.components["mtp"].target  = "text";
         dir.objects                                  = {tensor("q", {8, 16}, "q8_g32_fp16", 128),
                                                         tensor("experts", {32, 16}, "ggml_q4_k", 512),
                                                         tensor("head", {32, 16}, "ggml_q6_k", 256),
@@ -641,11 +641,11 @@ int main() {
             dir.bindings[p]         = b;
             dir.uses[{p, "text/x"}] = {.parameter = p, .input = "text/x"};
         }
-        dir.bindings["text/output_head"]                     = whole(2);
-        dir.uses[{"text/output_head", "text/final"}]         = {.parameter = "text/output_head",
-                                                                .input     = "text/final"};
-        dir.uses[{"text/output_head", "mtp/final"}]          = {.parameter = "text/output_head",
-                                                                .input     = "mtp/final"};
+        dir.bindings["text/output_head"]             = whole(2);
+        dir.uses[{"text/output_head", "text/final"}] = {.parameter = "text/output_head",
+                                                        .input     = "text/final"};
+        dir.uses[{"text/output_head", "mtp/final"}]  = {.parameter = "text/output_head",
+                                                        .input     = "mtp/final"};
         dir.bindings["text/layers/1/gdn/output"]             = whole(4);
         dir.uses[{"text/layers/1/gdn/output", "text/gated"}] = {
             .parameter = "text/layers/1/gdn/output", .input = "text/gated"};
@@ -676,7 +676,7 @@ int main() {
         sliced(11, 96, {"text/layers/0/moe/router"});
         sliced(12, 48, {"text/layers/0/hc_ffn/down_inject"});
         sliced(13, 48, {"text/layers/0/hc_ffn/up"});
-        dir.bindings["mtp/layers/0/q"]        = whole(3);
+        dir.bindings["mtp/layers/0/q"]               = whole(3);
         dir.uses[{"mtp/layers/0/q", "mtp/x"}] = {.parameter = "mtp/layers/0/q", .input = "mtp/x"};
 
         art::Directory dflash;
@@ -695,7 +695,7 @@ int main() {
                                           .input             = "text/x",
                                           .activation_policy = art::ActivationPolicy::A16Only};
         }
-        const art::Directory* separate[] = {&dflash};
+        const art::Directory* separate[]           = {&dflash};
 
         const auto facts = sp::artifact_round_facts(dir, separate);
         expect(facts.has_value(), "an artifact's round facts read");

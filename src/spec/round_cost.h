@@ -86,7 +86,7 @@ struct LinearGroup {
     bool expert        = false;
     // Its use records BF16 activations (artifact::ActivationPolicy::A16Only). Facts that do not say
     // hold it of the output head alone, whose logits the converter keeps so (keep_published).
-    bool a16    = false;
+    bool a16 = false;
     MoePart moe = MoePart::None;
     MixPart mix = MixPart::None;
 
@@ -116,8 +116,8 @@ struct PassFacts {
     double params             = 0; // their parameters
     double expert_bytes       = 0; // routed experts' bytes (0: dense)
     double expert_params      = 0;
-    std::int32_t experts      = 0; // routed experts per layer (0: dense)
-    std::int32_t experts_used = 0; // experts a token routes to
+    std::int32_t experts      = 0;    // routed experts per layer (0: dense)
+    std::int32_t experts_used = 0;    // experts a token routes to
     // The columns of its recurrent layers (gated delta net, Mamba2), summed over them: the input
     // columns of each one's output projection.
     double recurrent = 0;
