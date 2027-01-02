@@ -74,6 +74,11 @@ struct VisionWeights {
     Tensor std_bias, std_scale; // [H]
     std::vector<VisionLayer> layers;
     Projection projection; // [text hidden, H]
+    // VisionConfig::unified, which has no std and no layers: the patch's norm [3 p^2], then, each
+    // [H], the embedding's bias and norm and the norm after the position.
+    Tensor patch_norm, patch_norm_bias;
+    Tensor patch_embedding_bias, embedding_norm, embedding_norm_bias;
+    Tensor position_norm, position_norm_bias;
 };
 
 struct DrafterLayer {

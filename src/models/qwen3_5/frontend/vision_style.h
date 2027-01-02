@@ -11,7 +11,8 @@ namespace ninferno::models::qwen3_5 {
 //   Gemma4: Gemma4ImageProcessor's aspect-preserving resize to 48-px multiples within 280 soft
 //           tokens, [y, x, c] patches of 768 values in raster order, the template's <|image|>
 //           expanded to <|image> + one <|image|> per soft token + <image|>, text positions.
-//           Images only.
+//           Images only. The 12B, which has no encoder, reads the 3 x 3 patches of a soft token as
+//           one [y, x, c] raster (ProcessorOptions::merged_patches).
 enum class VisionStyle : std::uint8_t {
     Qwen,
     Gemma4,

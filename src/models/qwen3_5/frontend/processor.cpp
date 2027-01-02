@@ -330,6 +330,31 @@ void append_gemma4_patch(const media::decode::Image& image, int grid_y, int grid
     cursor += kGemmaPatchFeatures;
 }
 
+// The 3 x 3 patches of one soft token of Gemma 4 12B: 48 x 48 pixels row by row, as x / 255.
+void append_gemma4_merged_patch(const media::decode::Image& image, int token_y, int token_x,
+                                std::span<std::uint16_t> out, std::size_t& cursor) {
+    constexpr int kSide             = kPatch * kGemmaPool;
+    constexpr std::size_t kFeatures = 3 * kSide * kSide;
+    if (cursor > out.size() || out.size() - cursor < kFeatures) {
+        throw std::logic_error("Vision patch writer exceeded its allocation");
+    }
+    static const std::array<std::uint16_t, 256> lut = [] {
+        std::array<std::uint16_t, 256> values{};
+        for (std::size_t value = 0; value < values.size(); ++value) {
+            values[value] = to_bf16(static_cast<float>(value) / 255.0f);
+        }
+        return values;
+    }();
+    std::uint16_t* destination = out.data() + cursor;
+    for (int y = 0; y < kSide; ++y) {
+        const std::uint8_t* source =
+            image.rgb.data() +
+            (static_cast<std::size_t>(token_y * kSide + y) * image.width + token_x * kSide) * 3;
+        for (int value = 0; value < kSide * 3; ++value) { *destination++ = lut[source[value]]; }
+    }
+    cursor += kFeatures;
+}
+
 void add_budget(PreprocessStats& stats, const VisionItem& item);
 void enforce_media_item_resource_limits(const PreprocessStats& stats);
 void enforce_media_resource_limits(const PreprocessStats& stats, const ProcessorOptions& options);
@@ -373,10 +398,12 @@ Prepared prepare_image(std::span<const std::uint8_t> bytes, const ProcessorOptio
         out.payload                = cache.allocate_payload(elements, control);
         if (size.h != image.height || size.w != image.width) { resize_bicubic(image, size, control); }
         std::size_t cursor = 0;
-        for (int y = 0; y < gh; ++y) {
+        const int step     = options.merged_patches ? kGemmaPool : 1;
+        for (int y = 0; y < gh / step; ++y) {
             check_preparation_control(control);
-            for (int x = 0; x < gw; ++x) {
-                append_gemma4_patch(image, y, x, out.payload->mutable_span(), cursor);
+            for (int x = 0; x < gw / step; ++x) {
+                (options.merged_patches ? append_gemma4_merged_patch : append_gemma4_patch)(
+                    image, y, x, out.payload->mutable_span(), cursor);
             }
         }
         if (cursor != elements) { throw std::logic_error("Vision patch writer left a short payload"); }

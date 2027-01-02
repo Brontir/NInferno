@@ -234,6 +234,9 @@ def tokenizer_metadata(g: G, family: str, qwen35: bool = False) -> dict:
         types[10] = types[11] = 3
         # <eos>, CONTROL, while the file names another eos (unsloth's E4B names <turn|>): a stop.
         tokens[12], types[12] = "<eos>", 3
+        # An image's opening, soft and closing tokens: the config a projector file needs.
+        for i, text in ((13, "<|image>"), (14, "<|image|>"), (15, "<image|>")):
+            tokens[i], types[i] = text, 3
         merges_hf = [["t1", "0"], ["a b", "x9"], ["t20", "t30"]]
         merges = [" ".join(part.replace(" ", "Ġ") for part in pair) for pair in merges_hf]
     else:
@@ -1977,6 +1980,89 @@ def gemma4_small_tables_case(root: Path, native: Path, repository: Path) -> list
     return errors
 
 
+def gemma4_unified_vision_case(root: Path, native: Path, repository: Path) -> list[str]:
+    """Gemma 4 12B's images: llama.cpp's projector file (projector type gemma4uv: a patch stored
+    as (c, y, x), the position table as x then y) beside a text GGUF against the checkpoint's
+    vision_embedder ((y, x, c), a column's and a row's position side by side): the same artifact."""
+    errors = []
+    work = root / "gemma4unified"
+    gguf_file, twin, _ = gemma_case(work, False, "bf16", 62, rebuilt=True)
+    hidden, patch, pool, table = 32, 16, 3, 6  # patches of 48 x 48 pixels
+    side = patch * pool
+    rng = np.random.default_rng(63)
+    g = G(gguf_file.parent / "mmproj-BF16.gguf", "clip", rng)
+    w = g.writer
+    w.add_bool("clip.has_vision_encoder", True)
+    w.add_string("clip.vision.projector_type", "gemma4uv")
+    w.add_uint32("clip.vision.embedding_length", hidden)
+    w.add_uint32("clip.vision.patch_size", patch)
+    w.add_uint32("clip.vision.projection_dim", GH)
+    w.add_float32("clip.vision.attention.layer_norm_epsilon", 1e-6)
+    shard = twin / "model.safetensors"
+    data = shard.read_bytes()
+    size = struct.unpack("<Q", data[:8])[0]
+    t = Hf()
+    for name, entry in json.loads(data[8:8 + size]).items():
+        begin, end = entry["data_offsets"]
+        nested = name.replace("model.", "model.language_model.", 1)
+        t.tensors[nested] = (entry["dtype"], entry["shape"], data[8 + size + begin:8 + size + end])
+
+    def both(gname, hf, shape, turn=lambda x: x):
+        """`shape` and the values as transformers has them; `turn` gives llama.cpp's order."""
+        values = bf16_round(rng.standard_normal(shape).astype(np.float32))
+        g.bf16(gname, turn(values))
+        t.bf16(hf, values)
+
+    def planes(x):
+        rows = x.reshape(-1, side, side, 3).transpose(0, 3, 1, 2)
+        return rows.reshape(x.shape)
+
+    v = "model.vision_embedder."
+    both("v.patch_norm.1.weight", v + "patch_ln1.weight", (3 * side * side,), planes)
+    both("v.patch_norm.1.bias", v + "patch_ln1.bias", (3 * side * side,), planes)
+    both("v.patch_embd.weight", v + "patch_dense.weight", (hidden, 3 * side * side), planes)
+    both("v.patch_embd.bias", v + "patch_dense.bias", (hidden,))
+    both("v.patch_norm.2.weight", v + "patch_ln2.weight", (hidden,))
+    both("v.patch_norm.2.bias", v + "patch_ln2.bias", (hidden,))
+    both("v.patch_norm.3.weight", v + "pos_norm.weight", (hidden,))
+    both("v.patch_norm.3.bias", v + "pos_norm.bias", (hidden,))
+    both("v.position_embd.weight", v + "pos_embedding", (table, 2, hidden), lambda x: x.transpose(1, 0, 2))
+    both("mm.input_projection.weight", "model.embed_vision.embedding_projection.weight", (GH, hidden))
+    g.bf16("mm.a.input_projection.weight", np.ones((GH, 8), np.float32))  # audio: not read
+    g.save(gguf_file.parent, files=False)
+    config = json.loads((twin / "config.json").read_text(encoding="utf-8"))
+    config.pop("architectures")
+    files = {role: (twin / role).read_bytes() for role in
+             ("tokenizer.json", "tokenizer_config.json", "generation_config.json", "chat_template.jinja")}
+    full = work / "full"
+    t.save(full, {
+        "architectures": ["Gemma4UnifiedForConditionalGeneration"], "model_type": "gemma4_unified",
+        "tie_word_embeddings": True, "boi_token_id": 13, "image_token_id": 14, "eoi_token_id": 15,
+        "text_config": {**config, "model_type": "gemma4_unified_text"},
+        "vision_config": {"model_type": "gemma4_unified_vision", "mm_embed_dim": hidden, "patch_size": patch,
+                          "pooling_kernel_size": pool, "mm_posemb_size": table, "num_soft_tokens": 280,
+                          "rms_norm_eps": 1e-6}})
+    for role, text in files.items():
+        (full / role).write_bytes(text)
+    outs = {}
+    for source, model, extra in (("gguf", gguf_file, [f"--source=vision={gguf_file.parent / 'mmproj-BF16.gguf'}"]),
+                                 ("twin", full, [])):
+        outs[source] = work / f"{source}.ninferno"
+        result = subprocess.run([str(native), f"--model={model}", "--recipe=gemma4_31b_nvfp4",
+                                 "--components=text,vision", "--maintainer-quantize",
+                                 f"--out={outs[source]}", *extra],
+                                cwd=repository, capture_output=True, text=True)
+        if result.returncode:
+            errors.append(f"gemma4unified: converting the {source} failed\n{result.stderr[-3000:]}")
+    if not errors:
+        errors += compare("gemma4unified", outs["gguf"], outs["twin"])
+        names = {n for n in directory(outs["twin"])[0]["bindings"] if n.startswith("vision/")}
+        if len(names) != 10:
+            errors.append(f"gemma4unified: the Vision component binds {sorted(names)}")
+    print(f"gemma4unified: {'ok' if not errors else 'FAILED'}", flush=True)
+    return errors
+
+
 def gemma4_assistant_kept_case(root: Path, native: Path, repository: Path) -> list[str]:
     """The gemma4-assistant GGUF under its chosen recipe (no --maintainer-quantize): every Q8_0
     projection kept word for word as q8_g32_fp16 (lossless), byte-equal to the twin converted with
@@ -2712,6 +2798,7 @@ def main() -> int:
             "generation_fallback": generation_fallback_case, "muse_assistant": muse_assistant_case,
             "selection": selection_cases, "plain_decode": plain_decode_cases, "q8": q8_cases,
             "gemma4_small_tables": gemma4_small_tables_case,
+            "gemma4_unified_vision": gemma4_unified_vision_case,
             "gemma4_assistant_kept": gemma4_assistant_kept_case, "kquant": kquant_cases,
             "frag": frag_cases, "dense": dense_cases, "gpt_oss": gpt_oss_cases,
             "zlab_dflash": zlab_dflash_case,
