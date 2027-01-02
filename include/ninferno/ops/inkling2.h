@@ -118,6 +118,13 @@ struct Inkling2ConvState {
     return rows;
 }
 
+// The block-start output can borrow the idle residual plane to
+// parallelize over time. Bound both BF16 planes together to 16 MiB.
+[[nodiscard]] constexpr bool inkling2_conv_tiles(int channels, int tokens, int batch) noexcept {
+    return batch == 1 && tokens >= 512 && channels >= 1024 && channels % 32 == 0 &&
+           std::int64_t(tokens) * channels <= 4 * 1024 * 1024;
+}
+
 void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, std::int32_t heads,
                    const Inkling2ConvState& state, Tensor& out, cudaStream_t stream,
                    const Tensor* residual = nullptr);
