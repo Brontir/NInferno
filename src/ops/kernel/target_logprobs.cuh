@@ -64,9 +64,14 @@ __launch_bounds__(BlockSize) __global__
         }
 #pragma unroll
         for (int j = 0; j < width; ++j) {
-            if (maxima[j] > local_max) { local_sum *= expf(local_max - maxima[j]); }
+            // On a rising maximum the contribution is exp(0) = 1. Otherwise
+            // the scale is 1. Use just the nontrivial exponential and preserve
+            // the two rounding steps of the existing finite-logit recurrence.
+            const float weight = expf(-fabsf(values[j] - local_max));
+            const bool rises   = maxima[j] > local_max;
+            if (rises) local_sum = __fmul_rn(local_sum, weight);
+            local_sum += rises ? 1.0F : weight;
             local_max = maxima[j];
-            local_sum += expf(values[j] - local_max);
         }
     }
     for (; row < static_cast<unsigned>(valid_rows); row += BlockSize) {
