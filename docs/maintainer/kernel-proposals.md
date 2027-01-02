@@ -106,6 +106,33 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   893 cases cleared 1.05x, 0 lost and the weakest reached 1.019x.
   Both arms passed the independent reference and byte checks.
 
+### Expand the Qwen4 PLE prefill context from resident IDs
+
+On an unsplit Qwen4 prefill chunk without a host-table engram stage the IDs have already been uploaded. A host loop rebuilds the two or three columns of each n-gram, then submits that table, the state slot and a committed count. Pull only the two preceding tokens across the cache frontier and generate all three inputs in one device launch. Predict 3x on at least 512 tokens, with less gain for short prompts. Require exact integer output including absent predecessors, resumed chunks and the length-one tail. Time input preparation plus publication. Keep the CPU path if host-table I/O, a piece cut or a different input span consumes those words.
+
+Compare every context word, committed count, slot and guard against an independent host calculation. Include one-token chunks, missing history and resumed prefixes. The case key gives length, offset within the prompt and n-gram width.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 2080 Ti | 10.298 | 2.347 | 4.384× | 104/104 | 0 | 2.314× |
+| RTX 3060 | 14.922 | 2.633 | 5.667× | 104/104 | 0 | 2.686× |
+| RTX 3080 | 13.961 | 2.489 | 5.569× | 104/104 | 0 | 2.442× |
+| RTX 4060 Ti | 17.027 | 2.889 | 5.839× | 104/104 | 0 | 2.684× |
+| RTX 4070 Ti | 13.816 | 2.445 | 5.633× | 104/104 | 0 | 2.664× |
+| RTX 5080 | 14.667 | 2.959 | 4.968× | 104/104 | 0 | 2.623× |
+| RTX 5090 | 9.874 | 2.585 | 3.826× | 208/208 | 0 | 1.435× |
+| All | 12.802 | 2.609 | 4.897× | 832/832 | 0 | 1.435× |
+
+All eligible lengths, including the shortest chunks.
+
+CUDA 12.8.93. Isolated operators from `5860d1f0203847c7fbde28cd0f57d7e5bf802da5` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. Host steady clock with a drained stream before and after each group of identical calls, divided by the number of calls. This includes pageable staging, CPU setup and completion. CUDA events alone would omit some host work. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 922650 and 11 pairs. The lowest primary ratio is on RTX 5090 at `3-21375-3`.
+
+For the predicted range of 512 or more tokens, 20.866 to 2.637 µs, 7.899×, 448/448 at 1.05× or better, 0 slower, minimum 1.878×. The control gives the old path a precomputed context. Both measurements omit the common ID upload, surrounding model calls and history save. Host eligibility checks and retaining two tail words are outside the timed interval. All confirming runs are included, including repeated GPU types. Host speed and PCIe affect the result.
+
+The branch test `tests/models/qwen3_5/test_ple_inputs.cpp` passed as a standalone Linux CUDA executable linked with the production CUDA unit on RTX 2080 Ti, RTX 3060, RTX 4060 Ti, RTX 4070 Ti, RTX 5090.
+
+Outside the primary interval, 8.228 to 2.589 µs, 3.168×, 832/832 at 1.05× or better, 0 slower, minimum 1.407×.
+
 ### Use complete rows for Qwen4 GDN fallback gating on filled grids
 
 The 128-thread variant lost on large GPUs. The 256-thread full-row strip was stronger. Retest against the dispatched implementation with a separate seed. Compare a minimal reuse of the short kernel on long inputs with a 64-bit index strip. Admit 16 through 128 heads spaced by eight, for at least 512 outputs per SM. Check neighbors, unknown heads, the existing short route and ragged final stripes. FP32 equality on both outputs, expect 5 to 10% on three GPU generations.

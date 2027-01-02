@@ -96,6 +96,11 @@ set_tests_properties(ninferno_qwen3_5_workspace_inputs_test PROPERTIES
 
 # The MTP layer's packed Q/K/gate/V parent (the unregistered-split check reads the device): fused Op forms, and a BF16 MoE parent
 # (nvidia / RedHatAI NVFP4 35B-A3B releases) sized for the generic linear instead of refused.
+ninferno_add_test(ninferno_ple_inputs_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_ple_inputs.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_ple_inputs_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_mtp_projection_plan_test LABELS gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mtp_projection_plan.cpp"
   LIBRARIES ninferno_engine ninferno_core ninferno::json)
