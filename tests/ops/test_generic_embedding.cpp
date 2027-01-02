@@ -82,8 +82,21 @@ int main() {
         if (!f.codec || f.q == QType::BF16 || f.q == QType::Q6_G64_FP16 ||
             f.q == QType::Q8_G32_FP16 || f.q == QType::FP8_E4M3FN_ROW_BF16)
             continue;
+        if (f.q == QType::GGML_TQ1_0 || f.q == QType::GGML_TQ2_0) {
+            const int boundary = f.q == QType::GGML_TQ1_0 ? 128 : 512;
+            errors += gather(f.q, 4096, boundary - 1);
+            errors += gather(f.q, 4096, boundary);
+            errors += gather(f.q, 4352, boundary + 1);
+            errors += gather(f.q, 4096, boundary, 2);
+        }
         errors += gather(f.q, 768, 1);
         errors += gather(f.q, 768, 342);
+        if (f.q == QType::FP8_E4M3FN_ROW_F32 || f.q == QType::FP8_E4M3FN_B128_F32) {
+            // Pair and quartet code paths on opposite sides of the launch boundary.
+            errors += gather(f.q, 4096, 63);
+            errors += gather(f.q, 4096, 64);
+            errors += gather(f.q, 2816, 128, 2);
+        }
     }
     for (QType q : {QType::Q3_G64_FP16, QType::Q3_G128_FP16}) {
         errors += gather(q, 2048, 127);
@@ -143,6 +156,12 @@ int main() {
             errors += gather(q, d, 257);
         }
         errors += gather(q, 2816, 187);
+    }
+    for (QType q : {QType::U4_G32_ZP_FP16, QType::U4_G64_ZP_FP16, QType::U4_G128_ZP_FP16}) {
+        errors += gather(q, 4096, 511);
+        errors += gather(q, 4096, 512);
+        errors += gather(q, 2816, 1025);
+        errors += gather(q, 4096, 512, 2);
     }
     std::cout << (errors ? "FAIL" : "OK") << " generic embedding\n";
     return errors ? 1 : 0;

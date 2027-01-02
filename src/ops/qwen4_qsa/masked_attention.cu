@@ -5,6 +5,8 @@
 #include "ninferno/ops/sigmoid_mul.h"
 
 #include "core/device.h"
+#include "core/pdl.cuh"
+#include "ops/common/bf16_vector.cuh"
 #include "ops/kv_cache/append/launch.h"
 #include "ops/qwen4_qsa/prompt_paths.h"
 #include "ops/qwen4_qsa/rows.h"
@@ -72,11 +74,63 @@ bool dense_masked_takes(KvCacheStorage storage, int width, std::uint32_t max_vis
 }
 
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+// One lane per split. The workspace clamp can only reduce the target.
+static_assert(kMxfp8TiledMaxSplits <= 32);
+
+// Fold eight D256 rows per CTA and gate the rounded BF16 result.
+// A masked row still multiplies zero by its gate (including NaN).
+__global__ __launch_bounds__(256) void qsa_fp8_gated_merge_kernel(
+    CausalPartialView partial, const std::int32_t* positions, const std::int32_t* valid, int width,
+    CausalKvPartition partition, __nv_bfloat16* out, const __nv_bfloat16* gate) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const int row = blockIdx.x * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    const int head = row % G::QHeads, token = row / G::QHeads;
+    if (token >= width) return;
+    const auto dst = causal_q_index<G>(head, lane * 8, token);
+    const auto gv  = load_vec<Bf16x8Pack>(gate + dst);
+    float x[8]{};
+    if (!valid || token < valid[0]) {
+        const int splits        = partition.active(positions[width - 1] + 1);
+        const auto stat         = causal_stat_index<G>(head, token, lane, width);
+        const float m           = lane < splits ? partial.maximum[stat] : -CUDART_INF_F;
+        const float l           = lane < splits ? partial.sum[stat] : 0.f;
+        const float maximum     = warp_max(m);
+        const float weight      = l > 0.f ? expf(m - maximum) : 0.f;
+        const float denominator = warp_sum(l * weight);
+#    pragma unroll 2
+        for (int split = 0; split < splits; ++split) {
+            const float w = __shfl_sync(0xffffffffU, weight, split);
+            const auto at = causal_partial_index<G>(head, 8 * lane, token, split, width);
+#    pragma unroll
+            for (int h = 0; h < 8; h += 4) {
+                const auto v = load_vec<float4>(partial.acc + at + h);
+                x[h] += v.x * w;
+                x[h + 1] += v.y * w;
+                x[h + 2] += v.z * w;
+                x[h + 3] += v.w * w;
+            }
+        }
+        const float inverse = denominator > 0.f ? __frcp_rn(denominator) : 0.f;
+#    pragma unroll
+        for (float& v : x) v *= inverse;
+    }
+    Bf16x8Pack result;
+#    pragma unroll
+    for (int i = 0; i < 4; i++) {
+        const auto g = gv.pair[i];
+        result.pair[i] =
+            __halves2bfloat162(causal_gated_output(x[2 * i], true, __low2bfloat16(g)),
+                               causal_gated_output(x[2 * i + 1], true, __high2bfloat16(g)));
+    }
+    store_vec(out + dst, result);
+}
+
 // The MXFP8 tiled prompt kernel and its merge with the selection as a key mask, one sequence a
 // launch. The caller appended the rows.
 void fp8_dense_masked(const Tensor& q, const Qwen4QsaRows& rows, const SelectionView& s,
                       const PagedKVBatchLayerView& cache, std::uint32_t max_visible,
-                      WorkspaceArena& workspace, Tensor& out, DeviceExecutionView execution) {
+                      WorkspaceArena& workspace, Tensor& out, DeviceExecutionView execution,
+                      const __nv_bfloat16* gate) {
     const int width = q.ne[2], batch = q.ne[3];
     const Tensor* valid = rows.valid_columns.data ? &rows.valid_columns : nullptr;
     for (int b = 0; b < batch; ++b) {
@@ -106,8 +160,15 @@ void fp8_dense_masked(const Tensor& q, const Qwen4QsaRows& rows, const Selection
         const auto partial = allocate_causal_partials(workspace, 16, width, partition.capacity, 1);
         launch_mxfp8_kv_tiled_mma<G, Fp8KvTiledInstance, Fp8KvTiledValues, Fp8KvReadView, true>(
             p, view, partition, partial.view(), execution.stream, mask);
-        launch_causal_tiled_merge<G, false>(p, view.valid_columns, partition, partial.view(),
-                                            execution.stream);
+        if (gate) {
+            qsa_fp8_gated_merge_kernel<<<div_up(width * G::QHeads, 8), 256, 0, execution.stream>>>(
+                partial.view(), p.positions, view.valid_columns, width, partition, p.out,
+                gate + q_offset);
+            CUDA_CHECK(cudaGetLastError());
+        } else {
+            launch_causal_tiled_merge<G, false>(p, view.valid_columns, partition, partial.view(),
+                                                execution.stream);
+        }
     }
 }
 #endif
@@ -145,8 +206,17 @@ void sparse_or_quantized_masked_attention(const Tensor& q, const Tensor& k, cons
                                  execution.stream);
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
     if (heads == 16 && dense_masked_takes(cache.storage, width, envelope.max_visible_keys)) {
-        fp8_dense_masked(q, rows, s, cache, envelope.max_visible_keys, workspace, out, execution);
-        if (gate) sigmoid_mul(*gate, out, execution.stream);
+        bool fuse = false;
+        // The validation above requires a contiguous BF16 gate matching out.
+        // A single query tile bounds the FP32 partials at 16 MiB per sequence.
+        if (gate && gate->data && width <= kMxfp8TiledQueryRows) {
+            const auto a = reinterpret_cast<std::uintptr_t>(out.data);
+            const auto b = reinterpret_cast<std::uintptr_t>(gate->data);
+            fuse         = ((a | b) & 15U) == 0 && (a > b ? a - b : b - a) >= out.bytes();
+        }
+        fp8_dense_masked(q, rows, s, cache, envelope.max_visible_keys, workspace, out, execution,
+                         fuse ? static_cast<const __nv_bfloat16*>(gate->data) : nullptr);
+        if (gate && !fuse) sigmoid_mul(*gate, out, execution.stream);
         return;
     }
 #endif
@@ -271,8 +341,20 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
         auto scope = workspace.scope();
         auto storage =
             allocate_causal_partials(workspace, 16, width, plan.partition.capacity, batch);
-        const auto p =
+        auto p =
             make_causal_operands(q, rows.positions, out, 0.0625F, envelope.max_visible_keys, 2);
+        // Grouped merges own the final store, including the masked
+        // zero. They preserve sigmoid_mul's intermediate BF16 rounding.
+        if (gate && gate->data && gate->dtype == DType::BF16 && gate->is_contiguous() &&
+            gate->ne[0] == 256 && gate->ne[1] == 16 && gate->ne[2] == width &&
+            gate->ne[3] == batch) {
+            const auto first = reinterpret_cast<std::uintptr_t>(out.data);
+            const auto other = reinterpret_cast<std::uintptr_t>(gate->data);
+            if ((first > other ? first - other : other - first) >= out.bytes()) {
+                p.gate = static_cast<const __nv_bfloat16*>(gate->data);
+                gate   = nullptr;
+            }
+        }
         const auto view = bf16_kv_cache_view<false>(cache, valid, &rows.table_rows);
         switch (plan.instance) {
         case Bf16KvInstance::GroupedDecode:

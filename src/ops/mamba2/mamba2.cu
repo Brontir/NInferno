@@ -726,6 +726,17 @@ void launch_scan(ScanArgs& a, const Mamba2Geometry& g, const Tensor& dt_bias, co
         const auto kernel = states.dtype == DType::BF16   ? scan_one_kernel<__nv_bfloat16>
                             : states.dtype == DType::FP16 ? scan_one_kernel<__half>
                                                           : scan_one_kernel<float>;
+        // On SM86 a smaller stripe keeps the last wave of a short
+        // narrow-state scan busy. Still eight lanes per channel and
+        // the same three shuffles. The other shapes keep their grid.
+        if constexpr (NINFERNO_BUILD_ARCH == 86) {
+            if (threads == 256 && states.dtype != DType::FP32 && batch <= 4 &&
+                grid.y <= 65535 / 4) {
+                launch_scan_kernel(kernel, a, dim3(grid.x, 4 * grid.y, grid.z), 64, 0, stream);
+                CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
         launch_scan_kernel(kernel, a, grid, threads, 0, stream);
         CUDA_CHECK(cudaGetLastError());
         return;

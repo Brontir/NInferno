@@ -43,20 +43,39 @@ bool mtp_residual_norm_launch(Tensor& x, const Tensor& branch, const Tensor& wei
 void mtp_norm_pack_launch(const Tensor& embedding, const Tensor& hidden, const Tensor& e_gain,
                           const Tensor& h_gain, float eps, Tensor& out, cudaStream_t stream) {
     const int d    = embedding.ne[0];
-    const auto run = [&]<int Block, int Passes>() {
-        mtp_norm_pack_kernel<Block, Passes><<<2u * embedding.ne[1], Block, 0, stream>>>(
+    const auto run = [&]<int Block, int Passes, bool Full>() {
+        mtp_norm_pack_kernel<Block, Passes, Full><<<2u * embedding.ne[1], Block, 0, stream>>>(
             static_cast<const __nv_bfloat162*>(embedding.data),
             static_cast<const __nv_bfloat162*>(hidden.data),
             static_cast<const __nv_bfloat162*>(e_gain.data),
             static_cast<const __nv_bfloat162*>(h_gain.data), static_cast<__nv_bfloat162*>(out.data),
             d, eps);
     };
-    if (d == 5120)
-        run.template operator()<256, 10>();
-    else if (d <= 3072)
-        run.template operator()<256, 6>();
-    else
-        run.template operator()<512, 8>();
+    // Two CTAs per column. Exchanging a barrier for redundant warp work
+    // targets a single latency-bound wave. Keep long packs on the original reduction.
+    const int width = 2 * embedding.ne[1] <= device_class().wave() ? d : 0;
+    switch (width) {
+    case 1024:
+        run.template operator()<256, 2, true>();
+        break;
+    case 2048:
+        run.template operator()<256, 4, true>();
+        break;
+    case 4096:
+        run.template operator()<512, 4, true>();
+        break;
+    case 8192:
+        run.template operator()<512, 8, true>();
+        break;
+    default:
+        if (d == 5120)
+            run.template operator()<256, 10, false>();
+        else if (d <= 3072)
+            run.template operator()<256, 6, false>();
+        else
+            run.template operator()<512, 8, false>();
+        break;
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

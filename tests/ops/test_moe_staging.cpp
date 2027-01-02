@@ -420,6 +420,9 @@ int main() {
         if (cuda_unavailable()) { return 77; }
         DeviceContext device;
         for (int n : {1023, 1024, 1025, 8192, 8193, 32768}) check_response(device, n);
+        // Publish the partially prestaged bank after a real copy.
+        // Include both sides of the larger one-owner CTA boundary.
+        for (int e : {257, 511, 512, 513, 1023, 1024}) check(device, e, true, true);
         check_heat(device);
         for (int slots : {127, 255, 256, 257, 319, 511, 513, 896}) { check_heat(device, slots); }
         check_mailbox(device, 1, 8);

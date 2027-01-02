@@ -14,6 +14,23 @@ using namespace ninferno::test;
 namespace {
 double sigmoid(double x) { return 1 / (1 + std::exp(-x)); }
 
+// Include every BF16 payload four times, also comparing the sign of
+// zeros, NaN handling and values near the underflow boundaries.
+bool check_rectifier() {
+    constexpr int n = 4 * 65536;
+    std::vector<std::uint16_t> input(n + 1);
+    for (int i = 0; i < n; ++i) input[i] = static_cast<std::uint16_t>(i);
+    input[n] = 0x5a5a;
+    auto a = to_device(input), b = to_device(input);
+    Tensor packed(a.p, DType::BF16, {n}), scalar(b.p, DType::BF16, {n + 1});
+    relu2_inplace(packed, 0.f, nullptr);
+    relu2_inplace(scalar, 0.f, nullptr);
+    cuda_synchronize();
+    auto p       = from_device<std::uint16_t>(a, n + 1);
+    const auto r = from_device<std::uint16_t>(b, n);
+    return p[n] == input[n] && std::equal(r.begin(), r.end(), p.begin());
+}
+
 // Compute every write, stream mixture and RMS gain in FP64 from represented inputs.
 bool check(int h, int k, bool update, bool dual) {
     constexpr int t     = 3;
@@ -90,6 +107,10 @@ bool check_init(int h, int k) {
 } // namespace
 
 int main() {
+    if (!check_rectifier()) {
+        std::cerr << "packed rectifier changed BF16 output\n";
+        return 1;
+    }
     for (int h : {769, 1024, 1025, 2048, 2049, 3071, 3072, 3073, 5113, 8192}) {
         for (int k : {1, 2, 3, 4}) {
             if (!check_init(h, k)) return 1;
