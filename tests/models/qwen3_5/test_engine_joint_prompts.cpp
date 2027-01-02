@@ -189,7 +189,8 @@ void test_shared_beginning() {
         const bool waits    = common >= rt::kJointPromptShared;
         check(together[1].reused_prompt_tokens == (waits ? common : 0U) &&
                   (engine.model().joint_calls == 0) == waits,
-              "beside one with the same " + std::to_string(common) + " tokens a prompt goes on from " +
+              "beside one with the same " + std::to_string(common) +
+                  " tokens a prompt goes on from " +
                   std::to_string(together[1].reused_prompt_tokens) + " after " +
                   std::to_string(engine.model().joint_calls) + " joint calls");
         check_state(engine, "a shared beginning");

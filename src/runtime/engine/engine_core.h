@@ -1759,7 +1759,8 @@ private:
                        instance_.program->prefill_read_ahead(*request.sequence);
             out.copying = out.copying || request.capture_pending;
         }
-        out.open = shared && room && out.tokens < joint_prompt_limit() && !next_goes_on_from_prompt_;
+        out.open =
+            shared && room && out.tokens < joint_prompt_limit() && !next_goes_on_from_prompt_;
         return out;
     }
 
