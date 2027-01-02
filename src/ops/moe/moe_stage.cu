@@ -786,6 +786,76 @@ __device__ __forceinline__ void wait_fetch(const volatile unsigned* word, unsign
     __threadfence_system();
 }
 
+constexpr int kPromptBlocks = 32;
+
+// An offload tile only gets jobs after staging. Reuse the pre-copy plan
+// allocation for a small matrix of partial histograms until the merge.
+__global__ __launch_bounds__(512) void count_prompt(StageArgs a) {
+    pdl::trigger_dependents();
+    __shared__ int hist[512];
+    const int tid = threadIdx.x;
+    hist[tid]     = 0;
+    pdl::wait_for_dependencies();
+    __syncthreads();
+#pragma unroll 4
+    for (int i = blockIdx.x * 512 + tid; i < a.assignments; i += kPromptBlocks * 512) {
+        atomicAdd(hist + a.ids[i], 1);
+    }
+    __syncthreads();
+    static_assert(kPromptBlocks * 512 * sizeof(int) <= kStagePlanBytes);
+    static_cast<int*>(a.plan)[blockIdx.x * 512 + tid] = hist[tid];
+}
+
+__global__ __launch_bounds__(512) void merge_prompt(StageArgs a) {
+    pdl::trigger_dependents();
+    const int tid = threadIdx.x;
+    pdl::wait_for_dependencies();
+    const int* bins = static_cast<int*>(a.plan);
+    int own         = 0;
+#pragma unroll
+    for (int i = 0; i < kPromptBlocks; ++i) own += bins[i * 512 + tid];
+    __shared__ int score[512];
+    const auto* code = own ? a.tables[0][tid] : nullptr;
+    const bool miss  = own && !(code >= a.arena_begin && code < a.arena_end);
+    score[tid]       = miss ? (own << 9) + 511 - tid : 0;
+    // The first collective fences the whole CTA before any thread
+    // starts reusing histogram storage as the published copy plan.
+    const int touched = __syncthreads_count(own > 0);
+    const int missed  = __syncthreads_count(miss);
+    auto* plan        = static_cast<StagePlan*>(a.plan);
+    if (!tid) {
+        plan->count = min(missed, a.staging_slots);
+        if (a.stats) {
+            auto* s = a.stats + (a.admits ? 0 : 4);
+            ++s[0];
+            s[1] += touched;
+            s[2] += missed;
+        }
+    }
+    if (!own) return;
+    const int key = score[tid];
+    int rank      = 0;
+    if (miss) {
+#pragma unroll 16
+        for (int i = 0; i < a.experts; ++i) rank += score[i] > key;
+    }
+    const bool copy = miss && rank < a.staging_slots;
+    auto* dst       = copy ? a.staging + static_cast<std::size_t>(rank) * a.slot_bytes : nullptr;
+    if (copy) plan->dst[rank] = dst;
+#pragma unroll
+    for (int q = 0; q < kExpertPlanes; q++) {
+        if (q >= a.planes) continue;
+        const int row   = q % 3 * a.experts + tid;
+        const auto* ptr = a.tables[q / 3][row];
+        if (copy) {
+            const auto* src    = bank_plane(a, q, tid);
+            plan->src[rank][q] = src;
+            ptr                = src ? dst + a.at[q] : nullptr;
+        }
+        a.out[q / 3][row] = ptr;
+    }
+}
+
 // The plan's copies, 16 bytes a thread over the whole grid.
 __device__ __forceinline__ void copy_plan(const StageArgs& a, const StagePlan* plan) {
     const std::int64_t per   = a.chunks_per_expert;
@@ -1057,6 +1127,19 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     // be scheduled at its start, so the plan, the copy and the expert GEMM after them do not each
     // wait out a launch (#1572).
     const bool independent = args.mailbox == nullptr && (args.cache.slots == 0 || !args.admits);
+    // Beyond every untiled call, no expert job list exists yet.
+    // The nine-bit priority suffix leaves 22 signed count bits.
+    if (independent && !args.prestage && !args.prestage_slot_of && !args.fetch &&
+        args.assignments > kMaxTopK * kMoeOffloadTile && args.assignments < (1 << 22) &&
+        args.experts > 0 && args.experts <= 512 && args.out[0] && args.out[1] &&
+        (args.planes == 6 || (args.planes == 9 && args.out[2]))) {
+        CUDA_CHECK(pdl::launch({dim3(kPromptBlocks), dim3(512), 0, stream}, pdl, false,
+                               count_prompt, args));
+        CUDA_CHECK(pdl::launch({dim3(1), dim3(512), 0, stream}, pdl, false, merge_prompt, args));
+        CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
+                               stage_copy_kernel, args));
+        return;
+    }
     if (independent && args.prestage != nullptr && args.prestage_slot_of != nullptr &&
         args.staging_slots == 0 && args.fetch == nullptr && args.out[0] != nullptr &&
         args.out[1] != nullptr) {
