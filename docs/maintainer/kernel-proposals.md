@@ -5276,6 +5276,30 @@ ragged final slices, distinct and colliding assignments, the actual
 workspace alias, graph capture and both boundaries. The 512-thread
 CTA and the extra mask dependencies are the main risks.
 
+### Restore unsigned INT4 embedding zero points with exact packed differences zpad
+
+- **Regime.** Generic U4 asymmetric embedding tables, groups of 32, 64 or 128. At least 2048
+  complete 1024-value tiles and aligned output. Smaller, transitional and offset grids as
+  controls.
+- **Counted law.** A zero byte and a half multiplier serve every nibble in the packet. One code
+  word can provide four packed subtractions using exact half spacing at 1024 or exact FP32
+  mantissas at 2^23. Defer scaling until after the subtraction. Earlier small-grid packet
+  versions showed unstable throughput. Require sufficient output traffic for the reduced CTA
+  count.
+- **Prediction.** Expect more than 5 percent on large gathers while retaining existing small
+  dispatch.
+- **Check.** Exercise both random and repeated ids, arbitrary zero bytes, varied finite FP16
+  scales, alignment offsets, both sides of the threshold. Compare every BF16 word with a
+  separate host unpack and check guards. Require exact results and a conservative gain of 5%
+  across the primary grid on at least two GPUs. Reject repeatable control regressions above 2%
+  in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 7 GPUs gave 14.317 to 11.846 us, 1.209x paired and 1.198x
+  against the faster stock repeat. 1511/1764 primary cells reached 1.05x, 58 were slower. The
+  lowest primary ratio was 0.947x on RTX 3080 at `5120_6_512_1_16`. Other confirmation groups
+  include offset 1.000x paired and 0.994x strict (181/252 slower, minimum 0.948x), short
+  0.999x paired and 0.987x strict (453/714 slower, minimum 0.871x), transition 1.001x paired
+  and 0.989x strict (975/1512 slower, minimum 0.873x).
+
 ### SparseMoE prefill, validation of exact selection and route masks
 
 Compared against 2206ee76a on 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti
