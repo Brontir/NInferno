@@ -2574,6 +2574,25 @@ step measured C1 2.6520 → 2.6520 ms (1.0000×), C4 4.2175 → 4.0510 ms (1.041
   and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
   32K (cold L2), QSA ~1.5x slower (select latency).
 
+### Distribute the return projection reduction and store adjacent BF16 pairs
+
+On recent E2B and E4B profiles the PLE return projection with K256 costs 71–261 µs
+per replay. A single token tile uses w1x8 or w1x4. Assisted rows also use w2x2 with
+one or two token tiles. There are exactly eight 32-element K steps per output tile.
+For w1x8 a warp has only one MMA step and the final warp still reduces 7×4 floats
+per lane. Does moving each eight-row output half to its own reducing warp pay?
+Pass two float2 terms through shared memory per lane, preserving warp order.
+Exchange partner rows with one xor shuffle before storing each contiguous BF16 pair.
+Test this against a float4 one-warp control, split reduction without shuffle, and
+the real selected unclustered BF16 register-MMA Store. Keep the final round in BF16.
+The gate fusion is separate and there is no activation or other post-operation here.
+No change to the sliced-K source of #1888 or to the embedding lookup of #1980.
+
+Expect 5–20% over the current call at T1–8 and up to 10% for assisted rows. Separating
+the halves may lose to vector partials when the shuffle and additional writers cost
+more than they save. Require exact agreement at every width, including tail tokens,
+and a separate comparison against the full Store menu before proposing a change.
+
 ### Issue aligned BF16 key and value packets before projected prefix rotation
 
 - **Regime.** DFlash D64 and D128 BF16 projected prefixes, standalone and grouped on flat rings or pages. The gap map has no isolated row for this attention-side
@@ -2596,25 +2615,6 @@ step measured C1 2.6520 → 2.6520 ms (1.0000×), C4 4.2175 → 4.0510 ms (1.041
   The confirmation ranged from 1.074x to 1.104x per GPU.
   1872 cases cleared 1.05x, 19 lost and the weakest reached 0.957x.
   Both arms passed the independent reference and byte checks.
-
-### Distribute the return projection reduction and store adjacent BF16 pairs
-
-On recent E2B and E4B profiles the PLE return projection with K256 costs 71–261 µs
-per replay. A single token tile uses w1x8 or w1x4. Assisted rows also use w2x2 with
-one or two token tiles. There are exactly eight 32-element K steps per output tile.
-For w1x8 a warp has only one MMA step and the final warp still reduces 7×4 floats
-per lane. Does moving each eight-row output half to its own reducing warp pay?
-Pass two float2 terms through shared memory per lane, preserving warp order.
-Exchange partner rows with one xor shuffle before storing each contiguous BF16 pair.
-Test this against a float4 one-warp control, split reduction without shuffle, and
-the real selected unclustered BF16 register-MMA Store. Keep the final round in BF16.
-The gate fusion is separate and there is no activation or other post-operation here.
-No change to the sliced-K source of #1888 or to the embedding lookup of #1980.
-
-Expect 5–20% over the current call at T1–8 and up to 10% for assisted rows. Separating
-the halves may lose to vector partials when the shuffle and additional writers cost
-more than they save. Require exact agreement at every width, including tail tokens,
-and a separate comparison against the full Store menu before proposing a change.
 
 ### Validation of the split reduction on the K256 BF16 return projection
 
