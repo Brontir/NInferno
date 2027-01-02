@@ -242,9 +242,9 @@ void test_states_on_host() {
             for (auto& way : cost.transfer) { way.batch_ns = 1'000'000'000; }
         }
         Served engine(options, 1024, 0, cost); // 4 MB a state
-        // A short prompt by itself, in a call of 30 ms.
+        // A short prompt by itself, in a call of 30 ms, and a step without one for its last tokens.
         engine.model().after_call = [](auto...) { std::this_thread::sleep_for(30ms); };
-        (void)engine.run(prompt(399, 60), 1, false);
+        (void)engine.run(prompt(399, 70, {64}), 1);
         std::vector<Ask> asks;
         for (std::uint32_t i = 0; i < 4; ++i) { asks.push_back({.text = prompt(400 + i, 60 + i)}); }
         const auto together    = burst(engine, 7150, asks);
