@@ -2282,6 +2282,52 @@ int check_tuner() {
     return failures;
 }
 
+// A mapped mailbox with all header words already at the expected sequence.
+// No CPU worker. A zero sequence leaves every output word untouched.
+int check_cpu_merge_packets() {
+    const DeviceContext dev;
+    const auto s = dev.stream;
+    DeviceBuffer state(2 * sizeof(unsigned));
+    for (int count : {2048, 2052, 4095, 8192, 8196, 16384})
+        for (int shift : {0, 1, 2}) {
+            const int offset        = 16 + (shift == 1);
+            const std::size_t plane = 4096 + (shift == 2 ? 4 : 0);
+            PinnedHostBuffer box(plane + count * sizeof(float));
+            std::memset(box.data(), 0x22, plane);
+            auto* values = reinterpret_cast<float*>(static_cast<std::uint8_t*>(box.data()) + plane);
+            std::vector<std::uint16_t> data(offset + count + 16, 0x55aa);
+            for (int i = 0; i < count; ++i) {
+                data[offset + i] = to_bf16((i % 31 - 15) / 16.0);
+                values[i]        = (i % 47 - 23) / 64.f;
+            }
+            DeviceBuffer output(data.size() * sizeof(std::uint16_t));
+            for (unsigned seq : {0U, 0x22222222U}) {
+                const unsigned stamp[2] = {seq, seq};
+                check(cudaMemcpyAsync(state.p, stamp, sizeof(stamp), cudaMemcpyHostToDevice, s),
+                      "sequence");
+                check(
+                    cudaMemcpyAsync(output.p, data.data(), output.bytes, cudaMemcpyHostToDevice, s),
+                    "out");
+                ops::detail::moe::launch_cpu_merge(
+                    box.device(), plane, static_cast<unsigned*>(state.p),
+                    static_cast<std::uint16_t*>(output.p) + offset, 1, count, s);
+                auto received = data, want = data;
+                check(cudaMemcpyAsync(received.data(), output.p, output.bytes,
+                                      cudaMemcpyDeviceToHost, s),
+                      "merge result");
+                check(cudaStreamSynchronize(s), "mailbox merge");
+                if (seq)
+                    for (int i = 0; i < count; ++i)
+                        want[offset + i] = to_bf16(from_bf16(data[offset + i]) + values[i]);
+                if (received != want) {
+                    std::cerr << "CPU merge differs at " << count << " outputs\n";
+                    return 1;
+                }
+            }
+        }
+    return 0;
+}
+
 // What the companion of a graph is told of a call's experts: one column's top_k, for two columns
 // those of either, for many all of them.
 int check_expected_bytes() {
@@ -4982,6 +5028,7 @@ int main(int argc, char** argv) {
     int failures = 0;
     std::mt19937 rng(20260925U);
     try {
+        if (runs("layers") && !filtering()) failures += check_cpu_merge_packets();
         if (runs("layers")) failures += check_expected_bytes();
         if (runs("layers")) failures += check_told_bytes();
         if (runs("layers")) {
