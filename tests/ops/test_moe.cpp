@@ -685,6 +685,37 @@ bool filter_matched(const std::string& part) {
     return false;
 }
 
+// A live contiguous packet and the same two quartets in a padded row.
+// Include finite overflow, both infinities and a negative zero.
+int check_volta_packets() {
+    constexpr std::array<std::uint16_t, 8> bf16{0,      0x8000, 0x3f80, 0xbf80,
+                                                0x4780, 0xc780, 0x7f80, 0xff80};
+    constexpr std::array<std::uint16_t, 8> fp16{0,      0x3c00, 0x8000, 0xbc00,
+                                                0x7bff, 0x7c00, 0xfbff, 0xfc00};
+    constexpr int k = 2048, rows = 17;
+    std::vector<std::uint16_t> x(rows * k);
+    for (std::size_t i = 0; i < x.size(); ++i) x[i] = bf16[i % 8];
+    DeviceBuffer input(x.size() * 2);
+    const auto stream = cudaStreamPerThread;
+    check(cudaMemcpyAsync(input.p, x.data(), input.bytes, cudaMemcpyHostToDevice, stream),
+          "Volta packets");
+    for (int width : {k, k + 64}) {
+        std::vector<std::uint16_t> y(rows * width);
+        DeviceBuffer output(y.size() * 2);
+        ops::detail::moe::launch_volta_x_f16(input.p, k, rows, k, width, output.p, stream);
+        check(cudaMemcpyAsync(y.data(), output.p, output.bytes, cudaMemcpyDeviceToHost, stream),
+              "Volta packed row");
+        check(cudaStreamSynchronize(stream), "Volta packed row sync");
+        for (std::size_t i = 0; i < y.size(); ++i) {
+            if (y[i] != (i % width < k ? fp16[i % 8] : 0)) {
+                std::cerr << "Volta FP16 packet order or clipping differs\n";
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 // The gate mask leaves a single output row. Compare a partial last round
 // and every token tile against both the original schedule and an independent
 // FP64 dot. The dyadic products also sum exactly in FP32.
@@ -4430,6 +4461,7 @@ int main(int argc, char** argv) {
         if (runs("layers")) {
             for (int h : {512, 2048, 2304}) failures += check_router_route(h);
         }
+        if (runs("layers")) failures += check_volta_packets();
         if (runs("layers")) failures += check_shared_gate();
         // 1. Random geometries in every expert format.
         const QType formats[] = {QType::MXFP4, QType::NVFP4, QType::BF16, QType::FP8_E4M3FN_ROW_BF16,
