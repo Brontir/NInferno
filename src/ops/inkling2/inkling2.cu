@@ -1167,8 +1167,13 @@ __device__ __forceinline__ AttnPair fetch_attn_pair(const AttnParams& p, int bin
 // The batch row's keys through its binding (kv_address.h: a ring image or a page table row). Lane
 // l keeps dims 4l..4l+3 of every head of the group; each warp walks its split's keys two at a
 // time; the block's warps then join, and either write the output (one split) or the partial.
-template <int G, bool Wide = false>
-__global__ void attention_kernel(AttnParams p) {
+template <int G, bool Wide = false, bool Gate = false>
+__global__ void attention_kernel(AttnParams p, const __nv_bfloat16* gate = nullptr) {
+    // Replace the dependent trigger of the separate sigmoid multiply.
+    if constexpr (Gate) {
+        static_assert(Wide && G == 3);
+        if (!threadIdx.x) pdl::trigger_dependents();
+    }
     const int D = Wide ? 128 : p.d;
     const int g = blockIdx.x, col = p.first + blockIdx.y, split = blockIdx.z,
               lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -1176,7 +1181,7 @@ __global__ void attention_kernel(AttnParams p) {
     const int pos  = p.positions[col];
     const int low  = p.window ? max(0, pos - p.window + 1) : 0;
     const int n    = pos - low + 1;
-    const int span = (n + p.splits - 1) / p.splits;
+    const int span = Gate ? n : (n + p.splits - 1) / p.splits;
     const int k0 = low + split * span, k1 = min(pos + 1, k0 + span);
     // Keep the runtime rsqrt rounding, even for the full-width load path.
     const float sc          = rsqrtf(static_cast<float>(p.d));
@@ -1308,7 +1313,7 @@ __global__ void attention_kernel(AttnParams p) {
     float mt = -INFINITY;
     for (int w = 0; w < kAttnWarps; ++w) { mt = fmaxf(mt, sm[w][hh]); }
     const std::int64_t qh = static_cast<std::int64_t>(col) * p.q_heads + h;
-    if (p.splits == 1) {
+    if (Gate || p.splits == 1) {
         const float sink = __bfloat162float(p.sink[qh]);
         mt               = fmaxf(mt, sink);
     }
@@ -1317,7 +1322,7 @@ __global__ void attention_kernel(AttnParams p) {
         cw[w] = sm[w][hh] == -INFINITY ? 0.0F : expf(sm[w][hh] - mt);
         zt += sz[w][hh] * cw[w];
     }
-    if (p.splits == 1) {
+    if (Gate || p.splits == 1) {
         zt += expf(__bfloat162float(p.sink[qh]) - mt);
         __nv_bfloat16* o = p.out + qh * D;
 #pragma unroll
@@ -1325,7 +1330,13 @@ __global__ void attention_kernel(AttnParams p) {
             if (i + j >= D) { continue; }
             float sum = 0;
             for (int w = 0; w < kAttnWarps; ++w) { sum += sacc[w][hh][i + j] * cw[w]; }
-            o[i + j] = __float2bfloat16(sum / zt);
+            // The unfused multiply consumes a BF16 context.
+            const auto y = __float2bfloat16(sum / zt);
+            if constexpr (Gate)
+                o[i + j] = __float2bfloat16_rn(__bfloat162float(y) *
+                                               sigmoid(__bfloat162float(gate[qh * D + i + j])));
+            else
+                o[i + j] = y;
         }
         return;
     }
@@ -1500,7 +1511,10 @@ void launch_attention(const AttnParams& p, int columns, const __nv_bfloat16* gat
         launch.template operator()<2>();
         break;
     case 3:
-        launch.template operator()<3>();
+        if (p.splits == 1 && gate) {
+            attention_kernel<3, true, true><<<grid, 32 * kAttnWarps, 0, stream>>>(p, gate);
+        } else
+            launch.template operator()<3>();
         break;
     default:
         launch.template operator()<4>();
@@ -2157,8 +2171,9 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
         need(!gate.data || !overlaps(gate, scratch), op, "gate outside the partials");
         p.part = static_cast<float*>(scratch.data);
     }
-    const auto* fuse =
-        d == 128 && p.splits > 1 ? static_cast<const __nv_bfloat16*>(gate.data) : nullptr;
+    const auto* fuse = d == 128 && (p.splits > 1 || hq / hkv == 3)
+                           ? static_cast<const __nv_bfloat16*>(gate.data)
+                           : nullptr;
     const int most = attention_launch_columns(columns);
     for (; p.first < columns; p.first += most) {
         launch_attention(p, std::min(most, columns - p.first), fuse, stream);

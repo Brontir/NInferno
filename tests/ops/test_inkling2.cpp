@@ -1360,6 +1360,11 @@ int main() {
     // A full layer with 22 columns per request covers repeated pairs per warp
     // and odd tails while staying below the prompt path.
     failures += attention_case(0, 83, 165u, KvLayout::Paged, 22);
+    // Below the prompt threshold, 496 groups fit one key split on
+    // devices of up to 248 SMs. Compare the fused output with the
+    // separate BF16 round trip and sigmoid for both cache layouts.
+    failures += attention_case(0, 101, 240u, KvLayout::Paged, 31);
+    failures += attention_case(19, 19, 241u, KvLayout::Images, 31);
     // A one-key tail and a full group mixing a second key with zero positional bias.
     failures += attention_case(1, 1, 171u, KvLayout::Ring, 1);
     failures += attention_case(0, 1, 172u, KvLayout::Paged, 4);
