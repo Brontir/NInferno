@@ -113,11 +113,17 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
         if constexpr (entry.has_value() && *entry != WeightCodec::GgmlTq10) {
             if constexpr ((*entry == WeightCodec::GgmlQ40 || *entry == WeightCodec::GgmlQ41 ||
                            *entry == WeightCodec::GgmlQ50 || *entry == WeightCodec::GgmlQ51)) {
-                if (codec == *entry && wide && a.k % 32 == 0 &&
+                // Retain the 512-block minimum of the quartet path at
+                // twice the work per lane. Count only complete blocks
+                // within a row, before multiplying by token count.
+                constexpr int values     = 8;
+                constexpr int min_blocks = 512;
+                const auto full_blocks =
+                    static_cast<std::int64_t>(a.k / (threads * values)) * tokens;
+                if (codec == *entry && wide && full_blocks >= min_blocks && a.k % 32 == 0 &&
                     reinterpret_cast<std::uintptr_t>(a.codes) % 4 == 0) {
-                    constexpr int size = 128;
-                    const dim3 grid((a.k / 8 + size - 1) / size, tokens);
-                    gg32::embed_gather_gg32<*entry><<<grid, size, 0, stream>>>(ids, a, out);
+                    const dim3 grid((a.k / values + threads - 1) / threads, tokens);
+                    gg32::embed_gather_gg32<*entry><<<grid, threads, 0, stream>>>(ids, a, out);
                     return true;
                 }
             }

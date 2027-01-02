@@ -89,6 +89,15 @@ int main() {
         errors += gather(q, 2048, 128);
         errors += gather(q, 2816, 192);
         errors += gather(q, 4096, 128, 2);
+        // Whole blocks per row decide the cutoff. The 2816-wide
+        // row has two full blocks and a partial one, so even 187
+        // rows exceeding 524288 values do not qualify.
+        for (int d : {2048, 2816}) {
+            errors += gather(q, d, 255);
+            errors += gather(q, d, 256);
+            errors += gather(q, d, 257);
+        }
+        errors += gather(q, 2816, 187);
     }
     std::cout << (errors ? "FAIL" : "OK") << " generic embedding\n";
     return errors ? 1 : 0;
