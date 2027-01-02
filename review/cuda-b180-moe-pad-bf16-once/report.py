@@ -45,7 +45,7 @@ def emit(folder):
         writer.writerows(cells)
     batches=defaultdict(list)
     for r in cells:
-        batches[r['gpu'],r['work'] if r['work'] in ('A4','MX','XW','TP128','TP256','INT','CTA','DSM','skew','uniform','flat','pad','stride') else (r['work'] if r['work'].startswith(('pad','offset')) or len(r['work'])==2 else 'FP16'),r['arm']].append(r)
+        batches[r['gpu'],r['work'] if r['work'] in ('A4','MX','XW','TP128','TP256','INT','CTA','DSM','skew','uniform','flat','pad','stride') else (r['work'] if r['work'].startswith(('pad','offset','plan','use')) or len(r['work'])>=2 else 'FP16'),r['arm']].append(r)
     for key,batch in sorted(batches.items()):
         print(folder.name,*key,*[round(x,4) for x in group(batch)])
     return cells
