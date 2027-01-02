@@ -431,14 +431,15 @@ bool try_embedding_with_hidden(const Tensor& ids, const Weight& table, const Ten
     return true;
 }
 
-bool try_embedding_norm_concat(const Tensor& ids, const Weight& table, const Tensor& wa,
-                               const Tensor& hidden, const Tensor& wb, float eps, Tensor& out,
-                               cudaStream_t stream) {
+namespace {
+bool try_embed_join(const Tensor& ids, const Weight& table, const Tensor& wa, const Tensor& hidden,
+                    const Tensor& wb, float eps, Tensor& out, bool offset, cudaStream_t stream) {
     const int d = hidden.ne[0], t = ids.ne[0];
     const bool dense = table.qtype == QType::BF16;
     const bool q6    = table.qtype == QType::Q6_G64_FP16;
-    if (!(dense || q6 || table.qtype == QType::Q8_G32_FP16) || d <= 2048 || d > 3072 || d % 128 ||
-        t < 1 || t > 16 || !std::isfinite(eps) || eps <= 0 || !table.qdata ||
+    const bool width = offset ? d >= 1024 && d <= 8192 : d > 2048 && d <= 3072;
+    if (!(dense || q6 || table.qtype == QType::Q8_G32_FP16) || !width || d % 128 || t < 1 ||
+        t > 16 || !std::isfinite(eps) || eps <= 0 || !table.qdata ||
         !aligned_to(table.qdata, dense ? 8
                                  : q6  ? 2
                                        : 4))
@@ -468,8 +469,21 @@ bool try_embedding_norm_concat(const Tensor& ids, const Weight& table, const Ten
         (q6 && writes(table.qhigh, values / 4)) ||
         (!dense && writes(table.scales, 2 * values / (q6 ? 64 : 32))))
         return false;
-    detail::embed_norm_concat_launch(ids, table, wa, hidden, wb, eps, out, stream);
+    detail::embed_norm_concat_launch(ids, table, wa, hidden, wb, eps, out, offset, stream);
     return true;
+}
+} // namespace
+
+bool try_embedding_norm_concat(const Tensor& ids, const Weight& table, const Tensor& wa,
+                               const Tensor& hidden, const Tensor& wb, float eps, Tensor& out,
+                               cudaStream_t stream) {
+    return try_embed_join(ids, table, wa, hidden, wb, eps, out, false, stream);
+}
+
+bool try_embedding_mtp_pack(const Tensor& ids, const Weight& table, const Tensor& wa,
+                            const Tensor& hidden, const Tensor& wb, float eps, Tensor& out,
+                            cudaStream_t stream) {
+    return try_embed_join(ids, table, wa, hidden, wb, eps, out, true, stream);
 }
 
 } // namespace ninferno::ops

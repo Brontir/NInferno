@@ -716,6 +716,69 @@ __global__ void __launch_bounds__(128)
     }
 }
 
+// The last live tile of a union may reserve more split slots than it
+// actually writes. Consume only its contiguous prefix of written slots.
+template <int Max>
+__global__
+__launch_bounds__(128) void qsa_union_packet_kernel(Partials p, RowsView rows, UnionView u, int cap,
+                                                    const __nv_bfloat16* __restrict__ gate,
+                                                    __nv_bfloat16* __restrict__ out) {
+    constexpr int Threads = 64, N = 4, heads_per_cta = 2;
+    static_assert(kHeadDim == Threads * N);
+    const int h     = blockIdx.x * heads_per_cta + threadIdx.x / Threads;
+    const int heads = gridDim.x * heads_per_cta;
+    const int t = blockIdx.y, b = blockIdx.z, lane = threadIdx.x & 31;
+    const int width = rows.width, live = live_rows(rows, b);
+    const int row  = threadIdx.x % Threads;
+    const auto dst = ((std::int64_t(b) * width + t) * heads + h) * kHeadDim + row * N;
+    if (t >= live) {
+#pragma unroll
+        for (int k = 0; k < N; ++k) out[dst + k] = __float2bfloat16_rn(0.f);
+        return;
+    }
+    const int stride = row_tile_stride(width, rows.group), tile = t / stride;
+    const int group         = b * row_tiles(width, rows.group) + tile;
+    const std::int64_t step = stride * heads;
+    const auto first        = (std::int64_t(group) * cap * stride + t - tile * stride) * heads + h;
+    const int count         = u.count[group];
+    const auto split        = split_range(count, min(stride, live - tile * stride), cap, 0);
+    // Split zero ends at the number of tiles assigned to each split.
+    // The final assigned split may be short, the others are empty.
+    const int records =
+        split.end > 0 ? ((count + kTileBlocks - 1) / kTileBlocks + split.end - 1) / split.end : 0;
+    const float l        = lane < records ? p.sum[first + lane * step] : 0.f;
+    const float m        = l > 0.f ? p.maximum[first + lane * step] : -INFINITY;
+    float values[Max][N] = {};
+#pragma unroll
+    for (int r = 0; r < Max; ++r)
+        if (r < records) {
+            auto src     = p.acc + (first + r * step) * kHeadDim + row * N;
+            const auto v = load_vec<float4>(src);
+            values[r][0] = v.x;
+            values[r][1] = v.y;
+            values[r][2] = v.z;
+            values[r][3] = v.w;
+        }
+    const float top  = warp_max(m);
+    const float w    = l > 0.f ? exp2f(m - top) : 0.f;
+    const float term = __fmul_rn(w, l);
+    float den = 0.f, num[N] = {};
+#pragma unroll
+    for (int r = 0; r < Max; ++r) {
+        if (r >= records) break;
+        float wt = __shfl_sync(0xffffffffU, w, r);
+        den += __shfl_sync(0xffffffffU, term, r);
+#pragma unroll
+        for (int j = 0; j < N; ++j) num[j] += wt != 0.f ? wt * values[r][j] : 0.f;
+    }
+#pragma unroll
+    for (int j = 0; j < N; ++j) {
+        float x = den > 0.f ? num[j] / den : 0.f;
+        if (gate) x *= 1.f / (1.f + expf(-__bfloat162float(gate[dst + j])));
+        out[dst + j] = __float2bfloat16_rn(x);
+    }
+}
+
 int split_capacity(int max_keys, int batch, DeviceExecutionView execution) {
     if (invariant_routes_active()) return kInvariantSplits;
     const auto extent   = selection_extent(max_keys);
@@ -862,6 +925,16 @@ void sparse_attention_cached(const __nv_bfloat16* q, int heads, RowsView r,
             if (invariant && width > 8 && split_cap == kInvariantSplits) {
                 qsa_invariant_merge_kernel<<<grid, 128, 0, execution.stream>>>(partials, r, uni,
                                                                                gate, out);
+                CUDA_CHECK(cudaGetLastError());
+                continue;
+            }
+            if (!invariant && width > kQwen4QsaMaxSparseRows && split_cap <= 16 &&
+                aligned_to(partials.acc, 16)) {
+                const auto merge = split_cap <= 4   ? qsa_union_packet_kernel<4>
+                                   : split_cap <= 8 ? qsa_union_packet_kernel<8>
+                                                    : qsa_union_packet_kernel<16>;
+                merge<<<dim3(kQueryHeads / 2, width, batch), 128, 0, execution.stream>>>(
+                    partials, r, uni, split_cap, gate, out);
                 CUDA_CHECK(cudaGetLastError());
                 continue;
             }

@@ -120,4 +120,25 @@ __launch_bounds__(Tile / Items) __global__
     }
 }
 
+// The map can be nonmonotone. Rank the original head rows and
+// convert only the final winner, once no other block needs its index.
+template <int Threads>
+__launch_bounds__(Threads) __global__
+    void argmax_mapped_kernel(const __nv_bfloat16* logits, std::int32_t* out,
+                              const std::int32_t* id_map, std::int32_t count, std::int32_t stride) {
+    constexpr int width = 8;
+    const int column    = blockIdx.x;
+    const auto* src     = logits + static_cast<std::int64_t>(column) * stride;
+    unsigned best       = 0;
+    const int row       = threadIdx.x * width;
+    if (row < count) {
+        const auto pack = *reinterpret_cast<const ArgmaxPack<width>*>(src + row);
+#pragma unroll
+        for (int i = 0; i < width; i++)
+            best = max(best, argmax_score(pack.values[i]) | (0xffffu - row - i));
+    }
+    const auto key = argmax_block_max<Threads>(best);
+    if (threadIdx.x == 0) out[column] = id_map[(~key) & 0xffffu];
+}
+
 } // namespace ninferno::ops

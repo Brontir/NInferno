@@ -1695,20 +1695,28 @@ void ProgramImpl::keep_restored_checkpoints() {
         const StateImageHandle restored  = std::exchange(prefill.restored, {});
         const SequenceState& sequence    = active_sequence(lane);
         restored_lacks_image_            = false;
-        if (state_images->ring_groups() != 0 || prefill.cursor != prefill.base ||
-            sequence.state.fork_pending || !state_store->valid(restored) ||
+        if (prefill.cursor != prefill.base || sequence.state.fork_pending ||
+            !state_store->valid(restored) ||
             state_store->residency(restored) != StateReplicaResidency::HostOnly) {
             continue;
         }
         const StateImageHandle image = sequence.state.write;
-        bool free                    = state_store->device_free().count != 0;
+        // Where the images share a pool of ring pages, one that goes may leave too few.
+        const detail::DeviceImages wanted = state_store->checkpoint_image(restored);
+        const auto room                   = [&](detail::DeviceImages left) {
+            return wanted.within(
+                detail::DeviceImages::both(state_store->device_free(), left, std::plus<>{}));
+        };
+        bool free = room({});
         if (!free) {
             // The first in turn that can go without a copy, of those used before this one.
             StateImageHandle goes;
             for (const StateImageHandle other : state_store->movable_checkpoints()) {
                 if (goes.valid() || !state_store->used_before(other, restored)) { break; }
-                if (state_store->host_images(other) != 0 ||
-                    (state_store->has_copy_ahead(other) && !state_store->copy_ahead_runs(other))) {
+                if (room(state_store->device_images(other)) &&
+                    (state_store->host_images(other) != 0 ||
+                     (state_store->has_copy_ahead(other) &&
+                      !state_store->copy_ahead_runs(other)))) {
                     goes = other;
                 }
             }

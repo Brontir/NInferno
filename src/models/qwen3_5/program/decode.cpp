@@ -960,33 +960,27 @@ void ProgramImpl::read_speculative_logprobs(const LaunchRows& part, std::size_t 
         work.alloc(DType::I32, {static_cast<std::int32_t>(kRecord / sizeof(std::int32_t)),
                                 static_cast<std::int32_t>(count)});
     auto* const out = static_cast<ops::TokenLogprobs*>(records.data);
-    // The records of the tokens from place `token` of launch row `row` on, drawn by the `length`
-    // columns from `column` of that row on.
-    const auto launch = [&](std::size_t row, std::size_t token, std::size_t column,
-                            std::size_t length, std::int32_t alternatives) {
-        const auto first        = static_cast<std::int64_t>(row * width + column) * logits.ne[0];
-        const std::size_t place = row * width + token;
-        const auto extent       = static_cast<std::int32_t>(length);
-        const Tensor drew(static_cast<std::uint16_t*>(logits.data) + first, DType::BF16,
-                          {logits.ne[0], extent});
-        const Tensor drawn(static_cast<std::int32_t*>(tokens.data) + place, DType::I32, {extent});
-        ops::token_logprobs(drew, drawn, model.traits().public_tokens, alternatives, out + place,
-                            device.stream);
-    };
-    // Rows side by side that ask for as many alternatives share a launch, the columns past their
-    // tokens in it: a column is a CTA, and a launch costs more than those.
-    for (std::size_t i = 0; i < part.size;) {
-        std::size_t end = i + 1;
-        while (end < part.size && asks(end) == asks(i)) { ++end; }
-        if (asks(i) >= 0) { launch(i, 0, 0, (end - i) * width, asks(i)); }
-        i = end;
-    }
+    static_assert(kMaximumConcurrency <= ops::TokenLogprobWindow::kCapacity);
+    ops::TokenLogprobWindow window_rows{};
+    window_rows.count = static_cast<std::int32_t>(part.size);
+    bool contiguous   = true;
     for (std::size_t i = 0; i < part.size; ++i) {
-        // A row that went on from a side draft drew its last token in that draft's column.
-        const PendingCandidate& pending = requests[part.lanes[i]].pending;
-        if (asks(i) >= 0 && pending.last_column + 1U != pending.produced) {
-            launch(i, pending.produced - 1U, pending.last_column, 1, asks(i));
-        }
+        const auto& pending = requests[part.lanes[i]].pending;
+        contiguous &= asks(i) == asks(0) && pending.last_column + 1U == pending.produced;
+        window_rows.requests[i] = {static_cast<std::int32_t>(pending.produced),
+                                   static_cast<std::int32_t>(pending.last_column), asks(i)};
+    }
+    const auto flat = static_cast<std::int32_t>(count);
+    const Tensor drew(logits.data, DType::BF16, {logits.ne[0], flat});
+    const Tensor drawn(tokens.data, DType::I32, {flat});
+    if (contiguous) {
+        // No remapping or per-row counts. Keep the ordinary single launch.
+        if (asks(0) >= 0)
+            ops::token_logprobs(drew, drawn, model.traits().public_tokens, asks(0), out,
+                                device.stream);
+    } else {
+        ops::token_logprobs(drew, drawn, model.traits().public_tokens, window_rows, out,
+                            device.stream);
     }
     if (!verify_logprobs_host) {
         std::size_t widest = width;

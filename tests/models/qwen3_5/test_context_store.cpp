@@ -688,6 +688,41 @@ void test_shared_rings(ninferno::DeviceContext& device) {
                images.device_occupied() == Images{} && physical.ring_pool_held() == 0 &&
                host.occupied() == 0,
            "no image and no page is missing");
+
+    // A request of a whole ring goes on from a checkpoint of two pages that is on Host alone. The
+    // checkpoint comes back with its own two.
+    const auto frozen = [&](std::uint32_t kv_pages, std::uint64_t frontier) {
+        const auto image = images.reserve_reset(kv_pages, device.stream);
+        if (!image) { throw std::runtime_error("no StateImage left for the test"); }
+        device.synchronize();
+        images.freeze(*image, frontier);
+        return *image;
+    };
+    const auto shared = frozen(2, 100);
+    auto leaves       = images.begin_device_to_host(shared, device.transfer_stream);
+    if (!leaves) { throw std::runtime_error("a checkpoint does not move to Host"); }
+    CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
+    images.publish_transfer(std::move(*leaves), false);
+    const auto request = images.reserve_logical_destination();
+    if (!request) { throw std::runtime_error("no StateImage left for the test"); }
+    auto fork = images.begin_host_fork(shared, *request, kWhole, device.transfer_stream);
+    if (!fork) { throw std::runtime_error("a checkpoint on Host is not restored"); }
+    CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
+    images.publish_transfer(std::move(*fork), true);
+    expect(images.checkpoint_image(shared) == Images{1, 2} && freed() == Images{2, 2},
+           "the request has a whole ring, the checkpoint needs two pages");
+    const auto other = frozen(1, 20);
+    expect(freed() == Images{1, 1} && !images.keep_restored(shared, *request, device.stream) &&
+               freed() == Images{1, 1},
+           "a free image without the pages keeps nothing");
+    expect(images.release(other) && images.keep_restored(shared, *request, device.stream) &&
+               pages(shared) == 2 && pages(*request) == kWhole && freed() == Images{1, 0},
+           "with them it does");
+    device.synchronize();
+    expect(images.release(*request) && images.release(shared) &&
+               images.device_occupied() == Images{} && physical.ring_pool_held() == 0 &&
+               host.occupied() == 0,
+           "and again none is missing");
 }
 
 // Two conversations hold the pages of one Host extent. What only one of them held goes when it

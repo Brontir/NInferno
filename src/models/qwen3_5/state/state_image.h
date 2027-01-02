@@ -331,13 +331,21 @@ public:
     void zero_all(cudaStream_t stream);
     // `frontier`, here and below: the positions the source holds (0 .. frontier - 1). Given, the
     // DFlash local KV moves only their rows, and the destination keeps what it held past them;
-    // omitted, every row.
+    // omitted, every row. The rings go whole: after a call that ran past a capture the source holds
+    // rows beyond its frontier, and the sequence goes on with them.
     void copy_slot(std::int32_t source, std::int32_t destination, cudaStream_t stream,
                    std::optional<std::uint64_t> frontier = std::nullopt);
+    // copy_slot for a destination that stays at the frontier: a ring moves only the rows of its
+    // last `window` positions below it (KvRingSpec::window; no call from there on reads the
+    // others), and the destination needs ring pages for those alone.
+    void copy_checkpoint(std::int32_t source, std::int32_t destination, cudaStream_t stream,
+                         std::optional<std::uint64_t> frontier);
     void copy_dflash_local(std::int32_t source, std::int32_t destination, cudaStream_t stream,
                            std::optional<std::uint64_t> frontier = std::nullopt);
     // Copies one slot's rings, every group and layer: of paged ones the blocks the source holds.
-    void copy_rings(std::int32_t source, std::int32_t destination, cudaStream_t stream);
+    // Given a frontier, the destination may hold fewer, those of its positions.
+    void copy_rings(std::int32_t source, std::int32_t destination, cudaStream_t stream,
+                    std::optional<std::uint64_t> frontier = std::nullopt);
     // Given a frontier, a ring of `rings` too moves only the
     // rows of its last `window` positions (KvRingSpec::window); no call from the frontier on reads
     // the others, which keep what the destination held. Omitted, every row.
@@ -347,6 +355,9 @@ public:
                         cudaStream_t stream, std::optional<std::uint64_t> frontier = std::nullopt);
 
 private:
+    // `rings`: the frontier their rows are copied by (copy_rings); `frontier` is the DFlash KV's.
+    void copy_image(std::int32_t source, std::int32_t destination, cudaStream_t stream,
+                    std::optional<std::uint64_t> frontier, std::optional<std::uint64_t> rings);
     void require_settled(std::int32_t slot) const;
     void validate_host_layout(const StateImageHostLayout* layout, const std::byte* data) const;
 

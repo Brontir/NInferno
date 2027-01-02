@@ -2,11 +2,14 @@
 // decodes (ggml blocks, groupwise Q3..Q8, zero-point int4, ...). Reuse the projection decoder for
 // each value. Aligned outputs amortize the lookup over adjacent features.
 #include "core/device.h" // CUDA_CHECK
+#include "ops/kernel/embed_gather_affine.cuh"
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.cuh"
+#include "ops/kernel/embed_gather_q6k.cuh"
 #include "ops/launcher/embed_gather.h"
 #include "ops/kernel/embed_gather_ternary.cuh"
 #include "ops/common/arch_limits.h"
+#include "ops/kernel/embed_gather_iq1.cuh"
 
 #include <cuda_bf16.h>
 
@@ -436,7 +439,25 @@ __global__ void embed_gather_iq4(const std::int32_t* ids, generic::GemmArgs a, _
 template <std::size_t... I>
 bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCodec codec,
                    __nv_bfloat16* out, int tokens, cudaStream_t stream, std::index_sequence<I...>) {
+    if (tokens <= kMaxGridYZ && codec == WeightCodec::GgmlQ6K && a.k % 256 == 0 &&
+        static_cast<std::int64_t>(a.k / 1024) * tokens >= 1024 &&
+        reinterpret_cast<std::uintptr_t>(out) % 8 == 0 &&
+        reinterpret_cast<std::uintptr_t>(a.codes) % 4 == 0) {
+        const dim3 grid((a.k / 256 + 3) / 4, tokens);
+        embed_gather_q6_planes<<<grid, 128, 0, stream>>>(ids, a, out);
+        return true;
+    }
     const auto address = reinterpret_cast<std::uintptr_t>(out);
+    if (tokens <= kMaxGridYZ &&
+        (codec == WeightCodec::GgmlIq1S || codec == WeightCodec::GgmlIq1M) && a.k % 256 == 0 &&
+        address % 16 == 0 && static_cast<std::int64_t>(a.k / 1024) * tokens >= 1024) {
+        const dim3 grid((a.k / 256 + 3) / 4, tokens);
+        if (codec == WeightCodec::GgmlIq1S)
+            embed_gather_iq1<true><<<grid, 128, 0, stream>>>(ids, a, out);
+        else
+            embed_gather_iq1<false><<<grid, 128, 0, stream>>>(ids, a, out);
+        return true;
+    }
     if (tokens > kMaxGridYZ || a.k % 2 != 0 || address % alignof(__nv_bfloat162) != 0) return false;
     if ((codec == WeightCodec::Nvfp4 || codec == WeightCodec::Mxfp4) && a.k % 8 == 0 &&
         static_cast<std::int64_t>(a.k / 1024) * tokens >= 1024 && address % 16 == 0 &&
@@ -545,6 +566,16 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
                         constexpr int size = 64;
                         const dim3 grid((a.k / 8 + size - 1) / size, tokens);
                         embed_gather_iq2<*entry><<<grid, size, 0, stream>>>(ids, a, out);
+                        return true;
+                    }
+                }
+                if constexpr (*entry == WeightCodec::GgmlQ4K || *entry == WeightCodec::GgmlQ5K) {
+                    if (wide && a.k % 256 == 0 &&
+                        static_cast<std::int64_t>(a.k / 1024) * tokens >= 1024 &&
+                        reinterpret_cast<std::uintptr_t>(a.codes) % 4 == 0) {
+                        const dim3 grid((a.k / 256 + 3) / 4, tokens);
+                        embed_gather_affine_planes<*entry == WeightCodec::GgmlQ5K>
+                            <<<grid, 128, 0, stream>>>(ids, a, out);
                         return true;
                     }
                 }

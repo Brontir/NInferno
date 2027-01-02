@@ -8,13 +8,13 @@ namespace ninferno::ops {
 // One block for each half of a projection row. Convert the lookup in
 // quartets, then let the same lanes own the same BF16 pairs as in
 // rmsnorm_transform_row<Concat>. The hidden half already has that layout.
-template <EmbeddingCodec Codec>
+template <EmbeddingCodec Codec, bool Offset = false, int Block = 256, int Passes = 6>
 __global__ void embed_norm_concat_kernel(const std::int32_t* ids, const std::uint8_t* codes,
                                          const std::uint8_t* high, const std::uint8_t* scales,
                                          const __nv_bfloat162* weight, const __nv_bfloat162* hidden,
                                          const __nv_bfloat162* gain, __nv_bfloat162* out, int d,
                                          float eps) {
-    constexpr int Block = 256, Passes = 6;
+    static_assert(Passes % 2 == 0);
     const int row     = blockIdx.x;
     const bool lookup = blockIdx.y == 0;
     const int pairs   = d / 2;
@@ -53,13 +53,14 @@ __global__ void embed_norm_concat_kernel(const std::int32_t* ids, const std::uin
         }
     }
 
-    // Repeat the final eight-way tree in each warp. Broadcast lane zero
+    // Repeat the final reduction tree in each warp. Broadcast lane zero
     // to preserve operand order even for lanes outside the first group.
-    __shared__ float partial[8];
+    constexpr int warps = Block / kWarpSize;
+    __shared__ float partial[warps];
     const float part = warp_reduce_sum(sum);
     if ((threadIdx.x & 31) == 0) partial[threadIdx.x / 32] = part;
     __syncthreads();
-    const float total = warp_reduce_sum<8>(partial[threadIdx.x & 7]);
+    const float total = warp_reduce_sum<warps>(partial[threadIdx.x % warps]);
     const float inv   = rsqrtf(__shfl_sync(kFullWarpMask, total, 0) / static_cast<float>(d) + eps);
     const int dst     = (2 * row + blockIdx.y) * pairs;
 #pragma unroll
@@ -67,7 +68,11 @@ __global__ void embed_norm_concat_kernel(const std::int32_t* ids, const std::uin
         const int i = threadIdx.x + Block * j;
         if (i < pairs) {
             const float2 a = __bfloat1622float2(input[j]);
-            const float2 b = __bfloat1622float2(weights[j]);
+            auto b         = __bfloat1622float2(weights[j]);
+            if constexpr (Offset) {
+                b.x += 1.f;
+                b.y += 1.f;
+            }
             out[dst + i]   = __floats2bfloat162_rn(a.x * inv * b.x, a.y * inv * b.y);
         }
     }

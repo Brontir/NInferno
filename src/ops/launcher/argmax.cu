@@ -12,6 +12,26 @@
 
 namespace ninferno::ops::detail {
 
+bool argmax_mapped_launch(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
+                          const std::int32_t* id_map, cudaStream_t stream) {
+    if (valid_rows > 8192 || valid_rows % 8 != 0 || logits.ne[0] % 8 != 0 ||
+        reinterpret_cast<std::uintptr_t>(logits.data) % 16 != 0)
+        return false;
+    const auto run = [&]<int Threads>() {
+        argmax_mapped_kernel<Threads><<<static_cast<unsigned>(logits.ne[1]), Threads, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(logits.data), static_cast<std::int32_t*>(out.data),
+            id_map, valid_rows, logits.ne[0]);
+    };
+    if (valid_rows <= 1024)
+        run.template operator()<128>();
+    else if (valid_rows <= 4096)
+        run.template operator()<512>();
+    else
+        run.template operator()<1024>();
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
 void argmax_launch(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
                    cudaStream_t stream) {
     const std::int32_t physical_rows = logits.ne[0];
