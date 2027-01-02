@@ -723,6 +723,13 @@ struct DecodePacingFacts {
     std::uint64_t cpu_period_us          = 0;
 };
 
+// The model calls a prefilling sequence still takes: in calls with others' prompts, which stop
+// where each of them stops, and by itself, where one call may run past a capture.
+struct JointPrefillCalls {
+    std::uint32_t joint = 0;
+    std::uint32_t alone = 0;
+};
+
 struct PrefillProgress {
     runtime::BeginSummary summary;
     std::uint32_t processed_prompt_tokens = 0;
@@ -946,12 +953,35 @@ public:
     // Resource planning (admission, captures) must not seal against that window.
     [[nodiscard]] bool has_unsettled_state_fork() const noexcept;
     [[nodiscard]] DecodePacingFacts decode_pacing() const noexcept;
-    // masks: constrained-decoding source for this unit's single row, or null. widest: the most
-    // tokens the unit's calls take, where that is less than the Program's own chunk (0: it is not).
+    // masks: constrained-decoding source for this unit's row, or null. widest: the most tokens the
+    // unit's calls take, where that is less than the Program's own chunk (0: it is not).
+    // beside: other sequences with joint_prefill_tokens whose prompts the unit's call reads too,
+    // rows 1, 2, .. of `masks`. Each then waits with its result (joint_prefill_waits) for a step of
+    // its own, which runs nothing.
     [[nodiscard]] PrefillProgress advance_prefill(SequenceHandle sequence,
                                                   runtime::ExecutionTiming* failed_timing = nullptr,
                                                   runtime::TokenMaskSource* masks         = nullptr,
-                                                  std::uint32_t widest                    = 0);
+                                                  std::uint32_t widest                    = 0,
+                                                  std::span<const SequenceHandle> beside  = {});
+    // The most tokens that `prompt` begins with as the prompt of a sequence now prefilling does.
+    [[nodiscard]] std::uint32_t shared_with_prefilling(const PreparedPrompt& prompt) const;
+    // Whether one call may read the prompts of several requests (ModelTraits::joint_prompts).
+    [[nodiscard]] bool joins_prompts() const noexcept;
+    // Whether the states that prompts go on from and leave are kept on the host: a start with fewer
+    // places for them on the device than requests (context_cache.device_state_slots).
+    [[nodiscard]] bool prompt_states_on_host() const noexcept;
+    // The tokens a prefilling sequence has left up to where it stops next, a capture or its
+    // prompt's end, if one call may read them with those of others; 0: it may not.
+    [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;
+    // The calls such a sequence still takes: with others, one to each of its stops, and by itself.
+    [[nodiscard]] JointPrefillCalls joint_prefill_calls(SequenceHandle sequence) const;
+    [[nodiscard]] bool joint_prefill_waits(SequenceHandle sequence) const;
+    // A call of its own ran past the capture where the sequence stands: the steps to the call's
+    // other stops run nothing, and until they are over no other sequence's call passes a capture.
+    [[nodiscard]] bool prefill_read_ahead(SequenceHandle sequence) const;
+    // Copies the state that a sequence still reads from another image into its own, which its next
+    // call would do: until then no request is admitted and no state captured.
+    void settle_forks_by_copy();
     [[nodiscard]] std::uint32_t prefill_chunk() const noexcept;
     [[nodiscard]] CaptureAssessment
     inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
@@ -1056,10 +1086,10 @@ public:
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
 
-    // Copies the checkpoint that moves to Host next before a request waits for it
+    // Copies the checkpoints that move to Host for the next `requests` before these wait for them
     // (storage/state_store.h, CopyAhead). To be called at every worker boundary, also when there is
-    // nothing else to do: a call starts a copy, and a later one finds its end.
-    void copy_checkpoint_ahead();
+    // nothing else to do: a call starts copies, and a later one finds their end.
+    void copy_checkpoints_ahead(std::uint32_t requests);
     // Adds those copies to `out`'s StateImage transfers.
     void report_copies_ahead(RuntimeStats& out) const noexcept;
 

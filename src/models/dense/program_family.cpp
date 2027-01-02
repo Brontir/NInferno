@@ -49,7 +49,8 @@ DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDraf
               .dflash_block_width = drafter != nullptr,
               .copy_rounds        = qwen3_5::detail::family_copy_rounds(StateFamily::DenseDecoder),
               .side_drafts        = qwen3_5::detail::family_side_drafts(StateFamily::DenseDecoder),
-              .joined_prefill     = family_joins_prefill(StateFamily::DenseDecoder)} {
+              .joined_prefill     = family_joins_prefill(StateFamily::DenseDecoder),
+              .joint_prompts      = true} {
     if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
         throw std::invalid_argument(
             "dense decoder public token domain exceeds the embedding rows");
@@ -399,6 +400,50 @@ program::PrefillChunkResult DenseExecution::prefill_text_chunk(
     timing.end_wait();
     core.work.reset();
     return {.processed_tokens = len, .finalized = is_last, .timing = timing.finish()};
+}
+
+void DenseExecution::prefill_joint(std::span<program::JointPrefillRow> rows) const {
+    const ops::ScopedPrefillRoutes route_profile(true);
+    const ops::ScopedInvariantRoutes invariant_routes(invariant_);
+    const program::JointPrefillInputs call = program::begin_joint_prefill(rows);
+    program::ExecutionCore& core           = rows.front().state.execution;
+    const cudaStream_t s                   = core.device.stream;
+
+    std::vector<KvPart> parts;
+    const auto& cache = rows.front().state.text_cache;
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+        const auto at = static_cast<std::int32_t>(r);
+        parts.push_back(
+            {.layers  = bindings(cache, core.state_images, cache.batch_layer_view(0).block_tables,
+                                 call.table_rows.slice(0, at, 1), call.state_slots.slice(0, at, 1)),
+             .columns = static_cast<std::int32_t>(rows[r].tokens),
+             .max_visible_keys = rows[r].state.text_kv_base + rows[r].tokens});
+    }
+    const std::int32_t t = call.ids.ne[0];
+    std::optional<FeatureTap> tap;
+    if (const auto& dflash = rows.front().state.dflash; dflash != nullptr) {
+        tap = rounds().prefill_tap(dflash->prefill_features.slice(1, 0, t), core.work, s);
+    }
+    Tensor hidden = core.prefill_hidden.slice(1, 0, t);
+    {
+        auto scope          = core.work.scope();
+        const Tensor normed = pass_.forward(
+            core.work, call.ids, call.positions, {.parts = parts}, session_context(core),
+            {.max_visible_keys = call.max_visible_keys, .max_tokens = t}, Activations::Prompt,
+            tap ? &*tap : nullptr);
+        CUDA_CHECK(
+            cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
+    }
+    if (tap) {
+        program::append_joint_prefill_context(
+            rows, tap->sink, call.positions,
+            [this](program::PrefillContext& state, const Tensor& features, const Tensor& at) {
+                append_prefill_context(state, features, at);
+            });
+    }
+    program::finish_joint_prefill(
+        rows, hidden, traits_.public_tokens,
+        [this](auto& work, const Tensor& x, Tensor& logits) { pass_.head(work, x, logits); });
 }
 
 } // namespace detail

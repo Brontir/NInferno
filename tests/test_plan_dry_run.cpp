@@ -2007,6 +2007,31 @@ void test_choice_activations() {
     check(others > 0, "a choice took another mode than was asked");
 }
 
+// One plan asks for the same few subjects a hundred times, and a resolution takes 56 ms: each key's
+// is made once, the one changed back included (DECISIONS 506).
+void test_subjects_once() {
+    using ninferno::spec::GpuKey;
+    std::vector<GpuKey> made;
+    pr::SpeculationSubject subject;
+    subject.at_key = pr::at_key_once(GpuKey{.streams = 4}, [&](const GpuKey& key) {
+        made.push_back(key);
+        pr::SpeculationSubject out;
+        out.components = {std::to_string(key.streams)};
+        return out;
+    });
+    ninferno::spec::ModeSet plain;
+    plain.add(ninferno::spec::Mode::None);
+    for (int i = 0; i < 3; ++i) {
+        check(pr::subject_of_heads(subject, plain).components.contains("4"), "the key is kept");
+        (void)pr::subject_at(subject, ninferno::ActivationMode::Exact);
+        const pr::SpeculationSubject copy = subject;
+        (void)pr::subject_of_heads(copy, plain);
+    }
+    check(made.size() == 2 && made[0].whole_heads == plain &&
+              made[1].activations == ninferno::ActivationMode::Exact,
+          "a subject a key: " + std::to_string(made.size()));
+}
+
 // The ceiling a launch of several requests takes under an automatic context (DECISIONS 187), over
 // the free memory of a card. It keeps the 32,768 tokens each request is promised; below that there
 // is one only where the pool holds less for all of them at once than the plan under it, or leaves
@@ -4548,6 +4573,7 @@ int main() {
     test_start_attaches_only_drafters_it_runs();
     test_automatic_start_keeps_the_drafter();
     test_choice_activations();
+    test_subjects_once();
     test_launch_ceiling();
     test_launch_takes_ceiling();
     test_rows_count_kept_memory();

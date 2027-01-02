@@ -649,10 +649,24 @@ struct RequestControl {
             std::uint32_t count = 0;
             std::uint32_t next  = 0;
             std::uint32_t first = 0; // where the call left the sequence
+            std::int32_t slot   = 0; // the first stop's place in PrefillAhead::hidden and its pool
+            std::int32_t column = 0; // of the token at `first` in PrefillAhead::features
             std::optional<Begin> begin;
         };
 
         std::optional<Ahead> ahead;
+
+        // What a call with other requests' prompts did for this one (ProgramImpl::prefill_joint):
+        // the sequence stands at `cursor` already, a capture's frontier or the prompt's end, and
+        // its next step tells the Engine.
+        struct Joint {
+            std::uint32_t tokens = 0;
+            runtime::PrefillWork work; // the whole call's, with one of its requests
+            runtime::ExecutionTiming timing;
+            std::optional<Begin> begin;
+        };
+
+        std::optional<Joint> joint;
     };
 
     std::optional<Prefill> prefill;
@@ -748,8 +762,36 @@ public:
     [[nodiscard]] bool has_unsettled_state_fork() const noexcept;
     [[nodiscard]] PrefillProgress advance_prefill(SequenceHandle sequence,
                                                   runtime::ExecutionTiming* failed_timing,
-                                                  runtime::TokenMaskSource* masks = nullptr,
-                                                  std::uint32_t widest            = 0);
+                                                  runtime::TokenMaskSource* masks        = nullptr,
+                                                  std::uint32_t widest                   = 0,
+                                                  std::span<const SequenceHandle> beside = {});
+    [[nodiscard]] std::uint32_t shared_with_prefilling(const PreparedPromptData& prompt) const;
+    [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;
+    [[nodiscard]] JointPrefillCalls joint_prefill_calls(SequenceHandle sequence) const;
+    // The captures left before a prompt's end, as many of them as fit in `frontiers`; and whether
+    // one call reads the rest of the prompt past them (joined_prefill_call).
+    std::size_t captures_inside(const RequestControl::Prefill& staged,
+                                std::span<std::uint32_t> frontiers) const;
+    [[nodiscard]] bool passes_captures(const RequestControl::Prefill& staged) const;
+    [[nodiscard]] bool passes_beside(const RequestControl::Prefill& staged) const;
+    [[nodiscard]] bool prefill_read_ahead(SequenceHandle sequence) const;
+    [[nodiscard]] bool joint_prefill_waits(SequenceHandle sequence) const;
+    void settle_forks_by_copy();
+    // One call over the prompts of `lanes` up to where each stops next
+    // (RequestControl::Prefill::Joint).
+    void prefill_joint(std::span<const std::uint32_t> lanes);
+    // Of a prefill call: the sequence as it stands, in this work memory.
+    [[nodiscard]] execution::PrefillContext prefill_context(SequenceState& sequence,
+                                                            const RequestControl::Prefill& staged,
+                                                            WorkspaceArena& call_work,
+                                                            Tensor& hidden, std::uint32_t chunk);
+    // Gives the sequence an image of its own, where it still reads another's.
+    void settle_fork_by_copy(SequenceState& sequence);
+    // The same before a bridge that writes the heads' state in the image (heads_write_image).
+    void settle_fork_for_bridge(SequenceState& sequence, const RequestControl::Prefill& staged);
+    // The MTP head's row before a reused prefix's end, whose next token the prompt brings.
+    void bridge_before_suffix(SequenceState& sequence, RequestControl::Prefill& staged,
+                              execution::PrefillContext& context);
     // The scheduler units a prompt takes at most from `begin` on (projected_service_work).
     [[nodiscard]] std::uint64_t prefill_units_left(const RequestControl::Prefill& staged,
                                                    std::uint32_t begin) const;
@@ -820,7 +862,7 @@ public:
     [[nodiscard]] ReleaseResult release_continuation(ContinuationHandle&& continuation) noexcept;
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
-    void copy_checkpoint_ahead();
+    void copy_checkpoints_ahead(std::uint32_t requests);
     void report_copies_ahead(RuntimeStats& out) const noexcept;
     [[nodiscard]] detail::PhysicalResources admission_capacity() const noexcept;
     [[nodiscard]] bool isolated_request_feasible(const RequestBasePlan& base) const noexcept;
@@ -922,15 +964,17 @@ public:
     std::vector<LentWidth> lent_prompt_widths;
     LentPrices lent_prompt_prices;
 
-    // RequestControl::Prefill::ahead on the device (PrefillAheadLayout), for the one lane that has
-    // it.
+    // RequestControl::Prefill::ahead on the device (PrefillAheadLayout), for the lanes that one
+    // call left it to.
     struct PrefillAhead {
         Tensor hidden;
         std::optional<LinearAttentionStatePool> recurrent;
+        Tensor history;
         Tensor features;
     };
 
     std::optional<PrefillAhead> prefill_ahead;
+    bool prompt_states_on_host = false; // Program::prompt_states_on_host
     std::optional<Tensor> score_hidden;
     Tensor sampling_config;
     Tensor token_counts;
@@ -1217,9 +1261,17 @@ private:
     std::uint64_t next_materialization_id_ = 1;
     CudaCompletionEvent context_source_ready_;
     CudaCompletionEvent context_completion_;
-    // copy_checkpoint_ahead's last copy, all it has made, and the moves that needed no other.
-    CudaCompletionEvent copy_ahead_completion_;
-    CudaEventTimer copy_ahead_timer_;
+
+    // The copies of copy_checkpoints_ahead, copy i on clock i modulo their number; all that have
+    // ended, and the moves that needed no other.
+    struct CopyAheadClock {
+        CudaCompletionEvent completion;
+        CudaEventTimer timer;
+    };
+
+    std::vector<CopyAheadClock> copy_ahead_clocks_;
+    // Of their own: on transfer_stream a request's copies would stand behind all of them.
+    std::optional<CudaStream> copy_ahead_stream_;
     std::uint64_t copies_ahead_  = 0;
     double copies_ahead_seconds_ = 0;
     std::uint64_t moves_ahead_   = 0;
@@ -1319,7 +1371,9 @@ private:
     // given. Every batch of copies there begins with it, with its timer or alone: what they read or
     // write over may have work left, a capture, or the zeroed image of a prompt closed as it began,
     // whose slot is free since and somebody else's (#2256).
-    void order_transfers();
+    void order_transfers() { order_transfers(device.transfer_stream); }
+
+    void order_transfers(cudaStream_t stream);
     void start_context_transfer_timer(runtime::ContextResourceClass resource);
     void stop_context_transfer_timer(runtime::ContextResourceClass resource);
     [[nodiscard]] runtime::ContextTransferObservation context_transfer_observation(
@@ -1405,7 +1459,7 @@ private:
     ring_pages_of(std::span<const StateImageHandle> states) const;
     void plan_checkpoint_moves(detail::PhysicalDemand& demand, detail::CheckpointMovePlan& plan,
                                const detail::PhysicalDelta& pressure = {}) const;
-    void end_copy_ahead(); // copy_checkpoint_ahead's last copy has completed
+    void end_copies_ahead(); // takes note of those that have completed
     // Move the first `planned` of `states`: start the copies that are not made ahead on
     // device.transfer_stream (whether one runs there now), and publish them. `kept`: the checkpoint
     // whose image the request takes over.
@@ -1655,8 +1709,9 @@ private:
     [[nodiscard]] runtime::PrefillStepResult
     advance_prefill(SequenceState& sequence, RequestControl& request, std::uint32_t chunk,
                     runtime::ExecutionTiming* failed_timing);
-    void append_ahead_context(const SequenceState& sequence, std::uint32_t first,
-                              std::uint32_t begin, std::uint32_t end);
+    void append_ahead_context(const SequenceState& sequence,
+                              const RequestControl::Prefill::Ahead& ahead, std::uint32_t begin,
+                              std::uint32_t end);
     void enqueue_dflash_context_append(std::span<const std::uint32_t> lanes,
                                        std::span<const std::uint32_t> starts,
                                        std::span<const std::uint32_t> counts);

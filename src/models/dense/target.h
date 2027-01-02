@@ -31,6 +31,13 @@ enum class Activations : std::uint8_t { Recorded, Verify, Prompt };
 // features).
 using speculation::FeatureTap;
 
+// One request's columns in a call that carries the prompts of several (KvBindings::parts).
+struct KvPart {
+    std::vector<ops::Gemma4KvLayer> layers;
+    std::int32_t columns           = 0;
+    std::uint32_t max_visible_keys = 0;
+};
+
 // The keys and values one forward reads and appends: one binding per layer. batch > 1 runs B
 // sequences at once: the T columns of the call are B consecutive runs of T/B tokens, run b at the
 // positions pos[b*T/B .. (b+1)*T/B) through each layer's binding rows[b] (see ops::Gemma4KvLayer).
@@ -44,6 +51,9 @@ struct KvBindings {
     // that one column. The last layer writes the keys and values of every token, and what is behind
     // them runs for the last one.
     bool last_output = false;
+    // The prompts of several requests (batch 1, `layers` empty): their columns follow one another,
+    // and each part prepares, stores and attends over its own keys and values.
+    std::span<const KvPart> parts;
 };
 
 // The forward pass over caches it does not own: the Program's paged pool and state-image rings,

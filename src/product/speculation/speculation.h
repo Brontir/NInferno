@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -107,10 +108,30 @@ struct SpeculationSubject {
     // artifact, or no drafter that would have a short head.
     std::optional<bool> ranking_found;
     // The same subject resolved for a key that `change` alters (subject_at, subject_of_heads): set
-    // by what made it.
+    // by what made it (at_key_once).
     using KeyChange = std::function<void(spec::GpuKey&)>;
-    std::function<SpeculationSubject(const KeyChange& change)> at_key;
+    using AtKey     = std::function<SpeculationSubject(const KeyChange& change)>;
+    AtKey at_key;
+
+    // What it serves in one mode, as subject_by_memory asked before (nullopt: it does not draft in
+    // it). A plan asks a hundred times, and each answer weighs thousands of measurements. Copies
+    // share it; what changes `resolved` (subject_of_mode, price_offload) begins its own.
+    struct ServedMode {
+        spec::Mode mode;
+        bool thinking;
+        std::optional<bool> per_request; // nullopt: as its profile says
+        std::optional<SpeculativeOptions> engine;
+    };
+
+    using ServedModes                         = std::vector<ServedMode>;
+    std::shared_ptr<ServedModes> served_modes = std::make_shared<ServedModes>();
 };
+
+// An `at_key` over the subjects that `make` resolves, `gpu` the key of the one it belongs to. It
+// makes a key's subject once and keeps it: a resolution reads the artifact and prices every load
+// table, 56 ms of a Qwen3.5 9B, and one plan asks for the same few keys a hundred times.
+[[nodiscard]] SpeculationSubject::AtKey
+at_key_once(spec::GpuKey gpu, std::function<SpeculationSubject(const spec::GpuKey&)> make);
 
 // The subject for the activation mode its matrices will run in. A round is priced in one mode
 // (spec::GpuKey::activations), and the drafter and its depth follow the price: a start that takes

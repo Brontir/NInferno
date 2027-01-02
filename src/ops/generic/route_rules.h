@@ -555,8 +555,7 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "four tokens the other formats' R8 lost (Q4_K 1.48-1.89, IQ3_XXS 1.49-1.80, IQ4_XS 1.19-1.53 "
      "of the register MMA's 1.07-1.62, the bench on the RTX 5090); at T = 8 the median is 1.35 "
      "(RTX 5080), so no format other than Q8 takes it; a bare 4 in the code, not defined from "
-     "kR8MaxTokens; on Turing the formats of format_rules.h R8VerifyWideTuring take eight "
-     "(#1261)",
+     "kR8MaxTokens",
      ""},
     {"kRmmaQ6kFourWarpBytes", Basis::PlacedBetweenMeasured, "generic_select.cpp",
      "inline constexpr double kRmmaQ6kFourWarpBytes = 4.0;", 4.0,

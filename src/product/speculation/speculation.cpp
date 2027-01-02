@@ -19,9 +19,11 @@
 #include <exception>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ninferno::product {
@@ -275,7 +277,8 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
     if (!facts) { return measured_or_unpriced(resolved, why); }
     if (std::none_of(modes.begin(), modes.end(),
                      [&](spec::Mode m) { return facts->drafters.contains(spec::mode_name(m)); })) {
-        return measured_or_unpriced(resolved, "no round facts of its drafter kinds");
+        return measured_or_unpriced(
+            resolved, facts->drafters.empty() ? why : "no round facts of its drafter kinds");
     }
     if (!card.known()) {
         return measured_or_unpriced(resolved, "this GPU's rates are not in the facts table");
@@ -674,12 +677,24 @@ SpeculationSubject speculation_subject(const std::filesystem::path& artifact,
     out.components        = startable_components(artifact, gpu);
     out.proposal_drafters = proposal_head_drafters(artifact);
     out.support       = engine_support(artifact);
-    out.at_key            = [artifact, gpu, local_profile](const auto& change) {
+    out.at_key            = at_key_once(gpu, [artifact, local_profile](const spec::GpuKey& other) {
+        return speculation_subject(artifact, other, local_profile);
+    });
+    return out;
+}
+
+SpeculationSubject::AtKey at_key_once(spec::GpuKey gpu,
+                                      std::function<SpeculationSubject(const spec::GpuKey&)> make) {
+    using Made = std::vector<std::pair<spec::GpuKey, SpeculationSubject>>;
+    return [gpu = std::move(gpu), make = std::move(make),
+            made = std::make_shared<Made>()](const SpeculationSubject::KeyChange& change) {
         spec::GpuKey other = gpu;
         change(other);
-        return speculation_subject(artifact, other, local_profile);
+        for (const auto& [key, subject] : *made) {
+            if (key == other) { return subject; }
+        }
+        return made->emplace_back(other, make(other)).second;
     };
-    return out;
 }
 
 SpeculationSubject subject_at(const SpeculationSubject& subject, ActivationMode mode) {
@@ -778,6 +793,7 @@ bool price_offload(SpeculationSubject& subject, const spec::OffloadPrice& price,
                    const spec::GpuKey& gpu) {
     const spec::RoundFacts* const facts = offload_facts(subject);
     if (facts == nullptr) { return false; }
+    subject.served_modes   = std::make_shared<SpeculationSubject::ServedModes>();
     spec::Profile& profile = subject.resolved->profile;
     spec::SelectOptions options;
     options.portable_within = 0;
@@ -792,6 +808,15 @@ bool price_offload(SpeculationSubject& subject, const spec::OffloadPrice& price,
 
 SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) {
     if (!subject.resolved) { return subject; }
+    subject.served_modes = std::make_shared<SpeculationSubject::ServedModes>();
+    // Resolved for another key it is still this mode's: a start's plan asks its chosen drafter's
+    // subject for the output head that the memory leaves it (subject_by_memory).
+    if (subject.at_key) {
+        subject.at_key = [at_key = std::move(subject.at_key),
+                          mode](const SpeculationSubject::KeyChange& change) {
+            return subject_of_mode(at_key(change), mode);
+        };
+    }
     // A drafter the profile does not draft with: its own resolution (other_kinds).
     if (!spec::drafting_modes(subject.resolved->profile).contains(mode)) {
         auto& others   = subject.resolved->other_kinds;

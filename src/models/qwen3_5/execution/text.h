@@ -51,6 +51,31 @@ struct PrefillChunkResult {
     runtime::ExecutionTiming timing;
 };
 
+// One request's tokens in a joint prefill call (TextContext::prefill_rows).
+struct PrefillRow {
+    std::span<const int> token_ids; // its whole prompt
+    std::uint32_t begin  = 0;       // the first token the call reads
+    std::uint32_t tokens = 0;
+    // Ascending; its recurrence starts a new run of blocks at each (cut_prefill_parts).
+    std::span<const std::uint32_t> execution_frontiers;
+    // The captures it runs past: its state at the first goes to its destination, those at the next
+    // ones and at its end to `passed_states` from `passed_slot` on.
+    std::span<const std::uint32_t> passed_frontiers;
+    LinearAttentionStatePool* passed_states = nullptr;
+    Tensor passed_history; // Qwen4's planes of them (PrefillAheadLayout::history)
+    std::int32_t passed_slot            = 0;
+    std::int32_t state_source_slot      = 0;
+    std::int32_t state_destination_slot = 0;
+    std::int32_t rope_delta             = 0;
+    std::int32_t kv_table_row           = 0;
+    std::int32_t backend_kv_table_row   = 0; // Qwen4's MTP block's
+    qwen3_5::PagedKVCacheView mtp_kv;
+    const ops::SamplingConfig* sampling = nullptr;
+
+    // The call reaches the prompt's end: it gives the row its first token.
+    [[nodiscard]] bool finalizes() const noexcept { return begin + tokens == token_ids.size(); }
+};
+
 struct DFlashFeatureSink {
     static constexpr bool enabled = true;
     using PrefillConsumer         = std::function<void(const Tensor&, const Tensor&, bool)>;
@@ -129,10 +154,12 @@ public:
     // checkpoints with a pool for the recurrent states past the first (PrefillContext).
     void set_joined_prefill(std::span<const std::uint32_t> execution_frontiers,
                             std::span<const std::uint32_t> passed_frontiers,
-                            LinearAttentionStatePool* passed_states) noexcept {
+                            LinearAttentionStatePool* passed_states,
+                            const Tensor& passed_history = {}) noexcept {
         execution_frontiers_ = execution_frontiers;
         passed_frontiers_    = passed_frontiers;
         passed_states_       = passed_states;
+        passed_history_      = passed_history;
     }
 
     void set_rewrite_checkpoint_hidden_output(Tensor* output) noexcept {
@@ -166,6 +193,14 @@ public:
                                                    std::uint32_t nominal_length,
                                                    VisionPrefillSession& vision,
                                                    bool finalize_at_end, DFlashFeatureSink& sink);
+    // One call over the rows of several requests, one behind the other: the matrices read their
+    // weights once for all of them, the attention and the recurrence run a row at a time. The rows
+    // that reach their prompts' ends leave, in the order of the rows, their last hidden, first
+    // token, its log probabilities and (`propose`) the MTP head's first draft in columns
+    // 0, 1, .. of the ordinary round's `hidden`, `sampled_tokens`, `logprobs` and `step_tokens`.
+    // The caller waits for the device. Not for Qwen4.
+    void prefill_rows(std::span<const PrefillRow> rows, bool propose);
+    void prefill_rows(std::span<const PrefillRow> rows, bool propose, DFlashFeatureSink& sink);
     void ordinary_decode_batch(const Tensor& ids, const Tensor& cache_positions,
                                const Tensor& rope_positions, const Tensor& kv_table_rows,
                                const Tensor& linear_state_source_slots,
@@ -248,6 +283,15 @@ private:
     void gdn_mix(const BlockParameters& weights, Tensor& x, int index, Phase phase);
     // Sets prefill_parts_ for the chunk of `columns` tokens from `begin` on.
     void cut_prefill_parts(std::uint32_t begin, std::int32_t columns);
+    // Appends a joint call's row, its first token at column `column`, to prefill_parts_.
+    void append_row_parts(const PrefillRow& row, std::int32_t column);
+    template <class Tap>
+    void prefill_rows_impl(std::span<const PrefillRow> rows, bool propose, Tap& tap);
+    // Its layers for Qwen4: `hidden` [H, T] for the head, `carried` the final residual.
+    template <class Tap>
+    void qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x, Tap& tap, Tensor& hidden,
+                            Tensor& carried, const Tensor& table_rows);
+    struct AttendedRow;
     void mlp_tail(const BlockParameters& weights, Tensor& x, Phase phase,
                   const ops::SparseMoeHints& hints);
     [[nodiscard]] ops::SparseMoeHints next_projection_hints(int layer) const;
@@ -269,6 +313,12 @@ private:
                           const Tensor& positions, const Tensor& rope_positions);
     // The call's QSA rows: the trunk's KV rows, or the MTP block's (`mtp`).
     [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns, bool mtp = false) const;
+    [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(const AttendedRow& row) const;
+    // prefill_parts_ as pieces of states; `context`: the n-gram tokens of every column.
+    struct Qwen4Piece;
+    void cut_qwen4_pieces(std::span<const std::int32_t> context);
+    void qwen4_store_piece(const Qwen4Piece& piece, const Tensor& table_row, std::int32_t axes,
+                           bool mtp);
     [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,
                                                           std::int32_t axes) const;
     [[nodiscard]] const Qwen4IndexerParameters* qwen4_indexer(bool mtp) const;
@@ -278,8 +328,15 @@ private:
                              const Tensor& hidden, std::int32_t dense, const Tensor& qn,
                              const Tensor& kn, const Tensor& v, const Tensor& gate, Tensor& a,
                              Phase phase);
-    // Update all trunk QSA tails from I32 [B] counts in the specified units.
+    void qwen4_qsa_attend(const Qwen4IndexerParameters& indexer, std::int32_t fidx, bool mtp,
+                          const Qwen4QsaRowsView& view, std::int32_t dense, const Tensor& queries,
+                          const Tensor& keys, const Tensor& qn, const Tensor& kn, const Tensor& v,
+                          const Tensor& gate, Tensor& a, Phase phase);
+    // Update all trunk QSA tails from I32 [B] counts in the specified units; `begin`: the first of
+    // the call's columns that `view` holds.
     void qwen4_qsa_commit(std::int32_t columns, const Tensor& committed, ops::Qwen4QsaCount count);
+    void qwen4_qsa_commit(const Qwen4QsaRowsView& view, std::int32_t begin, const Tensor& committed,
+                          ops::Qwen4QsaCount count);
     // The decode / verify PLE call of `ids` [W, B] (chain form over the token history).
     [[nodiscard]] Qwen4PleCall qwen4_chain_call(const Tensor& ids, std::int32_t width,
                                                 std::int32_t batch, const Tensor& slots,
@@ -364,14 +421,51 @@ private:
     LinearAttentionStatePool* passed_states_ = nullptr;
 
     // The running prefill chunk's columns apart for its recurrence: a part runs on from the state
-    // the one before it left and leaves its own in the sequence's slot (state -1) or in a slot of
-    // passed_states_.
+    // the one before it left, the first of a sequence from that of its `source` slot, and leaves
+    // its own in the sequence's `destination` slot (state -1) or in a slot of passed_states_.
     struct PrefillPart {
-        std::int32_t end   = 0;
-        std::int32_t state = -1;
+        std::int32_t end         = 0;
+        std::int32_t state       = -1;
+        std::int32_t source      = -1; // -1: runs on
+        std::int32_t destination = 0;
     };
 
     std::vector<PrefillPart> prefill_parts_;
+
+    // A joint call's rows for its attention: each its own keys, mask and table row.
+    struct AttendedRow {
+        std::int32_t begin = 0;
+        std::int32_t count = 0;
+        Tensor table_row; // I32 [1]
+        ops::CausalAttentionExecutionEnvelope envelope;
+        std::int32_t dense = 0; // of them, those the dense kernels take (qwen4_dense_rows)
+    };
+
+    // Columns of a Qwen4 prompt call that leave one state: a sequence's up to its first capture
+    // inside, then up to each next one and to its end (prefill_parts_, by state).
+    struct Qwen4Piece {
+        std::int32_t begin = 0;
+        std::int32_t end   = 0;
+        std::int32_t home  = 0;    // the sequence's state slot
+        bool first         = true; // of its sequence
+        float* plane       = nullptr;
+        std::int32_t slot  = 0; // of the plane, where its state goes
+        Tensor home_id;         // I32 [1] `home` and `slot` on the device
+        Tensor slot_id;
+        Tensor count_id;
+        Tensor table_row;                  // of the sequence's Text keys
+        std::int32_t tokens[2] = {-1, -1}; // its last ones, the nearest first
+    };
+
+    // Of the call in hand; empty: it is one piece of one sequence.
+    std::vector<Qwen4Piece> q4_pieces_;
+    // Of the MTP block's call, its columns counted from that call's first.
+    std::vector<Qwen4Piece> q4_mtp_pieces_;
+    const Qwen4Piece* q4_mtp_piece_ = nullptr; // whose columns the block runs: where its tail goes
+    bool q4_mtp_tail_held_          = false;   // the working tail is its sequence's already
+    Tensor passed_history_;                    // set_joined_prefill
+
+    std::vector<AttendedRow> attended_rows_; // empty: the call is one sequence's
     std::uint32_t mtp_proposal_extent_        = 0;
 
     const Weight* embed_                        = nullptr;

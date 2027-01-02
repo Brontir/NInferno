@@ -114,8 +114,9 @@ bool price_expert_offload(Profile& profile, const RoundFacts& facts, const CardR
 // The decode rate of a start at the load asked for (OffloadPrice::streams) over that of plain
 // decode with every expert on the board: two starts of one model on one card, with and without the
 // offload, compare by it. `profile` has no misses in it yet; `price` holds what the start's cache
-// does (every expert: cache_fraction 1). `drafts`: whether the start has its drafter. nullopt where
-// nothing prices a plain step.
+// does (every expert: cache_fraction 1). `drafts`: whether the start has its drafter. Of a profile
+// without a plain decode measurement the rate is plain decode's, whatever the start drafts with.
+// nullopt where nothing prices a plain step.
 [[nodiscard]] std::optional<double> start_rate(Profile profile, const RoundFacts& facts,
                                                const CardRates& card, OffloadPrice price,
                                                bool drafts, const SelectOptions& options = {});

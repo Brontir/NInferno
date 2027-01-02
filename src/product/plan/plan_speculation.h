@@ -325,7 +325,8 @@ void attach_drafter(runtime::PlanModelFacts& m, const SpeculationSubject* subjec
 // The subject with its rounds priced at the output heads that a start of `options` reads
 // (spec::GpuKey::whole_heads): in each mode, plain decode among them, the plan gives the head's
 // bound its memory (runtime::plan_gives) or refuses it. A drafter takes memory of its own, so one
-// may have the bound where another has none. nullopt where no mode is refused: `subject` stands.
+// may have room for the bound where another has none; then no drafter is priced with it. nullopt
+// where no mode is refused: `subject` stands.
 [[nodiscard]] std::optional<SpeculationSubject>
 subject_by_memory(const SpeculationSubject& subject, const runtime::PlanModelFacts& model,
                   const runtime::PlanDeviceFacts& device, const EngineOptions& options,

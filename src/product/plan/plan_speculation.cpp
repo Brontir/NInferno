@@ -335,11 +335,10 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
                                 .has_value();
     }
     apply_builtin_default(out, gpu);
-    out.at_key = [target = std::make_shared<const PlannedTarget>(target), gpu](const auto& change) {
-        spec::GpuKey other = gpu;
-        change(other);
-        return planned_subject(*target, other);
-    };
+    out.at_key = at_key_once(
+        gpu, [target = std::make_shared<const PlannedTarget>(target)](const spec::GpuKey& other) {
+            return planned_subject(*target, other);
+        });
     return out;
 }
 
@@ -354,12 +353,10 @@ SpeculationSubject hub_quant_subject(const PlannedTarget& target, const spec::Gp
         present.drafter_downloads = true;
         out.attached_drafters     = declared_drafters(present).attached;
     } catch (const std::exception&) {} // the drafters not planned: none counted
-    out.at_key = [target = std::make_shared<const PlannedTarget>(target), gpu, cached,
-                  spec_profile](const auto& change) {
-        spec::GpuKey other = gpu;
-        change(other);
+    out.at_key = at_key_once(gpu, [target = std::make_shared<const PlannedTarget>(target), cached,
+                                   spec_profile](const spec::GpuKey& other) {
         return hub_quant_subject(*target, other, cached, spec_profile);
-    };
+    });
     return out;
 }
 
@@ -576,6 +573,34 @@ void attach_drafter(runtime::PlanModelFacts& m, const SpeculationSubject* subjec
     }
 }
 
+namespace {
+
+// What `subject` serves where it drafts in `mode`, without the ask's own settings; nullopt where
+// it does not draft in it (SpeculationSubject::served_modes).
+std::optional<SpeculativeOptions> served_in_mode(const SpeculationSubject& subject, spec::Mode mode,
+                                                 const SpeculationAsk& ask) {
+    const std::optional<bool> per_request = ask.automatic && ask.per_request_from_profile
+                                                ? std::nullopt
+                                                : std::optional(ask.per_request);
+    for (const auto& known : *subject.served_modes) {
+        if (known.mode == mode && known.thinking == ask.thinking &&
+            known.per_request == per_request) {
+            return known.engine;
+        }
+    }
+    std::optional<SpeculativeOptions> engine;
+    const SpeculationSubject one = subject_of_mode(subject, mode);
+    if (one.resolved && spec::drafting_modes(one.resolved->profile).contains(mode)) {
+        if (auto served = served_speculation(one, ask.thinking, per_request_of(ask, &one))) {
+            engine = std::move(served->engine);
+        }
+    }
+    subject.served_modes->push_back({mode, ask.thinking, per_request, engine});
+    return engine;
+}
+
+} // namespace
+
 std::optional<SpeculationSubject>
 subject_by_memory(const SpeculationSubject& subject, const runtime::PlanModelFacts& model,
                   const runtime::PlanDeviceFacts& device, const EngineOptions& options,
@@ -593,13 +618,9 @@ subject_by_memory(const SpeculationSubject& subject, const runtime::PlanModelFac
          {spec::Mode::None, spec::Mode::Mtp, spec::Mode::DFlash, spec::Mode::DFlash2}) {
         SpeculativeOptions speculative;
         if (mode != spec::Mode::None) {
-            const SpeculationSubject one = subject_of_mode(subject, mode);
-            if (!one.resolved || !spec::drafting_modes(one.resolved->profile).contains(mode)) {
-                continue;
-            }
-            const auto served = served_speculation(one, ask.thinking, per_request_of(ask, &one));
+            const auto served = served_in_mode(subject, mode, ask);
             if (!served) { continue; }
-            speculative = with_given_settings(served->engine, ask.given);
+            speculative = with_given_settings(*served, ask.given);
         }
         EngineOptions planned             = options;
         planned.speculative               = speculative;
@@ -607,6 +628,14 @@ subject_by_memory(const SpeculationSubject& subject, const runtime::PlanModelFac
         runtime::PlanModelFacts m         = model;
         attach_drafter(m, &subject, speculative, drafter_bytes, drafter_state);
         if (runtime::dry_run_plan(m, idle, planned).head_bound_refused) { whole.add(mode); }
+    }
+    // Two drafters are compared at the same head: one without room for the bound takes it from the
+    // other's price too. With each at its own, a start of an RTX 4070 Ti for eight requests
+    // (Qwen3.5 9B NVFP4) left DFlash for MTP, priced 2 % ahead and served 6 to 10 % behind at one
+    // to four (DECISIONS 506).
+    constexpr spec::Mode kDrafting[] = {spec::Mode::Mtp, spec::Mode::DFlash, spec::Mode::DFlash2};
+    if (std::ranges::any_of(kDrafting, [&](spec::Mode mode) { return whole.has(mode); })) {
+        for (const spec::Mode mode : kDrafting) { whole.add(mode); }
     }
     if (whole == spec::ModeSet{}) { return std::nullopt; }
     return subject_of_heads(subject, whole);
