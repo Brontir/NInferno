@@ -1,0 +1,170 @@
+{
+  "base": "dd537cf9f749fdcb323fb189a07d19722fdcdc42",
+  "tree": "c1c6775d1ed4d7f9a5d0a2d2c571b826915cea69",
+  "pr": [
+    {
+      "number": 2863,
+      "head": "c6ecd46c294eb4cd43d48b946cac22c09b678e24"
+    },
+    {
+      "number": 2864,
+      "head": "2c11241000af83372fa957f4b2e3ed1251468a20"
+    },
+    {
+      "number": 2865,
+      "head": "d12860993b88b7c05ec2dc912b7ac5309484c7cd"
+    },
+    {
+      "number": 2866,
+      "head": "c4a59f99432a4db046cc61a61b8b34b4b44881e2"
+    },
+    {
+      "number": 2867,
+      "head": "1d7353488384cffd2c1c2ba895d509d0c888a08b"
+    },
+    {
+      "number": 2868,
+      "head": "c915ff6d9915b45bf41c8f4933b61a920de6854a"
+    },
+    {
+      "number": 2869,
+      "head": "c7afd34d0b3d01127de287e7a374146b05a8a3eb"
+    },
+    {
+      "number": 2870,
+      "head": "6f747e3636a0993191562fa8464fc5f991036190"
+    },
+    {
+      "number": 2871,
+      "head": "c13f3ef49a46c00627ac26f66567c0d7d04efef0"
+    },
+    {
+      "number": 2872,
+      "head": "f1b37ec821298b1a7aae33b5afd8b5ec1781b554"
+    },
+    {
+      "number": 2873,
+      "head": "17ec8672fe8eb3dfa9d758d706fb7a12e05749f9"
+    },
+    {
+      "number": 2874,
+      "head": "de2b185f6f15dda5edb1fe3f3ab61407ecbffcd8"
+    },
+    {
+      "number": 2876,
+      "head": "aca4dba35364eb526f79c068eacd1f3f38ac0252"
+    },
+    {
+      "number": 2877,
+      "head": "ec1effd6227f36745ea62afadccab99da3f7b547"
+    },
+    {
+      "number": 2878,
+      "head": "22b55014cad3c66be3e8651c784510e273b6c403"
+    },
+    {
+      "number": 2879,
+      "head": "015043028e55e99aa1e47f7452ec8a54aa98653b"
+    },
+    {
+      "number": 2880,
+      "head": "d654adeb7bd0c864915a6052f4ae37c574832b08"
+    },
+    {
+      "number": 2881,
+      "head": "71436eba71b9d924bd17809fd9bcb39dcd4d8e86"
+    },
+    {
+      "number": 2882,
+      "head": "23edd646834887cfca5724e6d20dc2dca5c4ef46"
+    },
+    {
+      "number": 2883,
+      "head": "d8c838ac1edf93bac5359247d4db4931cb7577e4"
+    },
+    {
+      "number": 2884,
+      "head": "4e343047a44b5f32b8cf7c3940ec1e56f5743082"
+    },
+    {
+      "number": 2885,
+      "head": "35cd6e21e1a00f0b45297da5ea2c217e1c3ad59f"
+    },
+    {
+      "number": 2886,
+      "head": "b872181e4f5c1cc0b8008e71c156a48edf4770fc"
+    },
+    {
+      "number": 2887,
+      "head": "914668bd5120dcccef24987da4cb27bf3bca17f2"
+    },
+    {
+      "number": 2888,
+      "head": "f812beb34669f125154382b44355f9ea9e73452e"
+    },
+    {
+      "number": 2889,
+      "head": "6447b8f3bcdb1d7faca8cf51abee577c311e9adf"
+    }
+  ],
+  "nvcc": [
+    "src/models/nemotron_h/pass_nemochonk.cu",
+    "src/ops/dsa/dsa.cu",
+    "src/ops/gemma4_moe/gemma4_moe_prefill.cu",
+    "src/ops/gemma4_vision/gemma4_vision.cu",
+    "src/ops/launcher/embed_gather_generic.cu",
+    "src/ops/launcher/mtp_pack.cu",
+    "src/ops/launcher/sampling.cu",
+    "src/ops/launcher/speculative_round.cu",
+    "src/ops/launcher/target_logprobs.cu",
+    "src/ops/linear/nvfp4/nvfp4_a4.cu",
+    "src/ops/mamba2/mamba2.cu",
+    "src/ops/moe/moe_route.cu",
+    "src/ops/moe/moe_stage.cu",
+    "src/ops/qwen4_hc/qwen4_hc.cu",
+    "src/ops/qwen4_qsa/index.cu",
+    "src/ops/qwen4_qsa/masked_attention.cu",
+    "src/ops/softmax_attention/dense/packed/launch.cu",
+    "src/ops/softmax_attention/sliding_window/launch.cu",
+    "src/ops/sparse_moe/prefill/sparse_moe_prefill_kernels.cu"
+  ],
+  "syntax": [
+    "src/models/gemma4/vision.cpp",
+    "src/models/qwen3_5/program/prefill.cpp",
+    "tests/models/dense/test_nemochonk_gdp_record.cpp",
+    "tests/models/dense/test_nemochonk_wide_step.cpp",
+    "tests/ops/linear/test_nvfp4_a4.cpp",
+    "tests/ops/softmax_attention/plain_and_packed.cpp",
+    "tests/ops/test_dsa.cpp",
+    "tests/ops/test_gemma4_moe.cpp",
+    "tests/ops/test_gemma4_vision.cpp",
+    "tests/ops/test_generic_embedding.cpp",
+    "tests/ops/test_mamba2.cpp",
+    "tests/ops/test_moe.cpp",
+    "tests/ops/test_moe_route.cpp",
+    "tests/ops/test_moe_staging.cpp",
+    "tests/ops/test_mtp_pack.cpp",
+    "tests/ops/test_qwen4_hc.cpp",
+    "tests/ops/test_qwen4_qsa.cpp",
+    "tests/ops/test_sampling.cpp",
+    "tests/ops/test_sliding_window_attention.cpp",
+    "tests/ops/test_sparse_moe.cpp",
+    "tests/ops/test_speculative_round.cpp"
+  ],
+  "rechecked": [
+    "src/ops/moe/moe_route.cu",
+    "tests/ops/test_moe_route.cpp"
+  ],
+  "master_check": {
+    "master": "016320005cffdffbe23c87a0277f0f85c59404f3",
+    "rollup": "dd537cf9f749fdcb323fb189a07d19722fdcdc42",
+    "tree": "7c36bc8f312435b212131d6c1b87be396985350b",
+    "syntax": [
+      "src/models/gemma4/vision.cpp",
+      "src/models/qwen3_5/program/prefill.cpp",
+      "src/models/qwen3_5/program/transactions/capture.cpp",
+      "tests/models/qwen3_5/test_engine_conversations.cpp",
+      "tests/test_resource_manager.cpp"
+    ]
+  }
+}
