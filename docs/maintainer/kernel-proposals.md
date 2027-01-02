@@ -383,6 +383,28 @@ Measured against 4f786813b on generated inputs. All / 10.119 / 7.069 / 1.431× /
   and a prefilled cache. This excludes the cache writer and every
   projection. Widths through 256 require the prefill route.
 
+### Reduce the number of contenders for a large BF16 argmax
+
+- **Regime.** At least 1,024 current tiles across all columns, columns aligned to 16 bytes, e.g.
+  four or more large-vocabulary predictions.
+- **Counted law.** A CTA currently reads 512 BF16 entries and contends for a per-column atomic
+  winner. Retaining a tile-local 16-bit index allows 1024, 2048 or 4096 entries per tile. The
+  8-wide pack halves the number of active lanes. Compare with 4-wide at 2048 to isolate the
+  effect of contention. Keep smaller grids on the stock path.
+- **Prediction.** Expect 8 to 20% off the full kernel if thread-level work offsets the reduction
+  in occupancy. Select one width at screening, freeze it before confirmation. Report one-column,
+  two-column, ties and prior winning id separately.
+- **Check.** Compare against a host serial argmax on signed zero, NaN, infinity, ties across
+  adjacent tiles, misaligned starts, arbitrary incumbent ids and poisoned padding. Restore
+  output before every measurement outside events. Require exact results and at least 5% paired
+  speedup on multiple GPUs in the stated regime. Report slower cells and controls separately.
+- **Measured.** Confirmation on 9 GPUs gave 15.635 to 11.877 us, 1.321x paired and 1.265x
+  against the faster stock repeat. 121/153 primary cells reached 1.05x, 14 were slower. The
+  lowest primary ratio was 0.824x on RTX 3090 at `262144_262144_2_0_0`. Other confirmation
+  groups include gaussian 1.396x (1/144 slower, minimum 0.920x), retained 1.106x (25/153
+  slower, minimum 0.829x), small-grid 0.947x (138/189 slower, minimum 0.713x), stale 1.310x
+  (4/144 slower, minimum 0.836x), ties 1.196x (17/153 slower, minimum 0.889x).
+
 ### Stream the separate GeGLU on thin BF16 planes
 
 - **Regime.** Gemma 4 PLE rejects the short fused gate above 64 tokens.
