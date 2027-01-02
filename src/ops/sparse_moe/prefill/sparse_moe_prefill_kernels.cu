@@ -478,6 +478,49 @@ sparse_moe_prefill_gather_kernel(const __nv_bfloat16* __restrict__ x, const int*
     if (threadIdx.x == 0) { packed_index[assignment] = packed; }
 }
 
+// Every token has eight assignments, with 256-byte alignment
+// for the id and rank planes. One warp scatters the same packet
+// to eight slots. Its first strip also writes the inverse map.
+constexpr int kGatherThreads = 32;
+
+__global__ __launch_bounds__(kGatherThreads) void gather_token_kernel(
+    const __nv_bfloat16* __restrict__ x, const int* __restrict__ ids,
+    const int* __restrict__ local_rank, int* __restrict__ packed_index,
+    const int* __restrict__ tile_bases, __nv_bfloat16* __restrict__ gathered) {
+    static_assert(kTopK == 8 && kHidden % (kGatherThreads * 8) == 0);
+    const int token   = blockIdx.x;
+    const int first   = blockIdx.x * kTopK;
+    const int tile    = token / kSparseMoeRouteTileTokens;
+    const int k       = (threadIdx.x + blockIdx.y * kGatherThreads) * 8;
+    const uint4 value = load_vec<uint4>(x + static_cast<std::int64_t>(token) * kHidden + k);
+    int slots[kTopK];
+    static_assert(kTopK % 4 == 0);
+#pragma unroll
+    for (int j = 0; j < kTopK; j += 4) {
+        const int4 e = load_vec<int4>(ids + first + j);
+        const int4 l = load_vec<int4>(local_rank + first + j);
+        slots[j]     = tile_bases[tile * kExperts + e.x] + l.x;
+        slots[j + 1] = tile_bases[tile * kExperts + e.y] + l.y;
+        slots[j + 2] = tile_bases[tile * kExperts + e.z] + l.z;
+        slots[j + 3] = tile_bases[tile * kExperts + e.w] + l.w;
+    }
+#pragma unroll
+    for (int j = 0; j < kTopK; ++j) {
+        store_vec(gathered + static_cast<std::int64_t>(slots[j]) * kHidden + k, value);
+    }
+    if (k == 0) {
+#pragma unroll
+        for (int j = 0; j < kTopK; ++j) packed_index[first + j] = slots[j];
+    }
+}
+
+bool gather_by_token(int tokens, const DeviceClass& d) {
+    // Each token spans eight CTAs. Leave space for neighbouring
+    // stages of the route, including the tile and index arrays.
+    constexpr auto bytes = (kTopK + 1) * kHidden * sizeof(__nv_bfloat16);
+    return tokens >= 2LL * d.sms && tokens * bytes <= class_l2_bytes(d) / 4;
+}
+
 // Publishes the packed-column map without moving activations. One thread per assignment, so
 // unlike the gather it reads the tile-local rank and writes the inverse map from the same
 // thread and never has the two live in one buffer.
@@ -2469,6 +2512,10 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
                 sparse_moe_prefill_index_kernel<false><<<index_blocks, kExpertThreads, 0, stream>>>(
                     ids, local_rank, packed_index, tile_bases, packed_token, assignments, nullptr);
             }
+        } else if (gather_by_token(tokens, device_class())) {
+            const dim3 grid(tokens, kHidden / (8 * kGatherThreads));
+            gather_token_kernel<<<grid, kGatherThreads, 0, stream>>>(
+                input, ids, local_rank, packed_index, tile_bases, grouped_io);
         } else {
             sparse_moe_prefill_gather_kernel<false><<<assignments, kExpertThreads, 0, stream>>>(
                 input, ids, local_rank, packed_index, tile_bases, grouped_io, nullptr);
