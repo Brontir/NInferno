@@ -723,6 +723,13 @@ struct DecodePacingFacts {
     std::uint64_t cpu_period_us          = 0;
 };
 
+// The model calls a prefilling sequence still takes: in calls with others' prompts, which stop where
+// each of them stops, and by itself, where one call may run past a capture.
+struct JointPrefillCalls {
+    std::uint32_t joint = 0;
+    std::uint32_t alone = 0;
+};
+
 struct PrefillProgress {
     runtime::BeginSummary summary;
     std::uint32_t processed_prompt_tokens = 0;
@@ -959,7 +966,12 @@ public:
     // The tokens a prefilling sequence has left up to where it stops next, a capture or its
     // prompt's end, if one call may read them with those of others; 0: it may not.
     [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;
+    // The calls such a sequence still takes: with others, one to each of its stops, and by itself.
+    [[nodiscard]] JointPrefillCalls joint_prefill_calls(SequenceHandle sequence) const;
     [[nodiscard]] bool joint_prefill_waits(SequenceHandle sequence) const;
+    // A call of its own ran past the capture where the sequence stands: the steps to the call's
+    // other stops run nothing, and until they are over no other sequence's call passes a capture.
+    [[nodiscard]] bool prefill_read_ahead(SequenceHandle sequence) const;
     // Copies the state that a sequence still reads from another image into its own, which its next
     // call would do: until then no request is admitted and no state captured.
     void settle_forks_by_copy();

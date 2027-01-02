@@ -165,9 +165,9 @@ inline constexpr std::uint32_t kBesideChunkTokens = 1024;
 }
 
 // The tokens of several requests' prompts that one call reads (Program::joint_prefill_tokens). A
-// call costs a read of every weight and then a time a token: past some hundreds of tokens the
-// first part is small, and the first of the requests would only wait for the others.
-inline constexpr std::uint32_t kJointPromptTokens = 512;
+// call costs a read of every weight and then a time a token: past a thousand tokens the first part
+// is small, and the first of the requests would only wait for the others.
+inline constexpr std::uint32_t kJointPromptTokens = 1024;
 // How long admitted prompts wait for the state of one more to be copied in.
 inline constexpr std::uint64_t kJointPromptWaitNs = 5'000'000;
 

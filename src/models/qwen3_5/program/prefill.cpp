@@ -1303,6 +1303,31 @@ std::uint32_t ProgramImpl::joint_prefill_tokens(SequenceHandle handle) const {
     return end - staged.cursor; // 0 at a capture that waits for no call
 }
 
+JointPrefillCalls ProgramImpl::joint_prefill_calls(SequenceHandle handle) const {
+    if (joint_prefill_tokens(handle) == 0) { return {}; }
+    const RequestControl::Prefill& staged = *requests[ContractAccess::lane(handle).value].prefill;
+    std::array<std::uint32_t, runtime_support::kPassedCaptures + 1> frontiers{};
+    std::size_t known    = 0;
+    std::uint32_t inside = 0;
+    for (std::size_t at = staged.next_capture; at < staged.capture_groups.size(); ++at) {
+        const std::uint32_t frontier = staged.capture_groups[at].frontier;
+        if (frontier >= staged.prompt_tokens) { break; }
+        if (known < frontiers.size()) { frontiers[known++] = frontier; }
+        ++inside;
+    }
+    const auto alone = runtime_support::joined_prefill_call(
+        prefill_chunk, staged.cursor, staged.prompt_tokens, std::span(frontiers.data(), known));
+    const bool one = model.traits().joined_prefill && prefill_ahead &&
+                     alone.end == staged.prompt_tokens;
+    return {.joint = inside + 1, .alone = one ? 1U : inside + 1};
+}
+
+bool ProgramImpl::prefill_read_ahead(SequenceHandle handle) const {
+    if (!valid_sequence(handle)) { return false; }
+    const auto& staged = requests[ContractAccess::lane(handle).value].prefill;
+    return staged && staged->ahead;
+}
+
 bool ProgramImpl::joint_prefill_waits(SequenceHandle handle) const {
     if (!valid_sequence(handle)) { return false; }
     const auto& staged = requests[ContractAccess::lane(handle).value].prefill;

@@ -764,6 +764,8 @@ public:
                                                   std::uint32_t widest                   = 0,
                                                   std::span<const SequenceHandle> beside = {});
     [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;
+    [[nodiscard]] JointPrefillCalls joint_prefill_calls(SequenceHandle sequence) const;
+    [[nodiscard]] bool prefill_read_ahead(SequenceHandle sequence) const;
     [[nodiscard]] bool joint_prefill_waits(SequenceHandle sequence) const;
     void settle_forks_by_copy();
     // One call over the prompts of `lanes` up to where each stops next

@@ -1811,7 +1811,7 @@ private:
         };
         auto prefill_lane = scheduler_.next_prefill_lane(runnable);
         if (!scheduler_.concurrent_prefill() && !vision_handoff_lane_) {
-            // First those that another's call has read, then the shortest.
+            // First those whose tokens a call has read already, then the shortest.
             std::uint64_t least = std::numeric_limits<std::uint64_t>::max();
             for (std::uint32_t l = 0; l < max_concurrency_; ++l) {
                 if (!scheduler_.owns_prefill_lane(l) || !runnable(l) || !slots_[l]->sequence) {
@@ -1819,7 +1819,9 @@ private:
                 }
                 const std::uint32_t tokens = joint_tokens(*slots_[l]);
                 const std::uint64_t left =
-                    instance_.program->joint_prefill_waits(*slots_[l]->sequence) ? 0
+                    instance_.program->joint_prefill_waits(*slots_[l]->sequence) ||
+                            instance_.program->prefill_read_ahead(*slots_[l]->sequence)
+                        ? 0
                     : tokens == 0 ? std::numeric_limits<std::uint64_t>::max() - 1
                                   : tokens;
                 if (left < least) {
@@ -1860,6 +1862,18 @@ private:
                 tokens += own;
                 prefill_lanes.push_back(l);
                 beside_it.push_back(*slots_[l]->sequence);
+            }
+            // A joint call stops where each of them has to, a call of one runs past a capture: two
+            // such prompts are read in two calls either way.
+            std::uint32_t joint = 0, alone = 0;
+            for (const std::uint32_t l : prefill_lanes) {
+                const auto calls = instance_.program->joint_prefill_calls(*slots_[l]->sequence);
+                joint            = std::max(joint, calls.joint);
+                alone += calls.alone;
+            }
+            if (joint >= alone) {
+                prefill_lanes.resize(1);
+                beside_it.clear();
             }
         }
         UnitMasks masks(*this, prefill_lanes);
