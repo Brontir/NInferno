@@ -1402,6 +1402,109 @@ int test_written_call() {
     return failures;
 }
 
+// The same of ATEM, whose header names the function: the opening tags are now and then missing, and
+// a string stands between its tags as it is, its line breaks too.
+int test_written_atem_call() {
+    int failures           = 0;
+    const std::string tool = R"({"type":"function","function":{"name":"write","parameters":)"
+                             R"({"type":"object","properties":{"path":{"type":"string"},)"
+                             R"("text":{"type":"string"},"note":{"type":["string","null"]},)"
+                             R"("mode":{"type":"integer"},"list":{"type":"array"}}}}})";
+    const auto contract    = ninferno::chat::build_tool_call_output_contract(
+        std::span<const std::string>(&tool, 1), true, ninferno::chat::ToolCallFormat::Atem);
+    std::mt19937 random(13);
+    const auto below = [&](std::size_t n) { return static_cast<std::size_t>(random() % n); };
+    const std::vector<std::string> pieces = {"a",
+                                             "\n",
+                                             "\r\n",
+                                             " ",
+                                             "<",
+                                             "</",
+                                             "<|",
+                                             "\"",
+                                             "\\",
+                                             "\">",
+                                             "\xC3\xA9",
+                                             "\xD0\x96",
+                                             "\xF0\x9F\x99\x82",
+                                             "null",
+                                             "<b>",
+                                             "x < y",
+                                             "</atem:parameter>",
+                                             "<atem:parameter name=\"mode\">",
+                                             "<atem:parameter name=\"x\">",
+                                             "</atem:invoke>",
+                                             "<atem:invoke name=\"write\">",
+                                             "<atem:function_calls>",
+                                             "</atem:function_calls>",
+                                             "<|eom|>",
+                                             "<|start|>assistant",
+                                             "</atem:parameter>\n</atem:invoke>",
+                                             "</atem:parameter>\n<atem:parameter name=\"note\">"};
+    const auto parameter                  = [](const std::string& name, const std::string& value) {
+        return "<atem:parameter name=\"" + name + "\">" + value + "</atem:parameter>\n";
+    };
+    const std::string head = " to=write<|message|>";
+    const std::string open = "<atem:function_calls>\n<atem:invoke name=\"write\">\n";
+    const std::string end  = "</atem:invoke>\n</atem:function_calls>";
+    std::size_t calls = 0, early = 0;
+    for (int round = 0; round < 20000; ++round) {
+        const bool plain               = below(2) == 0; // values without tags
+        std::vector<std::string> names = {"path", "text", "note", "mode", "list", "other"};
+        std::shuffle(names.begin(), names.end(), random);
+        names.resize(1U + below(names.size()));
+        std::string text = (below(2) == 0 ? "<|start|>assistant" : "") + head;
+        text += below(8) == 0 ? "" : open;
+        for (const std::string& name : names) {
+            std::string value = name == "mode"   ? "42"
+                                : name == "list" ? R"([1, "</a>", {"k": 2}])"
+                                : name == "path" ? "/a/b"
+                                                 : "";
+            const bool typed  = name == "mode" || name == "list";
+            for (std::size_t n = typed ? 0 : below(plain ? 200 : 40); n > 0; --n) {
+                value += pieces[below(plain ? 16 : pieces.size())];
+            }
+            text += parameter(name, value);
+        }
+        text += end;
+        const auto [sent, done] =
+            written_in_pieces(text, contract, random, below(6) == 0, failures);
+        early += sent.empty() ? 0U : 1U;
+        // Of a parameter written twice the last value counts, which nobody can know before.
+        if (done.tool_calls.empty() || done.diagnostics.repeated_parameters != 0) { continue; }
+        ++calls;
+        if (!done.tool_calls.front().arguments_json.starts_with(sent)) {
+            ++failures;
+            std::cerr << "an ATEM call does not go on from what was sent of it: "
+                      << Json(text).dump() << "\n  sent " << sent << "\n  read "
+                      << done.tool_calls.front().arguments_json << '\n';
+            break;
+        }
+    }
+    failures +=
+        check(calls > 5000 && early > 3000, "too few written ATEM calls: " + std::to_string(early) +
+                                                " of " + std::to_string(calls));
+    const auto sent_of = [&](const std::string& text) {
+        fi::ToolCallOutputDecoder decoder(contract, 64);
+        std::string sent;
+        for (const char byte : text) {
+            (void)decoder.feed(std::string_view(&byte, 1));
+            if (const auto delta = decoder.take_written()) { sent += delta->arguments; }
+        }
+        return sent;
+    };
+    const std::string body = "\n  " + std::string(4000, 'x');
+    const std::string want = R"({"path":"/a","text":"\n  )" + std::string(4000, 'x');
+    const std::string args = parameter("path", "/a") + parameter("text", body);
+    failures += check(sent_of(head + open + args + end) == want,
+                      "a long ATEM value was not sent as it was written");
+    failures += check(sent_of(head + args) == want,
+                      "a long ATEM value without the opening tags was not sent as it was written");
+    failures += check(sent_of(head + open + parameter("text", "short") + end).empty(),
+                      "a short ATEM call was sent in parts");
+    return failures;
+}
+
 // The same of the syntaxes that write the arguments as one object: JSON with any escapes and
 // blanks, Gemma 4's own values, now and then a byte lost or too many. Pieces of Gemma 4's quote
 // that meet in a text end it there, so more of its outputs are no call.
@@ -1800,6 +1903,7 @@ int main() {
     int failures = 0;
     failures += test_strict_tool_grammar_matches_parser();
     failures += test_written_call();
+    failures += test_written_atem_call();
     failures += test_written_object();
     failures += test_basic_legacy_parsing();
     failures += test_multiple_calls();
