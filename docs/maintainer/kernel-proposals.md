@@ -330,6 +330,12 @@ Measured against 81784a18b on generated inputs. All / 8.200 / 6.000 / 1.367× / 
   -0.38% vs forced. Complete BF16 output comparison on generated
   query, gain and position arrays. No generation timing.
 
+### Resolve NemoChonk prediction ties by a single warp ballot
+
+Mistral 5 Nano prefetch takes six ids. Warp zero rescans 16 values in each lane and runs two reductions per id, partly to recover strided tie order. Transpose the shared row into adjacent id groups with a padded stride. Predict a vote on the winning value and local ranks removes the second reduction. Require all k ids, NaN and tie parity and 5% paired geomean on multiple GPU families.
+
+Measured against 09c65fda6 on generated inputs. All / 2.697 / 2.221 / 1.214× / 1771/2240 / 15 / 0.996× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). A sequential winner search was slower than the tree. The controls include tiny rows for which there is very little work to remove. Prefetch overlap and the cost of the following expert transfers are outside the measured interval.
+
 ### Give a warp alternating queries on shared Gemma 4 KV
 
 - **Regime.** D256 or D512 global and sliding shared-KV prefill, at least 16 queries and one CTA per token. The gap map has no isolated row for this attention-side
