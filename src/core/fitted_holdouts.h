@@ -633,7 +633,7 @@ inline constexpr Holdout h_moe_spread = Holdout::checked(
 inline constexpr Holdout h_head_copy = Holdout::checked(
     "the copies of heads of 248,320 and 262,144 rows, 2,560 to 4,096 values wide, by calls of 1 to "
     "32 columns on eight boards (tests/fixtures/round_cost/head_copy.json)",
-    "each board in turn left out of the fit", "measured / the law's, rms over the calls", "4.6 %",
+    "each board in turn left out of the fit", "measured / the law's, rms over the calls", "5.1 %",
     "tests/test_spec_step_exam.cpp");
 
 // The experts a side draft reads: a share of a row of its chain, one for every model.

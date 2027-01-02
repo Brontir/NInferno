@@ -30,9 +30,9 @@ struct HeadCopyLaw {
 // tests/test_spec_step_exam.cpp prints the errors and holds the constants to them). Off by, and by
 // for a board left out of the fit:
 //
-//   to 8 columns    1.3 %, 1.6 %
-//   to 16           1.8 %, 2.2 %
-//   to 32           6.3 %, 7.5 % (an RTX 5070 Ti 12 %, a 4090 and a 5090 9 %)
+//   to 8 columns    1.3 %, 1.4 %
+//   to 16           1.8 %, 2.0 %
+//   to 32           6.3 %, 7.3 % (an RTX 5070 Ti 12 %, a 4090 and a 5090 9 %)
 inline constexpr HeadCopyLaw kHeadCopyOneTile{6.044, 4.002, 0.08271, 0.001373, 0};
 inline constexpr HeadCopyLaw kHeadCopyTwoTiles{4.577, 7.405, 0.1107, 0.002892, 0};
 inline constexpr HeadCopyLaw kHeadCopyFourTiles{4.580, 40, 0.1504, 0.002077, 0.1877};
