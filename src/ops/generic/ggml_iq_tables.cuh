@@ -1112,5 +1112,14 @@ constexpr std::uint32_t kIq4nlHigh0 = 0xc2c2c2c2U;
 constexpr std::uint32_t kIq4nlHigh1 = 0xc1c1c2c2U;
 constexpr std::uint32_t kIq4nlHigh2 = 0x4241413fU;
 constexpr std::uint32_t kIq4nlHigh3 = 0x42424242U;
+// The same entries as FP16 words.
+constexpr std::uint32_t kIq4nlHalfLow0  = 0x103080f0U;
+constexpr std::uint32_t kIq4nlHalfLow1  = 0x00806020U;
+constexpr std::uint32_t kIq4nlHalfLow2  = 0xc0408000U;
+constexpr std::uint32_t kIq4nlHalfLow3  = 0x109050a0U;
+constexpr std::uint32_t kIq4nlHalfHigh0 = 0xd4d5d6d7U;
+constexpr std::uint32_t kIq4nlHalfHigh1 = 0xc9cdd0d2U;
+constexpr std::uint32_t kIq4nlHalfHigh2 = 0x504e4a3cU;
+constexpr std::uint32_t kIq4nlHalfHigh3 = 0x57555452U;
 
 } // namespace ninferno::ops::detail::generic::ggml_iq
