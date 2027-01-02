@@ -1204,7 +1204,7 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
             row.dense = row.count;
             if (indexer != nullptr) {
                 ScopedValue<const ops::CausalAttentionExecutionEnvelope*> own(
-            active_causal_attention_envelope_, &row.envelope);
+                    active_causal_attention_envelope_, &row.envelope);
                 row.dense = qwen4_dense_rows(row.count, ph, cache.storage);
                 if (row.dense == 0) { continue; }
             }
