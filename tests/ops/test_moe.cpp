@@ -1387,6 +1387,42 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
     return failures;
 }
 
+// Each group has one exact peak in alternating halves. Quantization
+// at unit scale must preserve each signed byte and the integer sum.
+int check_s8_groups() {
+    namespace moe   = ops::detail::moe;
+    constexpr int k = 2048, rows = 3072, groups = rows * (k / 32);
+    std::vector<std::uint16_t> x(rows * k);
+    std::vector<std::int8_t> expected(x.size()), codes(x.size());
+    std::vector<float> totals(groups), scales(groups), sums(groups);
+    for (int g = 0; g < groups; ++g) {
+        int sum = 0;
+        for (int j = 0; j < 32; ++j) {
+            int v = (j * 19 + g) % 243 - 121;
+            if (j == g % 32) v = (g & 32) ? 127 : -127;
+            x[g * 32 + j]        = to_bf16(v);
+            expected[g * 32 + j] = static_cast<std::int8_t>(v);
+            sum += v;
+        }
+        totals[g] = static_cast<float>(sum);
+    }
+    DeviceBuffer input(2 * x.size()), output(codes.size()), factors(groups * sizeof(float)),
+        values(groups * sizeof(float));
+    check(cudaMemcpy(input.p, x.data(), input.bytes, cudaMemcpyHostToDevice), "s8 rows");
+    const moe::MoeW4a8Buffers out{static_cast<std::int8_t*>(output.p),
+                                  static_cast<float*>(factors.p), static_cast<float*>(values.p), k};
+    moe::launch_moe_w4a8_quantize(input.p, k, k, rows, out, nullptr);
+    check(cudaMemcpy(codes.data(), output.p, output.bytes, cudaMemcpyDeviceToHost), "s8 codes");
+    check(cudaMemcpy(scales.data(), factors.p, factors.bytes, cudaMemcpyDeviceToHost), "s8 scales");
+    check(cudaMemcpy(sums.data(), values.p, values.bytes, cudaMemcpyDeviceToHost), "s8 sums");
+    if (codes != expected || sums != totals ||
+        !std::all_of(scales.begin(), scales.end(), [](float s) { return s == 1.0F; })) {
+        std::cerr << "W4A8 expert codes, scales or sums differ at unit scale\n";
+        return 1;
+    }
+    return 0;
+}
+
 // The speed profile (a verify of many rows) takes the grouped W4A8 once the layer's experts have
 // more than narrow_mean_slots slots on average, on admitted banks and by default; a call that
 // gives them no more, 64 tokens or not, keeps the A16 / R8 plans. The selected wide plan matches
@@ -5294,6 +5330,7 @@ int main(int argc, char** argv) {
                 q.expert_bias    = false;
                 q.shared_gate    = true;
                 q.epilogue       = ops::MoeEpilogue::AddResidual;
+                failures += check_s8_groups();
                 failures += check_w4a8(q, 112U, {17, 40, 96});
                 failures += check_speed_w4a8(q, 117U);
                 // Q8 experts take the wide tiles from 64 tokens on, two slots each or not.
