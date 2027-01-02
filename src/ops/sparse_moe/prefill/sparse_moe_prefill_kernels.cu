@@ -168,6 +168,68 @@ constexpr bool narrow_router(int tokens, int sms) {
     return kRouterBlocks * columns <= sms;
 }
 
+// Use one warp for each 16-expert by eight-token tile while
+// all tiles fit a single wave and one original token block.
+constexpr bool packet_grid(int tokens, int sms) {
+    return NINFERNO_BUILD_ARCH >= 80 && tokens <= kRouterNarrow &&
+           kRouterBlocks * ((tokens + 7) / 8) <= sms;
+}
+
+// Private ring of 16 expert rows and eight tokens. Issue three
+// sector-aligned copies a lane. The low two bits rotate each
+// eight-value sector within the row for the subsequent LDMATRIX.
+__global__ __launch_bounds__(32) void packet_router(const __nv_bfloat16* x, const __nv_bfloat16* w,
+                                                    float* y, int tokens) {
+    constexpr int Depth = 8;
+    constexpr int steps = kHidden / 32;
+    const int lane = threadIdx.x, group = lane / 4, p = lane % 4;
+    const int row = blockIdx.x * 16, tok = blockIdx.y * 8;
+    __shared__ __align__(16) __nv_bfloat16 tile[Depth][24][32];
+    const auto copy = [&](int i) {
+        const int offset = 32 * i + 8 * p;
+        const int sector = 8 * (p ^ (group / 2));
+#pragma unroll
+        for (int h = 0; h < 2; h++) {
+            const int r = min(row + 8 * h + group, kRouterRows - 1);
+            cp_async<16, Cache::cg>(&tile[i % Depth][8 * h + group][sector],
+                                    w + r * kHidden + offset);
+        }
+        const int t = min(tok + group, tokens - 1);
+        cp_async<16, Cache::cg>(&tile[i % Depth][16 + group][sector], x + t * kHidden + offset);
+    };
+#pragma unroll
+    for (int i = 0; i < Depth - 1; i++) {
+        copy(i);
+        cp_commit();
+    }
+    float c[4]  = {};
+    const int r = lane % 16, l = lane % 8;
+#pragma unroll 8
+    for (int i = 0; i < steps; i++) {
+        if (i + Depth - 1 < steps) copy(i + Depth - 1);
+        cp_commit();
+        cp_wait<Depth - 1>();
+        __syncwarp();
+        auto& current = tile[i % Depth];
+        unsigned b[4];
+        ldmatrix_x4(b[0], b[1], b[2], b[3],
+                    smem_addr(&current[16 + l][8 * ((lane / 8) ^ (l / 2))]));
+#pragma unroll
+        for (int j = 0; j < 2; j++) {
+            unsigned a[4];
+            ldmatrix_x4(a[0], a[1], a[2], a[3],
+                        smem_addr(&current[r][8 * ((j * 2 + lane / 16) ^ (l / 2))]));
+            mma_bf16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b[2 * j], b[2 * j + 1]);
+        }
+        __syncwarp();
+    }
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+        int e = row + 8 * (i / 2) + group, t = tok + 2 * p + (i & 1);
+        if (t < tokens && e < kRouterRows) y[t * kSparseMoeRouterScoreRows + e] = c[i];
+    }
+}
+
 template <int BM, int BN, int StageK>
 __global__ __launch_bounds__(BN * 4, 2) void sparse_moe_prefill_router_mma_kernel(
     const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ weight,
@@ -2312,7 +2374,10 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
             else
                 launch.template operator()<4>();
         } else {
-            if (narrow_router(tokens, execution.multiprocessor_count)) {
+            if (packet_grid(tokens, execution.multiprocessor_count)) {
+                packet_router<<<dim3(kRouterBlocks, (tokens + 7) / 8), 32, 0, stream>>>(
+                    input, router, scores, tokens);
+            } else if (narrow_router(tokens, execution.multiprocessor_count)) {
                 const dim3 grid(kRouterBlocks, (tokens + kRouterNarrow - 1) / kRouterNarrow);
                 sparse_moe_prefill_router_mma_kernel<kRouterBM, kRouterNarrow, 256>
                     <<<grid, kRouterNarrow * 4, 0, stream>>>(input, router, scores, tokens);
