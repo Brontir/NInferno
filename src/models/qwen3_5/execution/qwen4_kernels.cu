@@ -41,15 +41,15 @@ struct SyncArgs {
 };
 
 template <bool Store, bool Split>
-__global__ void state_sync_kernel(SyncArgs a) {
-    const int b    = blockIdx.x;
+__device__ __forceinline__ void sync_layer(SyncArgs a, int b, int part, int step,
+                                           float* saved = nullptr) {
     const int slot = a.slots[b];
     const int row  = a.rows[b];
     if (slot < 0 || row < 0) { return; }
-    auto* aux =
-        reinterpret_cast<std::byte*>(a.plane + std::int64_t(slot) * a.slot_stride + a.aux_offset);
+    auto* aux = reinterpret_cast<std::byte*>(
+        (saved ? saved : a.plane + std::int64_t(slot) * a.slot_stride) + a.aux_offset);
     auto* aux_tokens = reinterpret_cast<std::int32_t*>(aux);
-    if (a.tokens_too && (!Split || blockIdx.y == 0) && threadIdx.x < 2) {
+    if (a.tokens_too && (!Split || part == 0) && threadIdx.x < 2) {
         if constexpr (Store) {
             aux_tokens[threadIdx.x] = a.tokens[2 * a.token_slots[b] + threadIdx.x];
         } else {
@@ -57,8 +57,7 @@ __global__ void state_sync_kernel(SyncArgs a) {
         }
     }
     auto* aux_pos = reinterpret_cast<std::int32_t*>(aux + kAuxKeys + kTailKeyB * a.bound_layers);
-    for (int l = a.layer_begin + (Split ? blockIdx.y : 0); l < a.layer_end;
-         l += Split ? gridDim.y : 1) {
+    for (int l = a.layer_begin + (Split ? part : 0); l < a.layer_end; l += Split ? step : 1) {
         std::byte* layer = a.tails + std::size_t(l) * a.layer_bytes;
         auto* keys       = reinterpret_cast<std::uint32_t*>(layer + std::size_t(row) * kTailKeyB);
         auto* aux_keys   = reinterpret_cast<std::uint32_t*>(aux + kAuxKeys + kTailKeyB * l);
@@ -81,6 +80,11 @@ __global__ void state_sync_kernel(SyncArgs a) {
             }
         }
     }
+}
+
+template <bool Store, bool Split>
+__global__ void state_sync_kernel(SyncArgs a) {
+    sync_layer<Store, Split>(a, blockIdx.x, blockIdx.y, gridDim.y);
 }
 
 template <bool Rows>
@@ -156,15 +160,33 @@ __global__ void move_slots_kernel(const std::int32_t* source, const std::int32_t
     }
 }
 
+__device__ __forceinline__ void copy_slot(const float* kept, float* conv, std::int64_t conv_stride,
+                                          int stripes) {
+    const auto* from = reinterpret_cast<const float4*>(kept);
+    auto* to         = reinterpret_cast<float4*>(conv);
+    for (std::int64_t i = blockIdx.x * blockDim.x + threadIdx.x; i < conv_stride / 4;
+         i += std::int64_t(stripes) * blockDim.x) {
+        to[i] = from[i];
+    }
+}
+
 __global__ void return_slots_kernel(const float* kept, const std::int32_t* destination, float* conv,
                                     std::int64_t conv_stride) {
     const int b      = blockIdx.y;
-    const auto* from = reinterpret_cast<const float4*>(kept + b * conv_stride);
-    auto* to         = reinterpret_cast<float4*>(conv + destination[b] * conv_stride);
-    for (std::int64_t i = blockIdx.x * blockDim.x + threadIdx.x; i < conv_stride / 4;
-         i += std::int64_t(gridDim.x) * blockDim.x) {
-        to[i] = from[i];
+    copy_slot(kept + b * conv_stride, conv + destination[b] * conv_stride, conv_stride, gridDim.x);
+}
+
+// Both grids can source the immutable saved slot. Never read a destination
+// while another CTA is still copying it. The row id masks publication
+// only, since a skipped row still needs its whole slot restored.
+__global__ void restore_parallel(SyncArgs a, float* kept, int stripes) {
+    const int b = blockIdx.y;
+    auto* saved = kept + std::int64_t(b) * a.slot_stride;
+    if (blockIdx.x >= stripes) {
+        sync_layer<false, true>(a, b, blockIdx.x - stripes, gridDim.x - stripes, saved);
+        return;
     }
+    copy_slot(saved, a.plane + a.slots[b] * a.slot_stride, a.slot_stride, stripes);
 }
 
 __global__ void advance_tokens_kernel(const std::int32_t* tokens, int rows, int sequences,
@@ -539,7 +561,7 @@ void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_
 
 namespace {
 
-template <bool Store>
+template <bool Store, bool Restore = false>
 void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
                 std::int32_t sequences, std::int32_t axes, bool mtp, cudaStream_t stream,
                 const Qwen4StatePlace& place = {}) {
@@ -571,7 +593,12 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
     // Distinct layers occupy disjoint key and position ranges. Block
     // zero also handles the token history, even without any tails.
     const int layers = std::clamp(a.layer_end - a.layer_begin, 1, 65535);
-    if (layers > 1) {
+    if constexpr (Restore) {
+        static_assert(!Store);
+        const int stripes = slot_grid(a.slot_stride, sequences).x;
+        restore_parallel<<<dim3(stripes + layers, sequences), 256, 0, stream>>>(
+            a, static_cast<float*>(state.round_slots.data), stripes);
+    } else if (layers > 1) {
         state_sync_kernel<Store, true><<<dim3(sequences, layers), 256, 0, stream>>>(a);
     } else {
         state_sync_kernel<Store, false><<<sequences, 256, 0, stream>>>(a);
@@ -645,15 +672,23 @@ void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
 }
 
 void qwen4_return_slots(Qwen4RuntimeState& state, const std::int32_t* destination,
-                        std::int32_t sequences, cudaStream_t stream) {
-    if (state.conv_history.data == nullptr || sequences > state.round_slots.ne[2]) {
+                        const Tensor& rows, std::int32_t sequences, cudaStream_t stream) {
+    if (state.conv_history.data == nullptr || state.round_slots.data == nullptr ||
+        sequences > state.round_slots.ne[2]) {
         throw std::logic_error("Qwen4 keeps no slots of this round");
+    }
+    // Limit the fused grid to short rounds. Once the copy saturates
+    // memory bandwidth the extra CTAs may slow down the transfer.
+    if (sequences <= 4) {
+        state_sync<false, true>(state, destination, rows, sequences, 3, false, stream);
+        return;
     }
     const std::int64_t stride = std::int64_t(state.conv_history.ne[0]) * state.conv_history.ne[1];
     return_slots_kernel<<<slot_grid(stride, sequences), 256, 0, stream>>>(
         static_cast<const float*>(state.round_slots.data), destination,
         static_cast<float*>(state.conv_history.data), stride);
     CUDA_CHECK(cudaGetLastError());
+    qwen4_state_load(state, destination, rows, sequences, stream);
 }
 
 void qwen4_ple_advance_tokens(Qwen4RuntimeState& state, const std::int32_t* tokens,

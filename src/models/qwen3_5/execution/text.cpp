@@ -2089,8 +2089,7 @@ void TextContext::qwen4_recommit_round(const Tensor& ids, const Tensor& cache_po
     cudaStream_t s           = ctx_.stream;
     auto& state              = q4_state();
     const auto* destination  = static_cast<const std::int32_t*>(destination_slots.data);
-    qwen4_return_slots(state, destination, batch, s);
-    qwen4_state_load(state, destination, kv_table_rows, batch, s);
+    qwen4_return_slots(state, destination, kv_table_rows, batch, s);
     qwen4_advance_round(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
                         destination_slots, last);
     if (mtp_kv_table_rows == nullptr || qwen4_indexer(true) == nullptr) { return; }
