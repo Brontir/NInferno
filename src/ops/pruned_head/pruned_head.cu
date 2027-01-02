@@ -1,22 +1,18 @@
 // Kernels of ninferno/ops/pruned_head.h: a head's Q6 copy with its rows' errors, a column's bar,
 // the rows that reach it in any column, and their logits.
 //
-// The bound, roundings included. Let u = 2^-24. A tensor core of Ampere and Ada adds eight products
-// to the sum in one step, cutting each addend at u of the largest and the result at 2 u; one of
-// Blackwell adds sixteen and cuts at u / 2 (Khattak and Mikaitis, Accurate Models of NVIDIA Tensor
-// Cores, arXiv 2512.07004, table 3). That is ten u of the sum of the terms' magnitudes for eight
-// products at most, and the warps' sums are added in 32 more roundings at most. So a computed sum
-// of k products lies within g |a| |h| of <a, h>, g = (5/4 k + 32) u. With rnd() the rounding to
-// BF16, which is monotone, a logit of the head is rnd(s) with s <= <w, h> + g |w| |h|, and the
-// copy's is a = rnd(s'), s' >= <q, h> - g |q| |h|, |s'| <= |a| / (1 - 2^-8). So
+// The bound, roundings included. Let u = 2^-22, four times the FP32 unit roundoff (a tensor core
+// may round inside a product of sixteen), and g = k u: whatever its order, a computed sum of k
+// products lies within g |a| |h| of <a, h>. With rnd() the rounding to BF16, which is monotone, a
+// logit of the head is rnd(s) with s <= <w, h> + g |w| |h|, and the copy's is
+// a = rnd(s'), s' >= <q, h> - g |q| |h|, |s'| <= |a| / (1 - 2^-8). So
 //
 //     s  <=  a + |a| 2^-8 / (1 - 2^-8) + (|e| + g |w| + g |q|) |h|  =:  top(row, column).
 //
 // fill_head_bound() stores the bracket. The bar comes from k rows' products computed here: their
-// logits are at least rnd(d - (g + g') |w| |h|), g' the same of this sum's own chain, and the
-// lowest of these is B. A row with rnd(top) < B is below the k-th best strictly, so a tie is never
-// left out. A comparison with NaN is false and keeps the row, so a column with a value that is not
-// finite keeps them all.
+// logits are at least rnd(d - 2 g |w| |h|), and the lowest of these is B. A row with
+// rnd(top) < B is below the k-th best strictly, so a tie is never left out. A comparison with NaN
+// is false and keeps the row, so a column with a value that is not finite keeps them all.
 #include "ops/pruned_head/pruned_head_launch.h"
 
 #include "core/device.h"
@@ -34,12 +30,7 @@
 namespace ninferno::ops::detail {
 namespace {
 
-constexpr float kRoundoff = 0x1p-24F;
-
-// g of a sum of k products by the tensor cores.
-__device__ __forceinline__ float sum_error(int k) {
-    return (1.25F * static_cast<float>(k) + 32.0F) * kRoundoff;
-}
+constexpr float kSumRoundoff = 0x1p-22F;
 // 2^-8 / (1 - 2^-8), and room for the roundings of top() itself.
 constexpr float kCopyRoundoff = 0.00393F;
 constexpr unsigned kLowest    = 0xff7fff7fU; // two BF16, the lowest finite value
@@ -128,7 +119,7 @@ __global__ __launch_bounds__(kBoundThreads) void head_bound_kernel(const __nv_bf
     if (lane != 0) return;
     // |q| <= |w| + |e|. The last factor covers the roundings of these sums, of top()'s and of |h|.
     const float e   = sqrtf(error);
-    const float sum = sum_error(k) * (2.0F * sqrtf(norm) + e);
+    const float sum = static_cast<float>(k) * kSumRoundoff * (2.0F * sqrtf(norm) + e);
     out.errors[row] = (e + sum) * 1.001F;
 }
 
@@ -356,10 +347,9 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
         }
         dot = warp_sum(dot);
         own = warp_sum(own);
-        // A lane adds four pairs a load and the warp five times more: k / 64 additions and ten.
-        // With room for the roundings of the bound itself. A NaN makes `least` one for good.
-        const float chain = (static_cast<float>(a.k) / 64.0F + 10.0F) * kRoundoff;
-        const float logit = dot - 1.01F * (sum_error(a.k) + chain) * sqrtf(own) * norm;
+        // 2 g |w| |h|, with room for its own roundings. A NaN makes `least` one for good.
+        const float logit =
+            dot - 2.01F * static_cast<float>(a.k) * kSumRoundoff * sqrtf(own) * norm;
         least = logit >= least ? least : logit;
     }
     if (lane == 0) part[warp] = least;
