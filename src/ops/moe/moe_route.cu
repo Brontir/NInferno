@@ -692,6 +692,18 @@ void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStre
                            select_plan_kernel, select, plan));
 }
 
+namespace {
+// After the short routes, an eight-rank or wider gather can
+// still be latency limited. Four of the original two-warp CTAs
+// per SM issue only eight warps of dependent loads. Through this
+// point use four features per lane to expose more independent
+// packets. Beyond it keep the eight-feature bandwidth path.
+bool use_medium_window(const CombineArgs& a, std::int64_t wide_ctas) {
+    return a.top_k >= 8 && a.top_k <= 16 && a.tokens > 4 && a.hidden % 8 == 0 &&
+           wide_ctas <= 4LL * device_class().sms;
+}
+} // namespace
+
 void launch_combine(const CombineArgs& args, cudaStream_t stream) {
     // Once the original grid exposes enough parallelism, its wider loads
     // are cheaper than four sets of metadata loads. See proposal AY.
@@ -711,12 +723,11 @@ void launch_combine(const CombineArgs& args, cudaStream_t stream) {
         }
         return;
     }
-    // Keep the short physical-order exchanges above eight ranks. In
-    // the same small-grid regime as the paired gather, expose all ranks
-    // at once and give a lane two pairs.
-    if (args.top_k >= 1 && args.top_k <= 16 && args.top_k != 8 &&
-        (args.top_k < 8 || args.tokens > 4) && args.hidden % 8 == 0 &&
-        static_cast<std::int64_t>(args.tokens) * wide_runs <= max_wide_ctas) {
+    const auto wide_ctas    = static_cast<std::int64_t>(args.tokens) * wide_runs;
+    const bool short_window = args.top_k >= 1 && args.top_k <= 16 && args.top_k != 8 &&
+                              (args.top_k < 8 || args.tokens > 4) && args.hidden % 8 == 0 &&
+                              wide_ctas <= max_wide_ctas;
+    if (short_window || (wide_ctas > max_wide_ctas && use_medium_window(args, wide_ctas))) {
         static const auto window = std::array{
             combine_window_kernel<1>,  combine_window_kernel<2>,  combine_window_kernel<3>,
             combine_window_kernel<4>,  combine_window_kernel<5>,  combine_window_kernel<6>,
