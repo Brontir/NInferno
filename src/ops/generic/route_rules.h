@@ -224,7 +224,7 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "where that saves a pass (ring_next_pass)",
      ""},
     {"kRingSetsBackColumns", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
-     "inline constexpr int kRingSetsBackColumns = kRingBuildArch >= 120 ? 80 : kRingMaxColumns;", 0,
+     "inline constexpr int kRingSetsBackColumns = 80;", 80,
      "gb202:170sm, gb203:70sm, ad102:128sm, ad103:66sm, ga106:28sm",
      "RTX 5090, RTX 5070 Ti, RTX 4090, RTX 4070 Ti SUPER, RTX 3060",
      "its own comment: rounds of 40 rows, traced on three boards and served on all five, "
