@@ -328,6 +328,25 @@ __global__ void relu2_kernel(__nv_bfloat16* __restrict__ x, std::size_t n, float
     }
 }
 
+// The plain rectifier consumes two pairs per lane. Its inputs are
+// already rounded BF16. The maximum drops NaNs just like fmaxf.
+__global__ void relu2_pairs(__nv_bfloat162* x, std::size_t n) {
+    struct alignas(8) Block {
+        __nv_bfloat162 p[2];
+    };
+
+    for (std::size_t i = (blockIdx.x * std::size_t(blockDim.x) + threadIdx.x) * 2; i < n;
+         i += std::size_t(gridDim.x) * blockDim.x * 2) {
+        auto v = *reinterpret_cast<const Block*>(x + i);
+#pragma unroll
+        for (int p = 0; p < 2; ++p) {
+            const auto z = __hmax2(v.p[p], __float2bfloat162_rn(0.f));
+            v.p[p]       = __hmul2(z, z);
+        }
+        *reinterpret_cast<Block*>(x + i) = v;
+    }
+}
+
 // GDP -> GDN steps. Columns (t, j) of the expanded call are t * nh + j. q [128, H, T] (conv out
 // rows 0..), k [128, nh, H, T], v [dv, nh, H, T] (rows after q and k), beta [nh, H, T] logits and
 // decay [H, T] (rows of the projection after the conv channels); out q_e/k_e/v_e [128, H, T*nh]
@@ -540,6 +559,16 @@ void add_inplace(Tensor& x, const Tensor& y, cudaStream_t s) {
 
 void relu2_inplace(Tensor& x, float clamp, cudaStream_t s) {
     const std::size_t n = static_cast<std::size_t>(x.numel());
+    // At least 256 complete CTAs after packing. Leave the tanh cap
+    // and partial packets to the scalar implementation.
+    if constexpr (NINFERNO_BUILD_ARCH >= 80) {
+        if (clamp <= 0.f && n >= 4 * kThreads * 256 && n % 4 == 0 &&
+            reinterpret_cast<std::uintptr_t>(x.data) % 8 == 0) {
+            relu2_pairs<<<grid_for(n / 4), kThreads, 0, s>>>(static_cast<__nv_bfloat162*>(x.data),
+                                                             n / 2);
+            return;
+        }
+    }
     relu2_kernel<<<grid_for(n), kThreads, 0, s>>>(bf(x), n, clamp);
 }
 

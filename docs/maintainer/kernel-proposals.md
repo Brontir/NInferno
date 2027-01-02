@@ -3400,6 +3400,12 @@ step measured C1 2.6520 → 2.6520 ms (1.0000×), C4 4.2175 → 4.0510 ms (1.041
   and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
   32K (cold L2), QSA ~1.5x slower (select latency).
 
+### Apply the squared rectifier to BF16 pairs in the shared Mistral 5 Nano branch
+
+The shared and shortcut MLP currently load a BF16 scalar, branch on the clamp and return a scalar. A pair of unclamped rectifiers can use the native packed maximum and product. For the clamped variant test packet loads while keeping the original tanhf arithmetic. Forecast >1.1x only once enough blocks remain. Reject any difference over the entire BF16 domain, including NaNs and signed zeros.
+
+Measured against 09c65fda6 on generated inputs. All / 7.359 / 5.371 / 1.370× / 413/416 / 2 / 0.991× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Eight channels per thread lost parallelism. Packing the capped route showed mixed results and is not included. The controls include that rejected trial and small inputs. Only the activation is timed. Inputs for each timed step are reset outside the event interval.
+
 ### Read packed BF16 pairs in the top-16 stripe search
 
 - **Regime.** DFlash2 proposal logits, at most 32 columns and a vocabulary of 131072 to 262144.
