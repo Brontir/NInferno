@@ -283,6 +283,32 @@ void rmsnorm_sum_launch(const Tensor& x, const Tensor& branch, const Tensor& wei
     launch_pitched<true>(x, weight, eps, out, true, stream, &branch);
 }
 
+void rmsnorm_offset_store_launch(const Tensor& x, const Tensor& weight, float eps, Tensor& out,
+                                 const Tensor& destinations, Tensor& store, cudaStream_t stream) {
+    const RmsContinuation target{static_cast<__nv_bfloat162*>(out.data),
+                                 static_cast<__nv_bfloat162*>(store.data),
+                                 static_cast<const std::int32_t*>(destinations.data)};
+    const int d       = x.ne[0];
+    const auto rows   = static_cast<std::int64_t>(x.ne[1]);
+    const auto launch = [&]<int Block, int Pairs>() {
+        CUDA_CHECK(pdl::launch_dependent(
+            {dim3(static_cast<unsigned>(rows)), dim3(Block), 0, stream},
+            rmsnorm_cta_bf16x2_kernel<RmsEpilogue::Offset, Block, Pairs, true, 0, true, false,
+                                      false, false, RmsContinuation>,
+            static_cast<const __nv_bfloat162*>(x.data),
+            static_cast<const __nv_bfloat162*>(weight.data),
+            static_cast<const __nv_bfloat162*>(nullptr), target, d, rows, eps));
+    };
+    // Match the ordinary offset epilogue's reduction tree, including
+    // the eight partial sums at width 5120.
+    if (d == 5120)
+        launch.template operator()<256, 10>();
+    else if (d <= 3072)
+        launch.template operator()<256, 6>();
+    else
+        launch.template operator()<512, 8>();
+}
+
 void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
                     const Tensor* z, Tensor& out, std::int32_t multiprocessor_count,
                     std::int32_t heads, std::int32_t groups, cudaStream_t stream,

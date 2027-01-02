@@ -119,9 +119,8 @@ auto ordinary_batch_body(OrdinaryBatchContext& state, std::int32_t batch_size,
         Tensor sampled            = ordinary.sampled_tokens.slice(0, 0, batch_size);
 
         card.ordinary_decode_batch(tokens, cache_positions, rope_positions, kv_rows, state_sources,
-                                   state_destinations, envelope, hidden, logits, ordinary.sampling);
-        ops::scatter(hidden, state_destinations, state.continuation_hidden_store,
-                     state.execution.device.stream);
+                                   state_destinations, envelope, hidden, logits, ordinary.sampling,
+                                   &state.continuation_hidden_store);
         ops::suppress_tokens(logits, state.execution.model.traits().suppressed_tokens,
                              state.execution.device.stream);
         ops::sample(logits, sampled,

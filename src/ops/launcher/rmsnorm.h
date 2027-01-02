@@ -8,6 +8,9 @@
 
 namespace ninferno::ops::detail {
 
+void rmsnorm_offset_store_launch(const Tensor& x, const Tensor& weight, float eps, Tensor& out,
+                                 const Tensor& destinations, Tensor& store, cudaStream_t stream);
+
 // heads, groups: the head regroup of the output (groups 0: none; launch_rmsnorm's warp route).
 void rmsnorm_launch(const Tensor& x, const Tensor& weight, float eps, bool unit_offset,
                     const Tensor* z, Tensor& out, std::int32_t multiprocessor_count,

@@ -137,6 +137,38 @@ int run_case(const char* label, const Shape& shape, bool unit_offset, std::uint3
     return failures;
 }
 
+int run_store(int d) {
+    const Shape shape{d, 3};
+    std::vector<float> input(shape.elements()), gain(d);
+    fill_uniform(input, 3118U, -4.f, 4.f);
+    fill_uniform(gain, 3119U, -1.5f, 1.5f);
+    auto src = make_input(input, false);
+    auto w   = make_input(gain, false);
+    Tensor x = tensor_for(src.data, shape), weight(w.data, DType::BF16, {d});
+    const std::vector<std::int32_t> indices{4, 2, 0};
+    auto row_ids = to_device(indices);
+    Tensor rows(row_ids.p, DType::I32, {3});
+    GuardedDeviceBuffer ref(2 * shape.elements()), frame(2 * shape.elements()), slots(2 * d * 5);
+    slots.fill(0xcc);
+    frame.fill(0xff);
+    Tensor expected = tensor_for(ref.data(), shape), out = tensor_for(frame.data(), shape);
+    Tensor store(slots.data(), DType::BF16, {d, 5});
+    DeviceContext device;
+    cuda_synchronize();
+    ops::rmsnorm(x, weight, kEps, true, expected, device.stream);
+    if (ops::try_rmsnorm_offset_store(x, weight, kEps, out, rows, out, device.stream)) return 1;
+    if (!ops::try_rmsnorm_offset_store(x, weight, kEps, out, rows, store, device.stream)) return 1;
+    cuda_synchronize(device.stream);
+    const auto baseline = from_device<std::uint16_t>(ref.data(), shape.elements());
+    const auto got      = from_device<std::uint16_t>(frame.data(), shape.elements());
+    const auto bank     = from_device<std::uint16_t>(slots.data(), d * 5);
+    if (got != baseline) return 1;
+    for (int row = 0; row < 5; ++row)
+        for (int j = 0; j < d; ++j)
+            if (bank[row * d + j] != (row % 2 ? 0xcccc : baseline[(2 - row / 2) * d + j])) return 1;
+    return frame.verify_guards("offset frame") + slots.verify_guards("offset store");
+}
+
 // Compare identical input prefixes across the one-CTA-per-SM boundary.
 int run_offset_boundary() {
     const int rows  = device_class().sms;
@@ -246,6 +278,7 @@ int main() {
     }
     failures +=
         run_case("rmsnorm unaligned planes", {2048, 1, 8}, false, 2101U, 4.f, true, true, 0, 2);
+    for (int d : {512, 2048, 2816, 3584, 4096, 5120, 5376, 8192}) failures += run_store(d);
     failures += run_offset_boundary();
     failures += run_case("rmsnorm offset [5120,1]", {5120, 1}, true, 1101U);
     failures += run_case("rmsnorm offset [5120,128]", {5120, 128}, true, 1102U);
