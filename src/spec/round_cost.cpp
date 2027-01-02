@@ -206,12 +206,7 @@ CardRates card_rates(const GpuKey& gpu) {
     out.pci_device_id = gpu.pci_device_id;
     out.l2_bytes      = gpu.l2_bytes;
     out.activations   = gpu.activations;
-    // A start under `exact` is priced with the whole head still, though its steps read the copy:
-    // the price has the matrices of 9 to 16 rows 5 to 20 % too dear there (#2721), which the head's
-    // dearness in narrow rounds had made up for. With the copy a start of Gemma 4 26B NVFP4 for
-    // three requests on an RTX 5090 took one draft for four and was 18 % slower (DECISIONS 506).
-    const bool exact = gpu.activations == ActivationMode::Exact;
-    out.whole_heads  = exact ? ModeSet::every() : gpu.whole_heads;
+    out.whole_heads   = gpu.whole_heads;
     return out;
 }
 

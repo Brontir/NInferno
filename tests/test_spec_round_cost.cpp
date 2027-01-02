@@ -164,9 +164,8 @@ int main() {
         for (const auto mode : {ninferno::ActivationMode::Fast, ninferno::ActivationMode::Exact}) {
             sp::GpuKey start;
             start.activations = mode;
-            expect((sp::card_rates(start).whole_heads == sp::ModeSet::every()) ==
-                       (mode == ninferno::ActivationMode::Exact),
-                   "a start under exact is priced with the whole head (#2721)");
+            expect(sp::card_rates(start).whole_heads == sp::ModeSet{},
+                   "a start with the copy is priced with it, under exact too (525)");
         }
         sp::CardRates full = card;
         full.whole_heads.add(sp::Mode::Mtp);
