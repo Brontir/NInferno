@@ -10,6 +10,21 @@ namespace {
 using namespace ninferno;
 using namespace ninferno::test;
 
+int prompt_windows_case() {
+    using namespace models::qwen3_5::execution;
+    Qwen4PromptBorders borders{};
+    borders.rows[0]                 = {0, 1, -1, -1, 7};
+    borders.rows[1]                 = {1, 3, 111, -1, 3};
+    borders.rows[2]                 = {3, 6, 222, 333, 2};
+    const auto in                   = to_device_i32({10, 20, 21, 30, 31, 32});
+    const std::vector<int> expected = {10,  -1, -1, 20,  111, -1, 21, 20, 111, 30, 222,
+                                       333, 31, 30, 222, 32,  31, 30, 7,  3,   2};
+    DeviceBuffer out(expected.size() * sizeof(int));
+    auto* words = static_cast<int*>(out.p);
+    qwen4_prompt_windows(borders, 3, 6, static_cast<const int*>(in.p), words, words + 18, nullptr);
+    return from_device_i32(out, expected.size()) == expected ? 0 : 1;
+}
+
 int pack_case(int h, int t, int streams) {
     constexpr float eps = 1.e-6F;
     const int n         = t * h * streams;
@@ -72,5 +87,6 @@ int main() {
         failures += pack_case(h, limit + 1, 4);
     }
     failures += pack_case(2560, 257, 4);
+    failures += prompt_windows_case();
     return failures ? 1 : 0;
 }
