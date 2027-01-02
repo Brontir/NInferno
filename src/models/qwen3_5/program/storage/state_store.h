@@ -764,6 +764,36 @@ public:
                                   destination);
     }
 
+    // `checkpoint`, on Host alone, gets a Device image too: a copy of `restored`, the sequence's
+    // image that was just filled from it and is not written yet. False where no image is free.
+    [[nodiscard]] bool keep_restored(StateImageHandle checkpoint, StateImageHandle restored,
+                                     cudaStream_t stream) {
+        Object& object      = require(checkpoint);
+        const Object& image = require(restored);
+        if (object.role != StateImageRole::CheckpointImmutable || object.device_slot ||
+            !object.host_slot || has_pending_replica(object) || !image.device_slot ||
+            has_pending_replica(image)) {
+            throw std::logic_error("StateImage is not one that was just restored from Host");
+        }
+        const std::optional<std::int32_t> slot =
+            take_device_slot(object.frontier ? paged_positions(*object.frontier)
+                                             : std::numeric_limits<std::uint32_t>::max());
+        if (!slot) { return false; }
+        try {
+            device_->copy_slot(*image.device_slot, *slot, stream);
+        } catch (...) {
+            return_device_slot(*slot);
+            throw;
+        }
+        object.device_slot = *slot;
+        return true;
+    }
+
+    // Whether `handle` was used longer ago than `other`.
+    [[nodiscard]] bool used_before(StateImageHandle handle, StateImageHandle other) const {
+        return require(handle).last_use < require(other).last_use;
+    }
+
     void publish_transfer(StateImageTransfer&& transfer, bool keep_source_replica) {
         validate_transfer(transfer);
         Object& source      = require(transfer.source_);

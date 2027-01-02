@@ -1680,8 +1680,59 @@ void ProgramImpl::report_copies_ahead(RuntimeStats& out) const noexcept {
     out.actual_context_transfer_seconds += copies_ahead_seconds_;
 }
 
+// A checkpoint that several requests go on from, the instructions they share, is used by each of
+// them and so the last to go. But once load has pushed it to Host, each request copies it from
+// there into its own image, and the card never has it again, whatever lies idle there (#2701). So
+// it gets an image back while the request's own still is its copy: a free one, or that of the
+// checkpoint used longest ago, once that one has its copy on Host (copy_checkpoints_ahead makes one
+// more for it). Where a request needs the image it goes again for nothing, its Host replica is
+// there.
+void ProgramImpl::keep_restored_checkpoints() {
+    if (!state_store || has_context_transaction()) { return; }
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        if (!requests[lane].prefill || !requests[lane].prefill->restored.valid()) { continue; }
+        RequestControl::Prefill& prefill = *requests[lane].prefill;
+        const StateImageHandle restored  = std::exchange(prefill.restored, {});
+        const SequenceState& sequence    = active_sequence(lane);
+        restored_lacks_image_            = false;
+        if (state_images->ring_groups() != 0 || prefill.cursor != prefill.base ||
+            sequence.state.fork_pending || !state_store->valid(restored) ||
+            state_store->residency(restored) != StateReplicaResidency::HostOnly) {
+            continue;
+        }
+        if (state_store->device_free().count == 0) {
+            const std::vector<StateImageHandle> device_images = state_store->movable_checkpoints();
+            if (device_images.empty() ||
+                !state_store->used_before(device_images.front(), restored)) {
+                continue;
+            }
+            const StateImageHandle oldest = device_images.front();
+            if (!state_store->drop_device_replica(oldest)) {
+                if (!state_store->has_copy_ahead(oldest) || state_store->copy_ahead_runs(oldest)) {
+                    restored_lacks_image_ = true;
+                    continue;
+                }
+                std::optional<StateImageTransfer> move =
+                    state_store->begin_device_to_host(oldest, device.transfer_stream);
+                if (!move) { continue; }
+                state_store->publish_transfer(std::move(*move), /*keep_source_replica=*/false);
+                ++moves_ahead_;
+            }
+        }
+        (void)state_store->keep_restored(restored, sequence.state.write, device.stream);
+        for (std::uint32_t other = 0; other < max_concurrency; ++other) {
+            if (active_continuations[other] < continuation_capacity) {
+                refresh_state_views(active_sequence(other));
+            }
+        }
+        advance_resource_revision();
+    }
+}
+
 void ProgramImpl::copy_checkpoints_ahead(std::uint32_t requests) {
     if (!state_store) { return; }
+    keep_restored_checkpoints();
+    requests += restored_lacks_image_ ? 1U : 0U;
     end_copies_ahead();
     // An open transaction gives images away and takes them: what is next to go shows behind it.
     if (has_context_transaction()) { return; }
