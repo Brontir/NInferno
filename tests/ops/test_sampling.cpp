@@ -1550,6 +1550,11 @@ int main() {
     for (int leaders : {2, 3, 5}) {
         failures += token_logprobs_contract(8216, 8213, false, leaders, 2, 1024);
     }
+    // Concentrate all twenty leaders in one lane, distribute them
+    // across lanes of one warp, then across different warp champions.
+    for (const int step : {1024, 1, 32}) {
+        failures += token_logprobs_contract(32771, 32769, false, 20, 20, step);
+    }
     failures += token_logprobs_contract(260, 200);
     failures += token_logprobs_contract(8, 3); // fewer tokens than asked
     failures += masked_greedy_contract(248320, 248077);
