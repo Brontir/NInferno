@@ -143,6 +143,9 @@ struct RoundFacts {
     // The target's output head alone (its pass holds it too), which a drafter without one reads
     // (facts_beside). Known of facts read off a file; the registry's records do not write it.
     std::optional<PassFacts> head;
+    // EngineSupport::head_keeps of the target's family: known as `head` is. Nought for greedy
+    // chats.
+    double head_keeps = 0;
 
     friend bool operator==(const RoundFacts&, const RoundFacts&) = default;
 };
@@ -182,6 +185,12 @@ inline constexpr double kLaunches     = 3.8;    // b: empty graph nodes a matrix
 inline constexpr double kRowWork      = 4.1e-4; // a: SM clocks a weight and row
 inline constexpr double kExpertRow    = 0.0137; // e: SM clocks a routed weight and row
 inline constexpr double kRecurrentRow = 32;     // r: SM clocks a recurrent column and row
+
+// The share of a head's rows that its bound keeps of a step of `streams` requests with `rows` rows
+// together: 1 - exp(-keeps C sqrt(T / C)). Requests read other tokens, the rows of one much the
+// same. Counted in sampled chats of Gemma 4 12B and 26B (DECISIONS 506).
+[[nodiscard]] double head_kept_share(double keeps, std::int32_t streams,
+                                     std::int32_t rows) noexcept;
 
 // The elements of a recurrent layer's state a column: a head's 128 x 128 over its 128 columns.
 inline constexpr double kStateRow = 128;

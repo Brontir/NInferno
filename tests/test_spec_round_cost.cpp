@@ -176,6 +176,20 @@ int main() {
         expect(near(whole.matrices - bounded.matrices, head - copy) &&
                    near(whole.launches, bounded.launches) && near(whole.row_work, bounded.row_work),
                "the copy's seconds stand in the head's place");
+        // Sampled chats of a family whose bound keeps rows pay for them, and for no more than the
+        // whole head.
+        const auto keeping = [&](double keeps) {
+            sp::RoundFacts own        = facts;
+            own.target.linears.back() = big;
+            own.head_keeps            = keeps;
+            return sp::StepPrices(own, card).terms({}, {}, 2)->matrices - bounded.matrices;
+        };
+        const double lone = 1.5 * sp::head_kept_share(0.03, 2, 2) * head;
+        expect(near(keeping(0.03), lone, 1e-6) && near(keeping(10), head - copy, 1e-6),
+               "the rows a bound keeps, and the whole head at most");
+        expect(near(sp::head_kept_share(0.03, 4, 16), 1 - std::exp(-0.03 * 8)) &&
+                   sp::head_kept_share(0, 4, 16) == 0,
+               "requests read other rows, one request's rows much the same");
         step(config("mtp:3"), sp::card_rates(75, 10, 1000000, 100), 1);
         expect(read("bf16", 4), "an RTX 20 has no BF16 products");
         // What the engine keeps beside a head holds what the rule says a call reads, and no less.
