@@ -820,6 +820,45 @@ int check_prepare_tails(cudaStream_t stream, int width = 3) {
                                      expected, {1.0e-4, 1.0e-4});
 }
 
+// Four full pool warps per CTA plus a trailing pool. The ordinary
+// joint path must agree with the masked path when all rows are live.
+int check_prepare_wide(cudaStream_t stream) {
+    constexpr int width = 3079;
+    Case c;
+    c.width    = width;
+    c.axes     = 1;
+    c.contexts = {0};
+    c.seed     = 41142;
+    Fixture f(c);
+    auto k  = bf16_random(width * 128, f.rng, -1.0F, 1.0F);
+    auto q  = bf16_random(width * 512, f.rng, -1.0F, 1.0F);
+    auto dk = upload_bf16(k.data(), k.size()), dq = upload_bf16(q.data(), q.size());
+    std::vector<int> pos(width);
+    std::iota(pos.begin(), pos.end(), 0);
+    auto dp = to_device_i32(pos), dv = to_device_i32({width});
+    DeviceBuffer output(q.size() * sizeof(float));
+    const auto prepare = [&](Tensor valid) {
+        output.fill(0x55);
+        f.d_pooled.fill(0x7f);
+        ops::Qwen4QsaRows rows{Tensor(dp.p, DType::I32, {width, 1}),
+                               Tensor(dp.p, DType::I32, {width, 1, 1}), valid,
+                               Tensor(f.d_table_rows.p, DType::I32, {1})};
+        Tensor query(output.p, DType::FP32, {128, 4, width, 1});
+        ops::qwen4_qsa_index_prepare(Tensor(dq.p, DType::BF16, {128, 4, width, 1}),
+                                     Tensor(dk.p, DType::BF16, {128, width, 1}), f.norms(), rows,
+                                     f.index_cache(), query, stream);
+        cuda_synchronize(stream);
+        return std::pair{from_device<std::uint32_t>(output.p, q.size()),
+                         from_device<std::uint16_t>(f.d_pooled.p, f.d_pooled.bytes / 2)};
+    };
+    const auto reference = prepare(Tensor(dv.p, DType::I32, {1}));
+    if (prepare(Tensor{}) != reference) {
+        std::fprintf(stderr, "wide QSA preparation disagrees with all-live metadata\n");
+        return 1;
+    }
+    return 0;
+}
+
 // Several layers can commit together. One unaligned layer sends the whole call down
 // the scalar path. Both layouts must keep the previous members of a partial pool.
 int check_commit_layers(cudaStream_t stream, ops::Qwen4QsaCount count) {
@@ -1874,6 +1913,7 @@ int main(int argc, char** argv) {
                         ? 1
                         : 0;
 
+    if (only.empty() || only == "prepare_wide") failures += check_prepare_wide(stream);
     // 2040: the first rows see every key, the last ones a selection.
     if (only.empty() || std::string("exact_widths").find(only) != std::string::npos)
         for (const auto storage : {KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256})
