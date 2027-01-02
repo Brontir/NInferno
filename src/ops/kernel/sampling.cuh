@@ -259,6 +259,7 @@ __launch_bounds__(kSampleMergeThreads) __global__ void sampling_group_finalize_s
     __syncthreads();
     if (!is_last) { return; }
 
+    const int position = logical_positions[col];
     sampling_merge_ordinary_group(sampling_adjusts(cfg), workspace, col, partial_blocks,
                                   group_count, cap, sort_storage, keys);
     // The final warp already owns all ranks. Preserve the sequential
@@ -307,8 +308,7 @@ __launch_bounds__(kSampleMergeThreads) __global__ void sampling_group_finalize_s
     prob[lane]      = p * scale;
     prob[lane + 32] = q * scale;
     __syncwarp();
-    const int rank =
-        sampling_draw_rank(cand_idx, prob, support, cfg, logical_positions[col], purpose);
+    const int rank = sampling_draw_rank(cand_idx, prob, support, cfg, position, purpose);
     if (tid == 0) {
         const int picked = cand_idx[rank];
         out[col]         = picked;
