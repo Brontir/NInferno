@@ -3405,6 +3405,28 @@ for odd T and for larger benchmark-only calls. Check T=1–128 including both en
 Test doubled parallelism at T=2 separately. A failure at T=2 would support restricting
 the paired route to at least two tokens per run.
 
+### Specialize role loops for the contiguous coded Gemma 4 call buffer
+
+- **Regime.** D256 coded prefill, no page table, bindings or stored-count tensor, single sequence, complete groups of 8 query and KV heads, one CTA per token. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  gemma4_fused/gemma4_fused.cu at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Paged rows were inconsistent on Ampere. A long sliding call
+  uses call_storage with one contiguous image of the request and a slot
+  per token. Reuse its slot across separate Q, K and V loops without
+  bringing any binding, mask or page-table branches into the CTA.
+- **Prediction.** 0.78 to 0.96 of the QKV kernel time for slot images, including rotated INT8. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 452 target cases, median stage time moved from
+  19.0862 to 16.8613 us. The geometric mean paired speedup was 1.109x.
+  The confirmation ranged from 1.038x to 1.198x per GPU.
+  359 cases cleared 1.05x, 27 lost and the weakest reached 0.978x.
+  Both arms passed the independent reference and byte checks.
+
 ### Complete Gemma 4 router blocks without increasing the grid
 
 The two-run experiment won every isolated case at T4 through T16, but in the live graph
