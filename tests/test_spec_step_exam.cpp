@@ -154,8 +154,8 @@ std::string board_name(std::uint32_t board) {
     return name;
 }
 
-// Whether this build multiplies on `board`. It ranks the kernels of its own architecture's boards by
-// the stored races (relative_fit_status) and takes the older rules for any other, so a board's
+// Whether this build multiplies on `board`. It ranks the kernels of its own architecture's boards
+// by the stored races (relative_fit_status) and takes the older rules for any other, so a board's
 // matrices have two prices: the one its server reads, and the one other builds' plans do.
 bool own_board(std::uint32_t board) {
     const auto* row = ninferno::find_gpu_facts(board);
@@ -1785,8 +1785,8 @@ int main(int argc, char** argv) {
             lose_little(ranked.of_measured, allowed->mean_loss, allowed->worst_loss) &&
             lose_little(ranked.of_derived, kDerivedMeanLoss, kDerivedWorstLoss);
         // A fault of the older rules alone is none in the boards' own build.
-        const bool own = std::ranges::all_of(
-            open_cells, [](const Cell* c) { return own_board(c->board); });
+        const bool own =
+            std::ranges::all_of(open_cells, [](const Cell* c) { return own_board(c->board); });
         expect(own || !holds(with, *allowed, "") || !chooses,
                source + " holds its limits with the cells open under " + issue +
                    ": take \"open\" off their rows in steady.json");
