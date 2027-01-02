@@ -13,7 +13,7 @@
 namespace ninferno::ops::detail {
 namespace {
 
-constexpr int kMoveBlock = 256;
+constexpr int kMoveBlock = 128;
 
 // A layer's binding, packed: the 62 layers of a launch and its other parameters stay within the
 // 4 KiB every architecture takes.
@@ -62,17 +62,22 @@ __launch_bounds__(kMoveBlock) void gemma4_kv_move_kernel(const __grid_constant__
         // Rows of the planes, as the scale planes count them.
         const std::int64_t first =
             layer.tables ? 0 : static_cast<std::int64_t>(binding) * layer.heads * layer.capacity;
-        for (int i = threadIdx.x; i < 2 * plane_words; i += blockDim.x) {
-            const int plane         = i >= plane_words;
-            const int head          = (i - plane * plane_words) >> shift;
-            const int chunk         = i & (chunks - 1);
-            const std::int64_t rows = first + static_cast<std::int64_t>(head) * layer.capacity;
-            char* const base        = layer.planes[plane];
-            reinterpret_cast<uint4*>(base + (rows + to) * layer.row_bytes)[chunk] =
-                reinterpret_cast<const uint4*>(base + (rows + from) * layer.row_bytes)[chunk];
-            if (chunk == 0 && layer.scales[plane] != nullptr) {
-                layer.scales[plane][rows + to] = layer.scales[plane][rows + from];
+        for (int i = threadIdx.x; i < plane_words; i += blockDim.x) {
+            const int head       = i >> shift;
+            const int chunk      = i & (chunks - 1);
+            const auto rows      = first + static_cast<std::int64_t>(head) * layer.capacity;
+            auto* const k        = reinterpret_cast<uint4*>(layer.planes[0]);
+            auto* const v        = reinterpret_cast<uint4*>(layer.planes[1]);
+            const auto src       = (rows + from) * chunks + chunk;
+            const auto dst       = (rows + to) * chunks + chunk;
+            const uint4 k_packet = k[src], v_packet = v[src];
+            if (chunk == 0 && layer.scales[0] != nullptr) {
+                const float sk = layer.scales[0][rows + from], sv = layer.scales[1][rows + from];
+                layer.scales[0][rows + to] = sk;
+                layer.scales[1][rows + to] = sv;
             }
+            k[dst] = k_packet;
+            v[dst] = v_packet;
         }
     }
 }
