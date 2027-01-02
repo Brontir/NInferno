@@ -3367,11 +3367,13 @@ inline constexpr bool kRmmaAhead =
 // NVFP4's SwiGLU on eight K warps and 24 or 32 columns too: the exact profile's tile from 17 tokens
 // on. Uncapped it took 137 to 155 registers, and an SM held one CTA where its 128 x 2 threads
 // leave room for two. At 28 and 32 tokens, RTX 4060 Ti, 24576 x 4096 654 and 659 us against 446
-// and 448, 34816 x 5120 1069 and 1082 against 819 and 831 (DECISIONS 524).
+// and 448, 34816 x 5120 1069 and 1082 against 819 and 831 (DECISIONS 524). From sm_80 on no
+// capped kernel has a stack; sm_75's would take 120 bytes and sm_70's 168 and 224.
 template <class Decoder, class Schedule, Epilogue E>
 inline constexpr bool kRmmaTwoBlocks =
-    std::is_same_v<Decoder, Nvfp4Decoder> && E == Epilogue::SwiGlu && Schedule::kWarpsM == 1 &&
-    Schedule::kWarpsK == 8 && Schedule::kMTiles == 1 && Schedule::kNTiles >= 3;
+    NINFERNO_BUILD_ARCH >= 80 && std::is_same_v<Decoder, Nvfp4Decoder> && E == Epilogue::SwiGlu &&
+    Schedule::kWarpsM == 1 && Schedule::kWarpsK == 8 && Schedule::kMTiles == 1 &&
+    Schedule::kNTiles >= 3;
 template <class Decoder, class Schedule, Epilogue E, bool Latency = false>
 inline constexpr int
     kRmmaMinBlocks = kRmmaTwoBlocks<Decoder, Schedule, E> ? 2
