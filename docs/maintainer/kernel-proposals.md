@@ -6629,6 +6629,25 @@ A T24 replay on RTX 5070 Ti reached 0.9951×. The original FP32 gates
 can vary between GPU families. Compare every candidate with the baseline on the same board.
 The gdn_gating_proj correctness test passed on 4070 Ti, 4070 Ti Super, 4090, Quadro GV100.
 
+### Decode context projection operands in their consuming warps
+
+- **Regime.** DFlash2 Q8G32 RowSplit projection into five layer rings, hidden 5120, 33 through 2048 packed columns on SM80+. Time together with the original post-K stage where applicable. Keep the existing group split for shorter calls. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/context_kv_materialize/materialize.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Each warp reassembles four unscaled BF16 pairs from a swizzled tile of signed bytes. Replace the expanded BF16 code plane and four barriers by two sets of compact planes, one barrier per K tile and one shared-memory lifetime boundary at the epilogue. Load scales as four-byte pairs because the operator accepts this alignment.
+- **Prediction.** 0.6 to 0.94 of the existing stage. Long columns, drier caches and devices with fast barriers may gain less. Validate shifted scale pointers independently. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 220 target cases, median stage time moved from
+  477.3227 to 412.5867 us. The geometric mean paired speedup was 1.342x.
+  The confirmation ranged from 1.139x to 1.547x per GPU.
+  220 cases cleared 1.05x, 0 lost and the weakest reached 1.075x.
+  Both arms passed the independent reference and byte checks.
+
 ### Issue DFlash context partials ahead of their weights on small grids
 
 - **Regime.** Plain and windowed drafter attention, D64 and D128, a 32-slot panel on grids up to three CTAs per SM. The gap map has no isolated row for this attention-side
