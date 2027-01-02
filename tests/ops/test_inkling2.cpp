@@ -378,8 +378,8 @@ int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
 
 // Compare the combined visit with the two operators checked separately
 // against the FP64 references. Include inactive rows and partial history.
-int prepare_append_case(int tokens, bool paged, bool direct = false) {
-    constexpr int d = 128, dr = 16, hq = 12, hkv = 4, c = d * hkv, batch = 3;
+int prepare_append_case(int tokens, bool paged, bool direct = false, int hq = 12) {
+    constexpr int d = 128, dr = 16, hkv = 4, c = d * hkv, batch = 3;
     const int n = tokens * batch, size = n * (2 * c + (d + dr) * hq), plane = 128 * c * batch;
     const auto host = bf16_values(size, 753u, -2, 2);
     auto a = to_device_bf16(host), b = to_device_bf16(host);
@@ -1328,6 +1328,11 @@ int main() {
         failures += prepare_append_case(t, false, true);
         failures += prepare_append_case(t, true, true);
     }
+    // 12,288 query rows. Exercise the saturated half-warp
+    // path with direct writes as well as an odd-head control.
+    failures += prepare_append_case(64, false, true, 64);
+    failures += prepare_append_case(64, true, true, 64);
+    failures += prepare_append_case(64, true, true, 63);
     failures += prepare_case(true, 81u);
     failures += prepare_case(true, 83u, 15, 6);      // two unused warps in the final CTA
     failures += prepare_case(false, 84u, 12, 4, 17); // generic relative width

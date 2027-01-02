@@ -1025,6 +1025,53 @@ __device__ __forceinline__ void prepare_kv_only(const StripeParams& p, int row, 
     for (int j = 0; j < 4; ++j) out[lane + 32 * j] = __float2bfloat16(values[j] * f);
 }
 
+__global__ void prepare_two_queries_kernel(const __grid_constant__ StripeParams p) {
+    const int t      = blockIdx.y;
+    const int stripe = blockIdx.x * 4 + (threadIdx.x >> 5);
+    if (stripe >= p.q_heads / 2) {
+        prepare_kv_only(p, stripe + p.q_heads / 2, t);
+        return;
+    }
+    const int row = stripe * 2 + ((threadIdx.x >> 4) & 1), lane = threadIdx.x & 15;
+    const auto at = static_cast<std::int64_t>(t) * p.q_heads + row;
+    auto* const q = reinterpret_cast<__nv_bfloat162*>(p.q) + at * 64;
+    auto* const r = p.r + at * 16;
+    const auto* const gain =
+        reinterpret_cast<const float2*>(p.q_clip) + static_cast<std::int64_t>(row) * 64;
+    const float z =
+        __bfloat162float(r[lane]) * p.rel_clip[static_cast<std::int64_t>(row) * 16 + lane];
+    float rr = z * z;
+    float2 x[4];
+    float lo = 0, hi = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int c  = lane + 16 * i;
+        const auto a = __bfloat1622float2(q[c]);
+        const auto b = gain[c];
+        x[i]         = make_float2(a.x * b.x, a.y * b.y);
+        lo += x[i].x * x[i].x;
+        hi += x[i].y * x[i].y;
+    }
+    // Scalar XOR 16,8,4,2 within each channel. Adjacent lanes
+    // meet only after the four steps, at the scalar XOR 1.
+#pragma unroll
+    for (int j = 8; j; j >>= 1) {
+        lo += __shfl_xor_sync(0xffffffffU, lo, j, 16);
+        hi += __shfl_xor_sync(0xffffffffU, hi, j, 16);
+        rr += __shfl_xor_sync(0xffffffffU, rr, j, 16);
+    }
+    float tau = 1.f;
+    if (p.full) {
+        const float pos = static_cast<float>(p.positions[t]) + 1.f;
+        tau             = 1.f + p.alpha * logf(fmaxf(1.f, pos / p.floor));
+    }
+    const float qr = p.qk_clip / fmaxf(sqrtf(lo + hi), p.qk_clip) * tau;
+    const float f  = p.rel_clip_value / fmaxf(sqrtf(rr), p.rel_clip_value) * tau;
+    r[lane]        = __float2bfloat16(z * f);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) q[lane + 16 * i] = __floats2bfloat162_rn(x[i].x * qr, x[i].y * qr);
+}
+
 __global__ void prepare_to_cache_kernel(const __grid_constant__ StripeParams p) {
     const int row = blockIdx.x * 4 + (threadIdx.x >> 5);
     const int t   = blockIdx.y;
@@ -2179,7 +2226,15 @@ void inkling2_prepare_to_cache(Tensor& q, const Tensor& k, const Tensor& v, Tens
     need(params.append, "inkling2_prepare_to_cache", "missing cache");
     const auto p = prepare_args(q, k, v, r, q_clip, rel_clip, positions, params);
     const dim3 grid((p.q_heads + 2 * p.kv_heads + 3) / 4, q.ne[2]);
-    prepare_to_cache_kernel<<<grid, 128, 0, stream>>>(p);
+    // Keep at least 32 query warps per SM after packing.
+    if (!(p.q_heads % 2) && std::int64_t(p.q_heads) * q.ne[2] >= 64LL * device_class().sms &&
+        reinterpret_cast<std::uintptr_t>(p.q) % alignof(__nv_bfloat162) == 0 &&
+        reinterpret_cast<std::uintptr_t>(p.q_clip) % alignof(float2) == 0) {
+        const dim3 packed((p.q_heads / 2 + 2 * p.kv_heads + 3) / 4, q.ne[2]);
+        prepare_two_queries_kernel<<<packed, 128, 0, stream>>>(p);
+    } else {
+        prepare_to_cache_kernel<<<grid, 128, 0, stream>>>(p);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
