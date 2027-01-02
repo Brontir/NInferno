@@ -269,8 +269,21 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
     assessment.transfer_requirements.insert(assessment.transfer_requirements.end(),
                                             moves.transfers.begin(), moves.transfers.end());
     assessment.needs_transfer = !assessment.transfer_requirements.empty();
-    assessment.physically_feasible =
-        physical_peak_fits(assessment.implementation->demand.physical_peak_additional);
+    const detail::PhysicalResources& peak =
+        assessment.implementation->demand.physical_peak_additional;
+    assessment.physically_feasible = physical_peak_fits(peak);
+    // An anchor on Host keeps its place until the capture that replaces it is published, and with a
+    // full Host the capture finds none beside it. One that is the sequence's alone can go first: a
+    // capture given up after that costs an anchor that was to go.
+    if (!assessment.physically_feasible && !publish_shared && !recycled &&
+        selected_anchor_replacement != nullptr &&
+        state_store->checkpoint_references(selected_anchor_replacement->state) == 1 &&
+        state_store->source_pins(selected_anchor_replacement->state) == 0 &&
+        physical_peak_fits(positive_resource_difference(
+            peak, state_resources(selected_anchor_replacement->state)))) {
+        assessment.implementation->anchor_goes_first = true;
+        assessment.physically_feasible               = true;
+    }
     // What a later restore at this frontier costs, priced for the capture planner against the
     // prefill it saves: the StateImage back to the active Device slot, and for a shared
     // publication the KV pages it copied. A private checkpoint keeps its KV pages in the
@@ -402,9 +415,24 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
         skip_capture(std::move(offer));
         return runtime::ContextTransactionReserveStatus::Aborted;
     }
-    const CaptureAssessment assessment =
+    CaptureAssessment assessment =
         inspect_capture(offer, exact_shared, replacement, private_replacement,
                         permit_shared_publication, waiting_admissions);
+    if (!pressure && assessment.implementation->anchor_goes_first) {
+        SequenceState& owner = active_sequence(ContractAccess::lane(offer).value);
+        const auto anchor =
+            std::find_if(owner.long_anchors.begin(), owner.long_anchors.end(),
+                         [&](const LongAnchorCheckpoint& item) {
+                             return item.frontier == private_replacement->frontier &&
+                                    item.ordinal == private_replacement->ordinal;
+                         });
+        (void)release_checkpoint_reference(anchor->state);
+        owner.long_anchors.erase(anchor);
+        private_replacement.reset();
+        advance_resource_revision();
+        assessment = inspect_capture(offer, exact_shared, replacement, private_replacement,
+                                     permit_shared_publication, waiting_admissions);
+    }
     if (!assessment.publishes_private && !assessment.publishes_shared) {
         skip_capture(std::move(offer));
         return runtime::ContextTransactionReserveStatus::Aborted;
