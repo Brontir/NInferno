@@ -14405,6 +14405,25 @@ FinalCheck alone gave 1.037×. The full in-place sweep passed on all 254
 eligible widths. Keep longer grids on the original path, since the screen
 dipped to 0.992× there. The timings cover just the operation.
 
+### Use aligned half-warp queries on saturated Inkling pages
+
+- **Regime.** Inkling direct preparation with an even number of query heads, one query-warp residency worth of 64 rows per SM after pairing. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The unbounded half-warp experiment lost up to 12.5% on short grids. Match the packed residual row to the 16 live relative terms only if at least 32 query warps per SM remain after packing. Run the exact scalar XOR tree on two BF16 channels per lane. Preserve the existing direct K and V warps from #2613.
+- **Prediction.** 0.73 to 0.94 of baseline. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1016 target cases, median stage time moved from
+  7.2608 to 5.9784 us. The geometric mean paired speedup was 1.169x.
+  The confirmation ranged from 1.070x to 1.267x per GPU.
+  874 cases cleared 1.05x, 26 lost and the weakest reached 0.989x.
+  Both arms passed the independent reference and byte checks.
+
 ### One warp for paired Inkling depth scores
 
 - **Count.** At most 16 live totals per CTA for the paired grid.
