@@ -1974,9 +1974,11 @@ void test_choice_activations() {
             };
             pr::SpeculationSubject subject = in(asked);
             std::vector<Mode> resolved;
-            subject.at_activations = [&](Mode mode) {
-                resolved.push_back(mode);
-                return in(mode);
+            subject.at_key = [&](const auto& change) {
+                ninferno::spec::GpuKey key;
+                change(key);
+                resolved.push_back(key.activations);
+                return in(key.activations);
             };
             const pr::LaunchPlanOptions o =
                 pr::launch_options({.max_context = 32768, .max_concurrency = 1});

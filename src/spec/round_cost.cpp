@@ -378,10 +378,9 @@ struct StepPrices::Impl {
         const bool native =
             device_features_for(card.compute_capability / 10, card.compute_capability % 10)
                 .mma_bf16_native;
-        const auto phase =
-            mode == Mode::None ? ops::HeadPhase::PlainStep : ops::HeadPhase::Verify;
-        PassFacts read = facts.target;
-        bool any       = false;
+        const auto phase = mode == Mode::None ? ops::HeadPhase::PlainStep : ops::HeadPhase::Verify;
+        PassFacts read   = facts.target;
+        bool any         = false;
         for (LinearGroup& g : read.linears) {
             const auto format = g.head ? format_of_facts(g.format) : std::nullopt;
             if (format && ops::head_call(phase, *format, g.n, g.k, rows, native).bound) {

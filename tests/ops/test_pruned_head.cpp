@@ -771,8 +771,8 @@ int heard(const Head& head) {
 // What the price of a round counts for a call (ops::head_call) is what the op keeps and reads.
 int rule() {
     int failures = 0;
-    for (const auto& [rows, k] : {std::pair{248320, 4096}, std::pair{262144, 2816},
-                                 std::pair{201088, 2880}}) {
+    for (const auto& [rows, k] :
+         {std::pair{248320, 4096}, std::pair{262144, 2816}, std::pair{201088, 2880}}) {
         const auto kept = ops::head_bound_bytes(rows, k);
         const auto read = ops::head_call(ops::HeadPhase::Verify, QType::BF16, rows, k,
                                          ops::kPrunedHeadColumns, true);

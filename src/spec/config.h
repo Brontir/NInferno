@@ -24,6 +24,7 @@ enum class Mode : std::uint8_t { None, Mtp, DFlash, DFlash2, Ngram };
 class ModeSet {
 public:
     [[nodiscard]] constexpr bool has(Mode mode) const noexcept { return (bits_ & bit(mode)) != 0; }
+
     constexpr void add(Mode mode) noexcept { bits_ |= bit(mode); }
 
     friend bool operator==(const ModeSet&, const ModeSet&) = default;
@@ -32,6 +33,7 @@ private:
     [[nodiscard]] static constexpr std::uint32_t bit(Mode mode) noexcept {
         return 1U << static_cast<unsigned>(mode);
     }
+
     std::uint32_t bits_ = 0;
 };
 

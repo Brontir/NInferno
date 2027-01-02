@@ -14,8 +14,8 @@ inline constexpr std::int32_t kPrunedHeadColumns = 32;
 // The format of the copy that such a call reads whole in the head's place, two fifths of its bytes.
 inline constexpr QType kHeadCopyFormat = QType::Q6_G64_FP16;
 
-// Whether a head can have a bound: BF16, whole groups of 64 along K, whole vectors along the rows, on a
-// device whose tensor cores take BF16 (`mma_bf16_native`, core/device_class.h).
+// Whether a head can have a bound: BF16, whole groups of 64 along K, whole vectors along the rows,
+// on a device whose tensor cores take BF16 (`mma_bf16_native`, core/device_class.h).
 [[nodiscard]] constexpr bool head_bound_supports(QType format, std::int64_t rows, std::int64_t k,
                                                  bool mma_bf16_native) noexcept {
     return format == QType::BF16 && rows > 0 && rows % 8 == 0 && k > 0 && k % 64 == 0 &&
