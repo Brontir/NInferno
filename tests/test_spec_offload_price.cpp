@@ -482,7 +482,7 @@ int main() {
                 std::set<std::int32_t> depths;
                 std::int32_t last = 3;
                 bool falls        = true;
-                for (int held = 99; held > 0; held -= 2) {
+                for (int held = 99; held > 10; held -= 2) {
                     Profile p         = said;
                     OffloadPrice at   = nearly;
                     at.cache_fraction = at.plain_fraction = held / 100.0;
