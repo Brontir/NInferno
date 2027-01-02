@@ -8823,6 +8823,12 @@ This retains the selector's existing price for GGML preparation.
   1820 cases cleared 1.05x, 0 lost and the weakest reached 1.019x.
   Both arms passed the independent reference and byte checks.
 
+### Put four short GDP groups into two warps on busy grids
+
+The grouped and contiguous paths profit from packed half warps. Use four groups for widths up to 128 when groups divide by four and there are at least 16 original group CTAs per SM. All other calls keep the one-warp layout. Compare generated data and output guards with the previous kernel across all widths up to 128, padded strides, partial and odd group counts. Require >=5% on two architectures and exact results, predict 20 to 70% on long prompts.
+
+Measured against 81784a18b on generated inputs. All / 5.861 / 3.728 / 1.572× / 1543/1620 / 10 / 0.944× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The strided subset alone reaches 1.573× in 810 active cases, minimum 0.946×. The harness launches on an ordinary stream. It does not time the dependent scan or any overlap with projection.
+
 ### CH. Reuse an activation slab across the four grouped Down row warps
 
 - **Regime.** Qwen3.8 Flash-Next Q2_0 H2560 F640 down: four

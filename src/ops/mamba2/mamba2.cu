@@ -451,29 +451,34 @@ struct GroupedInput {
     std::int64_t token_stride;
 };
 
-__device__ const __nv_bfloat16* norm_group(const __nv_bfloat16* y, int rows, int r0) {
+__device__ const __nv_bfloat16* norm_group(const __nv_bfloat16* y, int rows, int r0, int) {
     return y + static_cast<std::int64_t>(blockIdx.y) * rows + r0;
 }
 
-__device__ const __nv_bfloat16* norm_group(GroupedInput y, int, int) {
-    return y.ptr + blockIdx.y * y.token_stride + blockIdx.x * y.group_stride;
+__device__ const __nv_bfloat16* norm_group(GroupedInput y, int, int, int gi) {
+    return y.ptr + blockIdx.y * y.token_stride + gi * y.group_stride;
 }
 
-// The same norm by one warp per (group, column), for a group of at most 32 * 8 * Runs features in
-// 16-byte runs: lane l holds runs l, l + 32, ... of y, z and the gain in registers, so each is read
-// once (the CTA form reads y and z twice, two features a thread, and reduces through shared
-// memory). Launched as the scan's programmatic dependent: the gain (a weight) loads before the
-// wait; y and z after it - z is the input projection's, and the projection, the conv and the scan
-// each release their dependent early, so only the scan's completion orders it. y and z are not
+// The same norm by at most one warp per (group, column), for a group of at most 32 * 8 * Runs
+// features in 16-byte runs: lane l holds runs l, l + 32, ... of y, z and the gain in registers, so
+// each is read once (the CTA form reads y and z twice, two features a thread, and reduces through
+// shared memory). Launched as the scan's programmatic dependent: the gain (a weight) loads before
+// the wait; y and z after it - z is the input projection's, and the projection, the conv and the
+// scan each release their dependent early, so only the scan's completion orders it. y and z are not
 // const __restrict__: nvcc hoisted their read-only loads above griddepcontrol.wait (Runs = 4).
-template <int Runs, class Input = const __nv_bfloat16*>
-__global__ void __launch_bounds__(32)
+template <int Runs, int Groups = 1, class Input = const __nv_bfloat16*>
+__global__ void __launch_bounds__(Groups == 4 ? 64 : 32)
     gated_norm_warp_kernel(Input y, const __nv_bfloat16* z, std::int64_t ldz,
                            const __nv_bfloat16* __restrict__ w, int rows, int group, float eps,
                            __nv_bfloat16* __restrict__ out) {
     if (threadIdx.x == 0) pdl::trigger_dependents();
-    const int lane         = static_cast<int>(threadIdx.x);
-    const int r0           = static_cast<int>(blockIdx.x) * group;
+    // Up to 128 features need only sixteen lanes. The omitted
+    // XOR 16 adds the unused half warp's zero to a sum of squares.
+    static_assert(Groups == 1 || (Groups == 4 && Runs == 1));
+    constexpr int width    = Groups == 4 ? 16 : 32;
+    const int lane         = threadIdx.x % width;
+    const int gi           = blockIdx.x * Groups + threadIdx.x / width;
+    const int r0           = gi * group;
     const std::int64_t col = blockIdx.y;
     uint4 zr[Runs], wr[Runs], yr[Runs];
 #pragma unroll
@@ -486,7 +491,7 @@ __global__ void __launch_bounds__(32)
     for (int i = 0; i < Runs; ++i) {
         const int f = (lane + 32 * i) * 8;
         if (f < group) {
-            yr[i] = *reinterpret_cast<const uint4*>(norm_group(y, rows, r0) + f);
+            yr[i] = *reinterpret_cast<const uint4*>(norm_group(y, rows, r0, gi) + f);
             zr[i] = *reinterpret_cast<const uint4*>(z + col * ldz + r0 + f);
         }
     }
@@ -503,7 +508,8 @@ __global__ void __launch_bounds__(32)
             sum     = fmaf(v[i][j], v[i][j], sum);
         }
     }
-    for (int off = 16; off > 0; off >>= 1) sum += __shfl_xor_sync(0xffffffffU, sum, off);
+    for (int off = width / 2; off > 0; off >>= 1)
+        sum += __shfl_xor_sync(0xffffffffU, sum, off, width);
     const float inv = rsqrtf(sum / static_cast<float>(group) + eps);
 #pragma unroll
     for (int i = 0; i < Runs; ++i) {
@@ -521,6 +527,12 @@ __global__ void __launch_bounds__(32)
     }
 }
 
+// Four groups share a two-warp CTA when the original grid has
+// at least sixteen groups per SM. Keep sparse grids spread out.
+bool four_norm_groups(int group, int groups, int tokens) {
+    return group <= 128 && groups % 4 == 0 &&
+           std::int64_t(groups) * tokens >= 16LL * device_class().sms;
+}
 bool aligned16(const void* p) { return reinterpret_cast<std::uintptr_t>(p) % 16 == 0; }
 
 std::int64_t column_stride(const Tensor& t, const char* name) {
@@ -865,7 +877,11 @@ void mamba2_gated_norm(const Tensor& y, const Tensor& z, const Tensor& weight, s
             CUDA_CHECK(pdl::launch({grid, dim3(32), 0, stream}, device_class().features.pdl, false,
                                    kernel, yp, zp, ldz, wp, rows, group, eps, op));
         };
-        if (runs == 1) {
+        if (four_norm_groups(group, rows / group, t)) {
+            CUDA_CHECK(pdl::launch({dim3(rows / group / 4, t), dim3(64), 0, stream},
+                                   device_class().features.pdl, false, gated_norm_warp_kernel<1, 4>,
+                                   yp, zp, ldz, wp, rows, group, eps, op));
+        } else if (runs == 1) {
             launch(gated_norm_warp_kernel<1>);
         } else if (runs == 2) {
             launch(gated_norm_warp_kernel<2>);
@@ -897,10 +913,12 @@ bool try_mamba2_gated_norm_grouped(const Tensor& y, const Tensor& z, const Tenso
     const auto* zp = static_cast<const __nv_bfloat16*>(z.data);
     const auto* wp = static_cast<const __nv_bfloat16*>(weight.data);
     auto* op       = static_cast<__nv_bfloat16*>(out.data);
-    const dim3 grid(groups, t);
-    CUDA_CHECK(pdl::launch({grid, dim3(32), 0, stream}, device_class().features.pdl, false,
-                           gated_norm_warp_kernel<1, GroupedInput>, input, zp, z.nb[1] / 2, wp,
-                           rows, group, eps, op));
+    const bool four = four_norm_groups(group, groups, t);
+    const dim3 grid(four ? groups / 4 : groups, t);
+    const auto kernel = four ? gated_norm_warp_kernel<1, 4, GroupedInput>
+                             : gated_norm_warp_kernel<1, 1, GroupedInput>;
+    CUDA_CHECK(pdl::launch({grid, dim3(four ? 64 : 32), 0, stream}, device_class().features.pdl,
+                           false, kernel, input, zp, z.nb[1] / 2, wp, rows, group, eps, op));
     return true;
 }
 
