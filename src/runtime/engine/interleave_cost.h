@@ -181,13 +181,14 @@ inline constexpr std::uint64_t kJointPromptWaitNs = 5'000'000;
 // that wait for one another's do not. `call_ns`: what a short prompt's own call last took (0: none
 // was timed), nearly all of it the read of the weights that sharing saves. Twice the copies, for
 // they are a price and the call is a time.
-[[nodiscard]] inline bool joint_prompts_pay(const ContextMachineCostModel& model, TransferWork state,
-                                            std::uint64_t call_ns) noexcept {
-    const std::uint64_t copies = interleave_detail::add(
-        model.transfer_ns(ContextTransferDirection::HostToDevice, state),
-        model.transfer_ns(ContextTransferDirection::DeviceToHost, state));
+[[nodiscard]] inline bool joint_prompts_pay(const ContextMachineCostModel& model,
+                                            TransferWork state, std::uint64_t call_ns) noexcept {
+    const std::uint64_t copies =
+        interleave_detail::add(model.transfer_ns(ContextTransferDirection::HostToDevice, state),
+                               model.transfer_ns(ContextTransferDirection::DeviceToHost, state));
     return interleave_detail::mul(copies, 2) <= call_ns;
 }
+
 // The widest call that tells it, in tokens.
 inline constexpr std::uint32_t kShortPromptTokens = 256;
 

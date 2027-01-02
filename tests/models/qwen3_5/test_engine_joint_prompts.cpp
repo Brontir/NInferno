@@ -221,16 +221,19 @@ void test_long_beside_short() {
     check_state(engine, "a long prompt among short ones");
 }
 
-// With fewer places for states on the card than requests a prompt's state goes over the bus, and the
-// prompts are read together only where the copies cost little beside a call (joint_prompts_pay).
+// With fewer places for states on the card than requests a prompt's state goes over the bus, and
+// the prompts are read together only where the copies cost little beside a call
+// (joint_prompts_pay).
 void test_states_on_host() {
     using namespace std::chrono_literals;
     namespace rt = ninferno::runtime;
+
     struct Case {
         std::uint32_t states;
         bool slow_bus;
         bool joins;
     };
+
     for (const Case& c : {Case{7, false, true}, Case{7, true, false}, Case{8, true, true}}) {
         ninferno::EngineOptions options          = options_with(ninferno::SpeculativeBackend::None);
         options.context_cache.device_state_slots = c.states;
