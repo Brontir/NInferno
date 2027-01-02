@@ -31,11 +31,28 @@ namespace ninferno::models::inkling2 {
 // at channel offsets 0, KV, 2 KV, 2 KV + H; Inkling2ConvState::slots naming each batch row's ring;
 // the call gives it the positions). With `stored` (I32 [B]) batch row b writes the state of its
 // first stored[b] columns only (a verify's padding); the kv layers name the same.
+// Consecutive columns of one prompt whose convolution states end in one place: a later piece goes
+// on from where the one before it ended, and leaves that as it was.
+struct ConvPiece {
+    std::vector<ops::Inkling2ConvState> conv; // one a visit slot, `slots` naming one ring
+    std::int32_t slot    = 0;                 // that ring, as the host knows it
+    std::int32_t columns = 0;
+};
+
+// A prompt's columns in a call over those of several requests, or in one past a checkpoint.
+struct PromptPart {
+    std::vector<ops::Gemma4KvLayer> kv; // one a visit slot
+    std::vector<ConvPiece> pieces;      // its columns in order
+};
+
 struct Bindings {
     std::span<const ops::Gemma4KvLayer> kv;
     std::span<const ops::Inkling2ConvState> conv;
     std::int32_t batch = 1;
     Tensor stored;
+    // The prompts of one or several requests (batch 1, `kv`, `conv` and `stored` empty): their
+    // columns follow one another, and each part keeps and reads its own state.
+    std::span<const PromptPart> parts;
 };
 
 class Pass {
@@ -71,6 +88,9 @@ public:
     std::function<void(const char* name, std::int32_t visit, const Tensor& value)> observe;
 
 private:
+    // Whether `bound` has the visit slots and the columns of a call of `tokens`.
+    [[nodiscard]] bool binds(const Bindings& bound, std::int32_t tokens) const;
+
     const Model& model_;
     const Config& c_;
     std::vector<Visit> visits_;

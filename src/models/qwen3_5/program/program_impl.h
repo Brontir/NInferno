@@ -630,6 +630,9 @@ struct RequestControl {
         bool finite                         = true;
         ReusePath reuse                     = ReusePath::Root;
         MtpBridgeMode mtp_bridge            = MtpBridgeMode::None;
+        // The checkpoint on Host alone whose copy the sequence starts from, until
+        // keep_restored_checkpoints has looked at it.
+        StateImageHandle restored;
 
         // What the prompt's end leaves on the host: the first token, its log probabilities where
         // the request asks for them, whether its row faulted, and the first drafts.
@@ -863,6 +866,7 @@ public:
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
     void copy_checkpoints_ahead(std::uint32_t requests);
+    void keep_restored_checkpoints();
     void report_copies_ahead(RuntimeStats& out) const noexcept;
     [[nodiscard]] detail::PhysicalResources admission_capacity() const noexcept;
     [[nodiscard]] bool isolated_request_feasible(const RequestBasePlan& base) const noexcept;
@@ -1275,6 +1279,7 @@ private:
     std::uint64_t copies_ahead_  = 0;
     double copies_ahead_seconds_ = 0;
     std::uint64_t moves_ahead_   = 0;
+    bool restored_lacks_image_   = false; // keep_restored_checkpoints found none that could go
     // Completion of the last steady speculative commit tail (ReplaySSM fold) on device.stream.
     CudaCompletionEvent speculative_tail_ready_;
     std::vector<TokenId> materialization_ledger_;
