@@ -459,6 +459,29 @@ struct Fixture {
         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, batch}),
                                      Tensor(d_ik.p, DType::BF16, {128, width, batch}), norms(),
                                      rows, cache, query, stream);
+        if (batch == 1 && all_live && width >= 16) {
+            // The suffix can start inside a pool. Its queries retain the original
+            // ranks and the same call must still produce every completed pool.
+            const int begin = width - 3;
+            DeviceBuffer scratch(std::size_t(width) * 512 * sizeof(float));
+            scratch.fill(0x55);
+            Tensor suffix(scratch.p, DType::FP32, {128, 4, width, 1});
+            cuda_synchronize(stream);
+            auto expected = from_device<std::uint32_t>(query.data, std::size_t(width) * 512);
+            std::fill_n(expected.begin(), std::size_t(begin) * 512, 0x55555555U);
+            const auto full_pools = from_device<std::uint16_t>(d_pooled.p, pool_values);
+            auto reset            = to_device(pools_before);
+            auto copy             = cache;
+            copy.pooled.data      = reset.p;
+            ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, 1}),
+                                         Tensor(d_ik.p, DType::BF16, {128, width, 1}), norms(),
+                                         rows, copy, suffix, stream, nullptr, begin);
+            cuda_synchronize(stream);
+            check(from_device<std::uint32_t>(scratch.p, expected.size()) == expected,
+                  label + ": partial query writes");
+            check(from_device<std::uint16_t>(reset.p, pool_values) == full_pools,
+                  label + ": every pool across a dense cut");
+        }
         DeviceArena selected(ops::qwen4_qsa_selection_bytes(max_keys, width, batch) + (1 << 20));
         const auto masked_bytes = [&](int rows_planned) {
             return ops::qwen4_qsa_masked_attention_workspace_bytes(
