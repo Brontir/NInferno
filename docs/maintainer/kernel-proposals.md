@@ -4410,6 +4410,28 @@ on four cards. At 121000 keys selection dominates and the chain gained
 only 0.32 to 3.19%. No model throughput estimate follows from these runs.
 Keep the coded path and the synchronous fallback unchanged.
 
+### Amortize the Ada QSA page queue over at least four steps
+
+- **Regime.** SM89 Qwen4 score tiles of more than twelve queries and four to eight key steps per CTA. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_qsa/index.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The two- and three-step queue lost up to 10% at the wave edges.
+  Filling all 32 lanes is useful when at least half the page
+  indices serve the current CTA. Keep shorter walks and all
+  other builds on the original issue loop.
+- **Prediction.** 0.64 to 0.94 of current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 803 target cases, median stage time moved from
+  32.8533 to 25.4293 us. The geometric mean paired speedup was 1.209x.
+  The confirmation ranged from 1.207x to 1.229x per GPU.
+  789 cases cleared 1.05x, 3 lost and the weakest reached 0.959x.
+  Both arms passed the independent reference and byte checks.
+
 ### Let one warp finish the prefetch predictions after all experts score
 
 Prediction at 1bf0bcb3b. NemoChonk with offloaded experts uses the

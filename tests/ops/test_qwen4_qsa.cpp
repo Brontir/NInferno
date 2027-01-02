@@ -1582,6 +1582,18 @@ int main(int argc, char** argv) {
             h.seed     = 2050 + width;
             cases.push_back(h);
         }
+        // A ragged score walk spanning noncontiguous pages. The
+        // final stage does not have keys for every warp.
+        {
+            Case h;
+            h.name     = "wide_score_walk";
+            h.width    = 65;
+            h.contexts = {33041, 3685};
+            h.valid    = {65, 33};
+            h.heads    = 24;
+            h.seed     = 4872;
+            cases.push_back(h);
+        }
         // Decode scores across the two-way and four-way head split.
         for (const int context : {3000, 10020}) {
             Case h;
