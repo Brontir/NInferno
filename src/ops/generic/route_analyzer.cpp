@@ -2112,6 +2112,8 @@ const ArchRoutes& arch_routes(const std::string& arch) {
         std::string name = "rmma.m" + std::to_string(m) + ".n" + std::to_string(nn) + ".w" +
                            std::to_string(wm) + "x" + std::to_string(wk);
         if (cl != 1) name += ".c" + std::to_string(cl);
+        // A tile that the launch takes in place of a schedule (rmma_nvfp4_tiles) is no route.
+        if (!detail::generic::parse_route(name)) continue;
         (cl == 1 ? it->second.rmma : it->second.clustered)[d].insert(std::move(name));
     }
     for (const auto& [key, f] : kf::section_rows(arch, "r8")) {
