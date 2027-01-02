@@ -425,9 +425,8 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         if (ahead->features) { prefill_ahead->features = ahead->features->bind(backing); }
     }
     constexpr std::size_t kSmallState = std::size_t{1} << 20; // a family without one: a hidden
-    joins_prompts                     = model.traits().joint_prompts &&
-                    (plan.persistent.state_images.host.image_bytes <= kSmallState ||
-                     context_cache.device_state_slots.value_or(0) >= max_concurrency);
+    prompt_states_on_host = plan.persistent.state_images.host.image_bytes > kSmallState &&
+                            context_cache.device_state_slots.value_or(0) < max_concurrency;
     if (plan.persistent.score_hidden) {
         score_hidden = plan.persistent.score_hidden->bind(backing);
     }

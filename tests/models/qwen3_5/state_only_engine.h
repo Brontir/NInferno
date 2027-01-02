@@ -797,7 +797,8 @@ public:
     using Core = rt::EngineCore<SteppedInstance>;
 
     explicit Served(ninferno::EngineOptions options, std::int32_t state_dim = 8,
-                    std::uint32_t ring_window = 0)
+                    std::uint32_t ring_window        = 0,
+                    rt::ContextMachineCostModel cost = rt::generic_context_machine_cost_model())
         : options_(rt::normalize_engine_options(std::move(options))) {
         auto model =
             std::make_unique<StateOnly>(options_.speculative.backend, state_dim, ring_window);
@@ -812,8 +813,7 @@ public:
             *instance_->execution, std::move(planner).finalize(pages), device_, {}, {});
         instance_->program.program = instance_->rt::ModelInstance::program.get();
         device_.synchronize();
-        core_ = std::make_unique<Core>(*instance_, device_, options_,
-                                       rt::generic_context_machine_cost_model());
+        core_ = std::make_unique<Core>(*instance_, device_, options_, std::move(cost));
     }
 
     [[nodiscard]] StateOnly& model() { return *model_; }
