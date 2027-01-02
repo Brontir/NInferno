@@ -475,6 +475,12 @@ Measured against 4f786813b on generated inputs. All / 10.119 / 7.069 / 1.431× /
   This measures generated data and standalone writes. Grouped attention
   can fuse the write at short widths. No end-to-end speedup is implied.
 
+### Interleave the two subtrees of each vision residual lane
+
+In the fused 768/1024 vision branch update, the first two Welford subtrees differ by 128 channels. Interleave them in registers to remove one shared merge, or move all four joins into the final warp. Preserve both rounded additions and the 256-leaf tree. Require bit parity for X and Y, CPU reference checks, and 5% across families. Keep the 1152 warp mapping.
+
+Measured against 09c65fda6 on generated inputs. All / 4.452 / 3.699 / 1.204× / 142/160 / 0 / 1.007× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). An alternative 128-thread mapping that retained two partial subtrees per lane slowed small grids. The attached CSV retains the two 256-thread arms, and the table reports only the proposed one.
+
 ### Gather the winning draft rows in one warp
 
 - **Regime.** DFlash, Gemma and MTP draft top eight. The final block holds up to 256 lists of
