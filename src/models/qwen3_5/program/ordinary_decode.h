@@ -24,8 +24,8 @@ namespace ninferno::models::qwen3_5::execution {
 
 // Uploads the ingress, runs forward(core, tokens, positions, table_rows, destinations) over the
 // batch's first `batch_size` rows (it returns the normed hidden), keeps that hidden for the rows'
-// continuations, runs head(work, hidden, logits, reading), samples within `public_tokens` and copies the
-// egress back. `family` names the family in the out-of-range refusal.
+// continuations, runs head(work, hidden, logits, reading), samples within `public_tokens` and
+// copies the egress back. `family` names the family in the out-of-range refusal.
 template <class Forward, class Head>
 [[nodiscard]] std::function<void()>
 ordinary_decode_body(OrdinaryBatchContext& state, std::int32_t batch_size,

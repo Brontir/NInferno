@@ -28,8 +28,8 @@ namespace ninferno::models {
 }
 
 // The target's output head in a decode step and a round's verify, which read each column's best
-// tokens alone: with a bound beside it (ops/pruned_head.h) most of its rows are left out. The bound takes device memory
-// that the context could have, so whoever plans the memory decides on it.
+// tokens alone: with a bound beside it (ops/pruned_head.h) most of its rows are left out. The bound
+// takes device memory that the context could have, so whoever plans the memory decides on it.
 class VerifyHead {
 public:
     explicit VerifyHead(const Weight& head) : head_(head) {}

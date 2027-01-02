@@ -234,6 +234,7 @@ private:
         return config_.qwen4 ? dimension(config_.qwen4->hc.residual_width(config_.hidden_size))
                              : dimension(config_.hidden_size);
     }
+
     // The output head over `input` for a caller that reads of its logits what `reading` says (the
     // token domain and the suppressed tokens are the model's).
     void project_read(const Tensor& input, Tensor& logits, ops::HeadReading reading,

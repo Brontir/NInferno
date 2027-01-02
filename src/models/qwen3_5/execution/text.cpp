@@ -910,11 +910,15 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
                                      batch, destination, stream);
             qwen4_state_store(q4_state(), destination, kv_table_rows, batch,
                               static_cast<std::int32_t>(rope_positions.numel() / batch), stream);
-            project_read(head, logits, {.configs = sampling, .ids = static_cast<const std::int32_t*>(ids.data)}, stream);
+            project_read(head, logits,
+                         {.configs = sampling, .ids = static_cast<const std::int32_t*>(ids.data)},
+                         stream);
         } else {
             run_layers(x, Phase::Verify, tap);
             ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, hidden, stream);
-            project_read(hidden, logits, {.configs = sampling, .ids = static_cast<const std::int32_t*>(ids.data)}, stream);
+            project_read(hidden, logits,
+                         {.configs = sampling, .ids = static_cast<const std::int32_t*>(ids.data)},
+                         stream);
         }
     }
     work_.reset();

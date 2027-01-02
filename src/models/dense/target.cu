@@ -734,8 +734,8 @@ void DensePass::uncapped_head(DeviceArena& work, const Tensor& normed, Tensor& o
     project(work, normed, model_.weights().output_head, out, activations);
 }
 
-void DensePass::head(DeviceArena& work, const Tensor& normed, Tensor& out,
-                     Activations activations, const HeadRead& read) const {
+void DensePass::head(DeviceArena& work, const Tensor& normed, Tensor& out, Activations activations,
+                     const HeadRead& read) const {
     // The bound knows a cap without a multiplier.
     const bool known = !c_.softcap || c_.logit_multiplier == 1.0F;
     if (!known || !read.project(normed, out, c_.softcap.value_or(0.0F), work, device_.stream)) {
