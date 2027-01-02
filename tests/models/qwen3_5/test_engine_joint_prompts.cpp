@@ -194,6 +194,28 @@ void test_long_beside_short() {
     check_state(engine, "a long prompt among short ones");
 }
 
+// With fewer places for states on the card than requests each copy of a state goes over the bus, and
+// the prompts do not wait for one another's (Program::joins_prompts).
+void test_states_on_host() {
+    for (const std::uint32_t states : {7U, 8U}) {
+        ninferno::EngineOptions options          = options_with(ninferno::SpeculativeBackend::None);
+        options.context_cache.device_state_slots = states;
+        Served engine(options);
+        std::vector<Ask> asks;
+        for (std::uint32_t i = 0; i < 4; ++i) { asks.push_back({.text = prompt(400 + i, 60 + i)}); }
+        const auto together = burst(engine, 7150, asks);
+        const std::string name = std::to_string(states) + " states on the card";
+        check((engine.model().joint_calls != 0) == (states == 8), name + ": joint calls " +
+                  std::to_string(engine.model().joint_calls));
+        for (std::size_t i = 0; i < asks.size(); ++i) {
+            check(same_answer(together[i],
+                              engine.run(asks[i].text, asks[i].tokens, false, options_of(asks[i]))),
+                  name + ": another answer for " + std::to_string(i));
+        }
+        check_state(engine, name);
+    }
+}
+
 // Requests are dropped while the engine is in the call that reads them with others.
 void test_drop() {
     Served engine(options_with(ninferno::SpeculativeBackend::DFlash));
@@ -250,6 +272,7 @@ int main() {
         test_burst(ninferno::SpeculativeBackend::DFlash, "DFlash", 1);
         test_burst(ninferno::SpeculativeBackend::Mtp, "MTP", 1);
         test_long_beside_short();
+        test_states_on_host();
         test_drop();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
