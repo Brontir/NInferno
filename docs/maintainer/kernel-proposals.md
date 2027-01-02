@@ -12251,13 +12251,15 @@ dipped to 0.992× there. The timings cover just the operation.
   for them, and its look-ahead of one run does not cover a read of memory. These calls are 46 % of a
   prompt of 219 tokens of Qwen3.6 35B UD-IQ3_XXS (RTX 4070 Ti SUPER).
 - **Idea.** #2604 computes the groups of eight columns in use and keeps the sums in registers, for
-  NVFP4 Downs. Every format and stage has the same waste. With a whole superblock on its way while the
-  one before it is multiplied, the memory no longer holds the products up.
+  NVFP4 Downs. Every format and stage has the same waste. While a run is multiplied, the same run of
+  the next superblock can be on its way, one read between two products.
 - **Prediction.** A third off these calls, 8 % off such a prompt.
-- **Measured.** A gate and up of 32 tokens 21 to 37 % shorter in two bits, level in NVFP4. A list of
-  jobs cut at 16 slots won under 200 tokens and lost over 300, where a busy expert has more. One kernel
-  that takes each job by its own count wins at every length. Several CTAs an SM were up to 31 % slower:
-  the superblocks on their way want more lines than L1 has.
+- **Measured.** A gate and up + Down of 135 tokens 23 to 37 % shorter in one and two bits, 2 to 20 %
+  in three to five (RTX 3060, 3090, 4060 Ti, 4070 Ti SUPER). Such prompts +3 to +18 %. NVFP4 lost up to
+  6 % of a prompt on an RTX 4090 and stays as it was on RTX 40. A list of jobs cut at 16 slots won
+  under 200 tokens and lost over 300, where a busy expert has more: each job looks at its own count.
+  Asking for a whole superblock at once lost in NVFP4, Q5_K and IQ3, and won in IQ2_S, IQ2_XS and, on
+  RTX 50, in the gates of IQ3_S. Several CTAs an SM were up to 31 % slower: L1 cannot hold their lines.
 - **Decision.** 478.
 
 ### Half-row bands and full K steps for grouped Inkling controllers
