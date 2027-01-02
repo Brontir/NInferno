@@ -129,9 +129,6 @@ void Pass::mamba(DeviceArena& work, const Layer& layer, const Tensor& input, con
     const Tensor z   = proj.slice(0, 0, inner);
     const Tensor xbc = proj.slice(0, inner, convc);
     const Tensor dt  = proj.slice(0, inner + convc, spec.geometry.heads);
-    const LinearAttentionStateLayerView pool = state.mamba->layer_view(layer.index);
-    Tensor conv_states = pool.conv;
-    Tensor recurrent   = pool.recurrent;
     Tensor conv_out, input_record, dt_record;
     if (state.records != nullptr) {
         // Verify: the conv writes its output into the records and records its inputs, the scan
@@ -150,6 +147,9 @@ void Pass::mamba(DeviceArena& work, const Layer& layer, const Tensor& input, con
     const bool record = state.records != nullptr;
     Tensor y = work.alloc(DType::BF16, {inner, t});
     if (state.parts.empty()) {
+        const LinearAttentionStateLayerView pool = state.mamba->layer_view(layer.index);
+        Tensor conv_states                       = pool.conv;
+        Tensor recurrent                         = pool.recurrent;
         ops::mamba2_conv(xbc, m.conv_weight, m.conv_bias, conv_states, state.slots, state.batch,
                          conv_out, s, record ? &input_record : nullptr, released);
         ops::mamba2_scan(conv_out, dt, m.dt_bias, m.a_log, m.d, recurrent, state.slots, state.batch,
@@ -157,14 +157,31 @@ void Pass::mamba(DeviceArena& work, const Layer& layer, const Tensor& input, con
     }
     std::int32_t first = 0;
     for (const PromptPart& part : state.parts) {
-        const std::int32_t n = part.columns;
-        Tensor part_conv     = conv_out.slice(1, first, n);
-        Tensor part_y        = y.slice(1, first, n);
-        ops::mamba2_conv(xbc.slice(1, first, n), m.conv_weight, m.conv_bias, conv_states,
-                         part.slots, 1, part_conv, s, nullptr, released && first == 0);
-        ops::mamba2_scan(part_conv, dt.slice(1, first, n), m.dt_bias, m.a_log, m.d, recurrent,
-                         part.slots, 1, spec.geometry, part_y, s, true, nullptr, true);
-        first += n;
+        const MambaPiece* before = nullptr;
+        for (const MambaPiece& piece : part.pieces) {
+            if (before != nullptr) {
+                const auto copy = [&](const Tensor& from, const Tensor& to) {
+                    CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, from.bytes(),
+                                               cudaMemcpyDeviceToDevice, s));
+                };
+                copy(before->pool->conv_slot(layer.index, before->slot),
+                     piece.pool->conv_slot(layer.index, piece.slot));
+                copy(before->pool->recurrent_slot(layer.index, before->slot),
+                     piece.pool->recurrent_slot(layer.index, piece.slot));
+            }
+            const LinearAttentionStateLayerView pool = piece.pool->layer_view(layer.index);
+            Tensor conv_states                       = pool.conv;
+            Tensor recurrent                         = pool.recurrent;
+            const std::int32_t n                     = piece.columns;
+            Tensor piece_conv                        = conv_out.slice(1, first, n);
+            Tensor piece_y                           = y.slice(1, first, n);
+            ops::mamba2_conv(xbc.slice(1, first, n), m.conv_weight, m.conv_bias, conv_states,
+                             piece.slots, 1, piece_conv, s, nullptr, released && first == 0);
+            ops::mamba2_scan(piece_conv, dt.slice(1, first, n), m.dt_bias, m.a_log, m.d, recurrent,
+                             piece.slots, 1, spec.geometry, piece_y, s, true, nullptr, true);
+            first += n;
+            before = &piece;
+        }
     }
     Tensor gated = work.alloc(DType::BF16, {inner, t});
     ops::mamba2_gated_norm(y, z, m.norm, spec.norm_group(), c_.rms_norm_eps, gated, s);
@@ -324,12 +341,21 @@ void Pass::attention(DeviceArena& work, const Layer& layer, const Tensor& input,
 
 bool Pass::binds(const Bindings& state, std::int32_t tokens) const {
     const auto layers = [&](std::size_t count) { return count == c_.count(Block::Attention); };
-    if (state.batch < 1 || tokens % state.batch != 0 || state.mamba == nullptr) { return false; }
-    if (state.parts.empty()) { return layers(state.attention.size()); }
+    if (state.parts.empty()) {
+        return state.batch >= 1 && tokens % state.batch == 0 && state.mamba != nullptr &&
+               layers(state.attention.size());
+    }
     std::int64_t columns = 0;
     for (const PromptPart& part : state.parts) {
-        if (part.columns < 1 || !layers(part.attention.size())) { return false; }
-        columns += part.columns;
+        std::int64_t pieces = 0;
+        for (const MambaPiece& piece : part.pieces) {
+            if (piece.columns < 1 || piece.pool == nullptr) { return false; }
+            pieces += piece.columns;
+        }
+        if (pieces != part.columns || pieces == 0 || !layers(part.attention.size())) {
+            return false;
+        }
+        columns += pieces;
     }
     return columns == tokens && state.batch == 1 && state.records == nullptr &&
            c_.variant != Variant::NemoChonk;

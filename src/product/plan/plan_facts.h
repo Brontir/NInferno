@@ -96,7 +96,7 @@ struct PlanTargetShape {
     // The whole-model calls a prefill runs after a prompt's own chunks (the generation prompt's
     // execution boundaries, read from the artifact's frontend: set_prompt_shape_source); each
     // costs a decode step. 0 where no frontend read it (a GGUF or checkpoint not yet converted) and
-    // for a family whose calls run over those boundaries (models::family_joins_prefill).
+    // for a family whose calls run over those boundaries (models::joins_prefill).
     std::uint32_t prompt_tail_calls = 0;
     // Whether a chat that does not say so thinks (runtime::PromptShape::thinks); true where no
     // frontend read it.

@@ -1617,7 +1617,7 @@ std::optional<runtime::PromptShape> prompt_shape_of_gguf(const convert::GgufFile
 void take_prompt_shape(PlanSourceFacts& out, const std::optional<runtime::PromptShape>& shape) {
     if (!shape) { return; }
     out.shape.thinks = shape->thinks;
-    if (!models::family_joins_prefill(out.model.state.family)) {
+    if (!models::joins_prefill(out.model.state)) {
         out.shape.prompt_tail_calls = shape->tail_calls;
     }
 }

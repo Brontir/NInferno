@@ -31,10 +31,19 @@ struct AttentionPart {
     std::uint32_t max_visible_keys = 0;
 };
 
-// The same of a whole forward (Bindings::parts).
+// Consecutive columns of a prompt whose Mamba2 states end in one slot: a later piece goes on from
+// where the one before it ended, and leaves that as it was.
+struct MambaPiece {
+    LinearAttentionStatePool* pool = nullptr; // one pool layer per Mamba2 layer
+    std::int32_t slot              = 0;
+    Tensor slots;                             // I32 [1]: the same
+    std::int32_t columns = 0;
+};
+
+// A prompt's columns in a whole forward (Bindings::parts).
 struct PromptPart {
     std::vector<ops::Gemma4KvLayer> attention; // one per attention layer, by its index
-    Tensor slots;                              // I32 [1]: its Mamba2 state
+    std::vector<MambaPiece> pieces;            // its columns in order, for the Mamba2 layers
     std::int32_t columns           = 0;
     std::uint32_t max_visible_keys = 0;
 };
@@ -54,8 +63,9 @@ struct Bindings {
     Tensor slots;                                  // I32 [batch]
     std::int32_t batch = 1;
     const GdnReplayRecords* records = nullptr;
-    // The prompts of several requests (batch 1, `attention` and `slots` empty): their columns
-    // follow one another, and each part runs its Mamba2 and attention on its own state.
+    // The prompts of one or several requests (batch 1, and `attention`, `mamba` and `slots` empty):
+    // their columns follow one another, and each part runs its Mamba2 and attention on its own
+    // state.
     std::span<const PromptPart> parts;
 };
 
