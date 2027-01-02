@@ -1,5 +1,7 @@
 #include "models/qwen3_5/state/state_image.h"
 
+#include "models/qwen3_5/state/ring_period.h"
+
 #include "core/checked.h"
 #include "core/device.h"
 #include "models/qwen3_5/state/ring_pages.h"
@@ -900,6 +902,14 @@ void StateImageDevicePool::write_table(std::int32_t slot) const {
     const RingGroup& ring                = *paged_rings();
     const std::vector<std::int32_t>& own = *pages_of(slot);
     if (own.empty()) { return; }
+    const bool loan = wide_.slot == slot;
+    auto* out       = static_cast<int*>(ring.table.data) +
+                static_cast<std::size_t>(slot) * ring.spec.table_blocks;
+    if (write_periodic_table(
+            own.data(), static_cast<unsigned>(own.size()), loan ? wide_.pages.data() : nullptr,
+            loan ? static_cast<unsigned>(wide_.pages.size()) : 0U, loan ? wide_.first_block : 0U,
+            loan ? wide_.last_place : -1, ring.spec.table_blocks, out, table_stream_))
+        return;
     std::vector<std::int32_t> row(ring.spec.table_blocks);
     for (std::size_t block = 0; block < row.size(); ++block) {
         row[block] = own[block % own.size()];
