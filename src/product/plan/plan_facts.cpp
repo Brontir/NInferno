@@ -149,8 +149,9 @@ struct Geometry {
     // the expert outputs). Its full_layers / sliding_layers count visit slots, not layers.
     std::int32_t conv_channels = 0;
     // The layer visits a token makes beyond one a layer (Inkling 2's looped core: PlanTargetShape::
-    // revisit_share over the layers).
+    // revisit_share over the layers), and the layers it makes them to.
     double revisits = 0;
+    spec::LayerLoop loop;
     // Qwen4 (qwen4_extras): the hyper-connection streams and their mixers' rank, the QSA indexer's
     // query heads and key width, and the PLE convolution's history rows (0: no PLE layer).
     std::uint32_t hc_streams = 0, hc_low_rank = 0, indexer_heads = 0, indexer_key = 0;
@@ -600,6 +601,7 @@ std::vector<bool> gguf_sliding(const json& metadata, const std::string& arch, st
 // `full[i]`: layer i attends over the whole context.
 void inkling2_visits(const std::vector<bool>& full, std::uint32_t start, std::uint32_t end,
                      std::uint32_t passes, double heads, double kv, double dim, Geometry& g) {
+    g.loop = {.first = start, .end = end, .passes = static_cast<std::int32_t>(passes)};
     std::uint32_t full_visits = 0, sliding_visits = 0;
     for (std::size_t i = 0; i < full.size(); ++i) {
         const std::uint32_t times = i >= start && i < end ? std::max<std::uint32_t>(1, passes) : 1;
@@ -1660,12 +1662,20 @@ std::uint64_t stored_bytes(const convert::GgufTensor& t, bool qwen4) {
 }
 
 // A tensor's weights in the pass that reads them (spec::PassFacts), its matrix among the linears of
-// its shape and format; a bank of routed experts ([k, n, experts]) apart.
+// its shape and format; a bank of routed experts ([k, n, experts]) apart. `runs`: of its layer in a
+// pass (spec::LayerLoop).
 void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool expert, bool head,
-                 spec::MoePart moe = spec::MoePart::None) {
+                 spec::MoePart moe = spec::MoePart::None, std::int32_t runs = 1) {
     const auto values = static_cast<double>(t.elements());
-    (expert ? pass.expert_bytes : pass.bytes) += static_cast<double>(t.bytes);
-    (expert ? pass.expert_params : pass.params) += values;
+    if (expert) {
+        const double ran = pass.expert_runs * pass.expert_params + runs * values;
+        pass.expert_bytes += static_cast<double>(t.bytes);
+        pass.expert_params += values;
+        if (values > 0) { pass.expert_runs = ran / pass.expert_params; }
+    } else {
+        pass.bytes += runs * static_cast<double>(t.bytes);
+        pass.params += runs * values;
+    }
     if (t.name.ends_with(".ssm_out.weight") && !t.ne.empty()) {
         pass.recurrent += static_cast<double>(t.ne[0]);
     }
@@ -1673,7 +1683,8 @@ void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool exper
     const spec::LinearGroup one{.format = spec::facts_format(format_of_ggml(t.type)),
                                 .n      = static_cast<std::int64_t>(t.ne[1]),
                                 .k      = static_cast<std::int64_t>(t.ne[0]),
-                                .count  = static_cast<std::int32_t>(t.ne.size() > 2 ? t.ne[2] : 1),
+                                .count =
+                                    runs * static_cast<std::int32_t>(t.ne.size() > 2 ? t.ne[2] : 1),
                                 .head   = head,
                                 .expert = expert,
                                 .a16    = head,
@@ -1791,7 +1802,8 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
             add_weights(table_read, t, false, true);
         } else {
             add_weights(mtp ? mtp_read : layers_read, t, t.name.find("_exps.") != std::string::npos,
-                        false, moe_part_of(t.name, g.model_type));
+                        false, moe_part_of(t.name, g.model_type),
+                        block ? g.loop.runs(static_cast<std::int64_t>(*block)) : 1);
         }
         // Routed expert banks (ffn_{gate,up,down}_exps; the shared expert is *_shexp).
         if (block && t.name.find("_exps.") != std::string::npos) {

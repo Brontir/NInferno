@@ -62,7 +62,7 @@ double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t strea
     const double beside =
         sides > 0 ? moe_call_spread(routed, moe_chain_rows(rows + sides, sides), streams) - read
                   : 0;
-    return pass.expert_bytes * routed *
+    return pass.expert_bytes * pass.expert_runs * routed *
            (read * offload_miss_share(price.cache_fraction, price.misses, streams, added, misses) +
             beside * offload_miss_share(price.cache_fraction, price.misses, streams, 0,
                                         kOffloadMissSide));
@@ -323,7 +323,8 @@ double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
     const double missed =
         std::min(1.0, std::pow(double(std::max(1, streams)), price.misses.growth) *
                           price.misses.copy_share * std::pow(lacks, price.misses.copy_power));
-    return verify.expert_bytes * routed * further * missed / price.link_bytes_per_s;
+    return verify.expert_bytes * verify.expert_runs * routed * further * missed /
+           price.link_bytes_per_s;
 }
 
 bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& card,

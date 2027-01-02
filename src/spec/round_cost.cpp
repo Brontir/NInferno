@@ -30,6 +30,7 @@ Json pass_json(const PassFacts& p) {
         out["expert_params"] = p.expert_params;
         out["experts"]       = p.experts;
         out["experts_used"]  = p.experts_used;
+        if (p.expert_runs != 1) { out["expert_runs"] = p.expert_runs; }
     }
     if (p.recurrent > 0) { out["recurrent"] = p.recurrent; }
     if (!p.linears.empty()) {
@@ -58,10 +59,12 @@ PassFacts parse_pass(const Json& doc) {
     p.expert_params = doc.value("expert_params", 0.0);
     p.experts       = doc.value("experts", 0);
     p.experts_used  = doc.value("experts_used", 0);
+    p.expert_runs   = doc.value("expert_runs", 1.0);
     p.recurrent     = doc.value("recurrent", 0.0);
     if (p.bytes <= 0 || p.params <= 0 || p.expert_bytes < 0 || p.expert_params < 0 ||
         p.experts < 0 || p.experts_used < 0 || p.experts_used > p.experts || p.recurrent < 0 ||
-        (p.experts > 0 && p.experts_used == 0) || ((p.experts > 0) != (p.expert_bytes > 0))) {
+        !(p.expert_runs >= 1) || (p.experts > 0 && p.experts_used == 0) ||
+        ((p.experts > 0) != (p.expert_bytes > 0))) {
         throw std::runtime_error("round facts: a pass's bytes, parameters or experts are malformed");
     }
     if (const auto groups = doc.find("linears"); groups != doc.end()) {
@@ -457,7 +460,8 @@ struct StepPrices::Impl {
         const double few  = seconds(below);
         const double more = few > 0 ? seconds(2 * below) : 0;
         if (more <= 0) {
-            const double bytes = share * pass.expert_bytes / card.dram_bytes_per_s;
+            const double bytes =
+                share * pass.expert_bytes * pass.expert_runs / card.dram_bytes_per_s;
             return {.seconds = bytes, .work = bytes};
         }
         const double all = std::lerp(few, more, read / double(below) - 1);
@@ -473,7 +477,9 @@ struct StepPrices::Impl {
 
     // The weights of the experts one token routes to.
     [[nodiscard]] static double routed_weights(const PassFacts& pass) {
-        return pass.experts > 0 ? pass.expert_params * pass.experts_used / pass.experts : 0.0;
+        return pass.experts > 0
+                   ? pass.expert_params * pass.expert_runs * pass.experts_used / pass.experts
+                   : 0.0;
     }
 
     [[nodiscard]] std::shared_ptr<Matrices> head_of(const std::string& mode, const PassFacts& head,
