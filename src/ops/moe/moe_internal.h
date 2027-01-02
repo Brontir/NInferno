@@ -913,7 +913,8 @@ void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state
 
 // BF16 input rows for a gate/up bank with a wider K. Widen each row with zero bits.
 void launch_padded_input(const void* x, int live, int k, int rows, void* out, cudaStream_t stream);
-void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream);
+void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream,
+                  const PlanArgs* jobs = nullptr);
 
 void launch_select(const SelectArgs& args, cudaStream_t stream);
 
