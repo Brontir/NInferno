@@ -1,3 +1,8 @@
+ninferno_add_test(ninferno_gemma4_output_columns_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_output_columns.cpp"
+  LIBRARIES ninferno_gemma4 ninferno_core)
+set_tests_properties(ninferno_gemma4_output_columns_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_gemma4_loading_real_test LABELS real gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_loading_real.cpp"
   LIBRARIES ninferno_gemma4)

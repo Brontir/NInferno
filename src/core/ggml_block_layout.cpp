@@ -5,11 +5,15 @@
 
 #include <cstring>
 #include <stdexcept>
+#if defined(__x86_64__) || defined(_M_X64)
+#    include <emmintrin.h>
+#endif
 #include <string>
 
 namespace ninferno {
 
-GgmlBlockRanges ggml_block_ranges(QType format) {
+namespace {
+constexpr GgmlBlockRanges ranges_for(QType format) {
     switch (format) {
     case QType::GGML_Q4_K:
         return {144, 0, 144, 0, 0, 0, 4, 4};
@@ -59,6 +63,27 @@ GgmlBlockRanges ggml_block_ranges(QType format) {
     throw std::invalid_argument("ggml_block_ranges: not a ggml block format");
 }
 
+// The fixed widths and offsets let the compiler lower each
+// field to scalar or vector moves, even on unaligned rows.
+template <QType F>
+void restore_planes(std::uint64_t k, const std::uint8_t* code, const std::uint8_t* high,
+                    const std::uint8_t* scale, std::uint64_t row, std::uint8_t* out) {
+    constexpr auto r  = ranges_for(F);
+    constexpr auto cb = r.code_end - r.code_begin, hb = r.high_end - r.high_begin,
+                   db          = r.d_end - r.d_begin;
+    const std::uint64_t blocks = k / ggml_block_values(F);
+    for (std::uint64_t b = 0; b < blocks; b++) {
+        const auto at = row * blocks + b;
+        auto* dst     = out + b * r.size;
+        std::memcpy(dst + r.code_begin, code + at * cb, cb);
+        if constexpr (hb) std::memcpy(dst + r.high_begin, high + at * hb, hb);
+        if constexpr (db) std::memcpy(dst + r.d_begin, scale + at * db, db);
+    }
+}
+} // namespace
+
+GgmlBlockRanges ggml_block_ranges(QType format) { return ranges_for(format); }
+
 void ggml_published_row(QType format, QuantLayout layout, std::uint64_t k, const std::uint8_t* code,
                         const std::uint8_t* high, const std::uint8_t* scale, std::uint64_t row,
                         std::uint8_t* out) {
@@ -73,6 +98,20 @@ void ggml_published_row(QType format, QuantLayout layout, std::uint64_t k, const
         const std::uint64_t blocks = k / 32;
         const std::uint8_t* c      = code + row * (k / 2);
         const std::uint8_t* e      = scale + row * blocks;
+#if defined(__x86_64__) || defined(_M_X64)
+        const __m128i mask = _mm_set1_epi8(15);
+        for (std::uint64_t b = 0; b < blocks; ++b) {
+            const auto v      = _mm_loadu_si128(reinterpret_cast<const __m128i*>(c + b * 16));
+            const auto lo     = _mm_and_si128(v, mask);
+            const auto hi     = _mm_and_si128(_mm_srli_epi16(v, 4), mask);
+            const auto first  = _mm_unpacklo_epi8(lo, hi);
+            const auto second = _mm_unpackhi_epi8(lo, hi);
+            auto* dst         = out + b * 17;
+            dst[0]            = e[b];
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + 1),
+                             _mm_or_si128(first, _mm_slli_epi16(second, 4)));
+        }
+#else
         const auto nibble          = [](const std::uint8_t* b, unsigned m) {
             return static_cast<std::uint8_t>((b[m >> 1] >> ((m & 1U) * 4U)) & 15U);
         };
@@ -84,7 +123,54 @@ void ggml_published_row(QType format, QuantLayout layout, std::uint64_t k, const
                 o[1 + j] = static_cast<std::uint8_t>(nibble(in, j) | (nibble(in, j + 16) << 4));
             }
         }
+#endif
         return;
+    }
+    if (layout == QuantLayout::GgmlPlanes) {
+        switch (format) {
+        case QType::GGML_Q6_K:
+            return restore_planes<QType::GGML_Q6_K>(k, code, high, scale, row, out);
+        case QType::GGML_Q3_K:
+            return restore_planes<QType::GGML_Q3_K>(k, code, high, scale, row, out);
+        case QType::GGML_IQ4_XS:
+            return restore_planes<QType::GGML_IQ4_XS>(k, code, high, scale, row, out);
+        case QType::GGML_IQ3_XXS:
+            return restore_planes<QType::GGML_IQ3_XXS>(k, code, high, scale, row, out);
+        case QType::GGML_IQ3_S:
+            return restore_planes<QType::GGML_IQ3_S>(k, code, high, scale, row, out);
+        case QType::GGML_Q4_0:
+            return restore_planes<QType::GGML_Q4_0>(k, code, high, scale, row, out);
+        case QType::GGML_IQ4_NL:
+            return restore_planes<QType::GGML_IQ4_NL>(k, code, high, scale, row, out);
+        case QType::GGML_Q4_1:
+            return restore_planes<QType::GGML_Q4_1>(k, code, high, scale, row, out);
+        case QType::GGML_Q5_0:
+            return restore_planes<QType::GGML_Q5_0>(k, code, high, scale, row, out);
+        case QType::GGML_Q5_1:
+            return restore_planes<QType::GGML_Q5_1>(k, code, high, scale, row, out);
+        case QType::GGML_IQ2_XXS:
+            return restore_planes<QType::GGML_IQ2_XXS>(k, code, high, scale, row, out);
+        case QType::GGML_IQ2_XS:
+            return restore_planes<QType::GGML_IQ2_XS>(k, code, high, scale, row, out);
+        case QType::GGML_IQ2_S:
+            return restore_planes<QType::GGML_IQ2_S>(k, code, high, scale, row, out);
+        case QType::GGML_IQ1_S:
+            return restore_planes<QType::GGML_IQ1_S>(k, code, high, scale, row, out);
+        case QType::GGML_IQ1_M:
+            return restore_planes<QType::GGML_IQ1_M>(k, code, high, scale, row, out);
+        case QType::GGML_TQ1_0:
+            return restore_planes<QType::GGML_TQ1_0>(k, code, high, scale, row, out);
+        case QType::GGML_TQ2_0:
+            return restore_planes<QType::GGML_TQ2_0>(k, code, high, scale, row, out);
+        case QType::GGML_Q1_0:
+            return restore_planes<QType::GGML_Q1_0>(k, code, high, scale, row, out);
+        case QType::GGML_Q2_0:
+            return restore_planes<QType::GGML_Q2_0>(k, code, high, scale, row, out);
+        case QType::GGML_Q2_K:
+            return restore_planes<QType::GGML_Q2_K>(k, code, high, scale, row, out);
+        default:
+            break;
+        }
     }
     const GgmlBlockRanges r    = ggml_block_ranges(format);
     const std::uint64_t blocks = k / ggml_block_values(format);

@@ -106,6 +106,39 @@ void check_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t to
 
 } // namespace
 
+void sample_prefill_rows(const Tensor& logits, Tensor& drawn, std::int32_t token_domain,
+                         const SamplingConfig* const* configs, const Tensor& positions,
+                         TokenLogprobs* records, WorkspaceArena& workspace, cudaStream_t stream) {
+    check_logprobs(logits, drawn, token_domain, records);
+    const int count = logits.ne[1];
+    if (!configs || positions.dtype != DType::I32 || positions.ne[0] != count ||
+        positions.ne[1] != 1 || positions.ne[2] != 1 || positions.ne[3] != 1 || !positions.data ||
+        !positions.is_contiguous())
+        throw std::invalid_argument("sample_prefill_rows: invalid configs or positions");
+    for (int i = 0; i < count; ++i)
+        if (!configs[i]) throw std::invalid_argument("sample_prefill_rows: missing config");
+    const auto available = workspace.capacity() - workspace.used();
+    for (int start = 0; start < count;) {
+        int n = 1;
+        // The Program stores one dense config array in lane order. A hole
+        // or a lane permutation ends a run, as does a tight prefill arena.
+        while (n < count - start && n < kSamplerMaxColumns &&
+               reinterpret_cast<std::uintptr_t>(configs[start + n]) ==
+                   reinterpret_cast<std::uintptr_t>(configs[start]) + n * sizeof(SamplingConfig)) {
+            const auto need = sampling_workspace_capacity_bytes(token_domain, n + 1, n + 1);
+            // Reserve worst-case padding for WorkspaceArena::alloc_bytes.
+            if (need && need + 255 > available) break;
+            ++n;
+        }
+        Tensor slab   = logits.slice(1, start, n);
+        Tensor tokens = drawn.slice(0, start, n);
+        sample(slab, tokens, token_domain, configs[start], positions.slice(0, start, n),
+               kSamplePurposePrefill, workspace, stream);
+        token_logprobs(slab, tokens, token_domain, configs[start], records + start, stream);
+        start += n;
+    }
+}
+
 void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
                     const SamplingConfig* configs, TokenLogprobs* out, cudaStream_t stream) {
     check_logprobs(logits, sampled, token_domain, out);
@@ -118,6 +151,13 @@ void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t to
     check_logprobs(logits, sampled, token_domain, out);
     if (alternatives < 0) {
         throw std::invalid_argument("token_logprobs: alternatives must not be negative");
+    }
+    // Only host-known short lists fit the request record as temporary
+    // storage. Leave broad grids on the one-block-per-column kernel.
+    if (alternatives >= 2 && alternatives <= 5 && token_domain >= 65536 && logits.ne[1] <= 16) {
+        detail::token_logprob_lists_launch(logits, sampled, token_domain, alternatives, out,
+                                           stream);
+        return;
     }
     detail::token_logprobs_launch(logits, sampled, token_domain, nullptr, alternatives, out,
                                   stream);
@@ -157,6 +197,34 @@ void increment_token_counts(const Tensor& token_ids, Tensor& token_counts, cudaS
             "increment_token_counts: token_counts must be a contiguous non-empty I32 vector");
     }
     detail::increment_token_counts_launch(token_ids, token_counts, stream);
+}
+
+void increment_token_counts(const Tensor& token_ids, Tensor& token_counts,
+                            const TokenCountRows& active, cudaStream_t stream) {
+    const auto valid = [](const Tensor& x) {
+        return x.dtype == DType::I32 && x.ne[0] > 0 && x.ne[1] > 0 && x.ne[2] == 1 &&
+               x.ne[3] == 1 && x.data != nullptr && x.is_contiguous();
+    };
+    if (!valid(token_ids) || !valid(token_counts) || active.count < 0 ||
+        active.count > TokenCountRows::kCapacity)
+        throw std::invalid_argument("increment_token_counts: invalid matrices or active count");
+    for (int i = 0; i < active.count; ++i) {
+        const auto [row, lane] = active.entries[i];
+        if (row < 0 || row >= token_ids.ne[1] || lane < 0 || lane >= token_counts.ne[1])
+            throw std::invalid_argument("increment_token_counts: invalid row or lane");
+        for (int j = 0; j < i; ++j) {
+            if (row == active.entries[j].row || lane == active.entries[j].lane)
+                throw std::invalid_argument("increment_token_counts: duplicate row or lane");
+        }
+    }
+    if (!active.count) return;
+    if (active.count == 1) {
+        const auto [row, lane] = active.entries[0];
+        Tensor counts          = token_counts.slice(1, lane, 1);
+        increment_token_counts(token_ids.slice(1, row, 1), counts, stream);
+        return;
+    }
+    detail::increment_token_rows_launch(token_ids, token_counts, active, stream);
 }
 
 } // namespace ninferno::ops

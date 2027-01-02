@@ -2,6 +2,7 @@
 
 #include "core/debug_poison.h"
 #include "core/device.h"
+#include "core/kv_page_copy.h"
 #include "core/host_kv_arena.h"
 
 #include <algorithm>
@@ -564,6 +565,10 @@ void DeviceKVPagePool::copy_page(DeviceKVPageHandle source, DeviceKVPageHandle d
     const std::int32_t source_index      = physical_index(source);
     const std::int32_t destination_index = physical_index(destination);
     if (source_index == destination_index) { return; }
+    if (detail::try_copy_kv_page(planes_, spec_.geometry.device_plane_order, source_index,
+                                 destination_index, stream)) {
+        return;
+    }
     for (const Tensor& plane : planes_) {
         auto* base = static_cast<unsigned char*>(plane.data);
         if (spec_.geometry.device_plane_order == PagedKVPlaneOrder::PageMajor) {

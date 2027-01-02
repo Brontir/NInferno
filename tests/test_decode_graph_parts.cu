@@ -49,6 +49,58 @@ std::uint32_t expected(int steps, std::uint32_t add) {
     return value * 3 + kLast;
 }
 
+// Two two-block kernels. A reduced replay omits the first and runs just
+// the first block of the second. Different parameters in the other profile
+// make stale arguments or a late restoration visible.
+__global__ void add_blocks(std::uint32_t* value, unsigned int n) {
+    atomicAdd(value, n + blockIdx.x);
+}
+
+int reduced_replay(ninferno::DeviceContext& device, std::uint32_t* value) {
+    using Definition  = ninferno::DecodeGraphDefinition;
+    const auto stream = device.stream;
+    auto capture      = [&](Definition& d, unsigned int n) {
+        d.capture(stream, [&] {
+            add_blocks<<<2, 1, 0, stream>>>(value, 10);
+            CUDA_CHECK(cudaGetLastError());
+            auto first = Definition::last_kernel(stream);
+            add_blocks<<<2, 1, 0, stream>>>(value, n);
+            CUDA_CHECK(cudaGetLastError());
+            Definition::mark_pair(stream, first, dim3(1), 1);
+        });
+    };
+    Definition a, b;
+    capture(a, 20);
+    capture(b, 30);
+    ninferno::DecodeGraphExecutable executable;
+    executable.instantiate(a);
+    int failures = 0;
+    auto expect  = [&](bool compact, std::uint32_t want) {
+        std::uint32_t got = 0;
+        CUDA_CHECK(cudaMemsetAsync(value, 0, sizeof(got), stream));
+        executable.launch(stream, compact);
+        CUDA_CHECK(cudaMemcpyAsync(&got, value, sizeof(got), cudaMemcpyDeviceToHost, stream));
+        device.synchronize();
+        if (got != want) {
+            ++failures;
+            std::cerr << "replay gave " << got << " expected " << want << '\n';
+        }
+    };
+    if (executable.pair_rows() != 1) ++failures;
+    expect(true, 20);
+    expect(true, 20);
+    expect(false, 62);
+    expect(true, 20);
+    executable.update(b);
+    if (executable.pair_rows() != 0) ++failures;
+    expect(true, 82);
+    executable.update(a);
+    a.reset();
+    expect(true, 20);
+    expect(false, 62);
+    return failures;
+}
+
 } // namespace
 
 int main() {
@@ -68,7 +120,7 @@ int main() {
         ninferno::DeviceArena storage(kValues * sizeof(std::uint32_t) + 256);
         auto* values = static_cast<std::uint32_t*>(storage.alloc_bytes(kValues * 4).data);
         auto* steps  = static_cast<int*>(storage.alloc_bytes(sizeof(int)).data);
-        int failures = 0;
+        int failures = reduced_replay(device, values);
 
         const auto define = [&](ninferno::DecodeGraphDefinition& definition, std::uint32_t add) {
             const std::function<void(int)> step = [&](int i) {

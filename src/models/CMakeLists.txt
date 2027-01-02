@@ -29,7 +29,9 @@ target_link_libraries(ninferno_model_loading PUBLIC ninferno_artifact ninferno_t
 # plan without the weights (runtime/engine/plan_dry_run.cpp) call the same functions.
 add_library(ninferno_sequence_layout STATIC
   qwen3_5/state/decoder_state.cpp
+  qwen3_5/state/ring_period.cu
   qwen3_5/state/state_image.cpp
+  qwen3_5/state/ring_pages.cu
   qwen3_5/program/round_buffers.cpp
   qwen3_5/program/planning/graph_profiles.cpp
   qwen3_5/program/planning/sequence_bytes.cpp)
@@ -90,6 +92,7 @@ add_library(ninferno_gemma4 STATIC
   gemma4/vision.cpp
   gemma4/mtp_round.cu
   gemma4/session.cu
+  gemma4/output_columns.cu
   gemma4/target.cu
   gemma4/workspace.cpp)
 ninferno_internal_includes(ninferno_gemma4)

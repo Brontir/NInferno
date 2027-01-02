@@ -755,6 +755,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         auto call = layout.scope();
         matrix(layout, DType::BF16, dimension(config.hidden_size), 1);
         matrix(layout, DType::BF16, dimension(config.hidden_size), 1);
+        // A three-axis final position now survives the bulk pass with x and ah.
+        matrix(layout, DType::I32, 3, 1);
         {
             auto bulk = layout.scope();
             mtp_stem(layout, last, preembedded);
@@ -769,7 +771,6 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         scratch(layout, execution::mtp_query_gate_workspace_bytes(inputs.mtp->projection,
                                                                   *config.attention, 1, 1));
         matrix(layout, DType::BF16, dimension(config.attention->query_width()), 1);
-        matrix(layout, DType::I32, 3, 1);
         matrix(layout, DType::BF16, dimension(config.attention->query_width()), 1);
         scratch(layout, dense_causal_bytes(config, plan.kv_storage, text_envelope, 1, 1, 1,
                                            device_execution));

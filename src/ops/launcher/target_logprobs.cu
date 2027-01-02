@@ -18,4 +18,16 @@ void target_logprobs_launch(const Tensor& logits, const Tensor& target_ids, std:
     CUDA_CHECK(cudaGetLastError());
 }
 
+void target_logprobs_launch(const Tensor& logits, const Tensor& target_ids, std::int32_t valid_rows,
+                            Tensor& output, const Tensor& ids, Tensor& given, cudaStream_t stream) {
+    const auto columns = static_cast<unsigned int>(logits.ne[1]);
+    target_logprobs_kernel<kTargetLogprobsBlock, true>
+        <<<columns, kTargetLogprobsBlock, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(logits.data),
+            static_cast<const std::int32_t*>(target_ids.data), static_cast<float*>(output.data),
+            valid_rows, logits.ne[0], static_cast<const std::int32_t*>(ids.data),
+            static_cast<float*>(given.data), ids.ne[0]);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail

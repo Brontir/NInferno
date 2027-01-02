@@ -63,6 +63,76 @@ __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
                : a.tables[q / 3][(q % 3) * a.experts + e];
 }
 
+struct PackedJobs {
+    const int* ids;
+    const int* rows;
+    const int* count;
+};
+
+__global__ __launch_bounds__(512) void plan_from_jobs(StageArgs a, PackedJobs jobs) {
+    pdl::trigger_dependents();
+    __shared__ int score[512];
+    const int tid = threadIdx.x;
+    score[tid]    = 0;
+    pdl::wait_for_dependencies();
+    const int count = *jobs.count;
+    __syncthreads();
+#pragma unroll 4
+    for (int j = tid; j < count; j += 512) atomicAdd(&score[jobs.ids[j]], jobs.rows[j]);
+    __syncthreads();
+    const int own    = score[tid];
+    const auto* code = own ? a.tables[0][tid] : nullptr;
+    const bool miss  = own && !(code >= a.arena_begin && code < a.arena_end);
+    // A positive priority unique to each missed expert, larger first.
+    // The host caps the assignment count so the shift fits a signed int.
+    score[tid]        = miss ? (own << 10) + (1023 - tid) : 0;
+    const int touched = __syncthreads_count(own > 0);
+    const int missing = __syncthreads_count(miss);
+    auto* plan        = static_cast<StagePlan*>(a.plan);
+    if (!tid) {
+        plan->count = min(missing, a.staging_slots);
+        if (a.stats) {
+            auto* s = a.stats + (a.admits ? 0 : 4);
+            ++s[0];
+            s[1] += touched;
+            s[2] += missing;
+        }
+    }
+    const int lane = tid % 4;
+    __shared__ int ranks[512];
+    if (missing) {
+        for (int base = 0; base < a.experts; base += 512 / 4) {
+            const int e   = base + tid / 4;
+            const int key = e < a.experts ? score[e] : 0;
+            int rank      = 0;
+#pragma unroll 8
+            for (int j = lane; j < a.experts; j += 4) rank += score[j] > key;
+#pragma unroll
+            for (int d = 4 / 2; d; d /= 2) rank += __shfl_xor_sync(0xffffffffu, rank, d);
+            if (e < a.experts && !lane) ranks[e] = rank;
+        }
+        __syncthreads();
+    }
+    // All ranks are visible before inactive experts can exit.
+    if (!own) return;
+    const int rank  = miss ? ranks[tid] : a.staging_slots;
+    const bool copy = rank < a.staging_slots;
+    auto* dst       = copy ? a.staging + static_cast<std::size_t>(rank) * a.slot_bytes : nullptr;
+    if (copy) plan->dst[rank] = dst;
+#pragma unroll
+    for (int q = 0; q < kExpertPlanes; q++) {
+        if (q >= a.planes) continue;
+        const int row   = q % 3 * a.experts + tid;
+        const auto* ptr = a.tables[q / 3][row];
+        if (copy) {
+            const auto* src    = bank_plane(a, q, tid);
+            plan->src[rank][q] = src;
+            ptr                = src ? dst + a.at[q] : nullptr;
+        }
+        a.out[q / 3][row] = ptr;
+    }
+}
+
 // Inclusive stable prefix of per-thread expert counts. The eight warp totals are
 // read only after the exchange and remain live until each plan has finished using them.
 __device__ __forceinline__ int stage_prefix(int count, int* totals) {
@@ -336,6 +406,114 @@ __device__ __forceinline__ bool stage_held(const StageArgs& a, bool first) {
         if (a.mailbox != nullptr) a.state[1] = 0;
     }
     return true;
+}
+
+__device__ __forceinline__ void publish_fetch(const StageArgs& a, StagePlan* plan, int tid) {
+    __syncthreads();
+    if (tid == 0) {
+        auto* box   = static_cast<host_moe::FetchBox*>(a.fetch);
+        const int m = plan->count;
+        if (m > 0) {
+            const int parts = fetch_parts(a.slot_bytes, m);
+            box->layer      = a.layer;
+            box->count      = m;
+            box->parts      = parts;
+            unsigned seq    = a.fetch_state[0] + 1;
+            if (seq == 0) {
+                // Zero means no fetch. Discard old, potentially dormant
+                // ticket stamps before reusing a sequence number.
+                for (int i = 0; i < host_moe::kFetchTickets; ++i) box->ready[i].seq = 0;
+                seq = 1;
+            }
+            __threadfence_system();
+            a.fetch_state[0] = seq;
+            a.fetch_state[1] = seq;
+            box->seq         = seq;
+            __threadfence_system();
+            // Mailboxes with only a done-word responder keep that protocol.
+            plan->parts = parts > 1 && box->progressive ? parts : 1;
+        } else {
+            a.fetch_state[1] = 0;
+        }
+    }
+}
+
+// Preserve the precise file-request order. Keep the compact rows in
+// dead copy-plan storage only until the request kernel reads them.
+__global__ __launch_bounds__(256) void file_routes(StageArgs a) {
+    pdl::trigger_dependents();
+    __shared__ int hist[512];
+    const int tid = threadIdx.x;
+    hist[tid] = hist[tid + 256] = 0;
+    pdl::wait_for_dependencies();
+    __syncthreads();
+#pragma unroll 4
+    for (int i = blockIdx.x * 256 + tid; i < a.assignments; i += 32 * 256)
+        atomicAdd(&hist[a.ids[i]], 1);
+    __syncthreads();
+    static_assert(32 * 512 * sizeof(unsigned short) <= kStagePlanBytes);
+    auto* out      = static_cast<unsigned short*>(a.plan) + blockIdx.x * 512;
+    out[tid]       = static_cast<unsigned short>(hist[tid]);
+    out[tid + 256] = static_cast<unsigned short>(hist[tid + 256]);
+}
+
+__global__ __launch_bounds__(512) void file_requests(StageArgs a) {
+    pdl::trigger_dependents();
+    const int tid = threadIdx.x;
+    pdl::wait_for_dependencies();
+    int count = 0;
+#pragma unroll
+    for (int i = 0; i < 32; i++) count += static_cast<const unsigned short*>(a.plan)[i * 512 + tid];
+    const bool used  = count != 0;
+    const auto* code = used ? a.tables[0][tid] : nullptr;
+    const bool miss  = used && !(code >= a.arena_begin && code < a.arena_end);
+    __shared__ int score[512], queue[512];
+    const int key = miss ? (count << 9) + 511 - tid : 0;
+    score[tid]    = key;
+    // Finish reading every bin before this block overwrites the plan.
+    const int requested = __syncthreads_count(used);
+    const int missing   = __syncthreads_count(miss);
+    auto* plan          = static_cast<StagePlan*>(a.plan);
+    if (!tid) {
+        plan->count = missing;
+        if (a.stats) {
+            auto* s = a.stats + (a.admits ? 0 : 4);
+            ++s[0];
+            s[1] += requested;
+            s[2] += missing;
+        }
+    }
+    if (used) {
+        int slot = 0;
+        if (miss) {
+#pragma unroll 16
+            for (int j = 0; j < a.experts; j++) slot += score[j] > key;
+        }
+        auto* dst = miss ? a.staging + static_cast<std::size_t>(slot) * a.slot_bytes : nullptr;
+        if (miss) {
+            plan->dst[slot] = dst;
+            queue[slot]     = tid;
+        }
+#pragma unroll
+        for (int q = 0; q < kExpertPlanes; q++) {
+            if (q >= a.planes) continue;
+            const int row   = q % 3 * a.experts + tid;
+            const auto* ptr = a.tables[q / 3][row];
+            if (miss) {
+                const auto* src =
+                    a.chunks[q] > 0
+                        ? a.fetch_bounce + static_cast<std::size_t>(slot) * a.slot_bytes + a.at[q]
+                        : nullptr;
+                plan->src[slot][q] = src;
+                ptr                = src ? dst + a.at[q] : nullptr;
+            }
+            a.out[q / 3][row] = ptr;
+        }
+    }
+    // Emit the same requests contiguously to the mapped mailbox.
+    __syncthreads();
+    if (tid < missing) static_cast<host_moe::FetchBox*>(a.fetch)->expert[tid] = queue[tid];
+    publish_fetch(a, plan, tid);
 }
 
 // One CTA: which routed experts are held, copied (into the device cache's slot or a staging
@@ -822,35 +1000,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         a.out[bank][plane * a.experts + e] = dst;
     }
     // A file-resident layer's fetches, then the sequence word (0: nothing to fetch).
-    if (a.fetch != nullptr) {
-        __syncthreads();
-        if (tid == 0) {
-            auto* box   = static_cast<host_moe::FetchBox*>(a.fetch);
-            const int m = plan->count;
-            if (m > 0) {
-                const int parts = fetch_parts(a.slot_bytes, m);
-                box->layer = a.layer;
-                box->count = m;
-                box->parts      = parts;
-                unsigned seq    = a.fetch_state[0] + 1;
-                if (seq == 0) {
-                    // Zero means no fetch. Discard old, potentially dormant
-                    // ticket stamps before reusing a sequence number.
-                    for (int i = 0; i < host_moe::kFetchTickets; ++i) box->ready[i].seq = 0;
-                    seq = 1;
-                }
-                __threadfence_system();
-                a.fetch_state[0]   = seq;
-                a.fetch_state[1]   = seq;
-                box->seq           = seq;
-                __threadfence_system();
-                // Mailboxes with only a done-word responder keep that protocol.
-                plan->parts = parts > 1 && box->progressive ? parts : 1;
-            } else {
-                a.fetch_state[1] = 0;
-            }
-        }
-    }
+    if (a.fetch != nullptr) { publish_fetch(a, plan, tid); }
     // The CPU's entries and activations, then the sequence word.
     if (!Independent && a.mailbox != nullptr) {
         auto* box = static_cast<host_moe::Mailbox*>(a.mailbox);
@@ -907,20 +1057,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
 
 // An active expert publishes either its original entry or one address
 // in the prestaged slot for each nonempty plane. Only totals are needed.
-template <int Threads>
-__global__ __launch_bounds__(Threads) void consume_direct_kernel(StageArgs a) {
-    pdl::trigger_dependents();
-    pdl::wait_for_dependencies();
-    // Publish every page in parallel, even when a bank has
-    // many words per original CTA thread. One owner per expert.
-    static_assert(Threads <= kStageMaxExperts);
-    __shared__ int active[Threads];
-    const int tid = threadIdx.x;
-    active[tid]   = 0;
-    __syncthreads();
-    for (int i = tid; i < a.assignments; i += Threads) atomicExch(&active[a.ids[i]], 1);
-    __syncthreads();
-    const bool used  = tid < a.experts && active[tid] != 0;
+__device__ __forceinline__ void publish_prestaged(const StageArgs& a, bool used) {
+    const int tid    = threadIdx.x;
     const auto* code = used ? a.tables[0][tid] : nullptr;
     const bool miss  = used && !(code >= a.arena_begin && code < a.arena_end);
     const int slot   = miss ? a.prestage_slot_of[tid] : -1;
@@ -951,6 +1089,56 @@ __global__ __launch_bounds__(Threads) void consume_direct_kernel(StageArgs a) {
             stats[2] += missing;
         }
     }
+}
+
+template <int Threads>
+__global__ __launch_bounds__(Threads) void consume_direct_kernel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    // Publish every page in parallel, even when a bank has
+    // many words per original CTA thread. One owner per expert.
+    static_assert(Threads <= kStageMaxExperts);
+    __shared__ int active[Threads];
+    const int tid = threadIdx.x;
+    active[tid]   = 0;
+    __syncthreads();
+    for (int i = tid; i < a.assignments; i += Threads) atomicExch(&active[a.ids[i]], 1);
+    __syncthreads();
+    const bool used = tid < a.experts && active[tid] != 0;
+    publish_prestaged(a, used);
+}
+
+// A prestaged call never fills its own copy plan. Reserve its header
+// and use 32 byte maps of 512 expert flags in the idle plan body.
+__global__ __launch_bounds__(256) void mark_routes(StageArgs a) {
+    pdl::trigger_dependents();
+    __shared__ int active[512];
+    const int tid     = threadIdx.x;
+    active[tid]       = 0;
+    active[tid + 256] = 0;
+    pdl::wait_for_dependencies();
+    __syncthreads();
+#pragma unroll 4
+    for (int i = blockIdx.x * 256 + tid; i < a.assignments; i += 32 * 256) {
+        atomicExch(&active[a.ids[i]], 1);
+    }
+    __syncthreads();
+    static_assert(16 + 32 * 512 <= kStagePlanBytes);
+    auto* out      = static_cast<std::uint8_t*>(a.plan) + 16 + blockIdx.x * 512;
+    out[tid]       = active[tid];
+    out[tid + 256] = active[tid + 256];
+}
+
+__global__ __launch_bounds__(512) void consume_parallel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int tid    = threadIdx.x;
+    const auto* bins = static_cast<const std::uint8_t*>(a.plan) + 16;
+    int seen         = 0;
+#pragma unroll
+    for (int b = 0; b < 32; ++b) seen |= bins[512 * b + tid];
+    const bool used = seen != 0;
+    publish_prestaged(a, used);
 }
 
 // Wide call consuming a previously prestaged bank. With no staging destination
@@ -1048,6 +1236,76 @@ __device__ __forceinline__ void wait_fetch(const volatile unsigned* word, unsign
         }
     }
     __threadfence_system();
+}
+
+constexpr int kPromptBlocks = 32;
+
+// An offload tile only gets jobs after staging. Reuse the pre-copy plan
+// allocation for a small matrix of partial histograms until the merge.
+__global__ __launch_bounds__(512) void count_prompt(StageArgs a) {
+    pdl::trigger_dependents();
+    __shared__ int hist[512];
+    const int tid = threadIdx.x;
+    hist[tid]     = 0;
+    pdl::wait_for_dependencies();
+    __syncthreads();
+#pragma unroll 4
+    for (int i = blockIdx.x * 512 + tid; i < a.assignments; i += kPromptBlocks * 512) {
+        atomicAdd(hist + a.ids[i], 1);
+    }
+    __syncthreads();
+    static_assert(kPromptBlocks * 512 * sizeof(int) <= kStagePlanBytes);
+    static_cast<int*>(a.plan)[blockIdx.x * 512 + tid] = hist[tid];
+}
+
+__global__ __launch_bounds__(512) void merge_prompt(StageArgs a) {
+    pdl::trigger_dependents();
+    const int tid = threadIdx.x;
+    pdl::wait_for_dependencies();
+    const int* bins = static_cast<int*>(a.plan);
+    int own         = 0;
+#pragma unroll
+    for (int i = 0; i < kPromptBlocks; ++i) own += bins[i * 512 + tid];
+    __shared__ int score[512];
+    const auto* code = own ? a.tables[0][tid] : nullptr;
+    const bool miss  = own && !(code >= a.arena_begin && code < a.arena_end);
+    score[tid]       = miss ? (own << 9) + 511 - tid : 0;
+    // The first collective fences the whole CTA before any thread
+    // starts reusing histogram storage as the published copy plan.
+    const int touched = __syncthreads_count(own > 0);
+    const int missed  = __syncthreads_count(miss);
+    auto* plan        = static_cast<StagePlan*>(a.plan);
+    if (!tid) {
+        plan->count = min(missed, a.staging_slots);
+        if (a.stats) {
+            auto* s = a.stats + (a.admits ? 0 : 4);
+            ++s[0];
+            s[1] += touched;
+            s[2] += missed;
+        }
+    }
+    if (!own) return;
+    const int key = score[tid];
+    int rank      = 0;
+    if (miss) {
+#pragma unroll 16
+        for (int i = 0; i < a.experts; ++i) rank += score[i] > key;
+    }
+    const bool copy = miss && rank < a.staging_slots;
+    auto* dst       = copy ? a.staging + static_cast<std::size_t>(rank) * a.slot_bytes : nullptr;
+    if (copy) plan->dst[rank] = dst;
+#pragma unroll
+    for (int q = 0; q < kExpertPlanes; q++) {
+        if (q >= a.planes) continue;
+        const int row   = q % 3 * a.experts + tid;
+        const auto* ptr = a.tables[q / 3][row];
+        if (copy) {
+            const auto* src    = bank_plane(a, q, tid);
+            plan->src[rank][q] = src;
+            ptr                = src ? dst + a.at[q] : nullptr;
+        }
+        a.out[q / 3][row] = ptr;
+    }
 }
 
 // The plan's copies, 16 bytes a thread over the whole grid.
@@ -1306,7 +1564,8 @@ void launch_padded_input(const void* x, int live, int k, int rows, void* out, cu
         cudaMemset2DAsync(static_cast<char*>(out) + bytes, pitch, 0, pitch - bytes, rows, stream));
 }
 
-void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream) {
+void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream,
+                  const PlanArgs* jobs) {
     // One 16-byte load a thread in flight, 128 KiB over the grid. A round trip takes 0.7 us, so
     // PCIe 4.0 x16 is full from 32 KiB on (RTX 3060, 3090, 4070 Ti); the rest is for a link twice
     // as fast and for a host that is slow to look up pages of 4 KiB. With more in flight the reads
@@ -1315,6 +1574,20 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     // pages of 2 MiB there at 23.4 and 21.0.
     constexpr int kCtas = 32;
     const unsigned grid = static_cast<unsigned>(std::min(sms > 0 ? sms : kCtas, kCtas));
+    // No residency changes and every miss is guaranteed a slot.
+    // A block sees at most 32768 IDs here, keeping every local
+    // bin within 16 bits and the full shifted rank within 31 bits.
+    if (args.plan && args.fetch && args.fetch_bounce && args.fetch_state && !args.mailbox &&
+        (!args.cache.slots || !args.admits) && !args.prestage && !args.prestage_slot_of &&
+        args.staging_slots >= args.experts && args.experts > 0 && args.experts <= 512 &&
+        args.assignments >= 65536 && args.assignments <= 1048576 && args.out[0] && args.out[1] &&
+        (args.planes == 6 || (args.planes == 9 && args.out[2]))) {
+        CUDA_CHECK(pdl::launch({dim3(32), dim3(256), 0, stream}, pdl, false, file_routes, args));
+        CUDA_CHECK(pdl::launch({dim3(1), dim3(512), 0, stream}, pdl, false, file_requests, args));
+        CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
+                               stage_fetch_kernel, args));
+        return;
+    }
     if (args.plan == nullptr)
         throw std::invalid_argument("moe: miss staging needs its plan scratch");
     // Independent wide calls can map the full bank to one CTA
@@ -1335,9 +1608,31 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     // be scheduled at its start, so the plan, the copy and the expert GEMM after them do not each
     // wait out a launch (#1572).
     const bool independent = args.mailbox == nullptr && (args.cache.slots == 0 || !args.admits);
+    // Beyond every untiled call, no expert job list exists yet.
+    // The nine-bit priority suffix leaves 22 signed count bits.
+    if (independent && !args.prestage && !args.prestage_slot_of && !args.fetch &&
+        args.assignments > kMaxTopK * kMoeOffloadTile && args.assignments < (1 << 22) &&
+        args.experts > 0 && args.experts <= 512 && args.out[0] && args.out[1] &&
+        (args.planes == 6 || (args.planes == 9 && args.out[2]))) {
+        CUDA_CHECK(pdl::launch({dim3(kPromptBlocks), dim3(512), 0, stream}, pdl, false,
+                               count_prompt, args));
+        CUDA_CHECK(pdl::launch({dim3(1), dim3(512), 0, stream}, pdl, false, merge_prompt, args));
+        CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
+                               stage_copy_kernel, args));
+        return;
+    }
     if (independent && args.prestage != nullptr && args.prestage_slot_of != nullptr &&
         args.staging_slots == 0 && args.fetch == nullptr && args.out[0] != nullptr &&
         args.out[1] != nullptr) {
+        // A single CTA would read every ID in this long prompt.
+        if (args.assignments >= 131072 && args.assignments < (1 << 24) && args.experts <= 512 &&
+            (args.experts > kStageThreads || args.stats)) {
+            CUDA_CHECK(
+                pdl::launch({dim3(32), dim3(256), 0, stream}, pdl, false, mark_routes, args));
+            CUDA_CHECK(
+                pdl::launch({dim3(1), dim3(512), 0, stream}, pdl, false, consume_parallel, args));
+            return;
+        }
         static_assert(kStageMaxExperts == 1024);
         const auto consume     = args.experts > 512             ? consume_direct_kernel<1024>
                                  : args.experts > kStageThreads ? consume_direct_kernel<512>
@@ -1347,6 +1642,21 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
                                  : args.experts > kStageThreads ? 512
                                                                 : kStageThreads;
         CUDA_CHECK(pdl::launch({dim3(1), dim3(threads), 0, stream}, pdl, false, consume, args));
+        return;
+    }
+    // Only the untiled producer has already published row counts. Avoid
+    // competing with compact schedules up to 64 assignments per expert.
+    if (independent && jobs && !args.prestage && !args.prestage_slot_of && !args.fetch &&
+        args.experts > 0 && args.experts <= 512 && args.assignments >= 32768 &&
+        args.assignments > 64 * args.experts && args.assignments <= kMaxTopK * kMoeOffloadTile &&
+        args.ids == jobs->ids && args.assignments == jobs->assignments &&
+        args.experts == jobs->experts && jobs->job_count && jobs->job_expert && jobs->job_total &&
+        args.out[0] && args.out[1] && (args.planes == 6 || (args.planes == 9 && args.out[2]))) {
+        const PackedJobs work{jobs->job_expert, jobs->job_count, jobs->job_total};
+        CUDA_CHECK(
+            pdl::launch({dim3(1), dim3(512), 0, stream}, pdl, false, plan_from_jobs, args, work));
+        CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
+                               stage_copy_kernel, args));
         return;
     }
     const bool admit = args.cache.slots > 0 && args.admits;

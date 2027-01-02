@@ -6,6 +6,7 @@
 #include "core/pdl.cuh"
 #include "core/units.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -142,6 +143,18 @@ void discard_capture(cudaStream_t stream) noexcept {
 
 } // namespace
 
+// CUDA node edits name nodes in the graph used to instantiate the
+// executable. Keep that graph alive independently of definition lifetime.
+struct DecodeGraphDefinition::Pair {
+    cudaGraph_t owner      = nullptr;
+    cudaGraphNode_t first  = nullptr;
+    cudaGraphNode_t second = nullptr;
+    dim3 grid{};
+    std::uint32_t rows = 0;
+
+    ~Pair() { destroy_graph(owner); }
+};
+
 // The capture under way on this thread.
 struct DecodeGraphDefinition::Capture {
     static thread_local Capture* now;
@@ -150,6 +163,8 @@ struct DecodeGraphDefinition::Capture {
     const cudaStream_t stream;
     WeightWalk* const walk;
     bool open = false; // the stream captures
+    std::shared_ptr<Pair> pair;
+    cudaGraph_t recorded = nullptr;
 
     Capture(DecodeGraphDefinition& definition, cudaStream_t on, WeightWalk* with)
         : into(definition), stream(on), walk(with) {
@@ -180,7 +195,13 @@ struct DecodeGraphDefinition::Capture {
             destroy_graph(graph);
             CUDA_CHECK(err);
         }
-        into.parts_.push_back({graph, {}});
+        into.parts_.push_back({graph, {}, {}});
+        if (pair && recorded == graph) {
+            pair->owner             = graph;
+            into.parts_.back().pair = std::move(pair);
+        }
+        pair.reset();
+        recorded                    = nullptr;
         const std::uint32_t kernels = count_kernel_nodes(graph);
         into.kernel_nodes_ += kernels;
         if (walk != nullptr) { into.parts_.back().companion = {walk, walk->plan(kernels)}; }
@@ -230,6 +251,32 @@ void DecodeGraphDefinition::seam(cudaStream_t stream) {
     if (capture == nullptr || capture->stream != stream || capture->walk == nullptr) { return; }
     capture->end();
     capture->begin();
+}
+
+cudaGraphNode_t DecodeGraphDefinition::last_kernel(cudaStream_t stream) {
+    const auto* capture = Capture::now;
+    if (!capture || capture->stream != stream) return nullptr;
+    const auto end = capture_end(stream);
+    if (end.last.size() != 1) return nullptr;
+    cudaGraphNodeType type{};
+    CUDA_CHECK(cudaGraphNodeGetType(end.last[0], &type));
+    return type == cudaGraphNodeTypeKernel ? end.last[0] : nullptr;
+}
+
+void DecodeGraphDefinition::mark_pair(cudaStream_t stream, cudaGraphNode_t first, dim3 grid,
+                                      std::uint32_t rows) {
+    if (!first) return;
+    const auto second = last_kernel(stream);
+    auto* capture     = Capture::now;
+    if (!second || second == first || capture->pair) return;
+    const auto end    = capture_end(stream);
+    capture->recorded = end.graph;
+    auto& pair        = capture->pair;
+    pair              = std::make_shared<Pair>();
+    pair->first       = first;
+    pair->second      = second;
+    pair->grid        = grid;
+    pair->rows        = rows;
 }
 
 void DecodeGraphDefinition::urgent(cudaStream_t stream) {
@@ -305,7 +352,9 @@ void DecodeGraphDefinition::part(cudaStream_t stream,
 bool DecodeGraphDefinition::ready() const noexcept { return !parts_.empty(); }
 
 void DecodeGraphDefinition::reset() noexcept {
-    for (Part& part : parts_) { destroy_graph(part.graph); }
+    for (Part& part : parts_) {
+        if (!part.pair) destroy_graph(part.graph);
+    }
     parts_.clear();
     trace_id_     = 0;
     kernel_nodes_ = 0;
@@ -345,7 +394,7 @@ void DecodeGraphExecutable::instantiate(const DecodeGraphDefinition& definition)
         const cudaError_t err = cudaGraphInstantiateWithFlags(
             &exec, part.graph, cudaGraphInstantiateFlagUseNodePriority);
         if (err == cudaSuccess) {
-            parts_.push_back({exec, {}});
+            parts_.push_back({exec, {}, part.pair});
             continue;
         }
         destroy_graph_exec(exec);
@@ -402,6 +451,9 @@ std::optional<std::string> DecodeGraphExecutable::updated(const DecodeGraphDefin
                std::to_string(parts_.size());
     }
     for (std::size_t i = 0; i < parts_.size(); ++i) {
+        // The modified nodes must present their full original state before
+        // CUDA sees a different profile, even if it rejects that update.
+        parts_[i].select(false);
         cudaGraphExecUpdateResultInfo result{};
         const cudaError_t err = exec_update(parts_[i].exec, definition.parts_[i].graph, result);
         if (rejected_update(err, result)) {
@@ -430,6 +482,7 @@ bool DecodeGraphExecutable::try_update(const DecodeGraphDefinition& definition) 
 void DecodeGraphExecutable::install(const DecodeGraphDefinition& definition) {
     for (std::size_t i = 0; i < parts_.size(); ++i) {
         parts_[i].companion = definition.parts_[i].companion;
+        parts_[i].original  = parts_[i].source && parts_[i].source == definition.parts_[i].pair;
     }
     trace_id_     = definition.trace_id_;
     kernel_nodes_ = definition.kernel_nodes_;
@@ -445,11 +498,35 @@ void DecodeGraphExecutable::upload(cudaStream_t stream) {
     }
 }
 
-void DecodeGraphExecutable::launch(cudaStream_t stream) {
+std::uint32_t DecodeGraphExecutable::pair_rows() const noexcept {
+    std::uint32_t rows = 0;
+    for (const Part& p : parts_)
+        if (p.original) rows = std::max(rows, p.source->rows);
+    return rows;
+}
+
+void DecodeGraphExecutable::Part::select(bool compact) {
+    compact = compact && original;
+    if (reduced == compact) return;
+    // Leave the cached choice unknown if a CUDA call throws. A later
+    // installation or retry must set both nodes again.
+    reduced.reset();
+    CUDA_CHECK(cudaGraphNodeSetEnabled(exec, source->first, !compact));
+    cudaKernelNodeParams params{};
+    CUDA_CHECK(cudaGraphKernelNodeGetParams(source->second, &params));
+    if (compact) params.gridDim = source->grid;
+    CUDA_CHECK(cudaGraphExecKernelNodeSetParams(exec, source->second, &params));
+    reduced = compact;
+}
+
+void DecodeGraphExecutable::launch(cudaStream_t stream, bool reduce_pair) {
     // This range executes for every replay; ranges in the captured body execute only at capture.
     nvtx::ScopedRange launch_range(nvtx::Name::CudaGraphLaunch, nvtx::Category::Graph);
     if (!ready()) { throw std::logic_error("cannot launch an empty CUDA Graph executable"); }
-    for (const auto& [exec, companion] : parts_) {
+    for (auto& part : parts_) {
+        part.select(reduce_pair);
+        const auto exec       = part.exec;
+        const auto& companion = part.companion;
         if (companion.plan != nullptr) { companion.walk->launch(*companion.plan, stream); }
         CUDA_CHECK(cudaGraphLaunch(exec, stream));
         if (companion.plan != nullptr) { companion.walk->launched(*companion.plan, stream); }

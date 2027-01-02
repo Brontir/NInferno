@@ -30,6 +30,11 @@ public:
     // Flags row r of `launch` when values[:, c < valid_columns[r], r] is not finite.
     void check(Launch launch, const Tensor& values, const std::int32_t* valid_columns,
                cudaStream_t stream);
+
+    // A fused writer can publish the same sticky bits unless a test might inject a NaN.
+    [[nodiscard]] std::uint32_t* fused_prefill_flags() const noexcept {
+        return inject_file_.empty() ? device_ + offset(Launch::Prefill) : nullptr;
+    }
     // After the round is synchronized.
     [[nodiscard]] bool faulted(Launch launch, std::size_t row) const noexcept;
 

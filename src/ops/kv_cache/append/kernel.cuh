@@ -113,34 +113,7 @@ __global__ void kv_cache_append_full_bf16_kernel(const __nv_bfloat16* __restrict
     store_vec(&cache_v[cache_off], v_value);
 }
 
-template <typename Geometry, typename Metadata, int Warps = 8>
-__launch_bounds__(256) __global__
-    void kv_cache_append_full_fp8_kernel(const __nv_bfloat16* __restrict__ k,
-                                         const __nv_bfloat16* __restrict__ v,
-                                         const std::int32_t* __restrict__ positions,
-                                         Metadata metadata, std::uint8_t* __restrict__ cache_k,
-                                         std::uint8_t* __restrict__ cache_v,
-                                         __half* __restrict__ scale_k, __half* __restrict__ scale_v,
-                                         std::int32_t width) {
-    constexpr unsigned FullMask = 0xffffffffU;
-    const int tokens            = metadata.valid_tokens(width);
-    const int warp              = static_cast<int>(threadIdx.x) >> 5;
-    const int lane              = static_cast<int>(threadIdx.x) & 31;
-    const int unit              = static_cast<int>(blockIdx.x) * Warps + warp;
-    const int units             = tokens * Geometry::KVHeads;
-    if (unit >= units) return;
-
-    const int kv_head               = unit % Geometry::KVHeads;
-    const int token                 = unit / Geometry::KVHeads;
-    const int position              = positions[0] + token;
-    const std::int32_t* block_table = metadata.block_table();
-    int physical_page               = lane == 0 ? paged_kv_physical_page(block_table, position) : 0;
-    physical_page                   = __shfl_sync(FullMask, physical_page, 0);
-    kv_cache_append_full_fp8_row<Geometry>(k, v, cache_k, cache_v, scale_k, scale_v, token, kv_head,
-                                           physical_page, position & kPagedKVPageMask, lane);
-}
-
-// Native E4M3 prefill overlaps K and V issue in one warp.
+// E4M3 prefill overlaps K and V issue in one warp.
 // The caller checks packet alignment and both inputs have a 256-element pitch.
 template <typename Geometry>
 __device__ __forceinline__ void kv_cache_append_fp8_packet_row(
@@ -164,8 +137,13 @@ __device__ __forceinline__ void kv_cache_append_fp8_packet_row(
         unsigned words[2] = {};
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
             const float2 pair = make_float2(values[2 * j] * inv, values[2 * j + 1] * inv);
             const auto code   = __nv_cvt_float2_to_fp8x2(pair, __NV_SATFINITE, __NV_E4M3);
+#else
+            const unsigned code = kv_cache_fp8_quant_code(values[2 * j], inv) |
+                                  (unsigned(kv_cache_fp8_quant_code(values[2 * j + 1], inv)) << 8);
+#endif
             words[j / 2] |= unsigned(inv == 0.0F ? 0 : code) << (16 * (j & 1));
         }
         return make_uint2(words[0], words[1]);
@@ -176,6 +154,39 @@ __device__ __forceinline__ void kv_cache_append_fp8_packet_row(
         scale_k[scale] = qk.scale;
         scale_v[scale] = qv.scale;
     }
+}
+
+template <typename Geometry, typename Metadata, int Warps = 8, bool Packets = false>
+__launch_bounds__(256) __global__
+    void kv_cache_append_full_fp8_kernel(const __nv_bfloat16* __restrict__ k,
+                                         const __nv_bfloat16* __restrict__ v,
+                                         const std::int32_t* __restrict__ positions,
+                                         Metadata metadata, std::uint8_t* __restrict__ cache_k,
+                                         std::uint8_t* __restrict__ cache_v,
+                                         __half* __restrict__ scale_k, __half* __restrict__ scale_v,
+                                         std::int32_t width) {
+    constexpr unsigned FullMask = 0xffffffffU;
+    const int tokens            = metadata.valid_tokens(width);
+    const int warp              = static_cast<int>(threadIdx.x) >> 5;
+    const int lane              = static_cast<int>(threadIdx.x) & 31;
+    const int unit              = static_cast<int>(blockIdx.x) * Warps + warp;
+    const int units             = tokens * Geometry::KVHeads;
+    if (unit >= units) return;
+
+    const int kv_head               = unit % Geometry::KVHeads;
+    const int token                 = unit / Geometry::KVHeads;
+    const int position              = positions[0] + token;
+    const std::int32_t* block_table = metadata.block_table();
+    int physical_page               = lane == 0 ? paged_kv_physical_page(block_table, position) : 0;
+    physical_page                   = __shfl_sync(FullMask, physical_page, 0);
+    if constexpr (Packets) {
+        kv_cache_append_fp8_packet_row<Geometry>(k, v, cache_k, cache_v, scale_k, scale_v, token,
+                                                 kv_head, physical_page,
+                                                 position & kPagedKVPageMask, lane);
+        return;
+    }
+    kv_cache_append_full_fp8_row<Geometry>(k, v, cache_k, cache_v, scale_k, scale_v, token, kv_head,
+                                           physical_page, position & kPagedKVPageMask, lane);
 }
 
 // Independent request rows share physical planes, but select separate input and table rows.

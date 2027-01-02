@@ -583,4 +583,127 @@ __launch_bounds__(kLogprobBlock) __global__
     result.count = count;
 }
 
+// An explicit request for 2..5 alternatives can store one exact
+// top list per group in the output itself. Groups contain the warp
+// indices having the same low bits, preserving the original sum tree.
+template <int K, int Groups>
+__global__ void logprob_lists(const __nv_bfloat16* logits, int pitch, int domain,
+                              TokenLogprobs* out) {
+    constexpr int Warps = 32 / Groups;
+    static_assert(Groups * K <= kMaximumTopLogprobs && 2 * Groups <= kMaximumTopLogprobs);
+    using Key = unsigned long long;
+    __shared__ float maxima[Warps], sums[Warps];
+    __shared__ Key keys[Warps * K];
+    const int row = blockIdx.y, group = blockIdx.x;
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+    const int first  = (group + warp * Groups) * 32 + lane;
+    const auto* x    = logits + static_cast<std::int64_t>(row) * pitch;
+    unsigned best[K] = {};
+    float m = -CUDART_INF_F, s = 0.0f;
+    const auto visit = [&](int id) {
+        const auto raw    = x[id];
+        const float value = logprob_value(raw);
+        const auto key    = logprob_key(raw, id);
+        unsigned packed   = (static_cast<unsigned>(key >> 10) << 5) | (31u - lane);
+#pragma unroll
+        for (int k = 0; k < K; ++k) {
+            const auto carry = min(best[k], packed);
+            best[k]          = max(best[k], packed);
+            packed           = carry;
+        }
+        const float p = value == -CUDART_INF_F ? 0.0f : expf(-fabsf(value - m));
+        s             = value > m ? s * p + 1.0F : s + p;
+        m             = fmaxf(m, value);
+    };
+    constexpr int Width = 8;
+    int id              = first;
+    for (; id + (Width - 1) * kLogprobBlock < domain; id += Width * kLogprobBlock) {
+#pragma unroll
+        for (int i = 0; i < Width; ++i) visit(id + i * kLogprobBlock);
+    }
+    for (; id < domain; id += kLogprobBlock) visit(id);
+    for (int d = 16; d; d /= 2) {
+        logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, d),
+                      __shfl_down_sync(0xffffffffu, s, d));
+    }
+    if (!lane) {
+        maxima[warp] = m;
+        sums[warp]   = s;
+    }
+#pragma unroll
+    for (int i = 0; i < K; ++i) {
+        unsigned largest = best[0];
+// NINFERNO-SPECIAL(arch:sm80): redux.sync is available on SM80 and newer.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        largest = __reduce_max_sync(0xffffffffu, largest);
+#else
+#    pragma unroll
+        for (int d = 16; d; d /= 2)
+            largest = max(largest, __shfl_xor_sync(0xffffffffu, largest, d));
+#endif
+        if (!lane) {
+            const unsigned mid = 31 - (first >> 5);
+            keys[K * warp + i] =
+                (static_cast<Key>(largest >> 5) << 10) | (mid << 5) | (largest & 31u);
+        }
+        bool chosen = best[0] == largest;
+#pragma unroll
+        for (int j = 0; j < K - i - 1; ++j)
+            if (chosen) best[j] = best[j + 1];
+    }
+    __syncthreads();
+    if (!warp) {
+        m = maxima[lane % Warps];
+        s = sums[lane % Warps];
+        for (int d = Warps / 2; d; d /= 2)
+            logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, d),
+                          __shfl_down_sync(0xffffffffu, s, d));
+        if (!lane) {
+            out[row].values[2 * group]     = m;
+            out[row].values[2 * group + 1] = s;
+        }
+    }
+    if (threadIdx.x < K * Warps) {
+        const auto mine = keys[threadIdx.x];
+        unsigned rank   = 0;
+#pragma unroll
+        for (int j = 0; j < K * Warps; ++j) rank += keys[j] > mine;
+        if (rank < K) out[row].ids[group * K + rank] = logprob_key_id(mine);
+    }
+}
+
+template <int K, int Groups>
+__global__ void logprob_finish_lists(const __nv_bfloat16* logits, int pitch, int domain,
+                                     const int* sampled, int wanted, TokenLogprobs* out) {
+    const int row = blockIdx.x, lane = threadIdx.x;
+    auto& result  = out[row];
+    const auto* x = logits + static_cast<std::int64_t>(row) * pitch;
+    float m = -CUDART_INF_F, s = 0.0f;
+    if (lane < Groups) {
+        m = result.values[lane * 2];
+        s = result.values[lane * 2 + 1];
+    }
+    const int id   = lane < Groups * K ? result.ids[lane] : 0;
+    const auto key = lane < Groups * K ? logprob_key(x[id], id) : 0ull;
+    int rank       = 0;
+#pragma unroll
+    for (int i = 0; i < Groups * K; ++i) rank += __shfl_sync(0xffffffffu, key, i) > key;
+    for (int d = Groups / 2; d; d /= 2)
+        logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, d),
+                      __shfl_down_sync(0xffffffffu, s, d));
+    const float lse = __shfl_sync(0xffffffffu, m + logf(s), 0);
+    __syncwarp();
+    if (lane >= wanted && lane < Groups * K) result.ids[lane] = 0;
+    if (lane >= wanted && lane < 2 * Groups) result.values[lane] = 0.0f;
+    if (rank < wanted) {
+        result.ids[rank]    = id;
+        result.values[rank] = logprob_value(x[id]) - lse;
+    }
+    if (!lane) {
+        const int seen = sampled[row];
+        result.count   = wanted;
+        result.sampled = seen >= 0 && seen < domain ? logprob_value(x[seen]) - lse : -CUDART_INF_F;
+    }
+}
+
 } // namespace ninferno::ops

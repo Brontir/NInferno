@@ -73,6 +73,7 @@ endif()
 
 add_library(ninferno_core STATIC
   arena.cu
+  cyclic_kv_copy.cu
   device.cu
   kernel_recording.cpp
   board_heat.cpp
@@ -87,6 +88,7 @@ add_library(ninferno_core STATIC
   host_kv_arena.cpp
   host_pages.cpp
   paged_kv_cache.cpp
+  kv_page_copy.cu
   linear_attention_state.cpp
   decode_graph.cpp
   weight_peak.cu

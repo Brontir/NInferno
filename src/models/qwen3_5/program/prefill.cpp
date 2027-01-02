@@ -3,6 +3,7 @@
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "models/qwen3_5/program/context_clock.h"
 #include "models/qwen3_5/program/context_work.h"
+#include "models/qwen3_5/program/mask_configs.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/planning/prefill_unit.h"
 #include "models/qwen3_5/execution/linear.h"
@@ -11,6 +12,7 @@
 #include "ninferno/ops/position.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/scalar.h"
+#include "models/qwen3_5/program/retain_prefill.h"
 #include "ninferno/ops/speculative_round.h"
 #include "runtime/contract/timing.h"
 
@@ -19,6 +21,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -1460,12 +1463,21 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
             }
         }
         if (masked) { masks.release(); }
-        for (const std::size_t r : taking) {
-            if (!masks.active(r)) { continue; }
-            const ops::SamplingConfig config = masks.config(r, requests[lanes[r]].sampling_host);
-            Tensor slot = sampling_config.slice(1, static_cast<std::int32_t>(lanes[r]), 1);
-            CUDA_CHECK(cudaMemcpyAsync(slot.data, &config, sizeof(config), cudaMemcpyHostToDevice,
-                                       device.stream));
+        if (masked) {
+            ConfigCopies copies{};
+            unsigned count = 0;
+            for (const std::size_t r : taking) {
+                if (!masks.active(r)) { continue; }
+                const ops::SamplingConfig config =
+                    masks.config(r, requests[lanes[r]].sampling_host);
+                Tensor slot = sampling_config.slice(1, static_cast<std::int32_t>(lanes[r]), 1);
+                if (count >= kMaximumConcurrency)
+                    throw std::logic_error("too many masked requests");
+                auto& item = copies.entries[count++];
+                item.to    = slot.data;
+                std::memcpy(item.bytes, &config, sizeof(config));
+            }
+            publish_prefill_configs(copies, count, device.stream);
         }
         mark_workspace_usage(speculative_backend == SpeculativeBackend::Mtp
                                  ? workspace_plan.mtp_prefill
@@ -1475,6 +1487,18 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
         }
         model.prefill_joint(rows);
 
+        // Save a column per sequence and up to two extra columns per sequence
+        // across capture frontiers. The packed head is a separate finite-check input.
+        static_assert(kMaximumConcurrency * (1 + runtime_support::kPassedCaptures) <= 24);
+        Continuations tails{};
+        int saved         = 0;
+        const auto retain = [&](const Tensor& from, const Tensor& to) {
+            if (from.dtype != DType::BF16 || from.ne[0] != model.traits().hidden ||
+                from.ne[1] != 1 || to.dtype != from.dtype || to.bytes() != from.bytes() ||
+                saved >= 24)
+                throw std::logic_error("joint prefill hidden has an invalid shape");
+            tails.columns[saved++] = {from.data, to.data};
+        };
         std::int32_t column = 0;
         for (std::size_t r = 0; r < rows.size(); ++r) {
             SequenceState& sequence         = active_sequence(lanes[r]);
@@ -1497,11 +1521,12 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
                 CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, from.bytes(),
                                            cudaMemcpyDeviceToDevice, device.stream));
             };
-            copy_tail(sequence, prefill_hidden.slice(1, column_of(staged.cursor) - 1, 1));
+            retain(prefill_hidden.slice(1, column_of(staged.cursor) - 1, 1), sequence.tail_hidden);
+            sequence.tail_hidden_valid = true;
             for (std::uint32_t i = 0; i < ahead[r].count; ++i) {
-                keep(prefill_hidden.slice(1, column_of(ahead[r].stops[i]) - 1, 1),
-                     prefill_ahead->hidden.slice(1, ahead[r].slot + static_cast<std::int32_t>(i),
-                                                 1));
+                retain(prefill_hidden.slice(1, column_of(ahead[r].stops[i]) - 1, 1),
+                       prefill_ahead->hidden.slice(1, ahead[r].slot + static_cast<std::int32_t>(i),
+                                                   1));
             }
             if (ahead[r].count != 0 && is_masked_draft_backend(speculative_backend)) {
                 const auto rest = static_cast<std::int32_t>(staged.prompt_tokens - staged.cursor);
@@ -1511,11 +1536,23 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
             column += static_cast<std::int32_t>(rows[r].tokens);
         }
         const auto taken = static_cast<std::int32_t>(taking.size());
-        if (taken != 0) {
-            const Tensor last = io.ordinary->hidden.slice(1, 0, taken);
+        Tensor last;
+        unsigned* flags = nullptr;
+        if (taken) {
+            last = io.ordinary->hidden.slice(1, 0, taken);
             numeric_status.clear();
-            numeric_status.check(NumericStatus::Launch::Prefill, last.view({last.ne[0], 1, taken}),
-                                 nullptr, device.stream);
+            if (last.dtype == DType::BF16 && last.ne[0] == model.traits().hidden &&
+                last.is_contiguous())
+                flags = numeric_status.fused_prefill_flags();
+        }
+        retain_prefill(tails, saved, model.traits().hidden, last.data, flags ? taken : 0, flags,
+                       device.stream);
+        if (taken) {
+            if (!flags) {
+                // Keep the original debug injection and validation path.
+                numeric_status.check(NumericStatus::Launch::Prefill,
+                                     last.view({last.ne[0], 1, taken}), nullptr, device.stream);
+            }
             CUDA_CHECK(cudaMemcpyAsync(ordinary_host_egress, io.ordinary->egress.data,
                                        sizeof(*ordinary_host_egress), cudaMemcpyDeviceToHost,
                                        device.stream));
