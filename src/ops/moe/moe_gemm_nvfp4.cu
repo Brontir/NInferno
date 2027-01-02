@@ -61,8 +61,8 @@ void launch_gemm_nvfp4(Stage stage, int schedule, const GemmArgs& args, dim3 gri
 #if NINFERNO_BUILD_ARCH < 120
     // On an RTX 5090 it is 2 to 7 % slower than the general kernel from four columns on.
 #    if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
-    // RTX 3060, eight tokens of Inkling 2: gate and up 520 -> 466 us, Down 233 -> 227. On RTX 40 the
-    // signs were not what the tile waited for (#2609, DECISIONS 503).
+    // RTX 3060, eight tokens of Inkling 2: gate and up 520 -> 466 us, Down 233 -> 227. On RTX 40
+    // the signs were not what the tile waited for (#2609, DECISIONS 503).
     using Decoders = StepDecoder<Nvfp4Signs>;
 #    else
     using Decoders = StepDecoder<generic::Nvfp4Decoder>;

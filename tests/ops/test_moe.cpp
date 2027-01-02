@@ -4476,8 +4476,8 @@ int main(int argc, char** argv) {
             failures += check_nvfp4_down_shift(832, 2, false);
             failures += check_nvfp4_down_shift(704, 2, true, true);
             failures += check_nvfp4_down_shift(704, 1, false);
-            // The step tile with the packed signs, every stage of it, under both divisor layouts. The
-            // two-subtile control always uses the ordinary NVFP4 decoder.
+            // The step tile with the packed signs, every stage of it, under both divisor layouts.
+            // The two-subtile control always uses the ordinary NVFP4 decoder.
             failures += check_nvfp4_down_shift(1152, 1, true, false, 2304);
             failures += check_nvfp4_down_shift(1152, 0, true, false, 2048);
             failures += check_nvfp4_down_shift(1024, 0, false, true);
