@@ -648,6 +648,27 @@ Measured against 4f786813b on generated inputs. All / 1.323 / 1.240 / 1.068× / 
   This measures generated data and standalone writes. Grouped attention
   can fuse the write at short widths. No end-to-end speedup is implied.
 
+### One column of Qwen4 PLE can advance its history without a grid rendezvous
+
+In a plain one-row call the 256-channel block that reads the three delayed taps owns every access to those channels of this sequence's nine planes. Today, following the first grid barrier for partial sums, it waits again to update state, and computes the same gate twice. Assign the move to the tap owner in the second phase. The elapsed cost should fall at least 15% for one to eight concurrent sequences, with possible pressure from nine extra registers. Require bit agreement on the output and all history planes, including untouched slots, plus an independent numerical oracle and at least 1.05x in aggregate across cards. Retain the general kernel for multi-token and verification calls.
+
+Compare every output bit, all nine history planes, untouched slots and trailing bytes against the original. Separately compute dot products, RMS, signed gate, dilated convolution, residual and history in double precision on the host. Require absolute error below 0.0007 on every written value. Validate each arm from the same initial state. Graph timing then advances the same buffers as a continuing call. Inputs for checking and replay are generated.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 16.297 | 10.837 | 1.504× | 128/128 | 0 | 1.289× |
+| RTX 3080 | 9.667 | 6.577 | 1.470× | 128/128 | 0 | 1.353× |
+| RTX 4060 Ti | 9.343 | 6.950 | 1.344× | 128/128 | 0 | 1.092× |
+| RTX 5080 | 7.307 | 4.746 | 1.540× | 128/128 | 0 | 1.200× |
+| RTX 5090 | 7.045 | 4.250 | 1.658× | 128/128 | 0 | 1.555× |
+| All | 9.460 | 6.308 | 1.500× | 640/640 | 0 | 1.092× |
+
+Cases give hidden width, one row, sequences 1–8 and mode. Mode bits select in-place residuals, remapped slots and padded key/value stride. Check both Qwen4 and Flash-Next shapes. Timings cover the complete post operator on one resident history including the shift.
+
+CUDA 12.8.93. Isolated operators from `016320005cffdffbe23c87a0277f0f85c59404f3` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. CUDA events bracket graph replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 99817 and 11 pairs. The lowest primary ratio is on RTX 4060 Ti at `2048-1-5-3`. The FP64 oracle runs before graph timing. Repeated in-place replay changes the residual as well as history.
+
+A first screen of the unrestricted shift gave 10.439 to 7.011 µs, 1.489×, 80/80 at 1.05× or better, 0 slower, minimum 1.143×. Keeping history live across both phases gave 9.508 to 5.838 µs, 1.629×, 70/70 at 1.05× or better, 0 slower, minimum 1.416× on the subset fitting one resident grid. That version cannot process the remaining waves without a fallback. The proposed single loop covers both, including the eight-sequence case on the 3060. The forecast was at least 1.15×.
+
 ### Fill spare SMs during Qwen4 PLE slot moves and rollback
 
 The incumbent launches 16 CTAs per sequence. At 81920 FP32 words each lane makes five float4 transfers. Screening also tried two smaller CTAs and a wave cap. Pick one transfer per lane while the original grid has fewer than two CTAs per SM. Keep the 16-stripe grid for busy launches and strides outside 16385..67108864. Predict 10 to 30% on small batches across generations. Count self moves even though a pure no-op gets slower. Check move, move plus keep and rollback byte-for-byte against a host oracle. Require >=5% at operation level on at least two generations including misses. Report stock-against-stock controls separately.
