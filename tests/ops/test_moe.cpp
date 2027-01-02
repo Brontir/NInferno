@@ -818,7 +818,7 @@ int check_shared_gate() {
                 a.ld[0] = a.segment_end[0] = 1;
                 if (k == 2048 && build_features().mma_bf16_native) {
                     const auto single = result([&] {
-                        if (!g::try_single_row_staged(a, context.stream))
+                        if (!ops::detail::moe::try_single_row_staged(a, context.stream))
                             throw std::runtime_error("shared gate staged path not exercised");
                     });
                     for (int i = 0; i < g::staged_schedule_count(); ++i) {
@@ -831,7 +831,7 @@ int check_shared_gate() {
                     }
                     auto misaligned = a;
                     misaligned.ldx++;
-                    if (g::try_single_row_staged(misaligned, context.stream))
+                    if (ops::detail::moe::try_single_row_staged(misaligned, context.stream))
                         throw std::runtime_error("shared gate accepted unaligned rows");
                 }
 

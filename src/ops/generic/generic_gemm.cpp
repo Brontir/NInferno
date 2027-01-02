@@ -888,6 +888,7 @@ void launch_rmma_codec(WeightCodec codec, int schedule, Epilogue epilogue, const
 
 struct SingleRow {
     SingleRowLaunch launch;
+    StagedRowLaunch staged;
     bool used = false;
 };
 
@@ -1147,7 +1148,7 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         return;
     case Family::StagedMma:
         if (compact && codec == WeightCodec::Bf16 && call.epilogue == Epilogue::Store &&
-            try_single_row_staged(args, stream)) {
+            compact->staged(args, stream)) {
             compact->used = true;
             return;
         }
@@ -1312,10 +1313,10 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
 }
 
 void store_one_row(const Tensor& x, const Weight& w, Tensor& out, WorkspaceArena* workspace,
-                   cudaStream_t stream, SingleRowLaunch launch) {
-    SingleRow compact{launch};
+                   cudaStream_t stream, SingleRowLaunch launch, StagedRowLaunch staged) {
+    SingleRow compact{launch, staged};
     run_selected(store_call(x, w, out), LinearPolicy::A16Only, workspace, stream, nullptr,
-                 launch && w.n == 1 ? &compact : nullptr);
+                 launch && staged && w.n == 1 ? &compact : nullptr);
 }
 
 void stands_for(const Call& call, LinearPolicy policy, const Launch& launch, std::string_view form,
