@@ -306,9 +306,9 @@ public:
     // board's.
     [[nodiscard]] std::uint64_t state_copy_ns(TransferWork state) const noexcept {
         const auto took = [](double seconds, std::uint64_t count) {
-            return count == 0 ? std::uint64_t{0}
-                              : static_cast<std::uint64_t>(seconds * 1.0e9 /
-                                                           static_cast<double>(count));
+            return count == 0
+                       ? std::uint64_t{0}
+                       : static_cast<std::uint64_t>(seconds * 1.0e9 / static_cast<double>(count));
         };
         return std::max({cost_model_.transfer_ns(ContextTransferDirection::HostToDevice, state),
                          cost_model_.transfer_ns(ContextTransferDirection::DeviceToHost, state),
