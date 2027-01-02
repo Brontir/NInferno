@@ -438,8 +438,8 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 //
 // also with no more columns: the chain's last places are often less likely than a side draft at
 // its first ones. The form is of 92,000 rounds of greedy chats whose drafters' choices were
-// recorded, seven drafters at depths to 10 and 15 columns; the power, 0.69 there, of rounds served
-// as chats are, sampled at the model's own temperature (decision 533).
+// recorded, seven drafters at depths to 10 and 15 columns; the power, 0.69 there, of rounds as
+// they are served, sampled and greedy alike (decision 533).
 [[nodiscard]] double mended_share(std::int32_t sides, std::int32_t depth) noexcept;
 
 // The columns a server gives a round of `config` at `streams` requests (priced_side_drafts' count
