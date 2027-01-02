@@ -479,6 +479,17 @@ int gives_a_little() {
                           !rt::plan_gives(kGiB / 2 + 1, 8 * kGiB, &top, &less),
                       "a rung steps down for a sixteenth and no more");
     failures += check(!rt::plan_gives(kMiB, 8 * kGiB, &top, &last), "no step into survival");
+    PlanRung spare = top, half = top, short_too = top;
+    spare.cached_states     = 4;
+    half.cached_states      = 2;
+    half.step               = rt::PlanStep::ExtraStates;
+    short_too.cached_states = 2;
+    short_too.max_context   = top.max_context / 2;
+    failures += check(rt::plan_gives(4 * kGiB, 8 * kGiB, &spare, &half), "half the spare states");
+    half.cached_states = 1;
+    failures += check(!rt::plan_gives(4 * kGiB, 8 * kGiB, &spare, &half) &&
+                          !rt::plan_gives(4 * kGiB, 8 * kGiB, &spare, &short_too),
+                      "not more of them, and no context with them");
     failures += check(!rt::plan_gives(kMiB, 8 * kGiB, &top, nullptr) &&
                           !rt::plan_gives(kMiB, 8 * kGiB, nullptr, nullptr),
                       "nothing given where nothing fits");

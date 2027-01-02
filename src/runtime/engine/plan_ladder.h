@@ -304,8 +304,10 @@ select_plan_rung(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost
 
 // Whether a plan gives `bytes` of its free memory to what makes a round faster and serves nothing
 // by itself (the verify head's bound, models/common/verify_head.h). `without` and `with`: the rungs
-// selected before and after, null where none fits with its allowance. The rung stays, or it steps
-// down for a sixteenth of the memory at most: an option the user set is pinned in every rung.
+// selected before and after, null where none fits with its allowance. The rung stays; or it gives
+// up half of its spare states at most and nothing else, as every chat then keeps one, and another
+// comes back from Host memory; or it steps down for a sixteenth of the memory at most. An option
+// the user set is pinned in every rung.
 [[nodiscard]] bool plan_gives(std::uint64_t bytes, std::uint64_t free_bytes,
                               const PlanRung* without, const PlanRung* with) noexcept;
 
