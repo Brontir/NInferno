@@ -36,7 +36,7 @@ struct AttentionPart {
 struct MambaPiece {
     LinearAttentionStatePool* pool = nullptr; // one pool layer per Mamba2 layer
     std::int32_t slot              = 0;
-    Tensor slots;                             // I32 [1]: the same
+    Tensor slots; // I32 [1]: the same
     std::int32_t columns = 0;
 };
 
