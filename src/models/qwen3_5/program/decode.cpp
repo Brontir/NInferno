@@ -7,6 +7,7 @@
 #include "models/qwen3_5/program/graph_execution.h"
 #include "models/qwen3_5/program/planning/graph_profiles.h"
 #include "models/qwen3_5/program/planning/copy_finder.h"
+#include "models/qwen3_5/program/penalty_counts.h"
 #include "core/debug_poison.h"
 #include "core/nvtx.h"
 #include "core/device.h"
@@ -344,21 +345,24 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
         // The prompt's tokens, marked for repetition_penalty (kPromptTokenSeen); the output's
         // counts start at zero, or at what a resumed answer had written. A pageable copy has read
         // the host words when it returns.
-        const auto domain = static_cast<std::size_t>(model.traits().public_tokens);
-        token_counts_host_.assign(domain, 0);
         const std::span<const TokenId> tokens = request.prefill->prompt.token_ids;
         const std::size_t answer              = tokens.size() - answered_tokens;
-        for (std::size_t i = 0; i < tokens.size(); ++i) {
-            if (tokens[i] < 0 || static_cast<std::size_t>(tokens[i]) >= domain) { continue; }
-            std::int32_t& count = token_counts_host_[static_cast<std::size_t>(tokens[i])];
-            if (i < answer) {
-                count = ops::kPromptTokenSeen;
-            } else {
-                ++count;
+        if (!install_penalty_counts(static_cast<std::int32_t*>(counts.data),
+                                    model.traits().public_tokens, tokens, answer, device.stream)) {
+            const auto domain = static_cast<std::size_t>(model.traits().public_tokens);
+            token_counts_host_.assign(domain, 0);
+            for (std::size_t i = 0; i < tokens.size(); ++i) {
+                if (tokens[i] < 0 || static_cast<std::size_t>(tokens[i]) >= domain) { continue; }
+                std::int32_t& count = token_counts_host_[static_cast<std::size_t>(tokens[i])];
+                if (i < answer) {
+                    count = ops::kPromptTokenSeen;
+                } else {
+                    ++count;
+                }
             }
+            CUDA_CHECK(cudaMemcpyAsync(counts.data, token_counts_host_.data(), counts.bytes(),
+                                       cudaMemcpyHostToDevice, device.stream));
         }
-        CUDA_CHECK(cudaMemcpyAsync(counts.data, token_counts_host_.data(), counts.bytes(),
-                                   cudaMemcpyHostToDevice, device.stream));
     } else if (penalties) {
         CUDA_CHECK(cudaMemsetAsync(counts.data, 0, counts.bytes(), device.stream));
     }
