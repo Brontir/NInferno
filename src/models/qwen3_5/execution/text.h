@@ -208,6 +208,7 @@ public:
                                ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
                                Tensor& logits, const ops::SamplingConfig* sampling);
     // `sampling`: the rows' on the device, the acceptance's; null: every row is greedy.
+    // `target_tokens` is acceptance scratch, defined only for the greedy requests.
     // `sides`: columns beside the rows' chains (side drafts), their places counted as
     // cache_positions are.
     void target_verify_batch(const Tensor& ids, const Tensor& cache_positions,

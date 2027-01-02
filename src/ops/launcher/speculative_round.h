@@ -8,6 +8,10 @@
 
 namespace ninferno::ops::detail {
 
+void argmax_verification_launch(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
+                                std::int32_t width, const SamplingConfig* configs,
+                                cudaStream_t stream);
+
 void speculative_prepare_verify_inputs_launch(const Tensor& anchors, const Tensor& drafts,
                                               const Tensor& base_positions,
                                               const Tensor& current_extents, Tensor& verify_ids,

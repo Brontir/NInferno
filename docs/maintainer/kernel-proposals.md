@@ -5665,6 +5665,32 @@ At short widths where every warp owns one row, compare the ordinary multi-row lo
   query-only, inactive cache rows and asymmetric positions. Expect 5–20% on small D256 FP8
   calls, with risks of more live registers and a longer dependent path through the K/V warp.
 
+### Use two complete issue groups per gated verifier CTA vlimit
+
+- **Regime.** Positive-temperature verification with at least 256 complete 4096-token CTAs,
+  under the same eight-aligned physical stride as the generic coarse winner. Include mixed
+  requests, adjusted and raw greedy, offset columns and smaller grids as controls.
+- **Counted law.** Retain the temperature gate. A 4096-token CTA cuts winner updates in half,
+  but a short final wave hurt the earlier greedy path. Require 256 full CTAs before selecting
+  it. Read one pair of packets at a time from the same lane.
+- **Prediction.** Expect more than thirty percent for positive temperature. Require greedy and
+  mixed batches to avoid a material loss. Keep the existing winner on insufficient parallel
+  work.
+- **Check.** Verify sampled scratch is preserved everywhere the guard applies. Retain the
+  independent host winner scan, stale and correct ids, padded tails, graph replay with changing
+  configs and nonfinite scores. Check greedy, mixed and sampled cases. Understand the crossover
+  near the grid threshold. Require exact results and a conservative gain of 5% across the
+  primary grid on at least two GPUs. Reject repeatable control regressions above 2% in the
+  aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 11.076 to 1.591 us, 6.962x paired and 6.899x
+  against the faster stock repeat. 248/248 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 3.763x on RTX 3080 at `262144_2_2_1_0`. Other confirmation groups
+  include adjusted 1.042x paired and 1.033x strict (103/248 slower, minimum 0.883x), greedy
+  1.042x paired and 1.033x strict (101/248 slower, minimum 0.903x), mixed 1.654x paired and
+  1.641x strict (3/192 slower, minimum 0.944x), offset 1.000x paired and 0.985x strict (73/84
+  slower, minimum 0.961x), short 1.000x paired and 0.983x strict (210/252 slower, minimum
+  0.931x).
+
 ### Single-pass coded rows for Gemma 4 QKV preparation
 
 The first screen rejected grouping K and V into one warp. A 128-thread CTA, one thread per

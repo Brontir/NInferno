@@ -2,6 +2,7 @@
 // Match: validated contiguous BF16 logits and I32 output.
 // One tile uses a direct reduction. Larger domains share a winner cell per column.
 #include "ops/launcher/argmax.h"
+#include "ops/launcher/speculative_round.h"
 
 #include "ops/common/math.h"
 #include "ops/common/token_slices.h"
@@ -67,6 +68,23 @@ void argmax_launch(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
         }
         CUDA_CHECK(cudaGetLastError());
     });
+}
+
+void argmax_verification_launch(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
+                                int width, const SamplingConfig* configs, cudaStream_t stream) {
+    const int n = logits.ne[1], batch = n / width;
+    // Preserve at least 256 full blocks after doubling the coarse tile.
+    const auto tiles = static_cast<std::int64_t>(valid_rows / 4096) * n;
+    if (tiles < 256 || width > 65535 || batch > 65535 || logits.ne[0] % 8 ||
+        reinterpret_cast<std::uintptr_t>(logits.data) % 16 != 0) {
+        argmax_launch(logits, out, valid_rows, stream);
+        return;
+    }
+    const dim3 grid(div_up(valid_rows, 4096), width, batch);
+    argmax_tiled_atomic_kernel<16, false, 4096, true><<<grid, 256, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(logits.data), static_cast<std::int32_t*>(out.data),
+        valid_rows, logits.ne[0], configs);
+    CUDA_CHECK(cudaGetLastError());
 }
 
 } // namespace ninferno::ops::detail

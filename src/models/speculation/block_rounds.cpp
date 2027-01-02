@@ -1060,7 +1060,7 @@ BlockRounds::round(program::DFlashBatchContext& state, std::int32_t batch_size, 
                                   bounded ? &reading : nullptr, s);
             ops::suppress_tokens(logits, shape_.suppressed_tokens, s);
             Tensor argmax = target_tokens.view({columns});
-            ops::argmax(logits, argmax, shape_.public_tokens, s);
+            ops::speculative_argmax(logits, argmax, shape_.public_tokens, width, frame.sampling, s);
         }
         {
             auto scope = work.scope();
