@@ -159,6 +159,11 @@ __launch_bounds__(kSamplerBlock) __global__
         sampling_stage_mask_words(cfg, 0, tile_start, kSamplerPartialTileItems, mask_stage);
         stage = mask_stage;
     }
+    if (stage != nullptr && !sampling_has_penalties(cfg)) {
+        sampling_store_masked_tile(logits + base, token_domain, tile_start, cap, stage, workspace,
+                                   col, partial, true, topk_storage);
+        return;
+    }
     sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys);
     if (cap == 1) {
         unsigned long long best = keys[0];

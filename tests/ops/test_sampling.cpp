@@ -1248,10 +1248,11 @@ int all_allowed_mask_identity_contract() {
     release.store_release(9);
 
     int failures = 0;
-    for (float temperature : {0.0f, 0.9f}) {
+    // Include the single-winner reduction and both halves of a full support.
+    for (int cap : {0, 1, 20, 33, 64}) {
         ops::SamplingConfig plain;
-        plain.temperature = temperature;
-        plain.top_k       = 20;
+        plain.temperature               = cap ? 0.9f : 0.0f;
+        plain.top_k                     = cap ? cap : 20;
         plain.top_p       = 0.95f;
         plain.seed        = 31337;
         ops::SamplingConfig masked      = plain;
