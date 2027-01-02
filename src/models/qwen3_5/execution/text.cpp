@@ -844,12 +844,23 @@ void TextContext::mtp_forward_ar_step(const Tensor& token, const Tensor& previou
     proposal_argmax(mtp_hidden, logits, draft_token);
 }
 
+void TextContext::project_read(const Tensor& input, Tensor& logits, ops::HeadReading reading,
+                               cudaStream_t stream) {
+    const auto& resources = parameters_.model.resources();
+    reading.token_domain  = dimension(resources.public_token_count);
+    if (!reading.suppress(resources.suppressed_tokens) ||
+        !parameters_.verify_head->project(input, logits, reading, work_, stream)) {
+        project(input, *lm_head_, logits, work_, stream);
+    }
+}
+
 void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_positions,
                                         const Tensor& rope_positions, const Tensor& kv_table_rows,
                                         const Tensor& linear_state_source_slots,
                                         const Tensor& linear_state_destination_slots,
                                         ops::CausalAttentionExecutionEnvelope envelope,
-                                        Tensor& hidden, Tensor& logits) {
+                                        Tensor& hidden, Tensor& logits,
+                                        const ops::SamplingConfig* sampling) {
     const std::int32_t batch = ids.ne[0];
     if (batch <= 0 || batch > static_cast<std::int32_t>(kMaximumConcurrency)) {
         throw std::invalid_argument("ordinary decode batch size must be in [1,8]");
@@ -899,11 +910,11 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
                                      batch, destination, stream);
             qwen4_state_store(q4_state(), destination, kv_table_rows, batch,
                               static_cast<std::int32_t>(rope_positions.numel() / batch), stream);
-            project(head, *lm_head_, logits, work_, stream);
+            project_read(head, logits, {.configs = sampling, .ids = static_cast<const std::int32_t*>(ids.data)}, stream);
         } else {
             run_layers(x, Phase::Verify, tap);
             ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, hidden, stream);
-            project(hidden, *lm_head_, logits, work_, stream);
+            project_read(hidden, logits, {.configs = sampling, .ids = static_cast<const std::int32_t*>(ids.data)}, stream);
         }
     }
     work_.reset();
@@ -973,15 +984,12 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
         const std::int32_t public_tokens =
             dimension(parameters_.model.resources().public_token_count);
         // The tokens below and the acceptance are all that reads these logits.
-        const auto project_read = [&](const Tensor& input) {
-            ops::HeadReading reading{.token_domain = public_tokens,
-                                     .configs      = sampling,
-                                     .lane_columns = width,
-                                     .ids = static_cast<const std::int32_t*>(flat_ids.data)};
-            if (!reading.suppress(parameters_.model.resources().suppressed_tokens) ||
-                !parameters_.verify_head->project(input, flat_logits, reading, work_, stream)) {
-                project(input, *lm_head_, flat_logits, work_, stream);
-            }
+        const auto read = [&](const Tensor& input) {
+            project_read(input, flat_logits,
+                         {.configs      = sampling,
+                          .lane_columns = width,
+                          .ids          = static_cast<const std::int32_t*>(flat_ids.data)},
+                         stream);
             ops::suppress_tokens(flat_logits, parameters_.model.resources().suppressed_tokens,
                                  stream);
         };
@@ -995,11 +1003,11 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
                 flat_ids, width, batch, linear_state_source_slots, /*keep_round=*/true);
             Tensor head = work_.alloc(DType::BF16, {dimension(config_.hidden_size), columns});
             qwen4_forward(x, Phase::Verify, tap, call, head, &flat_hidden, nullptr);
-            project_read(head);
+            read(head);
         } else {
             run_layers(x, Phase::Verify, tap);
             ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, flat_hidden, stream);
-            project_read(flat_hidden);
+            read(flat_hidden);
         }
         if constexpr (requires { tap.capture_positions(cache_positions, stream); }) {
             tap.capture_positions(cache_positions, stream);

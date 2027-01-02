@@ -1050,7 +1050,14 @@ BlockRounds::round(program::DFlashBatchContext& state, std::int32_t batch_size, 
         {
             auto scope    = work.scope();
             Tensor logits = target_logits.view({target_logits.ne[0], columns});
-            target_.verify_logits(work, target_hidden.view({shape_.hidden, columns}), logits, s);
+            // The argmax and the acceptance are all that reads these logits.
+            ops::HeadReading reading{.token_domain = shape_.public_tokens,
+                                     .configs      = frame.sampling,
+                                     .lane_columns = width,
+                                     .ids = static_cast<const std::int32_t*>(verify_ids.data)};
+            const bool bounded = reading.suppress(shape_.suppressed_tokens);
+            target_.verify_logits(work, target_hidden.view({shape_.hidden, columns}), logits,
+                                  bounded ? &reading : nullptr, s);
             ops::suppress_tokens(logits, shape_.suppressed_tokens, s);
             Tensor argmax = target_tokens.view({columns});
             ops::argmax(logits, argmax, shape_.public_tokens, s);
