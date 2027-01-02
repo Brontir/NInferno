@@ -74,7 +74,9 @@ struct Qwen4PleHash {
  * as the reference stores ple_embd_token in the cell; that holds for the predecessors too.
  * Host form: the reference of the device Ops and the rows of a host-side gather.
  */
-void qwen4_ple_hash_rows(const Qwen4PleHash& hash, const std::int32_t* context, std::int32_t* rows);
+// The host buffers cover consecutive columns, each with ngram inputs and heads() output rows.
+void qwen4_ple_hash_rows(const Qwen4PleHash& hash, const std::int32_t* context, std::int32_t* rows,
+                         std::int32_t columns = 1);
 
 /**
  * Where a call finds its columns' n-gram contexts. Exactly one form is set.

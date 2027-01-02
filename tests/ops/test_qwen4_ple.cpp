@@ -154,6 +154,9 @@ int hash_context_case(const RefHparams& hp, const char* label) {
                                  host.data() + std::size_t(j) * std::size_t(hp.heads()));
     }
     failures += verify_exact((std::string(label) + " host rows").c_str(), host, expected);
+    std::fill(host.begin(), host.end(), -1);
+    ops::qwen4_ple_hash_rows(h, context.data(), host.data(), columns);
+    failures += verify_exact((std::string(label) + " host block").c_str(), host, expected);
     // device, context form
     auto dctx = to_device_i32(context);
     DeviceBuffer drows(expected.size() * 4);
