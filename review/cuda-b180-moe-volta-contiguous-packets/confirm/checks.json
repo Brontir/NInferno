@@ -1,0 +1,12 @@
+{
+  "RTX_3070": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3070 sm86 sms 46",
+    "check": "PASS BF16 exhaustive pattern and scalar FP16 oracle, slop, strides, grid limits."
+  },
+  "Tesla_V100": {
+    "nvcc": "12.8.93",
+    "device": "Tesla V100-FHHL-16GB sm70 sms 80",
+    "check": "PASS BF16 exhaustive pattern and scalar FP16 oracle, slop, strides, grid limits."
+  }
+}
