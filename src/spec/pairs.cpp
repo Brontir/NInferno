@@ -949,6 +949,64 @@ std::optional<std::vector<LoadBound>> facts_load_one(const Profile& p, const Cho
     return load_over(p, entries);
 }
 
+void weigh_loads(SelectOptions& options, const Profile& p, std::int32_t asked_for, bool thinking) {
+    constexpr double kOut = 1e-6; // a speed no candidate is taken at
+    const std::vector<std::uint32_t> loads =
+        server_loads(static_cast<std::uint32_t>(std::clamp(asked_for, 1, kPricedStreams)));
+    if (loads.size() == 1) { return; }
+    std::map<std::string, std::pair<double, OverLoads>> gains; // at one request; over the loads
+    std::map<Mode, double> asked;                              // the best a drafter does there
+    for (const auto& [label, by_streams] : p.joint_scale) {
+        Choice runs;
+        runs.config      = SpecConfig::parse(label);
+        const auto one   = priced_gain(p, runs.config, std::nullopt);
+        const auto table = facts_load_one(p, runs, thinking);
+        if (!one || *one <= 0 || !table) { continue; }
+        OverLoads over;
+        for (std::size_t i = 0; i < loads.size(); ++i) {
+            const auto streams = static_cast<std::int32_t>(loads[i]);
+            SpecConfig at      = runs.config;
+            for (const LoadBound& bound : *table) {
+                if (bound.lanes <= streams) { at.k = std::min(runs.config.k, bound.depth); }
+            }
+            over.asked = 0; // plain decode's, or that of a round without a price
+            if (i == 0) {
+                over.asked = std::log(*one);
+            } else if (const auto scale = p.joint_scale.find(at.label());
+                       at.k > 0 && scale != p.joint_scale.end()) {
+                const auto gain  = priced_gain(p, at, std::nullopt);
+                const auto joint = scale->second.find(streams);
+                if (gain && *gain > 0 && joint != scale->second.end() && joint->second > 0) {
+                    over.asked = std::log(*gain * joint->second);
+                }
+            }
+            over.mean += load_weight(loads, i) * over.asked;
+        }
+        gains[label]     = {std::log(*one), over};
+        const auto known = asked.find(runs.config.mode);
+        if (known == asked.end() || over.asked > known->second) {
+            asked[runs.config.mode] = over.asked;
+        }
+    }
+    const auto holds = [&](const std::string& label, const OverLoads& over) {
+        return over.asked >= asked.at(SpecConfig::parse(label).mode) - kAskedLoadLoss;
+    };
+    double first = -std::numeric_limits<double>::infinity(), raise = 0; // in ln
+    for (const auto& [label, gain] : gains) {
+        const auto& [one, over] = gain;
+        if (holds(label, over) && over.mean > first) {
+            first = over.mean;
+            raise = std::max(0.0, one - over.mean);
+        }
+    }
+    for (const auto& [label, gain] : gains) {
+        const auto& [one, over]   = gain;
+        options.load_mean[label]  = holds(label, over) ? std::exp(over.mean - one + raise) : kOut;
+        options.load_asked[label] = std::exp(over.asked - one);
+    }
+    options.load_tie = kDepthTie;
+}
+
 Profile runnable_of(const Profile& profile, const RoundFacts& facts) {
     Profile runnable = profile;
     const auto keep  = [&](Choice& c) {
@@ -1026,6 +1084,18 @@ Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
                 chosen_at(all, steps, options, columns,
                           options.served && options.served->stops_chains && gpu->stop_chains);
             price_joint(p, prices, rows, all.tune.proposal_rows);
+            if (gpu->streams > 1) {
+                // One depth serves every load of the start: chosen again over them, now that the
+                // rounds of several requests have a price.
+                SelectOptions loads   = options;
+                loads.portable_within = 0;
+                weigh_loads(loads, p,
+                            static_cast<std::int32_t>(
+                                std::min<std::uint32_t>(gpu->streams, kPricedStreams)),
+                            p.thinking_share > 0);
+                p.served.reset();
+                select(p, loads);
+            }
             p.load       = facts_load(p);
             p.load_basis = "facts";
             if (note != nullptr) {

@@ -149,6 +149,20 @@ inline constexpr double kDepthTie = 1.01;
 [[nodiscard]] std::optional<std::vector<LoadBound>>
 facts_load_one(const Profile& profile, const Choice& runs, bool thinking);
 
+// What each configuration's one-request gain is multiplied by where a depth is chosen for all the
+// loads of the server (SelectOptions::load_mean; load_asked: at the load asked for alone): its gain
+// over them by load_weight (DECISIONS 352), each load at the depth the load table of a start with
+// it runs there, over its one-request gain. A deeper verify's misses grow slower with the requests
+// than a plain step's (they overlap), so a depth that is behind at one request can lead at eight. A
+// depth that is slower at the load asked for by over kAskedLoadLoss than another of its drafter's
+// is out: kOut. One factor common to the others raises them until the first is at its one-request
+// gain at least: a depth that wins at one request and loses from two on is the table's to drop
+// there (2:0), not a reason to run one request plain (RTX 4090 and 5070 Ti, Qwen4: -11 and -12 %).
+// Raised each by itself they all came out at their one-request gains, and eight requests ran the
+// depth of one (DECISIONS 355).
+void weigh_loads(SelectOptions& options, const Profile& profile, std::int32_t streams,
+                 bool thinking);
+
 // The choices facts_load bounds: those the Engine runs (the served ones where the profile has
 // them, else its own).
 [[nodiscard]] ServedChoices engine_runs(const Profile& profile);

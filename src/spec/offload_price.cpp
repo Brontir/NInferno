@@ -238,80 +238,6 @@ OverLoads drafter_start_gain(const Profile& p, const ServedChoices& runs, const 
     return out;
 }
 
-struct DepthFactors {
-    std::map<std::string, double> mean, asked; // SelectOptions::load_mean and load_asked
-};
-
-// What each configuration's one-request gain is multiplied by where a depth is chosen for all the
-// loads of the server (SelectOptions::load_mean; load_asked: at the load asked for alone): its gain
-// over them by load_weight (DECISIONS 352), each load at the depth the load table of a start with
-// it runs there, over its one-request gain. A deeper verify's misses grow slower with the requests
-// than a plain step's (they overlap), so a depth that is behind at one request can lead at eight. A
-// depth that is slower at the load asked for by over kAskedLoadLoss than another of its drafter's
-// is out: kOut. One factor common to the others raises them until the first is at its one-request
-// gain at least: a depth that wins at one request and loses from two on is the table's to drop
-// there (2:0), not a reason to run one request plain (RTX 4090 and 5070 Ti, Qwen4: -11 and -12 %).
-// Raised each by itself they all came out at their one-request gains, and eight requests ran the
-// depth of one (DECISIONS 355).
-DepthFactors depth_factors(const Profile& p, const OffloadPrice& price, bool thinking) {
-    constexpr double kOut = 1e-6; // a speed no candidate is taken at
-    const std::vector<std::uint32_t> loads =
-        server_loads(static_cast<std::uint32_t>(std::clamp(price.streams, 1, kPricedStreams)));
-    if (loads.size() == 1) { return {}; }
-    std::map<std::string, std::pair<double, OverLoads>> gains; // at one request; over the loads
-    std::map<Mode, double> asked;                              // the best a drafter does there
-    for (const auto& [label, by_streams] : p.joint_scale) {
-        Choice runs;
-        runs.config      = SpecConfig::parse(label);
-        const auto one   = priced_gain(p, runs.config, std::nullopt);
-        const auto table = facts_load_one(p, runs, thinking);
-        if (!one || *one <= 0 || !table) { continue; }
-        OverLoads over;
-        for (std::size_t i = 0; i < loads.size(); ++i) {
-            const auto streams = static_cast<std::int32_t>(loads[i]);
-            SpecConfig at      = runs.config;
-            for (const LoadBound& bound : *table) {
-                if (bound.lanes <= streams) { at.k = std::min(runs.config.k, bound.depth); }
-            }
-            over.asked = 0; // plain decode's, or that of a round without a price
-            if (i == 0) {
-                over.asked = std::log(*one);
-            } else if (const auto scale = p.joint_scale.find(at.label());
-                       at.k > 0 && scale != p.joint_scale.end()) {
-                const auto gain  = priced_gain(p, at, std::nullopt);
-                const auto joint = scale->second.find(streams);
-                if (gain && *gain > 0 && joint != scale->second.end() && joint->second > 0) {
-                    over.asked = std::log(*gain * joint->second);
-                }
-            }
-            over.mean += load_weight(loads, i) * over.asked;
-        }
-        gains[label]     = {std::log(*one), over};
-        const auto known = asked.find(runs.config.mode);
-        if (known == asked.end() || over.asked > known->second) {
-            asked[runs.config.mode] = over.asked;
-        }
-    }
-    const auto holds = [&](const std::string& label, const OverLoads& over) {
-        return over.asked >= asked.at(SpecConfig::parse(label).mode) - kAskedLoadLoss;
-    };
-    double first = -std::numeric_limits<double>::infinity(), raise = 0; // in ln
-    for (const auto& [label, gain] : gains) {
-        const auto& [one, over] = gain;
-        if (holds(label, over) && over.mean > first) {
-            first = over.mean;
-            raise = std::max(0.0, one - over.mean);
-        }
-    }
-    DepthFactors factors;
-    for (const auto& [label, gain] : gains) {
-        const auto& [one, over] = gain;
-        factors.mean[label]     = holds(label, over) ? std::exp(over.mean - one + raise) : kOut;
-        factors.asked[label]    = std::exp(over.asked - one);
-    }
-    return factors;
-}
-
 } // namespace
 
 double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
@@ -491,11 +417,7 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     SelectOptions served = options;
     served.section_floor = 0.90;
     served.kind_gain     = 0; // the start is weighed whole, with and without the drafter, below
-    const DepthFactors over_loads =
-        depth_factors(p, price, options.thinking_share.value_or(p.thinking_share) > 0);
-    served.load_mean  = over_loads.mean;
-    served.load_asked = over_loads.asked;
-    served.load_tie   = kDepthTie;
+    weigh_loads(served, p, price.streams, options.thinking_share.value_or(p.thinking_share) > 0);
     // Depths that nobody measured on this card: the shallowest close to the best, as the registry's
     // choices for such cards are taken. Six inferred drafts served 3 % less than five measured.
     if (inferred) { served.portable_within = SelectOptions{}.portable_within; }
