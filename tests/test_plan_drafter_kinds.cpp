@@ -1397,18 +1397,22 @@ std::filesystem::path without_dflash2() {
 // activations too.
 void test_a_mode_outlives_its_key() {
     using ninferno::spec::Mode;
+    const auto drafts = [](const pr::SpeculationSubject& subject) {
+        return ninferno::spec::drafting_modes(subject.resolved->profile);
+    };
     const auto whole = qwen27b_on("RTX 4090");
-    check(ninferno::spec::drafting_modes(whole.resolved->profile) != std::set<Mode>{Mode::Mtp},
-          "the profile drafts with another drafter too");
-    const auto mtp = pr::subject_of_mode(whole, Mode::Mtp);
-    for (const auto& other :
-         {pr::subject_of_heads(mtp, ninferno::spec::ModeSet::every()),
-          pr::subject_at(mtp, ninferno::ActivationMode::Exact),
-          pr::subject_at(pr::subject_of_heads(mtp, ninferno::spec::ModeSet::every()),
-                         ninferno::ActivationMode::Exact)}) {
-        check(ninferno::spec::drafting_modes(other.resolved->profile) == std::set<Mode>{Mode::Mtp},
+    int others       = 0;
+    for (const Mode mode : {Mode::Mtp, Mode::DFlash, Mode::DFlash2}) {
+        const auto one = pr::subject_of_mode(whole, mode);
+        if (drafts(one) != std::set<Mode>{mode}) { continue; } // not a drafter of this model
+        others += drafts(one) != drafts(whole) ? 1 : 0;
+        const auto heads = pr::subject_of_heads(one, ninferno::spec::ModeSet::every());
+        check(drafts(heads) == drafts(one) &&
+                  drafts(pr::subject_at(one, ninferno::ActivationMode::Exact)) == drafts(one) &&
+                  drafts(pr::subject_at(heads, ninferno::ActivationMode::Exact)) == drafts(one),
               "the chosen drafter's subject at another key drafts with it alone");
     }
+    check(others > 0, "a drafter other than the profile's");
 }
 
 // A plan that does not find the token ranking the drafters' short output head is made by says so,
