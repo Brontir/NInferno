@@ -741,20 +741,26 @@ struct SparseAcceptSuite {
         std::vector<ops::SamplingConfig> configs(kSparseBatch);
         std::vector<int> history(kSparseTokenDomain * kSparseBatch, 0);
         for (int row = 0; row < kSparseBatch; ++row) {
+            // Exercise the first and last lane of each stripe and
+            // both sides of the 512-token tile boundary.
+            constexpr int edges[]{0, 31, 32, 255, 256, 287, 511, 512};
+            const int token = kSparseBatch == 1 ? 100 : edges[row];
+            std::fill_n(targets.begin() + row * kSparseColumns, kSparseColumns, token);
+            std::fill_n(drafts.begin() + row * kSparseDrafts, kSparseDrafts, token);
             auto& cfg                               = configs[row];
             cfg.temperature                         = stochastic ? 1.0f : 0.0f;
             cfg.top_k                               = 2;
             cfg.frequency_penalty                   = 1.0f;
             cfg.seed                                = 523 + row;
-            history[row * kSparseTokenDomain + 100] = 2;
+            history[row * kSparseTokenDomain + token] = 2;
             for (int col = 0; col < kSparseDrafts; ++col) {
                 const int base = sparse_candidate_index(row, col, 0);
-                for (int rank = 0; rank < 16; ++rank) ids[base + rank] = 100 + rank;
+                for (int rank = 0; rank < 16; ++rank) ids[base + rank] = token + rank;
                 q[base] = 1.0f;
             }
             for (int col = 0; col < kSparseColumns; ++col) {
-                logits[sparse_logit_index(row, col, 100)] = f32_to_bf16(5.0f);
-                logits[sparse_logit_index(row, col, 101)] = f32_to_bf16(0.5f);
+                logits[sparse_logit_index(row, col, token)]     = f32_to_bf16(5.0f);
+                logits[sparse_logit_index(row, col, token + 1)] = f32_to_bf16(0.5f);
             }
         }
         return execute_sparse_accept_case(
@@ -1544,6 +1550,9 @@ int main(int argc, char** argv) {
         failures += inkling.sparse_general_mixed_case();
         failures += inkling.sparse_greedy_direct_case(0, true);
     }
+
+    failures += SparseAcceptSuite(15, 8, 4096, 4096).repeated_history_case(true);
+    failures += SparseAcceptSuite(15, 8, 4096, 4096).repeated_history_case(false);
 
     if (failures != 0) {
         std::cerr << "speculative_round failures=" << failures << '\n';

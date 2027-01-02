@@ -1988,6 +1988,28 @@ names, grids, blocks and call counts and average two run medians per arm.
 - **Decision.** Kept, as an intercept in `generic::run`; its route on the selector side (describe,
   goldens, manifests) is #1265.
 
+### Elect only draft ids that can affect the two token stripes of a warp
+
+- **Regime.** Speculative partial sampling with count-based penalties at K=7 through 15, with
+  two resident tokens per lane and positive temperature.
+- **Counted law.** In a vocabulary of 131072 through 262144 tokens a warp sees only 64 ids. For
+  a uniform 15-step history, fewer than one warp in a hundred needs to adjust either count. Read
+  one prefix id in each of the first K lanes and ballot matches in the two stripes. Visit the
+  set bits, preserving duplicates and adding any own side token as before.
+- **Prediction.** Expect 8 to 20% off the full partial kernel when presence or frequency
+  penalties are active. Report shorter lists, repeated-id collisions, bias-only and raw controls
+  separately.
+- **Check.** Check exact partial keys, including rankings of tied and repeated tokens and
+  inactive columns, a host reference for count scores, and the complete verifier state. Require
+  exact results and at least 5% paired speedup on multiple GPUs in the stated regime. Report
+  slower cells and controls separately.
+- **Measured.** Confirmation on 7 GPUs gave 121.913 to 115.409 us, 1.057x paired and 1.054x
+  against the faster stock repeat. 220/518 primary cells reached 1.05x, 2 were slower. The
+  lowest primary ratio was 0.957x on RTX 5090 at `131072_1_7_0_1`. Other confirmation groups
+  include bias-control 0.999x (355/714 slower, minimum 0.948x), collisions 1.065x (13/210
+  slower, minimum 0.933x), greedy 1.094x (12/126 slower, minimum 0.941x), raw 0.991x (161/210
+  slower, minimum 0.907x), short-prefix 1.003x (76/196 slower, minimum 0.959x).
+
 ### W. W4A4 128 x 128 tile: two K tiles a stage, token-fast grid (#1262, PR #1269): built before its entry
 - **Process breach, stated first.** The variant was built and timed before this entry existed
   (codex review of #1269). Its predictions were written in the session notes before each
