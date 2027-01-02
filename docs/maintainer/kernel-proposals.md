@@ -7761,6 +7761,28 @@ This retains the selector's existing price for GGML preparation.
   gave 1.093x and 1.004x. The 2x2 schedule is still faster
   in some high-reuse cases. This change leaves it available.
 
+### Fold invariant QSA prefill in four two-column warps
+
+- **Regime.** Invariant Qwen4 and Flash-Next prefill, width over eight at 16 split capacity. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  qwen4_qsa/sparse_attention.cu at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The 128-lane register fold saves a CTA barrier and exposes all
+  the pair loads. With one tile and the old short-kernel shortcut, this
+  reduced issue width cost up to 10 percent on Blackwell. Keep that kernel
+  for the whole decode and short-verify range. Only replace the wide merge.
+- **Prediction.** 0.55 to 0.90 of the old wide merge, unchanged dispatch for W <= 8. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1856 target cases, median stage time moved from
+  8.4480 to 5.2407 us. The geometric mean paired speedup was 1.535x.
+  The confirmation ranged from 1.325x to 1.926x per GPU.
+  1820 cases cleared 1.05x, 0 lost and the weakest reached 1.019x.
+  Both arms passed the independent reference and byte checks.
+
 ### CH. Reuse an activation slab across the four grouped Down row warps
 
 - **Regime.** Qwen3.8 Flash-Next Q2_0 H2560 F640 down: four

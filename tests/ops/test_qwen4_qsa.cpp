@@ -1725,6 +1725,21 @@ int main(int argc, char** argv) {
                 c.seed    = 7101 + seed++;
                 cases.push_back(c);
             }
+    // Invariant rows of two sequences cross the 64-row launch boundary.
+    // The short history has fewer than sixteen live splits and an inert suffix.
+    for (int heads : {16, 24}) {
+        Case c;
+        c.name     = "exact_partial_groups_H" + std::to_string(heads);
+        c.width    = 41;
+        c.contexts = {2157, 167};
+        c.valid    = {41, 32};
+        c.storage  = KvCacheStorage::Fp8E4M3Row256;
+        c.exact    = true;
+        c.gate     = heads == 24;
+        c.heads    = heads;
+        c.seed     = 3610 + heads;
+        cases.push_back(c);
+    }
     for (int heads : {16, 24})
         for (int width : {2, 8})
             for (int context : {16, 124, 251, 980, 1100}) {

@@ -616,6 +616,63 @@ __global__ void __launch_bounds__(kHeadDim, 4)
     qsa_merge_partials<true>(partials, rows, uni, split_cap, gate, out);
 }
 
+// Invariant calls hold exactly one row per group, at most 16 partials.
+// Reproduce both sequential FP32 sums, including the rounding of the
+// weighted denominators before addition. Do not fetch an absent split.
+__global__ void __launch_bounds__(128)
+    qsa_invariant_merge_kernel(Partials partials, RowsView rows, UnionView uni,
+                               const __nv_bfloat16* __restrict__ gate,
+                               __nv_bfloat16* __restrict__ out) {
+    const int z = blockIdx.y, row = rows.first_group + z, h = blockIdx.x;
+    const int heads = gridDim.x, lane = threadIdx.x & 31;
+    const auto dst = (static_cast<std::int64_t>(row) * heads + h) * kHeadDim + 2 * threadIdx.x;
+    if (rows.valid && row % rows.width >= live_rows(rows, row / rows.width)) {
+        out[dst] = out[dst + 1] = __float2bfloat16_rn(0.0F);
+        return;
+    }
+    const int tiles  = (uni.count[z] + kTileBlocks - 1) / kTileBlocks;
+    const int per    = max(1, (tiles + kInvariantSplits - 1) / kInvariantSplits);
+    const auto first = static_cast<std::int64_t>(z) * kInvariantSplits * heads + h;
+    float den = 0.0F, x = 0.0F, y = 0.0F;
+    // A one-tile row already has its final weight. Preserve the signed-zero
+    // addition used in the short kernel.
+    if (tiles == 1) {
+        const auto v = load_vec<float2>(partials.acc + first * kHeadDim + 2 * threadIdx.x);
+        den          = isfinite(partials.maximum[first]) ? partials.sum[first] : 0.0F;
+        x            = 0.0F + v.x;
+        y            = 0.0F + v.y;
+    } else {
+        const auto idx  = first + lane * heads;
+        const bool live = lane < kInvariantSplits && lane * per < tiles;
+        const float l   = live ? partials.sum[idx] : 0.0F;
+        const float m   = l > 0.0F ? partials.maximum[idx] : -INFINITY;
+        float2 values[kInvariantSplits]{};
+#pragma unroll
+        for (int sp = 0; sp < kInvariantSplits; ++sp) {
+            if (sp * per < tiles) {
+                const auto o = (first + sp * heads) * kHeadDim + 2 * threadIdx.x;
+                values[sp]   = load_vec<float2>(partials.acc + o);
+            }
+        }
+        const float top  = warp_max(m);
+        const float wgt  = l > 0.0F ? exp2f(m - top) : 0.0F;
+        const float part = __fmul_rn(wgt, l);
+#pragma unroll
+        for (int sp = 0; sp < kInvariantSplits; ++sp) {
+            const float w = __shfl_sync(kFullWarpMask, wgt, sp);
+            den += __shfl_sync(kFullWarpMask, part, sp);
+            x += w != 0.0F ? w * values[sp].x : 0.0F;
+            y += w != 0.0F ? w * values[sp].y : 0.0F;
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        float a = den > 0.0F ? (j ? y : x) / den : 0.0F;
+        if (gate) a *= 1.0F / (1.0F + expf(-__bfloat162float(gate[dst + j])));
+        out[dst + j] = __float2bfloat16_rn(a);
+    }
+}
+
 int split_capacity(int max_keys, int batch, DeviceExecutionView execution) {
     if (invariant_routes_active()) return kInvariantSplits;
     const auto extent   = selection_extent(max_keys);
@@ -759,6 +816,12 @@ void sparse_attention_cached(const __nv_bfloat16* q, int heads, RowsView r,
             if (direct) continue;
             const dim3 grid =
                 invariant ? dim3(kQueryHeads, count) : dim3(kQueryHeads, width, batch);
+            if (invariant && width > 8 && split_cap == kInvariantSplits) {
+                qsa_invariant_merge_kernel<<<grid, 128, 0, execution.stream>>>(partials, r, uni,
+                                                                               gate, out);
+                CUDA_CHECK(cudaGetLastError());
+                continue;
+            }
             // Keep the wide merge's register budget for prefill.
             const auto merge = width <= 8 ? qsa_short_merge_kernel : qsa_sparse_merge_kernel;
             merge<<<grid, kHeadDim, 0, execution.stream>>>(partials, r, uni, split_cap, gate, out);
