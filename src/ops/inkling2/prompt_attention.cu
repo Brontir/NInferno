@@ -422,6 +422,16 @@ void inkling2_prompt_attention(const Inkling2PromptArgs& args, std::int32_t batc
         }
         run.template operator()<G, 4>();
     };
+    // With exactly two pages of new queries, widening the CTA
+    // removes a second wave of reads if the narrow grid exceeds
+    // one CTA per SM. Count the actual tail, including an odd tile.
+    if constexpr (sizeof(PromptTile<3, 8>) <= kMaxSharedBytesPerBlock) {
+        if (args.q_heads / args.kv_heads == 3 && args.tokens > kKeys && args.tokens <= 2 * kKeys) {
+            const auto narrow =
+                static_cast<std::int64_t>(args.kv_heads) * ((args.tokens * 3 + 63) / 64) * batch;
+            if (narrow > device_class().sms) return run.template operator()<3, 8>();
+        }
+    }
     switch (args.q_heads / args.kv_heads) {
     case 1:
         return launch.template operator()<1>();

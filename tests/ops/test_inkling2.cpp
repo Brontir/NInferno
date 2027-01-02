@@ -1387,6 +1387,9 @@ int main() {
     failures += attention_case(70, 33, 158u, KvLayout::Ring, 61);
     failures += attention_case(0, 200, 159u, KvLayout::Paged, 140);
     failures += attention_case(0, 90, 160u, KvLayout::Paged, 75, 8);
+    // Boundaries of the two-page G3 prompt schedule.
+    for (int t : {64, 65, 127, 128, 129})
+        failures += attention_case(0, 91, 352u + t, KvLayout::Paged, t);
     failures += attention_case(0, 21, 161u, KvLayout::Images, 33, 16);
     failures += attention_case(40, 40, 162u, KvLayout::Images, 47, 32);
     std::cout << (failures ? "FAIL" : "OK") << " inkling2\n";
