@@ -17,6 +17,68 @@
 namespace ninferno::ops::detail {
 namespace {
 
+// A lane decodes a complete IQ2 grid entry. All magnitudes fit
+// one byte, so they are exact mantissas in a half at 1024.
+template <WeightCodec Codec>
+__global__ void embed_gather_iq2(const std::int32_t* ids, generic::GemmArgs a, __nv_bfloat16* out) {
+    const int k = (blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    if (k >= a.k) return;
+    const auto token       = static_cast<std::int64_t>(blockIdx.y);
+    const int row          = ids[token];
+    const std::int64_t blk = static_cast<std::int64_t>(row) * a.groups_per_row + (k >> 8);
+    const int p            = k & 255;
+    const int ib           = p >> 5;
+    const int l            = (p & 31) >> 3;
+    const std::uint8_t* cb = a.codes + blk * (Codec == WeightCodec::GgmlIq2S ? 72 : 64);
+    unsigned index = 0, signs = 0, ls = 0;
+    if (Codec == WeightCodec::GgmlIq2Xxs) {
+        const auto* aux  = reinterpret_cast<const unsigned*>(cb + 8 * ib);
+        index            = (aux[0] >> (8 * l)) & 0xffU;
+        const unsigned t = (aux[1] >> (7 * l)) & 127U;
+        signs            = t | ((static_cast<unsigned>(__popc(t)) & 1U) << 7);
+        ls               = aux[1] >> 28;
+    } else {
+        const unsigned sc = a.high[blk * 8 + ib];
+        ls                = (sc >> (4 * (l >> 1))) & 0xfU;
+        if (Codec == WeightCodec::GgmlIq2Xs) {
+            const unsigned e = reinterpret_cast<const unsigned short*>(cb)[p >> 3];
+            const unsigned t = e >> 9;
+            index            = e & 511U;
+            signs            = t | ((static_cast<unsigned>(__popc(t)) & 1U) << 7);
+        } else {
+            index = cb[p >> 3] | (((static_cast<unsigned>(cb[64 + ib]) >> (2 * l)) & 3U) << 8);
+            signs = cb[32 + (p >> 3)];
+        }
+    }
+    const unsigned* grid = Codec == WeightCodec::GgmlIq2Xxs  ? generic::ggml_iq::kIq2xxsGrid
+                           : Codec == WeightCodec::GgmlIq2Xs ? generic::ggml_iq::kIq2xsGrid
+                                                             : generic::ggml_iq::kIq2sGrid;
+    const float d  = generic::half_bits(reinterpret_cast<const unsigned short*>(a.scales)[blk]);
+    const float db = __fmul_rn(__fmul_rn(d, __fadd_rn(0.5F, static_cast<float>(ls))), 0.25F);
+    const unsigned words[] = {grid[2 * index], grid[2 * index + 1]};
+
+    struct alignas(16) Values {
+        __nv_bfloat162 pairs[4];
+    };
+
+    Values values;
+#pragma unroll
+    for (int q = 0; q < 4; ++q) {
+        const unsigned mantissa = __byte_perm(words[q >> 1], 0u, q & 1 ? 0x4342u : 0x4140u);
+        const auto magnitude = __hsub2(__halves2half2(__ushort_as_half(0x6400u | (mantissa & 255u)),
+                                                      __ushort_as_half(0x6400u | (mantissa >> 16))),
+                                       __float2half2_rn(1024.f));
+        const unsigned pair  = signs >> (2 * q);
+        const unsigned mask  = ((pair & 1u) << 15) | ((pair & 2u) << 30);
+        const auto signed_pair = __halves2half2(
+            __ushort_as_half(__half_as_ushort(__low2half(magnitude)) ^ (mask & 0xffffu)),
+            __ushort_as_half(__half_as_ushort(__high2half(magnitude)) ^ (mask >> 16)));
+        const float2 v  = __half22float2(signed_pair);
+        values.pairs[q] = __floats2bfloat162_rn(db * v.x, db * v.y);
+    }
+    *reinterpret_cast<Values*>(out + token * a.k + k) = values;
+}
+
 __global__ void embed_gather_generic_kernel(const std::int32_t* ids, generic::GemmArgs a,
                                             generic::WeightCodec codec, __nv_bfloat16* out,
                                             std::int32_t T) {
@@ -73,6 +135,15 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
         // Keep its scalar decoder: pairing regressed on short requests.
         if constexpr (entry.has_value() && *entry != WeightCodec::GgmlTq10) {
             if (codec == *entry) {
+                if constexpr (*entry == WeightCodec::GgmlIq2Xxs ||
+                              *entry == WeightCodec::GgmlIq2Xs || *entry == WeightCodec::GgmlIq2S) {
+                    if (wide && a.k % 8 == 0 && address % 16 == 0) {
+                        constexpr int size = 64;
+                        const dim3 grid((a.k / 8 + size - 1) / size, tokens);
+                        embed_gather_iq2<*entry><<<grid, size, 0, stream>>>(ids, a, out);
+                        return true;
+                    }
+                }
                 if (wide) {
                     const dim3 grid((a.k / 4 + threads - 1) / threads, tokens);
                     embed_gather_packed_kernel<*entry, 4>

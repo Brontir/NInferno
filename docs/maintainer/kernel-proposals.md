@@ -3682,6 +3682,27 @@ the paired route to at least two tokens per run.
   359 cases cleared 1.05x, 27 lost and the weakest reached 0.978x.
   Both arms passed the independent reference and byte checks.
 
+### Fold IQ2 sign selection into paired BF16 embedding writes
+
+- **Regime.** Bulk GGML IQ2_XXS, IQ2_XS and IQ2_S embedding, 262144 or more outputs, D 2048
+  through 6144. Compare both repeated and scattered ids.
+- **Counted law.** One 8-value codebook lookup shares its index, scale and signs. Read a full
+  grid entry, sign the exact integer values in their packed byte lanes and use the exact half
+  spacing at 1024 for conversion. Perform the existing final product in FP32. An earlier
+  eight-wide scalar decode slowed wide GPUs, so also try 64-thread CTAs.
+- **Prediction.** Expect 8 to 25% less time per full gather. Compare aggregate gains on all
+  three codecs without GPU-name dispatch.
+- **Check.** Use an independently parsed host table, including sign parity, the explicit IQ2_S
+  sign plane and scale order. Verify every output and extent. Include offset and short controls.
+  Require exact results and a conservative gain of 5% across the primary grid on at least two
+  GPUs. Reject repeatable control regressions above 2% in the aggregate. Report slower cells and
+  controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 6.994 to 4.906 us, 1.426x paired and 1.411x
+  against the faster stock repeat. 1474/1560 primary cells reached 1.05x, 12 were slower. The
+  lowest primary ratio was 0.976x on RTX 5090 at `2048_6_384_1_16`. Other confirmation groups
+  include offset 1.000x paired and 0.991x strict (129/150 slower, minimum 0.945x), short
+  1.000x paired and 0.987x strict (427/540 slower, minimum 0.922x).
+
 ### Complete Gemma 4 router blocks without increasing the grid
 
 The two-run experiment won every isolated case at T4 through T16, but in the live graph
