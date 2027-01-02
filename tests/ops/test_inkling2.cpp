@@ -1378,6 +1378,10 @@ int main() {
     failures += attention_case(0, 1, 172u, KvLayout::Paged, 4);
     // A prompt's tiles: the window's edge and the bias's inside one, page pools, fewer rows than a
     // tile's, one to four query heads a key head.
+    // A ragged second query tile with two staged cache planes on
+    // supported devices. Exercise a page boundary and a single image.
+    failures += attention_case(0, 68, 274u, KvLayout::Paged, 35);
+    failures += attention_case(17, 17, 275u, KvLayout::Ring, 42);
     failures += attention_wide();
     failures += attention_case(37, 37, 157u, KvLayout::Images, 45);
     failures += attention_case(70, 33, 158u, KvLayout::Ring, 61);

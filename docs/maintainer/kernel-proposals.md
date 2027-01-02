@@ -115,6 +115,28 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and slot permutations, byte equality throughout. The R8
   fused epilogue keeps its previous code.
 
+### Double-buffer unsaturated 64-row Inkling 2 prompt CTAs
+
+- **Regime.** D128/G3 prompt calls where at most one four-warp CTA is needed per SM and two tile buffers fit. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/prompt_attention.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The prototype halved residency at over a wave of short CTAs.
+  Allocate a second plane only when that residency is not needed.
+  The four warps share the prefetch work two lanes per row and bring
+  in eight 16-byte segments per lane.
+- **Prediction.** 0.76 to 0.94 of the current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1530 target cases, median stage time moved from
+  13.5640 to 11.9760 us. The geometric mean paired speedup was 1.139x.
+  The confirmation ranged from 1.125x to 1.164x per GPU.
+  1516 cases cleared 1.05x, 0 lost and the weakest reached 1.022x.
+  Both arms passed the independent reference and byte checks.
+
 ### Send Inkling 2 filtered K and V directly to the prompt cache
 
 - **Where.** At D128 and Dr16, a prompt above 128 total columns puts
