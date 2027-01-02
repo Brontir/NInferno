@@ -76,6 +76,13 @@ int main() {
         if (!f.codec || f.q == QType::BF16 || f.q == QType::Q6_G64_FP16 ||
             f.q == QType::Q8_G32_FP16 || f.q == QType::FP8_E4M3FN_ROW_BF16)
             continue;
+        if (f.q == QType::GGML_TQ1_0 || f.q == QType::GGML_TQ2_0) {
+            const int boundary = f.q == QType::GGML_TQ1_0 ? 128 : 512;
+            errors += gather(f.q, 4096, boundary - 1);
+            errors += gather(f.q, 4096, boundary);
+            errors += gather(f.q, 4352, boundary + 1);
+            errors += gather(f.q, 4096, boundary, 2);
+        }
         errors += gather(f.q, 768, 1);
         errors += gather(f.q, 768, 342);
     }
