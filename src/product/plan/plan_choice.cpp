@@ -769,6 +769,13 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
     return std::isfinite(out) ? std::optional(std::exp(out)) : std::nullopt;
 }
 
+bool holds_one_request(const runtime::PlanRung& rung, const runtime::RequestNeed& need,
+                       bool automatic_context) noexcept {
+    return rung.max_context >= (automatic_context
+                                    ? std::min(need.context, runtime::kExpertOffloadLaneTokens)
+                                    : need.context);
+}
+
 StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                      PlannedSpeculation planned, const std::string& label) {
     const runtime::DryRunPlan& plan = planned.plan;
@@ -779,7 +786,7 @@ StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
         out.rung = chosen->rung;
         const auto need    = runtime::request_need(plan.axes, runtime::kWholeModelLaneTokens);
         out.holds_requests = need.held_by(chosen->rung);
-        out.holds_one      = chosen->rung.max_context >= need.context;
+        out.holds_one = holds_one_request(chosen->rung, need, inputs.options.max_context_automatic);
         out.need_pages     = need.kv_pages;
     }
     if (plan.expert_cache_mib) {
