@@ -1451,13 +1451,21 @@ int check_s8_groups() {
     }
     DeviceBuffer input(2 * x.size()), output(codes.size()), factors(groups * sizeof(float)),
         values(groups * sizeof(float));
-    check(cudaMemcpy(input.p, x.data(), input.bytes, cudaMemcpyHostToDevice), "s8 rows");
+    cudaStream_t stream = nullptr;
+    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "s8 stream");
+    check(cudaMemcpyAsync(input.p, x.data(), input.bytes, cudaMemcpyHostToDevice, stream),
+          "s8 rows");
     const moe::MoeW4a8Buffers out{static_cast<std::int8_t*>(output.p),
                                   static_cast<float*>(factors.p), static_cast<float*>(values.p), k};
-    moe::launch_moe_w4a8_quantize(input.p, k, k, rows, out, nullptr);
-    check(cudaMemcpy(codes.data(), output.p, output.bytes, cudaMemcpyDeviceToHost), "s8 codes");
-    check(cudaMemcpy(scales.data(), factors.p, factors.bytes, cudaMemcpyDeviceToHost), "s8 scales");
-    check(cudaMemcpy(sums.data(), values.p, values.bytes, cudaMemcpyDeviceToHost), "s8 sums");
+    moe::launch_moe_w4a8_quantize(input.p, k, k, rows, out, stream);
+    check(cudaMemcpyAsync(codes.data(), output.p, output.bytes, cudaMemcpyDeviceToHost, stream),
+          "s8 codes");
+    check(cudaMemcpyAsync(scales.data(), factors.p, factors.bytes, cudaMemcpyDeviceToHost, stream),
+          "s8 scales");
+    check(cudaMemcpyAsync(sums.data(), values.p, values.bytes, cudaMemcpyDeviceToHost, stream),
+          "s8 sums");
+    check(cudaStreamSynchronize(stream), "s8 sync");
+    check(cudaStreamDestroy(stream), "s8 destroy");
     if (codes != expected || sums != totals ||
         !std::all_of(scales.begin(), scales.end(), [](float s) { return s == 1.0F; })) {
         std::cerr << "W4A8 expert codes, scales or sums differ at unit scale\n";
