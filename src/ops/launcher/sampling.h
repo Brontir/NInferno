@@ -19,6 +19,10 @@ void token_logprobs_launch(const Tensor& logits, const Tensor& sampled, std::int
                            const SamplingConfig* configs, std::int32_t alternatives,
                            TokenLogprobs* out, cudaStream_t stream);
 
+void token_logprobs_launch(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
+                           const TokenLogprobWindow& window, TokenLogprobs* out,
+                           cudaStream_t stream);
+
 void increment_token_counts_launch(const Tensor& token_ids, Tensor& token_counts,
                                    cudaStream_t stream);
 

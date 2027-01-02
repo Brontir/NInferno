@@ -60,6 +60,16 @@ void token_logprobs_launch(const Tensor& logits, const Tensor& sampled, std::int
     CUDA_CHECK(cudaGetLastError());
 }
 
+void token_logprobs_launch(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
+                           const TokenLogprobWindow& window, TokenLogprobs* out,
+                           cudaStream_t stream) {
+    const dim3 grid(logits.ne[1] / window.count, window.count);
+    token_logprobs_kernel<<<grid, kLogprobBlock, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(logits.data), logits.ne[0], token_domain,
+        static_cast<const std::int32_t*>(sampled.data), nullptr, window, out);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void increment_token_counts_launch(const Tensor& token_ids, Tensor& token_counts,
                                    cudaStream_t stream) {
     constexpr int kBlock = 256;
