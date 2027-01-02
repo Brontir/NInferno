@@ -651,6 +651,16 @@ int main() {
             bf16_case<false, false, false>(c, b);
         }
     }
+    // The one-column gated path stays on independent warp stripes.
+    // Vary the live count inside a wider captured capacity.
+    for (int cap : {3, 4, 5, 8, 9}) {
+        const Case c{
+            "gate stripes", cap - 1, cap, 1, 2, true, false, window_positions(cap - 1, 1, 2),
+            {1, 0}};
+        Buffers b;
+        if (!fill(c, ++seed, b)) return 1;
+        causal_case<true, true, false, false>(c, b);
+    }
     // Short capacities right at the register panels and across their boundaries.
     for (int capacity : {1, 3, 4, 5, 7, 8, 9}) {
         for (int splits : {1, capacity}) {
@@ -662,6 +672,27 @@ int main() {
             causal_case<true, true, false, false>(c, b);
         }
     }
+    // A dense inverse-rotation grid takes the register path below
+    // five splits. Include a short live window and one empty row.
+    for (int cap : {1, 3, 4, 5}) {
+        for (bool aligned : {false, true}) {
+            const Case c{"rotation register",
+                         cap,
+                         cap,
+                         12,
+                         3,
+                         false,
+                         aligned,
+                         aligned ? aligned_positions(cap, 12, 3) : window_positions(cap, 12, 3),
+                         {0, 7, 12}};
+            Buffers b;
+            if (!fill(c, ++seed, b)) return 1;
+            if (aligned)
+                causal_case<true, true, true, true>(c, b);
+            else
+                causal_case<true, true, true, false>(c, b);
+        }
+    }
     for (int capacity : {7, 8, 9, 10, 12, 14, 15, 16, 17}) {
         for (int splits : {1, capacity}) {
             const Case c{"one statistics warp",          splits, capacity, 3, 2, true, false,
@@ -671,6 +702,27 @@ int main() {
             causal_case<true, true, false, false>(c, b);
             causal_case<true, true, true, false>(c, b);
             bf16_case<true, true, false>(c, b);
+        }
+    }
+    // Base-two stripes have four or eight register slots. Compare
+    // both boundaries to the legacy loop with an empty masked row.
+    for (int cap : {1, 3, 4, 5, 6, 8, 9}) {
+        for (bool aligned : {false, true}) {
+            const Case c{"bf16 short stripe",
+                         cap,
+                         cap,
+                         3,
+                         2,
+                         true,
+                         aligned,
+                         aligned ? aligned_positions(cap, 3, 2) : window_positions(cap, 3, 2),
+                         {0, 2}};
+            Buffers b;
+            if (!fill(c, ++seed, b)) return 1;
+            if (aligned)
+                bf16_case<true, true, true>(c, b);
+            else
+                bf16_case<true, true, false>(c, b);
         }
     }
     // Aligned partitions: at most kAlignedSplits (64) a column.

@@ -832,9 +832,9 @@ int main() {
         for (const auto form : {CodebookForm::Bf16Weight, CodebookForm::Q4_0Weight}) {
             g_form = form;
             for (kSteps = 1; kSteps <= 15; kSteps += 7) failures += run();
-            // The first and last lattice sizes, with a different
+            // Odd and even lattice sizes, with a different
             // predecessor at each step and exactly the advertised workspace.
-            for (int steps : {5, 15}) {
+            for (int steps : {5, 6, 9, 12, 14, 15}) {
                 kSteps = steps;
                 failures += run(false, true);
             }

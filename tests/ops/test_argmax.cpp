@@ -231,6 +231,12 @@ int main() {
         failures += run_case(physical, 131069, 1, true);
         failures += nan_case(physical, 131071, 9, true);
     }
+    // Four columns just below and exactly at 1,024 original tiles.
+    failures += run_case(131072, 130560, 4, true);
+    failures += run_case(131072, 130561, 4, true);
+    // A final coarse tile with one to seven live entries in its first vector.
+    for (int tail = 1; tail < 8; ++tail) { failures += run_case(131080, 131072 + tail, 9, true); }
+    failures += nan_case(131080, 131073, 9, true);
     // Exactly one tile and the smallest final tile, both with an odd physical stride.
     failures += run_case(515, 512, 9, true);
     failures += run_case(515, 513, 9, true);

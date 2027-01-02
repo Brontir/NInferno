@@ -43,7 +43,16 @@ void argmax_launch(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
         const auto address = reinterpret_cast<std::uintptr_t>(src);
         // A single column has no next column to misalign.
         const int stride = token_count == 1 ? 0 : physical_rows;
-        if (wide && stride % 4 == 0 && address % 8 == 0) {
+        // A larger tile amortizes the contention on dst. Keep at least
+        // 1,024 original tiles to avoid starving a small decode grid.
+        if (static_cast<std::int64_t>(tiled_blocks) * token_count >= 1024 && stride % 8 == 0 &&
+            address % 16 == 0) {
+            constexpr int tile  = 2048;
+            constexpr int items = 8;
+            const dim3 coarse(div_up(valid_rows, tile), token_count);
+            argmax_tiled_atomic_kernel<items, false, tile>
+                <<<coarse, tile / items, 0, stream>>>(src, dst, valid_rows, physical_rows);
+        } else if (wide && stride % 4 == 0 && address % 8 == 0) {
             argmax_tiled_atomic_kernel<4>
                 <<<grid, kArgmaxBlock / 4, 0, stream>>>(src, dst, valid_rows, physical_rows);
         } else if (wide && stride % 2 == 0 && address % 4 == 0) {

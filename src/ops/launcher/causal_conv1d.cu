@@ -5,6 +5,7 @@
 #include "ops/common/arch_limits.h"
 #include "ops/kernel/causal_conv1d.cuh"
 #include "core/device.h" // CUDA_CHECK
+#include "core/device_class.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -46,9 +47,17 @@ void launch_short(const Tensor& x, const Tensor& weight, const Tensor& state_in,
     const auto* w       = static_cast<const __nv_bfloat16*>(weight.data);
     const auto* initial = static_cast<const __nv_bfloat16*>(state_in.data);
     auto* final_state   = static_cast<__nv_bfloat16*>(state_out.data);
+    // A one-column split still releases the recurrence, but has no other time
+    // stripe to share its three history rows with.
+    if (T == 1 && C >= 2048) {
+        constexpr int threads = 128;
+        causal_conv1d_short_kernel<1><<<grid_for(C, threads, "one-token"), threads, 0, stream>>>(
+            src, w, initial, final_state, out, C, release);
+        return;
+    }
     if (T == 2 && C >= 2048) {
         constexpr int threads = 64;
-        causal_conv1d_two_kernel<<<grid_for(C, threads, "two-token"), threads, 0, stream>>>(
+        causal_conv1d_short_kernel<2><<<grid_for(C, threads, "two-token"), threads, 0, stream>>>(
             src, w, initial, final_state, out, C, release);
         return;
     }
@@ -58,15 +67,15 @@ void launch_short(const Tensor& x, const Tensor& weight, const Tensor& state_in,
                                                             release);
 }
 
-template <class Output, bool Full = false>
+template <class Output, bool Full = false, bool Release = false>
 bool launch_prefill_stripes(const Tensor& x, const Tensor& weight, const Tensor& state_in,
                             Tensor& state_out, Output out, cudaStream_t stream) {
-    constexpr int block = 128;
+    constexpr int block = Release ? 64 : 128;
     const int pairs     = x.ne[0] / 2;
     const int tokens    = x.ne[1];
     if (tokens < 4 || tokens > 4 * kMaxGridYZ) return false;
     const dim3 grid(div_up(pairs, block), div_up(tokens, 4));
-    causal_conv1d_stripe_kernel<Output, Full><<<grid, block, 0, stream>>>(
+    causal_conv1d_stripe_kernel<Output, Full, Release><<<grid, block, 0, stream>>>(
         static_cast<const __nv_bfloat162*>(x.data), static_cast<const __nv_bfloat162*>(weight.data),
         static_cast<const __nv_bfloat162*>(state_in.data),
         static_cast<__nv_bfloat162*>(state_out.data), out, pairs, tokens);
@@ -140,6 +149,28 @@ void causal_conv1d_smallt_split_launch(const Tensor& x, const Tensor& weight,
     const std::int32_t T = x.ne[1];
     if (out0.ne[0] + out1.ne[0] + out2.ne[0] != C) {
         throw std::invalid_argument("causal_conv1d: split geometry does not cover the channels");
+    }
+    // Beyond 24 columns a block of one warp per token can no longer
+    // co-reside with another on a 48-warp SM. Split time as for prefill.
+    // The wrapper has checked pair alignment and all three boundaries.
+    // Keep the barrier path for up to two waves of channel tiles.
+    // With so few blocks, narrow strips cannot amortize their extra reads.
+    if (T > 24 && C >= 4096 &&
+        grid_for(C, kCausalConvChannelTile, "small-T") > device_class().wave(2)) {
+        CausalConvSplitOutputRuntime<__nv_bfloat162> packed{
+            reinterpret_cast<__nv_bfloat162*>(out0.data),
+            reinterpret_cast<__nv_bfloat162*>(out1.data),
+            reinterpret_cast<__nv_bfloat162*>(out2.data),
+            out0.ne[0] / 2,
+            out1.ne[0] / 2,
+            out2.ne[0] / 2};
+        if (T % 4 == 0) {
+            if (launch_prefill_stripes<decltype(packed), true, true>(
+                    x, weight, conv_state_in, conv_state_out, packed, stream))
+                return;
+        } else if (launch_prefill_stripes<decltype(packed), false, true>(
+                       x, weight, conv_state_in, conv_state_out, packed, stream))
+            return;
     }
     const CausalConvSplitOutputRuntime<__nv_bfloat16> out_map{
         static_cast<__nv_bfloat16*>(out0.data), static_cast<__nv_bfloat16*>(out1.data),

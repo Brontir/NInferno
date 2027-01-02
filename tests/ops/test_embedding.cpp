@@ -647,7 +647,7 @@ template <typename Table>
 int masked_quantized_case(Table& table, int d, int anchor, int mask) {
     constexpr int batch = 3;
     int failures        = 0;
-    for (int width : {1, 4, 5, 7, 16}) {
+    for (int width : {1, 4, 5, 6, 7, 9, 10, 13, 14, 16}) {
         const int columns                       = width * batch;
         const std::vector<std::int32_t> anchors = {0, anchor, anchor}, lengths = {15, 63, 1024},
                                         valid = {1, width, (width + 1) / 2};

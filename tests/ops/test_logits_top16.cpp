@@ -124,6 +124,11 @@ int main() {
     failures += run_case(515, 512, 3, false, true);
     failures += run_case(515, 513, 3, false, true);
     failures += run_case(16385, 16378, 5, false, true);
+    // Aligned pairs with a one-row final pair or an unused final pair.
+    // The highest rows collide in one stripe, including adjacent equal keys.
+    failures += run_case(17 * 1024 + 2, 17 * 1024 + 1, 5, false, true);
+    failures += run_case(17 * 1024 + 2, 17 * 1024, 5, false, true);
+    failures += run_case(514, 513, 3, true);
     std::cout << (failures ? "FAIL" : "OK") << " logits_top16\n";
     return failures ? 1 : 0;
 }

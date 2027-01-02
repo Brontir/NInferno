@@ -61,8 +61,13 @@ void rows_written() {
     std::vector<std::int32_t> many;
     for (int i = 0; i < 37; ++i) { many.push_back(i * 7001 + 3); }
     many.push_back(kRows - 1);
-    for (const auto& listed : {std::vector<std::int32_t>{}, kListed, many}) {
-        for (const int columns : {1, 5, 32, 64}) {
+    // Cross both packet widths and end with one more column
+    // than a CTA can cover. Duplicate an id in a later packet.
+    const std::vector<std::int32_t> four{0, 3, 7, kRows - 1};
+    const std::vector<std::int32_t> five{0, 3, 7, kRows - 2, kRows - 1};
+    many.push_back(many.front());
+    for (const auto& listed : {std::vector<std::int32_t>{}, kListed, four, five, many}) {
+        for (const int columns : {1, 5, 9, 32, 33, 64}) {
             auto want = repeated(columns);
             GuardedDeviceBuffer device(want.size() * 2);
             device.copy_from_host(want.data(), device.bytes());

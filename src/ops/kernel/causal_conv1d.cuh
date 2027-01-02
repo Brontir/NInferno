@@ -572,11 +572,14 @@ __global__ void causal_conv1d_batched_snapshot_smallt_kernel(
 // Four successive outputs reuse their taps and weights. Only tile zero
 // consumes the incoming history for its channel pair. It can therefore
 // publish the final three inputs even when the two states alias exactly.
-template <class Output, bool Full = false>
+template <class Output, bool Full = false, bool Release = false>
 __global__ void causal_conv1d_stripe_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
                                             const __nv_bfloat162* initial,
                                             __nv_bfloat162* final_state, Output out, int pairs,
                                             int T) {
+    if constexpr (Release) {
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
     const int p = blockIdx.x * blockDim.x + threadIdx.x;
     if (p >= pairs) return;
     const auto stride = static_cast<std::int64_t>(pairs);
@@ -614,12 +617,12 @@ __global__ void causal_conv1d_stripe_kernel(const __nv_bfloat162* x, const __nv_
     }
 }
 
-// Two tokens fit in one short, fully unrolled channel update. Each
+// One or two tokens fit in one short, fully unrolled channel update. Each
 // lane owns its entire channel, including both history reads and stores.
-template <class Output>
-__global__ void causal_conv1d_two_kernel(const __nv_bfloat16* x, const __nv_bfloat16* w,
-                                         const __nv_bfloat16* initial, __nv_bfloat16* states,
-                                         Output out, int C, bool release) {
+template <int Tokens, class Output>
+__global__ void causal_conv1d_short_kernel(const __nv_bfloat16* x, const __nv_bfloat16* w,
+                                           const __nv_bfloat16* initial, __nv_bfloat16* states,
+                                           Output out, int C, bool release) {
     if (release && threadIdx.x == 0) pdl::trigger_dependents();
     using Index   = std::int64_t;
     const Index c = blockIdx.x * blockDim.x + threadIdx.x;
@@ -628,7 +631,7 @@ __global__ void causal_conv1d_two_kernel(const __nv_bfloat16* x, const __nv_bflo
     const auto w0 = w[c], w1 = w[C + c], w2 = w[2LL * C + c], w3 = w[3LL * C + c];
     const auto col = out.column(c);
 #pragma unroll
-    for (int t = 0; t < 2; ++t) {
+    for (int t = 0; t < Tokens; ++t) {
         const auto next = x[t * Index(C) + c];
         float f         = 0.0F;
         f += __bfloat162float(w0) * __bfloat162float(a);

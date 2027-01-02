@@ -144,7 +144,7 @@ struct AcceptExpected {
 constexpr int kQwenSparseRows     = 248320;
 constexpr int kQwenSparseDomain   = 248077;
 constexpr int kSparseCandidates   = 16;
-constexpr int kTargetCandidateCap = 20;
+constexpr int kTargetCandidateCap = kMaximumTopK;
 
 struct SparseAcceptSuite {
     const int kSparseDrafts;
@@ -662,6 +662,38 @@ struct SparseAcceptSuite {
                                           anchors, configs, history, {!general});
     }
 
+    // The target id is at rank 19. Its proposal probability is in
+    // the last lane of the 16-entry support. Two rows fail at different
+    // steps, one takes a bonus immediately and one accepts all fifteen.
+    int late_rank_accept_case() {
+        std::vector<int> targets(4 * 16, 0), drafts(4 * 15, 19), ids(4 * 15 * 16);
+        const std::vector<int> extents{0, 5, 13, 15}, fail{-1, 2, 12, -1};
+        const std::vector<int> lengths(4, 7000), anchors(4, -1);
+        const std::vector<int> counts(4 * kSparseTokenDomain, 0);
+        const std::vector<std::uint16_t> logits(4 * 16 * kSparsePhysicalRows, f32_to_bf16(0.0F));
+        std::vector<float> q(ids.size(), 0.0F);
+        std::vector<ops::SamplingConfig> configs(4);
+        for (int row = 0; row < 4; ++row) {
+            auto& cfg       = configs[row];
+            cfg.top_k       = 20;
+            cfg.temperature = 1.0F;
+            cfg.seed        = fail[row] < 0 ? 123
+                                            : find_seed_for_uniform(lengths[row] + fail[row] + 1,
+                                                                    ops::kSamplePurposeSpeculativeAccept,
+                                                                    0.5F, 0.8F);
+            for (int step = 0; step < 15; step++) {
+                const int start = sparse_candidate_index(row, step, 0);
+                for (int rank = 0; rank < 15; ++rank) ids[start + rank] = 100 + rank;
+                ids[start + 15] = 19;
+                q[start + 15]   = step == fail[row] ? 1.0F : 1.0F / 32;
+                q[start]        = 1.0F - q[start + 15];
+            }
+        }
+        return execute_sparse_accept_case("late target and proposal ranks", targets, logits, drafts,
+                                          ids, q, extents, lengths, anchors, configs, counts,
+                                          {false});
+    }
+
     int generated_general_case() {
         std::vector<int> targets(kSparseColumns * kSparseBatch),
             drafts(kSparseDrafts * kSparseBatch);
@@ -728,6 +760,31 @@ struct SparseAcceptSuite {
                                           anchors, configs, history, {false});
     }
 
+    // One draft, four requests. The first two take a bonus, the
+    // others reject id 100 and remove ids 0..14 from the residual.
+    // The chosen uniform forces a rank beyond lane 31 in every row.
+    int wide_terminal_case() {
+        std::vector<int> targets(8, 0), drafts(4, 100), ids(4 * 16);
+        const std::vector<int> extents{0, 0, 1, 1}, lengths(4, 7000), anchors(4, -1);
+        const std::vector<float> q(ids.size(), 1.0F / 16);
+        const std::vector<std::uint16_t> logits(8 * kSparsePhysicalRows, f32_to_bf16(0.0F));
+        const std::vector<int> counts(4 * kSparseTokenDomain, 0);
+        std::vector<ops::SamplingConfig> configs(4);
+        for (int row = 0; row < 4; ++row) {
+            ids[16 * row] = 100;
+            for (int j = 1; j < 16; ++j) ids[16 * row + j] = j - 1;
+            auto& cfg         = configs[row];
+            cfg.top_k         = row % 2 ? 64 : 33;
+            cfg.temperature   = 1.0F;
+            const int purpose = extents[row] ? ops::kSamplePurposeSpeculativeCorrection
+                                             : ops::kSamplePurposeSpeculativeBonus;
+            cfg.seed          = find_seed_for_uniform(lengths[row] + 1, purpose, 0.980F, 0.982F);
+        }
+        return execute_sparse_accept_case("sparse terminal past lane 31", targets, logits, drafts,
+                                          ids, q, extents, lengths, anchors, configs, counts,
+                                          {false});
+    }
+
     int repeated_history_case(bool stochastic) {
         std::vector<int> targets(kSparseColumns * kSparseBatch, 100),
             drafts(kSparseDrafts * kSparseBatch, 100);
@@ -741,20 +798,26 @@ struct SparseAcceptSuite {
         std::vector<ops::SamplingConfig> configs(kSparseBatch);
         std::vector<int> history(kSparseTokenDomain * kSparseBatch, 0);
         for (int row = 0; row < kSparseBatch; ++row) {
+            // Exercise the first and last lane of each stripe and
+            // both sides of the 512-token tile boundary.
+            constexpr int edges[]{0, 31, 32, 255, 256, 287, 511, 512};
+            const int token = kSparseBatch == 1 ? 100 : edges[row];
+            std::fill_n(targets.begin() + row * kSparseColumns, kSparseColumns, token);
+            std::fill_n(drafts.begin() + row * kSparseDrafts, kSparseDrafts, token);
             auto& cfg                               = configs[row];
             cfg.temperature                         = stochastic ? 1.0f : 0.0f;
             cfg.top_k                               = 2;
             cfg.frequency_penalty                   = 1.0f;
             cfg.seed                                = 523 + row;
-            history[row * kSparseTokenDomain + 100] = 2;
+            history[row * kSparseTokenDomain + token] = 2;
             for (int col = 0; col < kSparseDrafts; ++col) {
                 const int base = sparse_candidate_index(row, col, 0);
-                for (int rank = 0; rank < 16; ++rank) ids[base + rank] = 100 + rank;
+                for (int rank = 0; rank < 16; ++rank) ids[base + rank] = token + rank;
                 q[base] = 1.0f;
             }
             for (int col = 0; col < kSparseColumns; ++col) {
-                logits[sparse_logit_index(row, col, 100)] = f32_to_bf16(5.0f);
-                logits[sparse_logit_index(row, col, 101)] = f32_to_bf16(0.5f);
+                logits[sparse_logit_index(row, col, token)]     = f32_to_bf16(5.0f);
+                logits[sparse_logit_index(row, col, token + 1)] = f32_to_bf16(0.5f);
             }
         }
         return execute_sparse_accept_case(
@@ -763,7 +826,7 @@ struct SparseAcceptSuite {
             targets, logits, drafts, ids, q, extents, lengths, anchors, configs, history, {false});
     }
 
-    int sparse_general_mixed_case() {
+    int sparse_general_mixed_case(bool short_adjusted = false) {
         std::vector<std::int32_t> targets(kSparseColumns * kSparseBatch);
         std::vector<std::uint16_t> logits(static_cast<std::size_t>(kSparsePhysicalRows) *
                                               kSparseColumns * kSparseBatch,
@@ -854,6 +917,19 @@ struct SparseAcceptSuite {
         proposal_q[row2_q]     = 0.05f;
         proposal_q[row2_q + 1] = 0.70f;
         proposal_q[row2_q + 2] = 0.25f;
+
+        if (short_adjusted) {
+            // Short adjusted lists combine ties from several warps.
+            // Zero-extent rows still draw one terminal token.
+            for (int row : {3, 4, 6}) {
+                configs[row].top_k            = row == 3 ? 2 : row == 4 ? 5 : 8;
+                configs[row].presence_penalty = 0.25f;
+                for (int rank = 0; rank < 10; ++rank) {
+                    const int id                           = 64 * rank + 31;
+                    logits[sparse_logit_index(row, 0, id)] = f32_to_bf16(13.0f);
+                }
+            }
+        }
 
         // Row 5 is raw greedy inside the general mixed-batch route.
         configs[5].temperature = 0.0f;
@@ -1500,6 +1576,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+    failures += SparseAcceptSuite(7, 8).sparse_general_mixed_case(true);
     std::size_t sparse_peak = 0;
     for (int k = 1; k <= 15; ++k) {
         for (int batch = 1; batch <= 8; ++batch) {
@@ -1527,6 +1604,7 @@ int main(int argc, char** argv) {
             ++failures;
         } catch (const std::invalid_argument&) {}
     }
+    failures += SparseAcceptSuite(1, 4, 4096, 4096).wide_terminal_case();
     for (int k : {1, 7, 15}) {
         SparseAcceptSuite suite(k, 8);
         failures += suite.sparse_general_mixed_case();
@@ -1534,6 +1612,7 @@ int main(int argc, char** argv) {
         failures += SparseAcceptSuite(k, 1).repeated_history_case(false);
         failures += SparseAcceptSuite(k, 1).repeated_history_case(true);
     }
+    failures += SparseAcceptSuite(15, 4, 4096, 4096).late_rank_accept_case();
     // Muse Glimmer 1.5's vocabulary (its DFlash2 drafter, #1617): no padded rows.
     for (int k : {7, 15}) {
         SparseAcceptSuite glimmer(k, 8, 202048, 202048);
@@ -1544,6 +1623,9 @@ int main(int argc, char** argv) {
         failures += inkling.sparse_general_mixed_case();
         failures += inkling.sparse_greedy_direct_case(0, true);
     }
+
+    failures += SparseAcceptSuite(15, 8, 4096, 4096).repeated_history_case(true);
+    failures += SparseAcceptSuite(15, 8, 4096, 4096).repeated_history_case(false);
 
     if (failures != 0) {
         std::cerr << "speculative_round failures=" << failures << '\n';

@@ -13,8 +13,6 @@
 #include "ops/common/warp.cuh"
 #include "ninferno/ops/sampling.h"
 
-#include <cub/warp/warp_merge_sort.cuh>
-
 #include <cuda_bf16.h>
 #include <climits>
 #include <cstdint>
@@ -52,22 +50,14 @@ inline constexpr int kSamplingTileIndexBits          = 9;
 inline constexpr unsigned int kSamplingTileIndexMask = (1u << kSamplingTileIndexBits) - 1u;
 static_assert(kSamplerPartialTileItems == (1 << kSamplingTileIndexBits));
 
-using SamplingTileWarpSort = cub::WarpMergeSort<unsigned long long, kSamplerItemsPerThread>;
 struct SamplingTileTopKStorage {
-    typename SamplingTileWarpSort::TempStorage warp[kSamplingTileWarps];
-    unsigned long long candidates[kSamplingTileWarps * kSamplerCandidateCap];
+    unsigned long long candidates[kSamplingTileWarps * 8];
 };
 
 union SamplingPartialTopKStorage {
     SamplingTileTopKStorage small;
     unsigned long long fp32[(2 * kSamplingTileWarps - 2) * kSamplerCandidateCap];
     unsigned int bf16[(2 * kSamplingTileWarps - 2) * kSamplerCandidateCap];
-};
-
-struct SamplingKeyGreater {
-    __device__ __forceinline__ bool operator()(unsigned long long a, unsigned long long b) const {
-        return a > b;
-    }
 };
 
 __device__ inline unsigned long long sampling_block_max_key(unsigned long long key,
@@ -238,38 +228,85 @@ __device__ inline void sampling_store_tile_topk(unsigned long long (&keys)[kSamp
                                                 int partial, SamplingTileTopKStorage& storage) {
     const int warp = static_cast<int>(threadIdx.x) >> 5;
     const int lane = static_cast<int>(threadIdx.x) & 31;
-    SamplingTileWarpSort(storage.warp[warp]).Sort(keys, SamplingKeyGreater{});
+    static_assert(kSamplingTileWarps == 8);
+    // Oppositely ordered 8-key runs give a bitonic pair. Discard its
+    // lower half and order the remaining eight at each merge.
+    const auto finish = [&](unsigned long long key) {
 #pragma unroll
-    for (int item = 0; item < kSamplerItemsPerThread; ++item) {
-        const int rank = lane * kSamplerItemsPerThread + item;
-        if (rank < kSamplerCandidateCap) {
-            storage.candidates[warp * kSamplerCandidateCap + rank] = keys[item];
+        for (int d = 4; d; d /= 2) {
+            const auto other = __shfl_xor_sync(0xffffffffu, key, d);
+            key              = (lane & d) ? min(key, other) : max(key, other);
+        }
+        return key;
+    };
+    const auto combine = [&](unsigned long long a, unsigned long long b) {
+        auto x = finish(max(a, b));
+        x      = finish(max(x, __shfl_xor_sync(0xffffffffu, x, 15)));
+        return finish(max(x, __shfl_xor_sync(0xffffffffu, x, 31)));
+    };
+    auto a = keys[0], b = keys[1];
+#pragma unroll
+    for (int width = 2; width <= 8; width *= 2) {
+#pragma unroll
+        for (int d = width / 2; d; d /= 2) {
+            const auto x   = __shfl_xor_sync(0xffffffffu, a, d);
+            const auto y   = __shfl_xor_sync(0xffffffffu, b, d);
+            const bool low = bool(lane & width) != bool(lane & d);
+            a              = low ? min(a, x) : max(a, x);
+            b              = low ? max(b, y) : min(b, y);
         }
     }
+    const auto local = combine(a, b);
+    if (lane < 8) storage.candidates[8 * warp + lane] = local;
     __syncthreads();
+    if (warp != 0) return;
+    const int base = 16 * (lane / 8);
+    const auto key =
+        combine(storage.candidates[base + (lane & 7)], storage.candidates[base + 15 - (lane & 7)]);
+    if (lane < cap) {
+        const int off               = sampling_partial_offset(workspace, col, partial, lane);
+        workspace.partial_keys[off] = key;
+    }
+}
 
-    if (warp != 0) { return; }
-    if (lane < kSamplingTileWarps) {
-        constexpr unsigned int kMergeMask = (1u << kSamplingTileWarps) - 1u;
-        int position                      = 0;
-        for (int rank = 0; rank < cap; ++rank) {
-            const unsigned long long key =
-                storage.candidates[lane * kSamplerCandidateCap + position];
-            const unsigned int high     = static_cast<unsigned int>(key >> 32);
-            const unsigned int max_high = lanes_max<kMergeMask>(high);
-            const unsigned int low      = high == max_high ? static_cast<unsigned int>(key) : 0u;
-            const unsigned int max_low  = lanes_max<kMergeMask>(low);
-            const unsigned int winners =
-                __ballot_sync(kMergeMask, high == max_high && low == max_low);
-            const int source = __ffs(static_cast<int>(winners)) - 1;
-            if (lane == 0) {
-                const int off = sampling_partial_offset(workspace, col, partial, rank);
-                workspace.partial_keys[off] =
-                    (static_cast<unsigned long long>(max_high) << 32) | max_low;
-            }
-            if (lane == source) { ++position; }
+// Two descending half-runs per warp. A loser of two oppositely
+// paired lists of sixteen is already outside the first sixteen.
+template <class Key>
+__device__ __forceinline__ Key sampling_tile_sixteen(Key a, Key b, Key* scratch) {
+    const int lane    = threadIdx.x & 31;
+    const int warp    = threadIdx.x >> 5;
+    const auto finish = [&](Key x) {
+#pragma unroll
+        for (int delta = 8; delta; delta /= 2) {
+            const Key other = __shfl_xor_sync(0xffffffffu, x, delta);
+            x               = lane & delta ? min(x, other) : max(x, other);
+        }
+        return x;
+    };
+#pragma unroll
+    for (int width = 2; width <= 16; width *= 2) {
+#pragma unroll
+        for (int delta = width / 2; delta; delta /= 2) {
+            const bool low = bool(lane & width) != bool(lane & delta);
+            const Key x    = __shfl_xor_sync(0xffffffffu, a, delta);
+            const Key y    = __shfl_xor_sync(0xffffffffu, b, delta);
+            a              = low ? min(a, x) : max(a, x);
+            b              = low ? max(b, y) : min(b, y);
         }
     }
+    a = finish(max(a, b));
+    a = finish(max(a, __shfl_xor_sync(0xffffffffu, a, 31)));
+#pragma unroll
+    for (int n = kSamplingTileWarps; n > 1; n /= 2) {
+        if (warp < n && lane < 16) scratch[warp * 16 + lane] = a;
+        __syncthreads();
+        if (warp < n / 2) {
+            const Key* pair = scratch + warp * 32;
+            a               = finish(max(pair[lane], pair[31 - lane]));
+        }
+        scratch += n * 16;
+    }
+    return a;
 }
 
 template <class Key>
@@ -280,27 +317,31 @@ __device__ __forceinline__ void sampling_store_tile(Key (&keys)[kSamplerItemsPer
     const int lane = threadIdx.x & 31;
     // Create a bitonic 64-key run from two oppositely ordered halves in each warp.
     Key a = keys[0], b = keys[1];
-#pragma unroll
-    for (int width = 2; width <= 32; width *= 2) {
-#pragma unroll
-        for (int delta = width / 2; delta; delta /= 2) {
-            const Key other_a = __shfl_xor_sync(0xffffffffu, a, delta);
-            const Key other_b = __shfl_xor_sync(0xffffffffu, b, delta);
-            const bool low    = bool(lane & width) != bool(lane & delta);
-            a                 = low ? min(a, other_a) : max(a, other_a);
-            b                 = low ? max(b, other_b) : min(b, other_b);
-        }
-    }
-    // At most a warp of survivors per tile. The two halves are
-    // oppositely sorted, so each pair's loser has at least 32
-    // keys ahead of it. Discard it before sorting the winning run.
-    if (cap <= 32) {
-        a = max(a, b);
-        sampling_order_run<32>(a, b);
-        sampling_merge_lists<kSamplingTileWarps, 32>(scratch, a, b);
+    if (cap <= 16) {
+        a = sampling_tile_sixteen(a, b, scratch);
     } else {
-        sampling_order_run(a, b);
-        sampling_merge_lists<kSamplingTileWarps>(scratch, a, b);
+#pragma unroll
+        for (int width = 2; width <= 32; width *= 2) {
+#pragma unroll
+            for (int delta = width / 2; delta; delta /= 2) {
+                const Key other_a = __shfl_xor_sync(0xffffffffu, a, delta);
+                const Key other_b = __shfl_xor_sync(0xffffffffu, b, delta);
+                const bool low    = bool(lane & width) != bool(lane & delta);
+                a                 = low ? min(a, other_a) : max(a, other_a);
+                b                 = low ? max(b, other_b) : min(b, other_b);
+            }
+        }
+        // At most a warp of survivors per tile. The two halves are
+        // oppositely sorted, so each pair's loser has at least 32
+        // keys ahead of it. Discard it before sorting the winning run.
+        if (cap <= 32) {
+            a = max(a, b);
+            sampling_order_run<32>(a, b);
+            sampling_merge_lists<kSamplingTileWarps, 32>(scratch, a, b);
+        } else {
+            sampling_order_run(a, b);
+            sampling_merge_lists<kSamplingTileWarps>(scratch, a, b);
+        }
     }
     if (threadIdx.x >= 32) return;
 #pragma unroll
@@ -602,11 +643,24 @@ sampling_adjusted_tile_keys(const __nv_bfloat16* logits, int vocab, int start,
         }
     }
     if (counts) {
-#pragma unroll 4
-        for (int j = 0; j < prefix.length; ++j) {
-            const int token = prefix.chain[j];
-            added[0] += token == first;
-            added[1] += token == first + kSamplerBlock;
+        if (prefix.length > 0) {
+            // Read the prefix once per warp. Most warps own neither
+            // stripe of any draft token. Keep repeated ids as separate votes.
+            const int lane = threadIdx.x & 31;
+            for (int base = 0; base < prefix.length; base += 32) {
+                const bool valid = base + lane < prefix.length;
+                const int token  = valid ? prefix.chain[base + lane] : -1;
+                const unsigned at =
+                    static_cast<unsigned>(token) - static_cast<unsigned>(first - lane);
+                unsigned matching =
+                    __ballot_sync(0xffffffffu, valid && (at < 32 || at - kSamplerBlock < 32));
+                while (matching) {
+                    const int id = __shfl_sync(0xffffffffu, token, __ffs(matching) - 1);
+                    added[0] += id == first;
+                    added[1] += id == first + kSamplerBlock;
+                    matching &= matching - 1;
+                }
+            }
         }
         added[0] += prefix.own == first;
         added[1] += prefix.own == first + kSamplerBlock;

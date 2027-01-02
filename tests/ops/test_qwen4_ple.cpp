@@ -996,6 +996,11 @@ int main(int argc, char** argv) {
     failures += post_round_case(24, 4, false, 93u);
     // Last accepted tip leaves one old plane, none, or drops a new plane.
     for (int n : {8, 9, 10}) { failures += post_round_case(n, 4, false, 109u + n); }
+    // Above 32768 channel-sequences. First, skipped and final tips,
+    // a partial old window, then a continuation on the same state.
+    failures += post_round_case(5, 5, false, 129u);
+    failures += post_round_case(11, 8, false, 137u);
+    failures += post_round_case(5, 5, true, 139u);
     failures += post_round_case(8, 3, true, 97u);
     failures += post_round_case(3, 3, true, 101u);
     failures += linear_case(1, 103u);

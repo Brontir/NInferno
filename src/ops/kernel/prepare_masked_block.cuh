@@ -20,8 +20,7 @@ __global__ void prepare_masked_block_kernel(const std::int32_t* anchors,
     positions[offset] = lengths[b] + min(i, valid - 1);
 }
 
-// A feature tile is independent of every other tile. Only the first tile
-// writes the ID and position consumed by the rest of the draft round.
+// One CTA publishes the complete row independently of the embedding reads.
 struct MaskedBlockRows {
     const std::int32_t* anchors;
     const std::int32_t* lengths;
@@ -45,38 +44,54 @@ struct MaskedBlockRows {
     }
 };
 
+// The first x block in each group is reserved. Only group zero
+// publishes a row. Its 16 ids and positions fit in half a warp.
+template <bool Full>
+__device__ __forceinline__ void emit_masked_row(MaskedBlockRows rows, int batch, int group) {
+    if (group == 0 && threadIdx.x < rows.width) {
+        rows.emit<Full>(batch, threadIdx.x, threadIdx.x == 0 ? rows.anchors[batch] : rows.mask);
+    }
+}
+
+// One group reads the anchor. Each of the others scatters one mask
+// vector to at most four consecutive columns of the same request.
+inline constexpr int kMasksPerGroup = 4;
+
+template <class Value>
+__device__ __forceinline__ void scatter_masked_row(int batch, int group, int width, int vectors,
+                                                   int j, Value value, Value* out) {
+    const int start = group == 0 ? 0 : 1 + (group - 1) * kMasksPerGroup;
+    const int count = group == 0 ? 1 : min(kMasksPerGroup, width - start);
+#pragma unroll
+    for (int i = 0; i < kMasksPerGroup; ++i) {
+        const std::int64_t token = batch * width + start + i;
+        if (i < count) out[token * vectors + j] = value;
+    }
+}
+
 template <bool Full>
 __global__ void prepare_masked_dense_kernel(MaskedBlockRows rows, const uint4* table, uint4* out,
                                             int vectors) {
-    const int batch = blockIdx.z, column = blockIdx.y;
-    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    const int batch = blockIdx.z, group = blockIdx.y;
+    if (blockIdx.x == 0) return emit_masked_row<Full>(rows, batch, group);
+    const int j = (blockIdx.x - 1) * blockDim.x + threadIdx.x;
     if (j >= vectors) return;
-    const int id             = column == 0 ? rows.anchors[batch] : rows.mask;
-    const std::int64_t token = batch * rows.width + column;
-    out[token * vectors + j] = table[static_cast<std::int64_t>(id) * vectors + j];
-    if (j == 0) rows.emit<Full>(batch, column, id);
+    const int id      = group == 0 ? rows.anchors[batch] : rows.mask;
+    const uint4 value = table[static_cast<std::int64_t>(id) * vectors + j];
+    scatter_masked_row(batch, group, rows.width, vectors, j, value, out);
 }
-
-// Group zero reads the request's anchor. Each subsequent group decodes
-// one mask quartet and writes it into up to four adjacent proposal columns.
-inline constexpr int kMasksPerGroup = 4;
 
 template <EmbeddingCodec Codec, bool Full>
 __global__ void prepare_masked_quant_kernel(MaskedBlockRows rows, const std::uint8_t* codes,
                                             const std::uint8_t* high, const std::uint8_t* scales,
                                             EmbeddingQuartet* out, int dim, int stride) {
     const int batch = blockIdx.z, group = blockIdx.y;
-    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (blockIdx.x == 0) return emit_masked_row<Full>(rows, batch, group);
+    const int j = (blockIdx.x - 1) * blockDim.x + threadIdx.x;
     if (j >= dim / 4) return;
-    const int id      = group == 0 ? rows.anchors[batch] : rows.mask;
-    const auto values = decode_embedding_quartet<Codec>(id, j * 4, stride, codes, high, scales);
-    const int start   = group == 0 ? 0 : 1 + (group - 1) * kMasksPerGroup;
-    const int count   = group == 0 ? 1 : min(kMasksPerGroup, rows.width - start);
-    for (int i = 0; i < count; ++i) {
-        const std::int64_t token   = batch * rows.width + start + i;
-        out[token * (dim / 4) + j] = values;
-    }
-    if (blockIdx.x == 0 && threadIdx.x < count) rows.emit<Full>(batch, start + threadIdx.x, id);
+    const int id     = group == 0 ? rows.anchors[batch] : rows.mask;
+    const auto value = decode_embedding_quartet<Codec>(id, j * 4, stride, codes, high, scales);
+    scatter_masked_row(batch, group, rows.width, dim / 4, j, value, out);
 }
 
 } // namespace ninferno::ops

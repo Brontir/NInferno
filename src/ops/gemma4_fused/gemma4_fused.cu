@@ -138,7 +138,7 @@ __device__ __forceinline__ void store_features(__nv_bfloat16* out, const float (
     }
 }
 
-template <int D, bool Packed = false, bool Short = false>
+template <int D, bool Packed = false, bool Short = false, bool Single = false>
 __global__ void __launch_bounds__(Short ? D / 2 : kQkvThreads)
     gemma4_qkv_prepare_kernel(QkvParams p) {
     static_assert(!Short || (D == 256 && !Packed));
@@ -186,35 +186,47 @@ __global__ void __launch_bounds__(Short ? D / 2 : kQkvThreads)
     const int warp  = threadIdx.x >> 5;
     const int rows  = p.q_heads + 2 * p.kv_heads;
     const bool high = lane >= 16;
+    // A single contiguous image has no binding offset, write mask
+    // or table lookup. Compute its ring slot once after the projection wait.
+    int first_slot = 0;
+    if constexpr (Single) first_slot = p.positions[t] % p.kv.capacity;
+
     // gridDim.y blocks share one token's rows; each rebuilds the small angle table.
     constexpr int kWarps = kThreads / 32;
-    for (int r = blockIdx.y * kWarps + warp; r < rows; r += gridDim.y * kWarps) {
+    // Role -1 keeps the original mixed loop. The contiguous call
+    // specializes 0, 1 and 2 for queries, keys and values respectively.
+    const auto prepare = [&]<int Role>(int r) {
         const __nv_bfloat16* src;
         const __nv_bfloat16* weight;
-        __nv_bfloat16* out = nullptr;
+        __nv_bfloat16* out  = nullptr;
         std::uint8_t* codes = nullptr; // FP8 cache: the row's codes and scale
         float* scale        = nullptr;
-        bool rotate = true;
-        bool store  = true;
-        if (r < p.q_heads) {
+        bool rotate         = true;
+        bool store          = true;
+        if (Role == 0 || (Role < 0 && r < p.q_heads)) {
             src    = p.q_src + t * p.q_stride + static_cast<std::int64_t>(r) * D;
             weight = p.q_weight;
             out    = p.q_out + (static_cast<std::int64_t>(t) * p.q_heads + r) * D;
         } else {
-            const bool key = r < p.q_heads + p.kv_heads;
+            const bool key = Role == 1 || (Role < 0 && r < p.q_heads + p.kv_heads);
             const int g    = key ? r - p.q_heads : r - p.q_heads - p.kv_heads;
             src            = (key ? p.k_src + t * p.k_stride : p.v_src + t * p.v_stride) +
                   static_cast<std::int64_t>(g) * D;
             weight = key ? p.k_weight : nullptr;
             rotate = key;
-            if (p.kv_capacity > 0) {
-                const int batch_row = t / p.row_tokens;
-                store = detail::gemma4_kv_stores(p.kv, batch_row, t - batch_row * p.row_tokens);
-                const int binding = detail::gemma4_kv_binding(p.kv, batch_row);
-                const int slot    = detail::gemma4_kv_slot(p.kv, binding, p.positions[t]);
-                const std::int64_t row = detail::gemma4_kv_plane_offset(p.kv, binding) / D +
-                                         static_cast<std::int64_t>(g) * p.kv_capacity + slot;
-                if (p.k_scale != nullptr) {
+            if (Single || p.kv_capacity > 0) {
+                std::int64_t row;
+                if constexpr (Single) {
+                    row = first_slot + static_cast<std::int64_t>(g) * p.kv_capacity;
+                } else {
+                    const int batch_row = t / p.row_tokens;
+                    store = detail::gemma4_kv_stores(p.kv, batch_row, t - batch_row * p.row_tokens);
+                    const int binding = detail::gemma4_kv_binding(p.kv, batch_row);
+                    const int slot    = detail::gemma4_kv_slot(p.kv, binding, p.positions[t]);
+                    row               = detail::gemma4_kv_plane_offset(p.kv, binding) / D +
+                          static_cast<std::int64_t>(g) * p.kv_capacity + slot;
+                }
+                if (Single || p.k_scale != nullptr) {
                     codes = (key ? p.k_codes : p.v_codes) + row * D;
                     scale = (key ? p.k_scale : p.v_scale) + row;
                 } else {
@@ -230,7 +242,7 @@ __global__ void __launch_bounds__(Short ? D / 2 : kQkvThreads)
         load_features<E>(src + lane * E, x);
         // Warp-uniform: every lane of the warp works on the same row.
         if (rotate || p.v_norm) {
-            float gain[E];
+            [[maybe_unused]] float gain[E];
             if constexpr (Packed) {
                 if (weight) load_features<E>(weight + lane * E, gain);
             }
@@ -273,21 +285,34 @@ __global__ void __launch_bounds__(Short ? D / 2 : kQkvThreads)
         } else if (store) {
             store_features<E>(out + lane * E, x);
         }
-        if constexpr (Short) break;
+    };
+    if constexpr (Single) {
+        // Full sets of warps. Keep each loop to one role so a query
+        // does not test its cache format and values never rotate.
+        for (int r = warp; r < p.q_heads; r += kWarps) prepare.template operator()<0>(r);
+        for (int r = warp; r < p.kv_heads; r += kWarps)
+            prepare.template operator()<1>(p.q_heads + r);
+        for (int r = warp; r < p.kv_heads; r += kWarps)
+            prepare.template operator()<2>(p.q_heads + p.kv_heads + r);
+    } else {
+        for (int r = blockIdx.y * kWarps + warp; r < rows; r += gridDim.y * kWarps) {
+            prepare.template operator()<-1>(r);
+            if constexpr (Short) break;
+        }
     }
 }
 
 // With shared KV the layer receives only Q. There is no dependent
 // projection to wait for, no cache destination to compute and no K or V
 // role. Fetch the query and its gain while the CTA builds its angles.
-template <int D, int Warps>
+template <int D, int Warps, bool Reuse = false>
 __global__ void __launch_bounds__(Warps * 32) gemma4_query_kernel(QkvParams p) {
     constexpr int E   = D / 32;
     const int t       = blockIdx.x;
     const double pos  = static_cast<double>(p.places[t]);
     const int row     = blockIdx.y * Warps + threadIdx.x / 32;
     const int lane    = threadIdx.x & 31;
-    const auto offset = std::int64_t(row) * D + lane * E;
+    auto offset       = std::int64_t(row) * D + lane * E;
     float x[E], gain[E];
     load_features<E>(p.q_weight + lane * E, gain);
     load_features<E>(p.q_src + std::int64_t(t) * p.q_stride + offset, x);
@@ -301,21 +326,29 @@ __global__ void __launch_bounds__(Warps * 32) gemma4_query_kernel(QkvParams p) {
         angles[i ^ (i / E)] = a;
     }
     __syncthreads();
-    float squares = 0;
+    // Long prompt. Reuse the token's angles and this lane's gain for
+    // another head. The dispatcher gives each warp the same number of rows.
+    for (int h = row;; h += Warps) {
+        float squares = 0;
 #pragma unroll
-    for (int j = 0; j < E; ++j) squares += x[j] * x[j];
-    const float inv = rsqrtf(warp_sum(squares) / D + p.eps);
+        for (int j = 0; j < E; ++j) squares += x[j] * x[j];
+        const float inv = rsqrtf(warp_sum(squares) / D + p.eps);
 #pragma unroll
-    for (int j = 0; j < E; ++j) x[j] = x[j] * inv * gain[j];
+        for (int j = 0; j < E; ++j) x[j] = x[j] * inv * gain[j];
 #pragma unroll
-    for (int j = 0; j < E; ++j) {
-        const float partner = __shfl_xor_sync(kFullWarpMask, x[j], 16);
-        const int pair      = (lane & 15) * E + j;
-        const float2 a      = angles[pair ^ (lane & 15)];
-        x[j] = lane >= 16 ? fmaf(x[j], a.x, partner * a.y) : fmaf(x[j], a.x, -partner * a.y);
+        for (int j = 0; j < E; ++j) {
+            const float partner = __shfl_xor_sync(kFullWarpMask, x[j], 16);
+            const int pair      = (lane & 15) * E + j;
+            const float2 a      = angles[pair ^ (lane & 15)];
+            x[j] = lane >= 16 ? fmaf(x[j], a.x, partner * a.y) : fmaf(x[j], a.x, -partner * a.y);
+        }
+        if (p.turned) detail::gemma4_turn_row<E>(x, lane);
+        store_features<E>(p.q_out + std::int64_t(t) * p.q_heads * D + offset, x);
+        if constexpr (!Reuse) break;
+        if (h + Warps >= p.q_heads) break;
+        offset += Warps * D;
+        load_features<E>(p.q_src + std::int64_t(t) * p.q_stride + offset, x);
     }
-    if (p.turned) detail::gemma4_turn_row<E>(x, lane);
-    store_features<E>(p.q_out + std::int64_t(t) * p.q_heads * D + offset, x);
 }
 
 __device__ __forceinline__ float gelu_tanh(float z) {
@@ -1412,6 +1445,15 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
     const int groups =
         detail::qkv_blocks_a_token(tokens, q_heads + 2 * kv_heads, threads / 32, device.sms);
     const dim3 grid(static_cast<unsigned>(tokens), static_cast<unsigned>(groups));
+    if (!kv_heads && !c.join_previous && (d == 256 || d == 512) && !(address & 15U) &&
+        groups == 1 && q_heads >= 16 && q_heads % 8 == 0) {
+        if (d == 256)
+            gemma4_query_kernel<256, 8, true><<<grid, 256, 0, stream>>>(p);
+        else
+            gemma4_query_kernel<512, 8, true><<<grid, 256, 0, stream>>>(p);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     // Only whole groups with one query per warp. Sharing a token
     // between twice as many CTAs is useful when each gets its own SM.
     if (!kv_heads && !c.join_previous && (d == 256 || d == 512) && !(address & 15U) &&
@@ -1436,6 +1478,10 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
             kernel<<<grid, threads, 0, stream>>>(p);
         }
     };
+    // Only the one-byte row codec has enough work to justify the
+    // separate warp loops. Keep direct BF16 stores on the mixed loop.
+    const bool single = groups == 1 && p.row_tokens == tokens && p.k_scale != nullptr &&
+                        !p.kv.tables && !p.kv.bindings && !p.kv.stored;
     switch (d) {
     case 128:
         launch(gemma4_qkv_prepare_kernel<128>);
@@ -1443,6 +1489,8 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
     case 256:
         if (short_grid)
             launch(gemma4_qkv_prepare_kernel<256, false, true>);
+        else if (single && q_heads > 0 && q_heads % 8 == 0 && kv_heads % 8 == 0)
+            launch(gemma4_qkv_prepare_kernel<256, false, false, true>);
         else
             launch(gemma4_qkv_prepare_kernel<256>);
         break;

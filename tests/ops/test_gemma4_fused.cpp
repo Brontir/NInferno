@@ -1300,11 +1300,20 @@ int main() {
     }
     // Shared KV uses only the queries. run_qkv checks their bytes
     // against jointly prepared QKV in both the ordinary and turned bases.
+    // Two query rows per warp once the prompt receives one CTA per
+    // token. Compare the shared queries against both KV bases.
+    failures +=
+        run_qkv({"shared multi-head D256", 256, 16, 4, 277, 131083, 1.0e4, 128, false}, false);
+    failures +=
+        run_qkv({"shared multi-head D512", 512, 16, 1, 273, 131083, 1.0e6, 64, true}, false);
     failures += run_qkv({"shared sliding D256", 256, 8, 2, 17, 200719, 1.0e4, 128, false}, true);
     failures += run_qkv({"shared global D512", 512, 8, 1, 13, 236841, 1.0e6, 64, true}, true);
     failures += run_qkv({"shared D256 prompt", 256, 8, 2, 129, 3011, 1.0e4, 128, false}, false);
     failures += run_qkv({"shared D512 prompt", 512, 8, 1, 129, 3011, 1.0e6, 64, true}, false);
     failures += run_qkv({"D256 mixed rows", 256, 16, 4, 1, 203859, 1.0e4, 128, false}, true);
+    // Complete K and V warp groups, two or four Q rows per warp.
+    // The cached checks wrap slot zero and also pass separate places.
+    failures += run_qkv({"D256 grouped prompt", 256, 16, 8, 289, 172003, 1.0e4, 128, false}, false);
     failures += run_qkv({"26B sliding D256 16/8", 256, 16, 8, 5, 0, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B full D512 16/2 k=v", 512, 16, 2, 5, 3000, 1.0e6, 64, true}, true);
     failures +=

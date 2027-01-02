@@ -551,6 +551,50 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     }
 }
 
+// An active expert publishes either its original entry or one address
+// in the prestaged slot for each nonempty plane. Only totals are needed.
+__global__ __launch_bounds__(kStageThreads) void consume_direct_kernel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    __shared__ int active[kStageThreads];
+    const int tid = threadIdx.x;
+    active[tid]   = 0;
+    __syncthreads();
+    for (int i = tid; i < a.assignments; i += kStageThreads) atomicExch(&active[a.ids[i]], 1);
+    __syncthreads();
+    const bool used  = tid < a.experts && active[tid] != 0;
+    const auto* code = used ? a.tables[0][tid] : nullptr;
+    const bool miss  = used && !(code >= a.arena_begin && code < a.arena_end);
+    const int slot   = miss ? a.prestage_slot_of[tid] : -1;
+    if (used) {
+#pragma unroll
+        for (int q = 0; q < kExpertPlanes; ++q) {
+            if (q >= a.planes) continue;
+            const int row   = q % 3 * a.experts + tid;
+            const auto* ptr = a.tables[q / 3][row];
+            if (slot >= 0) {
+                const bool present = a.cache.slots > 0
+                                         ? (a.cache.plane[q] != 0 && a.cache.bank[q] != nullptr)
+                                         : ptr != nullptr;
+                ptr = present ? a.prestage + static_cast<std::size_t>(slot) * a.slot_bytes + a.at[q]
+                              : nullptr;
+            }
+            a.out[q / 3][row] = ptr;
+        }
+    }
+    if (tid == 0) static_cast<StagePlan*>(a.plan)->count = 0;
+    if (a.stats) {
+        const int requested = __syncthreads_count(used);
+        const int missing   = __syncthreads_count(miss);
+        if (tid == 0) {
+            auto* stats = a.stats + (a.admits ? 0 : 4);
+            ++stats[0];
+            stats[1] += requested;
+            stats[2] += missing;
+        }
+    }
+}
+
 // Wide call consuming a previously prestaged bank. With no staging destination
 // or admission left, an uncovered expert stays at its original address.
 __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageArgs a) {
@@ -593,6 +637,33 @@ __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageA
             stats[2] += counts >> 16;
         }
     }
+}
+
+// One lane per expert. The number of cold experts in preceding warps,
+// plus those in lower lanes, is its slot before the capacity check.
+__global__ __launch_bounds__(kStageThreads) void ballot_prestage_kernel(StageArgs a, int* slot_of) {
+    static_assert(kStageThreads == 256);
+    __shared__ int counts[kStageThreads / 32];
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const auto* p   = tid < a.experts ? a.tables[0][tid] : nullptr;
+    const bool miss = tid < a.experts && !(p >= a.arena_begin && p < a.arena_end);
+    const auto cold = __ballot_sync(0xffffffffu, miss);
+    if (lane == 0) counts[warp] = __popc(cold);
+    __syncthreads();
+    int slot = __popc(cold & ((1u << lane) - 1u));
+#pragma unroll
+    for (int w = 0; w < kStageThreads / 32 - 1; ++w)
+        if (w < warp) slot += counts[w];
+    auto* plan = static_cast<StagePlan*>(a.plan);
+    if (tid == kStageThreads - 1) plan->count = min(slot + int(miss), a.staging_slots);
+    if (tid >= a.experts) return;
+    const bool place = miss && slot < a.staging_slots;
+    slot_of[tid]     = place ? slot : -1;
+    if (!place) return;
+    plan->dst[slot] = a.staging + static_cast<std::size_t>(slot) * a.slot_bytes;
+#pragma unroll
+    for (int q = 0; q < kExpertPlanes; ++q)
+        if (q < a.planes) plan->src[slot][q] = bank_plane(a, q, tid);
 }
 
 // Prestaging (#1578), one CTA: every expert the layer's cache does not hold, in id order, gets a
@@ -793,7 +864,39 @@ __global__ void cpu_merge_kernel(const void* mailbox, std::size_t y_offset, cons
     }
 }
 
+// Widen to the expert bank's K without a separate tail memset.
+// Each input and output row has a multiple of eight BF16 values.
+constexpr int kPadThreads = 128;
+
+__global__ void pad_expert_rows(const uint4* src, int width, int stride, int rows, uint4* dst) {
+    const int col = blockIdx.x * kPadThreads + threadIdx.x;
+    if (col >= stride) return;
+    for (std::int64_t r = blockIdx.y; r < rows; r += gridDim.y)
+        dst[r * stride + col] = col < width ? src[r * width + col] : make_uint4(0, 0, 0, 0);
+}
+
 } // namespace
+
+void launch_padded_input(const void* x, int live, int k, int rows, void* out, cudaStream_t stream) {
+    const auto bits = reinterpret_cast<std::uintptr_t>(x) | reinterpret_cast<std::uintptr_t>(out);
+    // A copy engine can stream beyond L2. Keep the two original operations
+    // when the combined input and output do not fit or cache size is unknown.
+    const std::uint64_t bytes_per_row = (std::uint64_t(live) + k) * sizeof(std::uint16_t);
+    if (bytes_per_row * rows <= device_class().l2_bytes && bits % 16 == 0 && live % 8 == 0 &&
+        k % 8 == 0) {
+        const dim3 grid(((k / 8) + kPadThreads - 1) / kPadThreads, std::min(rows, 65535));
+        pad_expert_rows<<<grid, kPadThreads, 0, stream>>>(static_cast<const uint4*>(x), live / 8,
+                                                          k / 8, rows, static_cast<uint4*>(out));
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    const auto pitch = sizeof(std::uint16_t) * static_cast<std::size_t>(k);
+    const auto bytes = sizeof(std::uint16_t) * static_cast<std::size_t>(live);
+    CUDA_CHECK(
+        cudaMemcpy2DAsync(out, pitch, x, bytes, bytes, rows, cudaMemcpyDeviceToDevice, stream));
+    CUDA_CHECK(
+        cudaMemset2DAsync(static_cast<char*>(out) + bytes, pitch, 0, pitch - bytes, rows, stream));
+}
 
 void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream) {
     // One 16-byte load a thread in flight, 128 KiB over the grid. A round trip takes 0.7 us, so
@@ -813,8 +916,11 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     if (independent && args.prestage != nullptr && args.prestage_slot_of != nullptr &&
         args.staging_slots == 0 && args.fetch == nullptr && args.out[0] != nullptr &&
         args.out[1] != nullptr) {
-        CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false,
-                               consume_prestaged_kernel, args));
+        const auto consume = args.experts <= kStageThreads && args.stats != nullptr
+                                 ? consume_direct_kernel
+                                 : consume_prestaged_kernel;
+        CUDA_CHECK(
+            pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false, consume, args));
         return;
     }
     const bool admit = args.cache.slots > 0 && args.admits;
@@ -859,7 +965,8 @@ void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t
     if (args.fetch != nullptr)
         throw std::invalid_argument(
             "moe: a file-resident layer is fetched by its call, not prestaged");
-    prestage_plan_kernel<<<1, kStageThreads, 0, stream>>>(args, slot_of);
+    const auto plan = args.experts <= kStageThreads ? ballot_prestage_kernel : prestage_plan_kernel;
+    plan<<<1, kStageThreads, 0, stream>>>(args, slot_of);
     CUDA_CHECK(cudaGetLastError());
     stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());

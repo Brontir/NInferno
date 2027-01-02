@@ -3649,6 +3649,24 @@ int run_prompt_schedule_cases(KvCacheStorage storage) {
                                            "at once, SMs to spare"};
     int failures = 0;
     for (const auto& geometry : kGeometries) {
+        // A complete short panel versus the same row split between
+        // launches. Keep the final block partial and some tokens idle.
+        {
+            constexpr int context = 1300, width = 9;
+            ShapedCaches caches(geometry, storage, context);
+            const int count =
+                ops::kCausalPromptCuts.count(shaped_cache_keys(context), geometry.kv_heads);
+            const auto call = [&](int held) {
+                return shaped_request_output(
+                    geometry, storage, context,
+                    {.width   = width,
+                     .valid   = 6,
+                     .scratch = ops::causal_prompt_partial_bytes(geometry.q_heads, width, held),
+                     .multiprocessors = 96},
+                    caches);
+            };
+            failures += verify_shape_prefix("short complete prompt panel", call(count), call(2));
+        }
         for (const int context : {2900, 12000, 40000}) {
             const std::string name = std::string("prompt schedule ") + cache_name(storage) + " " +
                                      geometry.name + " ctx=" + std::to_string(context) + ": ";

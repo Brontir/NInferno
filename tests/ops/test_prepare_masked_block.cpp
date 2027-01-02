@@ -194,8 +194,8 @@ int main() {
         for (int batch : {1, 8})
             for (bool dense : {false, true}) failures += run_batch_case(width, batch, dense);
     failures += run_batch_case(7, 3, false);
-    for (int d : {2047, 2816, 5120})
-        for (int w : {1, 7, 16})
+    for (int d : {8, 2047, 2056, 2816, 5120})
+        for (int w : {1, 5, 6, 7, 13, 14, 16})
             for (bool full : {false, true}) failures += masked_dense(d, w, full);
 
     if (failures != 0) {

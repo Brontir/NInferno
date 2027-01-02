@@ -640,7 +640,7 @@ int tied_shortlist_contract() {
     column[vocab - 1] = 1.0f;
     column[vocab]     = 99.0f;
     int failures      = 0;
-    for (int cap : {1, 8, 9, 20, 31, 32, 33, kMaximumTopK}) {
+    for (int cap : {1, 2, 8, 9, 15, 16, 17, 20, 31, 32, 33, kMaximumTopK}) {
         ops::SamplingConfig config;
         config.temperature = 1.0f;
         config.top_k       = cap;
@@ -1539,6 +1539,11 @@ int main() {
     failures += token_logprobs_contract(248320, 248077);
     failures += token_logprobs_contract(262144, 262144);
     failures += token_logprobs_contract(8195, 8193, true);
+    // A whole batch of eight stripes and either side of it. Mix
+    // sampled-only and one-alternative rows with the full top list.
+    for (const int rows : {8191, 8192, 8193, 16383, 16384, 16385}) {
+        failures += token_logprobs_contract(rows + 5, rows, false, 0, 1);
+    }
     // Maxima from several warps, including the last valid id and a high pad.
     failures += token_logprobs_contract(8195, 8193, true, 0, 1);
     failures += token_logprobs_contract(248320, 248077, false, 0, 1);
@@ -1549,6 +1554,11 @@ int main() {
     // larger id must not displace a tied smaller id in either case.
     for (int leaders : {2, 3, 5}) {
         failures += token_logprobs_contract(8216, 8213, false, leaders, 2, 1024);
+    }
+    // Concentrate all twenty leaders in one lane, distribute them
+    // across lanes of one warp, then across different warp champions.
+    for (const int step : {1024, 1, 32}) {
+        failures += token_logprobs_contract(32771, 32769, false, 20, 20, step);
     }
     failures += token_logprobs_contract(260, 200);
     failures += token_logprobs_contract(8, 3); // fewer tokens than asked

@@ -147,12 +147,25 @@ __device__ __forceinline__ std::uint32_t order_key(float f) {
     return (u & 0x80000000U) != 0 ? ~u : (u | 0x80000000U);
 }
 
-// Exclusive scan of one value a thread over the block (kSelectThreads); returns the thread's
-// prefix and writes the block's total to *total.
+// Exclusive scan of two packed predicates per thread. The fields count up to 1024 each.
 __device__ __forceinline__ int block_exclusive_scan(int v, int* warp_sums, int* total) {
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    static_assert(kSelectThreads == 1024);
+    constexpr unsigned full = 0xffffffffU;
+    const unsigned gt       = __ballot_sync(full, v >> 16);
+    const unsigned eq       = __ballot_sync(full, v & 1);
+    const unsigned lower    = (1U << lane) - 1;
+    const int prefix        = (__popc(gt & lower) << 16) + __popc(eq & lower);
+    __syncthreads(); // All warps have consumed the previous tile.
+    if (lane == 0) warp_sums[warp] = (__popc(gt) << 16) + __popc(eq);
+    __syncthreads();
+    const int n = warp_sums[lane];
+    *total      = __reduce_add_sync(full, n);
+    return prefix + __reduce_add_sync(full, lane < warp ? n : 0);
+#else
     int x = v;
-#pragma unroll
+#    pragma unroll
     for (int o = 1; o < 32; o <<= 1) {
         const int y = __shfl_up_sync(0xFFFFFFFFU, x, o);
         if (lane >= o) x += y;
@@ -162,7 +175,7 @@ __device__ __forceinline__ int block_exclusive_scan(int v, int* warp_sums, int* 
     __syncthreads();
     if (warp == 0) {
         int w = lane < kSelectThreads / 32 ? warp_sums[lane] : 0;
-#pragma unroll
+#    pragma unroll
         for (int o = 1; o < 32; o <<= 1) {
             const int y = __shfl_up_sync(0xFFFFFFFFU, w, o);
             if (lane >= o) w += y;
@@ -173,6 +186,7 @@ __device__ __forceinline__ int block_exclusive_scan(int v, int* warp_sums, int* 
     const int before = warp == 0 ? 0 : warp_sums[warp - 1];
     *total           = warp_sums[kSelectThreads / 32 - 1];
     return before + x - v;
+#endif
 }
 
 // Scores of a tile of columns: a block takes kScoreKeys keys of one batch row and kScoreColumns of
@@ -1086,6 +1100,39 @@ __global__ __launch_bounds__(kAttnDim) void combine_kernel(const float* partial,
     }
 }
 
+// Sixteen partials fit in half a warp. The producer stores a float pair per
+// lane even in an empty split, and both the record and its pitch are pair-aligned.
+__global__ __launch_bounds__(128) void combine_sixteen_kernel(const float* partial, int heads,
+                                                              __nv_bfloat16* out) {
+    constexpr int kSplits = 16;
+    constexpr int kPairs  = (2 + kAttnDim) / 2;
+    const int t = blockIdx.x, h = blockIdx.y, d = threadIdx.x, lane = d & 31;
+    const auto* row = reinterpret_cast<const float2*>(partial) +
+                      (static_cast<std::int64_t>(t) * kSplits * heads + h) * kPairs;
+    const auto stat = row[(lane & 15) * heads * kPairs];
+    float2 values[kSplits];
+#pragma unroll
+    for (int p = 0; p < kSplits; ++p) values[p] = row[p * heads * kPairs + d + 1];
+    const float m        = warp_max<kSplits>(fmaxf(stat.x, -INFINITY));
+    const bool live      = stat.x != -INFINITY;
+    const float w        = live ? __expf(stat.x - m) : 0.0F;
+    const unsigned valid = __ballot_sync(0xffffffffU, live);
+    float l = 0.0F, x = 0.0F, y = 0.0F;
+#pragma unroll
+    for (int p = 0; p < kSplits; ++p) {
+        const float wp = __shfl_sync(0xffffffffU, w, p);
+        const float lp = __shfl_sync(0xffffffffU, stat.y, p);
+        if ((valid >> p) & 1U) {
+            l += lp * wp;
+            x += values[p].x * wp;
+            y += values[p].y * wp;
+        }
+    }
+    auto* dst = out + (static_cast<std::int64_t>(t) * heads + h) * kAttnDim + 2 * d;
+    dst[0]    = __float2bfloat16(l > 0.0F ? x / l : 0.0F);
+    dst[1]    = __float2bfloat16(l > 0.0F ? y / l : 0.0F);
+}
+
 std::int32_t columns_per_tile(std::int32_t max_keys, std::int32_t tokens) {
     const std::size_t per = static_cast<std::size_t>(std::max(max_keys, 1)) * sizeof(float);
     return static_cast<std::int32_t>(
@@ -1380,6 +1427,12 @@ void dsa_sparse_attention(const Tensor& q, const Gemma4KvLayer& kv, std::int32_t
         static_cast<__nv_bfloat16*>(out.data), partial);
     CUDA_CHECK(cudaGetLastError());
     if (splits > 1) {
+        if (splits == 16 && heads > 1) {
+            combine_sixteen_kernel<<<dim3(t, heads), 128, 0, stream>>>(
+                partial, heads, static_cast<__nv_bfloat16*>(out.data));
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
         const auto reduce = heads == 1 ? combine_kernel<false> : combine_kernel<true>;
         reduce<<<dim3(t, heads), kAttnDim, 0, stream>>>(partial, splits, heads,
                                                         static_cast<__nv_bfloat16*>(out.data));

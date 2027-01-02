@@ -143,6 +143,12 @@ int main() {
     int failures = 0;
     failures += run_case(17, 1u);
     failures += run_case(1024, 11u);
+    // Cross the vectorized patch threshold with a partially active
+    // last CTA. Also exercise the paired fallback on an uneven row.
+    failures += run_case(255, 31u, 1152, true);
+    failures += run_case(256, 32u, 1152, true);
+    failures += run_case(257, 33u, 1154, true);
+    failures += run_case(257, 34u, 1160, true);
     failures += run_case(17, 21u, 1152, true);
     failures += run_case(1024, 22u, 1536, true);
     failures += run_case(11, 23u, 1025, true);
