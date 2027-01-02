@@ -372,12 +372,11 @@ struct ContextPrefixColumns {
     }
 };
 
-template <int Columns, int KWarps = 8>
-using GroupedSchedule =
-    Q8A16SlicedKMmaSchedule<Columns, KWarps, 1, 1, Q8ScaleAccess::Shared, Cache::ca, Cache::cg,
-                            Q8ActivationStage::ActiveOnly, 5120>;
+template <int Columns, int KWarps = 8, Q8ScaleAccess Scale = Q8ScaleAccess::Shared>
+using GroupedSchedule = Q8A16SlicedKMmaSchedule<Columns, KWarps, 1, 1, Scale, Cache::ca, Cache::cg,
+                                                Q8ActivationStage::ActiveOnly, 5120>;
 
-template <int Columns, int KWarps = 8>
+template <int Columns, int KWarps = 8, Q8ScaleAccess Scale = Q8ScaleAccess::Shared>
 __global__ __launch_bounds__(KWarps * 32, 1) void context_kv_grouped_kernel(
     const __nv_bfloat16* x, const int* positions, const int* counts, const int* slots,
     DeviceLayers layers, float* scratch, int width, int batch, int min_count, int max_count) {
@@ -388,19 +387,33 @@ __global__ __launch_bounds__(KWarps * 32, 1) void context_kv_grouped_kernel(
     const auto* scales = value ? layer.value_scales : layer.key_scales;
     const MaterializeProjectionEpilogue epilogue{layer, positions, counts,    slots,     scratch, l,
                                                  width, batch,     min_count, max_count, value};
-    q8_a16_sliced_k_mma<GroupedSchedule<Columns, KWarps>, true>(
+    q8_a16_sliced_k_mma<GroupedSchedule<Columns, KWarps, Scale>, true>(
         Q8LinearOperands{x, codes, scales, 1024, 5120, max_count * batch, 5120},
         LinearBf16Output{nullptr, 0}, epilogue, Q8SlicedKIdentityRows{}, 0,
         ContextPrefixColumns{width, max_count});
 }
 
-template <int Columns, int KWarps = 8>
+template <int Columns, int KWarps = 8, Q8ScaleAccess Scale = Q8ScaleAccess::Shared>
 void launch_grouped(const Tensor& x, const Tensor& positions, const Tensor& counts,
                     const Tensor& slots, DeviceLayers layers,
                     ContextKVMaterializeExecutionEnvelope envelope, const Tensor& scratch,
                     cudaStream_t stream) {
-    static constexpr auto kernel = context_kv_grouped_kernel<Columns, KWarps>;
-    const int shared = q8_prepare_shared<GroupedSchedule<Columns, KWarps>::kSharedBytes, kernel>();
+    // RowSplit validation requires alignment for a pair of FP16 scales.
+    // The shared path copies 16 bytes at once. Keep the same reduction
+    // and use 32-bit scale loads if any of the ten planes needs them.
+    if constexpr (Scale == Q8ScaleAccess::Shared) {
+        for (const auto& layer : layers.layer) {
+            const auto address_bits = reinterpret_cast<std::uintptr_t>(layer.key_scales) |
+                                      reinterpret_cast<std::uintptr_t>(layer.value_scales);
+            if (address_bits % 16 != 0) {
+                return launch_grouped<Columns, KWarps, Q8ScaleAccess::Direct>(
+                    x, positions, counts, slots, layers, envelope, scratch, stream);
+            }
+        }
+    }
+    static constexpr auto kernel = context_kv_grouped_kernel<Columns, KWarps, Scale>;
+    const int shared =
+        q8_prepare_shared<GroupedSchedule<Columns, KWarps, Scale>::kSharedBytes, kernel>();
     kernel<<<dim3(64, (envelope.max_count * x.ne[2] + Columns - 1) / Columns, 10), KWarps * 32,
              shared, stream>>>(
         static_cast<const __nv_bfloat16*>(x.data), static_cast<const int*>(positions.data),
