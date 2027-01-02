@@ -991,6 +991,9 @@ int main(int argc, char** argv) {
     failures += post_layout_case(77u);
     failures += post_chunked_case({5, 16, 1, 42}, 79u);
     failures += post_chunked_case({7, 9, 2, 30, 1}, 83u);
+    for (int width : {3, 4, 5, 16, 64}) {
+        failures += post_round_case(width, 4, false, 702u + width);
+    }
     failures += post_round_case(8, 1, false, 89u);
     failures += post_round_case(1, 3, false, 92u);
     failures += post_round_case(24, 4, false, 93u);
@@ -1025,6 +1028,9 @@ int main(int argc, char** argv) {
     failures += post_round_case(32, 4, false, 198u, true);
     failures += post_round_case(3, 5, false, 214u, true);
     failures += post_chunked_case({1, 128, 8, 9}, 199u);
+    failures += post_round_case(5, 3, false, 742u);
+    failures += post_round_case(4, 4, false, 743u);
+    failures += post_round_case(7, 8, false, 744u, true);
     failures += post_round_case(48, 3, true, 200u);
     failures += post_chunked_case({51, 51, 1}, 217u);
     // A legal width not covered by either constant-bound loop.
