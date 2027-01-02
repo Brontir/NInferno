@@ -52,7 +52,10 @@ bool launch_quartets(const Tensor& ids, const Weight& table, Tensor& out, cudaSt
     // One quartet consumes a halfword of Q6 nibbles or a full Q8 word.
     // The high plane and scale are byte-addressed even for packed stores.
     constexpr int code_alignment = Six ? 2 : 4;
-    if (T <= 0 || T > kMaxGridYZ || d < 2048 || d % 4 != 0 ||
+    // Below 2048 features, only pack when the prompt still supplies
+    // at least 512 full blocks. Ignore partial blocks in that estimate.
+    const bool narrow = d < 2048 && static_cast<std::int64_t>(d / (4 * kBlock)) * T < 512;
+    if (T <= 0 || T > kMaxGridYZ || narrow || d % 4 != 0 ||
         reinterpret_cast<std::uintptr_t>(table.qdata) % code_alignment != 0 ||
         reinterpret_cast<std::uintptr_t>(out.data) % 8 != 0)
         return false;

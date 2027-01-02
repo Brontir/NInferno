@@ -346,6 +346,29 @@ Measured against 81784a18b on generated inputs. All / 8.200 / 6.000 / 1.367× / 
   1132 cases cleared 1.05x, 10 lost and the weakest reached 0.963x.
   Both arms passed the independent reference and byte checks.
 
+### Use full Q6 and Q8 quartets for narrow prefill tables
+
+- **Regime.** Native Q6 G64 and Q8 G32 embedding gathers, width below 2048 features, at least
+  512 complete 128-lane quartet blocks of output.
+- **Counted law.** A scalar Q8 gather divides a 64-bit index by the row width in every thread.
+  Q6 groups use one thread per output and repeat high-byte reads. The existing quartet kernel
+  avoids that division and writes four values per lane. Allow it on narrow widths when at least
+  512 complete blocks remain. Keep small grids, width tails and misaligned views on their
+  existing routes.
+- **Prediction.** Expect 15 to 60% lower time on narrow bulk prefill. Require separate coverage
+  of Q6 and Q8 and panel widths close to 2048.
+- **Check.** Call the production launcher. Cross-check every BF16 output against an independent
+  scalar codec on CPU with scattered and repeated ids, offset outputs, threshold neighbors,
+  guard words and untouched inputs. Require exact results and a conservative gain of 5% across
+  the primary grid on at least two GPUs. Reject repeatable control regressions above 2% in the
+  aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 8.476 to 3.485 us, 2.433x paired and 2.410x
+  against the faster stock repeat. 1260/1260 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.136x on RTX 5090 at `1536_1_172_1_0`. Other confirmation groups
+  include bypass 1.000x paired and 0.987x strict (210/260 slower, minimum 0.848x), offset
+  1.000x paired and 0.993x strict (192/250 slower, minimum 0.941x), short 1.000x paired and
+  0.992x strict (680/880 slower, minimum 0.924x).
+
 ### Reuse D256 text rotary coefficients across adjacent heads
 
 - **Regime.** Qwen-family single-axis text Q/K normalization and rotation.
