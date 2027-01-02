@@ -2391,7 +2391,7 @@ Qwen4PleCall TextContext::qwen4_chain_call(const Tensor& ids, std::int32_t width
 template <class Tap>
 void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
                                 const Qwen4PleCall& ple, Tensor& hidden, Tensor* carried,
-                                const Tensor* qsa_committed) {
+                                const Tensor* qsa_committed, bool reads_head) {
     const auto& q      = *parameters_.qwen4;
     const auto& cfg    = *config_.qwen4;
     cudaStream_t s     = ctx_.stream;
@@ -2511,11 +2511,18 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
         }
     }
     t_dump_layer = 99;
-    mix(q.head, true, hidden);
+    const bool carry_only = !Tap::enabled && prefill && !reads_head && half && h == 2048 &&
+                            entry.kind == ops::Qwen4HcEntry::Combine &&
+                            entry.residual.dtype == DType::FP16 && carried;
+    if (carry_only) {
+        ops::qwen4_hc_finish_carry(entry, *carried, s);
+    } else {
+        mix(q.head, true, hidden);
+    }
     if constexpr (Tap::enabled) {
         tap.capture_layer(static_cast<int>(parameters_.text.layers.size()) - 1, hidden, s);
     }
-    if (carried != nullptr) { qwen4_residual_to_bf16(res[cur], *carried, s); }
+    if (carried != nullptr && !carry_only) { qwen4_residual_to_bf16(res[cur], *carried, s); }
     if (qsa_committed != nullptr && qwen4_qsa_available() && q4_pieces_.empty()) {
         qwen4_qsa_commit(T, *qsa_committed, ops::Qwen4QsaCount::Rows);
     }
@@ -2853,7 +2860,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                     committed          = work_.alloc(DType::I32, {1});
                     copy_from_host(&ple_committed_host, committed, s);
                 }
-                qwen4_forward(x, Phase::Prefill, tap, call, xh, &xf, &committed);
+                qwen4_forward(x, Phase::Prefill, tap, call, xh, &xf, &committed, is_last);
                 if (!resident_ple) {
                     const std::size_t last = static_cast<std::size_t>(ngram) * (len - 1);
                     ple_token_tail[0]      = ple_context_host[last];
@@ -3080,7 +3087,9 @@ void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x
     call.rows_per_sequence = len;
     call.sequences         = 1;
     const Tensor every     = q4_state().ones.slice(0, 0, 1); // the pieces carry their own counts
-    qwen4_forward(x, Phase::Prefill, tap, call, hidden, &carried, &every);
+    const bool reads_head =
+        std::any_of(rows.begin(), rows.end(), [](const PrefillRow& r) { return r.finalizes(); });
+    qwen4_forward(x, Phase::Prefill, tap, call, hidden, &carried, &every, reads_head);
 }
 
 template <class Tap>

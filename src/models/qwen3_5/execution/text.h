@@ -308,7 +308,8 @@ private:
     // as BF16 [S*H, T] (the hidden a Qwen4 program carries: the MTP head's h).
     template <class Tap>
     void qwen4_forward(const Tensor& embedding, Phase phase, Tap& tap, const Qwen4PleCall& ple,
-                       Tensor& hidden, Tensor* carried, const Tensor* qsa_committed);
+                       Tensor& hidden, Tensor* carried, const Tensor* qsa_committed,
+                       bool reads_head = true);
     void qwen4_ple(const Qwen4PleCall& ple, Tensor& residual);
     void qwen4_mtp_stem(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
                         ops::Qwen4HcMixOutputs& out);
