@@ -455,7 +455,14 @@ std::optional<PlanSelection> select_plan_rung(const std::vector<PlanRung>& ladde
 bool plan_gives(std::uint64_t bytes, std::uint64_t free_bytes, const PlanRung* without,
                 const PlanRung* with) noexcept {
     if (without == nullptr || with == nullptr) { return false; }
-    return *with == *without || (!with->survival && bytes <= free_bytes / 16);
+    if (*with == *without) { return true; }
+    if (with->survival) { return false; }
+    PlanRung fewer      = *without;
+    fewer.cached_states = with->cached_states;
+    fewer.step          = with->step;
+    const bool spares   = fewer == *with && with->cached_states < without->cached_states &&
+                        2 * with->cached_states >= without->cached_states;
+    return spares || bytes <= free_bytes / 16;
 }
 
 std::optional<PlanSelection> verify_plan_rung(const std::vector<PlanRung>& ladder,
