@@ -62,10 +62,10 @@ struct PrefillRow {
     std::span<const std::uint32_t> passed_frontiers;
     LinearAttentionStatePool* passed_states = nullptr;
     std::int32_t passed_slot                = 0;
-    std::int32_t state_source_slot      = 0;
-    std::int32_t state_destination_slot = 0;
-    std::int32_t rope_delta             = 0;
-    std::int32_t kv_table_row           = 0;
+    std::int32_t state_source_slot          = 0;
+    std::int32_t state_destination_slot     = 0;
+    std::int32_t rope_delta                 = 0;
+    std::int32_t kv_table_row               = 0;
     qwen3_5::PagedKVCacheView mtp_kv;
     const ops::SamplingConfig* sampling = nullptr;
 
