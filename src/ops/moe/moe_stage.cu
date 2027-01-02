@@ -643,14 +643,18 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
 
 // An active expert publishes either its original entry or one address
 // in the prestaged slot for each nonempty plane. Only totals are needed.
-__global__ __launch_bounds__(kStageThreads) void consume_direct_kernel(StageArgs a) {
+template <int Threads>
+__global__ __launch_bounds__(Threads) void consume_direct_kernel(StageArgs a) {
     pdl::trigger_dependents();
     pdl::wait_for_dependencies();
-    __shared__ int active[kStageThreads];
+    // Publish every page in parallel, even when a bank has
+    // many words per original CTA thread. One owner per expert.
+    static_assert(Threads <= kStageMaxExperts);
+    __shared__ int active[Threads];
     const int tid = threadIdx.x;
     active[tid]   = 0;
     __syncthreads();
-    for (int i = tid; i < a.assignments; i += kStageThreads) atomicExch(&active[a.ids[i]], 1);
+    for (int i = tid; i < a.assignments; i += Threads) atomicExch(&active[a.ids[i]], 1);
     __syncthreads();
     const bool used  = tid < a.experts && active[tid] != 0;
     const auto* code = used ? a.tables[0][tid] : nullptr;
@@ -1056,11 +1060,15 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     if (independent && args.prestage != nullptr && args.prestage_slot_of != nullptr &&
         args.staging_slots == 0 && args.fetch == nullptr && args.out[0] != nullptr &&
         args.out[1] != nullptr) {
-        const auto consume = args.experts <= kStageThreads && args.stats != nullptr
-                                 ? consume_direct_kernel
-                                 : consume_prestaged_kernel;
-        CUDA_CHECK(
-            pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false, consume, args));
+        static_assert(kStageMaxExperts == 1024);
+        const auto consume     = args.experts > 512             ? consume_direct_kernel<1024>
+                                 : args.experts > kStageThreads ? consume_direct_kernel<512>
+                                 : args.stats != nullptr ? consume_direct_kernel<kStageThreads>
+                                                         : consume_prestaged_kernel;
+        const unsigned threads = args.experts > 512             ? 1024
+                                 : args.experts > kStageThreads ? 512
+                                                                : kStageThreads;
+        CUDA_CHECK(pdl::launch({dim3(1), dim3(threads), 0, stream}, pdl, false, consume, args));
         return;
     }
     const bool admit = args.cache.slots > 0 && args.admits;
