@@ -7767,6 +7767,26 @@ Expect ≥10% over the original pair at most shapes and ≥5% over the fastest s
 BF16 register-MMA schedule on the real projection widths. Check cold weights and
 speculative widths where the before/after profile showed weaker gains. Keep losses.
 
+### Keep independent Qwen4 prompt gates and convolution histories in two grids
+
+- **Regime.** Qwen4 PLE postprojection in joint prefill with four to eight disjoint prompts of 1..127 rows each, 2048 or 2560 hidden. Target 3x through 32 columns of fresh context. Leave split sequences and speculative records unchanged. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_ple/qwen4_ple.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Start with the individual warp sums, then fold eight of them for each chunk and sum in the original order in one grid for the packed columns. The second grid computes the residual and commits the nine planes of every prompt. Carry three values per dilation residue. Rotate the final writes by the prompt length modulo three after one barrier. Old rows that survive a short call follow the same permutation. This uses 96 threads for 32 channels per prompt and no cooperative barrier.
+- **Prediction.** 0.14 to 0.6 of the serialized post time on small frames. The case with longer requests is increasingly memory bound. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 672 target cases, median stage time moved from
+  77.2464 to 20.3880 us. The geometric mean paired speedup was 3.514x.
+  The confirmation ranged from 2.068x to 5.460x per GPU.
+  672 cases cleared 1.05x, 0 lost and the weakest reached 1.313x.
+  Both arms passed the independent reference and byte checks.
+  On short clients through 32 columns the confirmation measured 3.818x over 320 cases.
+
 ### Diagnose the whole-model PLE loss with independent layer slices
 
 The isolated 160-set test on RTX 4070 Ti T32 K2560 gave 5.82 → 4.54 µs.

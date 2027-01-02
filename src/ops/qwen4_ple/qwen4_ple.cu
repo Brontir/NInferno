@@ -935,11 +935,110 @@ std::size_t qwen4_ple_post_workspace_bytes(std::int32_t columns, std::int32_t hi
     return std::size_t(columns) * (kQwen4PleStreams * hidden / kPostThreads) * sizeof(float4);
 }
 
+namespace {
+struct PackedPost {
+    float* state[8];
+    int start[9];
+};
+
+// Keep each 256-channel sum in the order of its eight original
+// warp sums. Each pair of warps stages half a chunk per warp.
+template <int Chunks>
+__global__ void packed_gate_kernel(PostArgs a) {
+    const int row = blockIdx.x / 4, s = blockIdx.x % 4, warp = threadIdx.x / 32,
+              lane  = threadIdx.x % 32;
+    const int chunk = warp / 2, side = warp % 2;
+    const int col = 128 * warp + lane;
+    __shared__ float4 red[Chunks][8];
+#pragma unroll
+    for (int q = 0; q < 4; q++) {
+        const int c = s * a.hidden + col + q * 32;
+        float k     = __bfloat162float(a.key[std::int64_t(row) * a.key_ld + c]);
+        float r     = a.r_in[std::int64_t(row) * a.channels + c];
+        float v     = __bfloat162float(a.value[std::int64_t(row) * a.value_ld + col + q * 32]);
+        float4 w    = {warp_sum(k * k), warp_sum(r * r),
+                       warp_sum((k * a.norm_key[c]) * (r * a.norm_query[c])), warp_sum(v * v)};
+        if (lane == 0) red[chunk][side * 4 + q] = w;
+    }
+    __syncthreads();
+    __shared__ float4 partial[Chunks], squares[Chunks];
+    if (threadIdx.x < Chunks) {
+        const int i = threadIdx.x;
+        float4 sum  = red[i][0];
+#pragma unroll
+        for (int j = 1; j < 8; j++) {
+            sum.x += red[i][j].x;
+            sum.y += red[i][j].y;
+            sum.z += red[i][j].z;
+        }
+        partial[i] = sum;
+        squares[i] = make_float4(red[i][0].w + red[i][1].w, red[i][2].w + red[i][3].w,
+                                 red[i][4].w + red[i][5].w, red[i][6].w + red[i][7].w);
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float sk = 0, sr = 0, sd = 0, sv = 0;
+#pragma unroll
+        for (int i = 0; i < Chunks; i++) {
+            sk += partial[i].x;
+            sr += partial[i].y;
+            sd += partial[i].z;
+            sv += squares[i].x;
+            sv += squares[i].y;
+            sv += squares[i].z;
+            sv += squares[i].w;
+        }
+        const float h  = 1.f / float(a.hidden);
+        const float rk = 1.f / sqrtf(sk * h + a.eps), rq = 1.f / sqrtf(sr * h + a.eps);
+        const float sc      = sd * rk * rq / sqrtf(float(a.hidden));
+        const float sg      = sc > 0 ? 1.f : sc < 0 ? -1.f : 0.f;
+        const float g       = sigmoid(sg * sqrtf(fmaxf(fabsf(sc), 1.e-6f)));
+        a.part[row * 4 + s] = make_float4(g, g / sqrtf(g * g * (sv * h) + a.eps), 0.f, 0.f);
+    }
+}
+
+// A group handles one residue of the stride-three convolution.
+// Its three values form a shift register regardless of prompt length.
+template <int Channels>
+__global__ void packed_history_kernel(PostArgs a, const __grid_constant__ PackedPost rows) {
+    const int b = blockIdx.y, c = blockIdx.x * Channels + threadIdx.x % Channels,
+              r      = threadIdx.x / Channels;
+    const int stream = c / a.hidden, i = c % a.hidden, first = rows.start[b],
+              n          = rows.start[b + 1] - first;
+    float* const history = rows.state[b] + c;
+    const float wn       = a.norm_conv[c];
+    const auto weight    = reinterpret_cast<const float4*>(a.conv)[c];
+    float u = history[r * a.channels], v = history[(r + 3) * a.channels],
+          w = history[(r + 6) * a.channels];
+    for (int t = r; t < n; t += 3) {
+        const auto factor = a.part[(first + t) * 4 + stream];
+        float x           = __bfloat162float(a.value[std::int64_t(first + t) * a.value_ld + i]);
+        float newest      = x * factor.y * wn;
+        float z           = weight.w * newest;
+        z                 = fmaf(weight.z, w, z);
+        z                 = fmaf(weight.y, v, z);
+        z                 = fmaf(weight.x, u, z);
+        const auto at     = std::int64_t(first + t) * a.channels + c;
+        a.r_out[at]       = a.r_in[at] + (x * factor.x + z * sigmoid(z));
+        u                 = v;
+        v                 = w;
+        w                 = newest;
+    }
+    // When the prompt is not a multiple of three the writer and
+    // reader of a history plane belong to different warp groups.
+    __syncthreads();
+    const int q                   = (r + 3 - (n % 3)) % 3;
+    history[q * a.channels]       = u;
+    history[(q + 3) * a.channels] = v;
+    history[(q + 6) * a.channels] = w;
+}
+} // namespace
+
 void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residual_in,
                     Tensor& residual_out, const Qwen4PleWeights& weights,
                     const Qwen4PleConvState& state, const Qwen4PleRound& round,
                     std::int32_t rows_per_sequence, std::int32_t sequences, const Tensor& workspace,
-                    cudaStream_t stream) {
+                    cudaStream_t stream, std::span<const Qwen4PlePrompt> prompts) {
     constexpr const char* op = "qwen4_ple_post";
     const int T = rows_per_sequence, B = sequences;
     need(T >= 1 && B >= 1, op, "T and B must be positive");
@@ -994,6 +1093,32 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     a.parents     = round.parents;
     a.normalized  = round.normalized;
     a.part        = static_cast<float4*>(workspace.data);
+    if (!prompts.empty()) {
+        need(B == 1 && (hidden == 2048 || hidden == 2560) && !a.parents && !a.normalized &&
+                 prompts.size() >= 4 && prompts.size() <= 8,
+             op, "expected four to eight independent text prompts");
+        PackedPost packed{};
+        int row = 0, first = 0;
+        for (const auto& p : prompts) {
+            need(p.history && p.columns >= 1 && p.columns <= 127, op,
+                 "expected a history and 1..127 columns per prompt");
+            packed.state[row]   = p.history;
+            packed.start[row++] = first;
+            first += p.columns;
+        }
+        need(first == N, op, "the prompt columns must cover the call");
+        packed.start[row] = N;
+        a.channels        = channels;
+        a.hidden          = hidden;
+        if (hidden == 2048)
+            packed_gate_kernel<8><<<N * 4, 512, 0, stream>>>(a);
+        else
+            packed_gate_kernel<10><<<N * 4, 640, 0, stream>>>(a);
+        CUDA_CHECK(cudaGetLastError());
+        packed_history_kernel<32><<<dim3(channels / 32, row), 96, 0, stream>>>(a, packed);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     a.T           = T;
     a.B           = B;
     a.N           = N;

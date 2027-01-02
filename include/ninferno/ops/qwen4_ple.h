@@ -10,7 +10,7 @@
 //   linear              key = ple_key emb [4H, N], value = ple_value emb [H, N] (BF16
 //                       weights through ops::linear; one [5H, H] call when the two weights
 //                       are stored as one parent, key rows first)
-//   qwen4_ple_post      gate, norms, dilated causal conv, SiLU, residual add      (one launch)
+//   qwen4_ple_post      gate, norms, dilated causal conv, SiLU, residual add
 //   qwen4_ple_commit    speculative rounds only: the accepted branch into the conv state
 //
 // Columns: N = T * B, column j = b * T + t (B sequences of T rows each, as llama.cpp's equal-length
@@ -23,6 +23,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace ninferno::ops {
 
@@ -176,6 +177,13 @@ struct Qwen4PleRound {
 /// FP32 scratch of qwen4_ple_post at N columns of hidden width H (H / 4 N bytes: 512 N at H 2048).
 [[nodiscard]] std::size_t qwen4_ple_post_workspace_bytes(std::int32_t columns, std::int32_t hidden);
 
+/// A complete prompt in a joint post call and the beginning of its
+/// independent nine-plane history. Counts are in packed column order.
+struct Qwen4PlePrompt {
+    float* history;
+    std::int32_t columns;
+};
+
 /**
  * Op: the PLE layer after its two projections (llama.cpp build_ple), per column j and stream s:
  *
@@ -198,13 +206,16 @@ struct Qwen4PleRound {
  * 16-byte-aligned column stride (row views of one [10240, N] projection output). residual_in,
  * residual_out: contiguous FP32 [H, 4, N], the same storage or disjoint. workspace: FP32
  * qwen4_ple_post_workspace_bytes(N). T >= 1, B >= 1. FP32 arithmetic; residual_out is FP32.
- * One cooperative launch (CUDA-graph capturable), no host synchronization.
+ * CUDA-graph capturable, no host synchronization. With prompts, use
+ * B = 1, T = sum(columns), H of 2048 or 2560 and a plain round. The
+ * 4..8 segments have 1..127 columns each and disjoint histories
+ * addressed by prompts instead of state. Two regular launches.
  */
 void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residual_in,
                     Tensor& residual_out, const Qwen4PleWeights& weights,
                     const Qwen4PleConvState& state, const Qwen4PleRound& round,
                     std::int32_t rows_per_sequence, std::int32_t sequences, const Tensor& workspace,
-                    cudaStream_t stream);
+                    cudaStream_t stream, std::span<const Qwen4PlePrompt> prompts = {});
 
 /**
  * Op: commit a speculative round's accepted branch. tips: device I32 [B], the last accepted row of
