@@ -507,9 +507,11 @@ struct StepPrices::Impl {
         bool any = false;
         for (const LinearGroup& g : pass.linears) {
             if (!g.expert) { continue; }
-            any = true;
-            if (format_of_facts(g.format) != QType::NVFP4 || std::min(g.n, g.k) != 704 ||
-                std::max(g.n, g.k) != 2816) {
+            any                = true;
+            const bool gate_up = (g.n == 704 || g.n == 2 * 704) && g.k == 2816; // apart, or stored
+                                                                                // as one matrix
+            if (format_of_facts(g.format) != QType::NVFP4 ||
+                !(gate_up || (g.n == 2816 && g.k == 704))) {
                 return false;
             }
         }
