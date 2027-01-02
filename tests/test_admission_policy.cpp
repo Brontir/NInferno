@@ -173,15 +173,21 @@ int main() {
     scheduler.commit_admission(std::move(head_grant));
 
     using ExecutionAction = Scheduler::ExecutionAction;
-    failures += check(scheduler.should_attempt_admission(true, true, false, false, false) &&
-                          !scheduler.should_attempt_admission(false, true, true, true, false) &&
-                          !scheduler.should_attempt_admission(true, false, true, true, false) &&
-                          !scheduler.should_attempt_admission(true, true, true, false, false) &&
-                          scheduler.should_attempt_admission(true, true, true, true, false) &&
-                          !scheduler.should_attempt_admission(true, true, false, false, true) &&
-                          scheduler.choose_execution(true, false, false) == ExecutionAction::Decode,
-                      "admission and GPU-unit fairness gates changed");
+    failures +=
+        check(scheduler.should_attempt_admission(true, true, false, false, false) &&
+                  !scheduler.should_attempt_admission(false, true, true, true, false) &&
+                  !scheduler.should_attempt_admission(true, false, true, true, false) &&
+                  !scheduler.should_attempt_admission(true, true, true, false, false) &&
+                  scheduler.should_attempt_admission(true, true, true, true, false) &&
+                  !scheduler.should_attempt_admission(true, true, false, false, true) &&
+                  scheduler.should_attempt_admission(true, true, true, false, false, true) &&
+                  scheduler.choose_execution(true, false, false) == ExecutionAction::Decode,
+              "admission and GPU-unit fairness gates changed");
     scheduler.set_prefill_lane(0);
+    failures += check(!scheduler.should_attempt_admission(true, true, true, false, false, true) &&
+                          scheduler.choose_execution(true, true, false, false, true) ==
+                              ExecutionAction::Prefill,
+                      "a short prompt does not go before the round that waits for it");
     failures +=
         check(!scheduler.should_attempt_admission(true, true, true, true, false) &&
                   scheduler.choose_execution(true, true, false) == ExecutionAction::Decode &&

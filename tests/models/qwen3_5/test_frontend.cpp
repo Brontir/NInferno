@@ -1583,6 +1583,38 @@ int test_leading_instruction_run_boundaries() {
                  "leading system and developer messages split the prefill");
 }
 
+// Instructions long enough to keep for other chats end at a boundary, where the first user turn
+// opens; a tool list or a developer message among them does not add another.
+int test_long_instruction_boundary() {
+    ninferno::chat::ChatConventions conventions;
+    conventions.turns =
+        ninferno::chat::TurnMarkup{.name        = "test",
+                                   .open        = "<|im_start|>",
+                                   .header_end  = "\n",
+                                   .close       = "<|im_end|>",
+                                   .after_close = "\n",
+                                   .roles       = {{"system", ninferno::ChatRole::System},
+                                                   {"developer", ninferno::ChatRole::Developer},
+                                                   {"user", ninferno::ChatRole::User},
+                                                   {"assistant", ninferno::ChatRole::Assistant}}};
+    int failures = 0;
+    for (const std::size_t length : {std::size_t{400}, std::size_t{2000}}) {
+        ninferno::text::TemplateOutput output;
+        output.text = "<|im_start|>system\n" + std::string(length, 's') +
+                      "<|im_end|>\n<|im_start|>developer\nD<|im_end|>\n";
+        const std::size_t user = output.text.size();
+        output.text += "<|im_start|>user\nU<|im_end|>\n";
+        const std::size_t prompt = output.text.size();
+        output.text += "<|im_start|>assistant\n";
+        std::vector<std::size_t> expected{prompt, output.text.size()};
+        if (length > 1024) { expected.insert(expected.begin(), user); }
+        failures += check(fi::inspect_prompt_layout(output, {}, conventions).execution_boundaries ==
+                              expected,
+                          "long leading instructions do not end at a boundary, or short ones do");
+    }
+    return failures;
+}
+
 int test_rewrite_checkpoint_trace() {
     const std::string assistant_header = "<|im_start|>assistant\n";
     fi::ChatMessage first              = chat_message(ninferno::ChatRole::Assistant, "");
@@ -3405,6 +3437,74 @@ int test_multimodal_prompt_over_removed_32k_cap(const Frontend& frontend) {
     return failures;
 }
 
+// Gemma 4 12B takes a soft token's 48 x 48 pixels as one raster of x / 255; the larger models take
+// its nine patches, each a raster of 2x - 1. The same pixels either way.
+int test_gemma4_merged_patches() {
+    // The fixture's vocabulary with Gemma's names for the image tokens.
+    const auto gemma_names = [](std::string text) {
+        for (const auto& [from, to] :
+             {std::pair{"<|vision_start|>", "<|image>"}, std::pair{"<|vision_end|>", "<image|>"},
+              std::pair{"<|image_pad|>", "<|image|>"}}) {
+            const std::string name = from;
+            for (std::size_t at = 0; (at = text.find(name, at)) != std::string::npos;) {
+                text.replace(at, name.size(), to);
+            }
+        }
+        return text;
+    };
+    const FrontendResources fixture = resources();
+    const fi::Tokenizer tokenizer(
+        {.tokenizer_json         = gemma_names(fixture.tokenizer_json),
+         .tokenizer_config_json  = gemma_names(fixture.tokenizer_config_json),
+         .generation_config_json = fixture.generation_config_json});
+    const auto chat = fi::CompiledChatTemplate::resolve(
+        "{% for m in messages %}{% for part in m.content %}{% if part.type == 'image' %}"
+        "<|image|>{% endif %}{% endfor %}{% endfor %}");
+    const auto prepare = [&](bool merged) {
+        fi::ProcessorOptions options;
+        options.style          = ninferno::models::qwen3_5::VisionStyle::Gemma4;
+        options.merged_patches = merged;
+        auto cache = std::make_shared<fi::MediaPreprocessCache>(ninferno::kDefaultMediaCacheBytes,
+                                                                ninferno::kDefaultMediaLiveBytes);
+        const fi::Processor processor(tokenizer, chat, options, std::move(cache));
+        fi::ChatMessage message;
+        message.role = ninferno::ChatRole::User;
+        message.parts.push_back(
+            fi::ChatPart::image(fi::MediaData{.bytes       = gradient_ppm(),
+                                              .media_type  = "image/x-portable-pixmap",
+                                              .source_name = "merged.ppm"}));
+        return processor.process(std::vector<fi::ChatMessage>{message});
+    };
+    const auto apart    = prepare(false);
+    const auto together = prepare(true);
+    const auto& grid    = apart.vision_items.at(0).grid;
+    const auto patches  = apart.media_payloads.at(0)->span();
+    const auto merged   = together.media_payloads.at(0)->span();
+    const int width     = grid.w;
+    bool same           = patches.size() == merged.size() && width % 3 == 0 && grid.h % 3 == 0 &&
+                apart.input_ids == together.input_ids;
+    std::size_t at = 0;
+    for (int row = 0; same && row < grid.h / 3; ++row) {
+        for (int column = 0; column < width / 3; ++column) {
+            for (int y = 0; y < 48; ++y) {
+                for (int x = 0; x < 48; ++x) {
+                    const int patch = (row * 3 + y / 16) * width + column * 3 + x / 16;
+                    for (int channel = 0; channel < 3; ++channel, ++at) {
+                        const float split =
+                            bf16_value(patches[static_cast<std::size_t>(patch) * 768 +
+                                               static_cast<std::size_t>((y % 16 * 16 + x % 16) * 3 +
+                                                                        channel)]);
+                        // Each is rounded to BF16's eight bits.
+                        same =
+                            same && std::abs(2.0F * bf16_value(merged[at]) - 1.0F - split) < 0.01F;
+                    }
+                }
+            }
+        }
+    }
+    return check(same, "Gemma 4's merged patches are not the same pixels as its separate ones");
+}
+
 int test_attention_pairs_are_diagnostic(const Frontend& frontend) {
     constexpr std::uint64_t kRemovedAttentionPairLimit = 128ULL * 1024ULL * 1024ULL;
     const auto prepared =
@@ -4871,6 +4971,7 @@ int main() {
     failures += test_rewrite_checkpoint_trace();
     failures += test_replacement_suffix_boundaries();
     failures += test_leading_instruction_run_boundaries();
+    failures += test_long_instruction_boundary();
     failures += test_assistant_call_turn_boundary();
     failures += test_adjacent_tool_message_boundary();
     failures += test_literal_cache_boundary();
@@ -4901,6 +5002,7 @@ int main() {
     failures += test_media_admission_uses_aggregate_resources(frontend);
     failures += test_multimodal_prompt_over_removed_32k_cap(frontend);
     failures += test_attention_pairs_are_diagnostic(frontend);
+    failures += test_gemma4_merged_patches();
     failures += test_video_prepare(frontend);
     failures += test_cross_round_stop(frontend);
     failures += test_same_token_stop_priority(frontend);

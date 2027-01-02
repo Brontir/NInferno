@@ -3131,12 +3131,95 @@ void map_clip_gemma4(Mapper& m) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// clip: Gemma 4 12B's vision projector (projector type gemma4uv): two projections, three norms and
+// a position table under llama.cpp names.
+
+void map_clip_gemma4_unified(Mapper& m) {
+    constexpr std::uint64_t kPool = 3; // patches of 16 pixels, merged 3 x 3 (clip.cpp)
+    const auto h                  = m.count("vision.embedding_length");
+    const auto ps                 = m.count("vision.patch_size");
+    const auto out                = m.count("vision.projection_dim");
+    const auto width              = 3 * (kPool * ps) * (kPool * ps);
+    const auto* eps_value         = m.meta("vision.attention.layer_norm_epsilon");
+    const auto& pos               = m.need("v.position_embd.weight");
+    if (pos.elements() % (2 * h) != 0) {
+        throw std::runtime_error("clip: v.position_embd.weight is not [2, table, hidden]");
+    }
+    const auto table    = pos.elements() / (2 * h);
+    const std::string t = "model.vision_embedder.";
+    const auto add      = [&](const char* to, Shape shape, const char* from) {
+        m.add(t + to, std::move(shape), m.whole(m.need(from)));
+    };
+    // llama.cpp reads a patch as (c, y, x), transformers as (y, x, c).
+    const auto side      = kPool * ps;
+    const auto add_patch = [&](const char* to, Shape shape, const char* from) {
+        const auto& tensor = m.need(from);
+        if (tensor.elements() != (shape.size() == 1 ? 1 : h) * width) {
+            throw std::runtime_error(std::string("clip: ") + from + " is not of " +
+                                     std::to_string(width) + " values a patch");
+        }
+        Spec spec;
+        spec.parts = {m.part(tensor)};
+        spec.cols  = width;
+        spec.chunk = 1;
+        for (std::uint64_t o = 0; o < tensor.elements() / width; ++o) {
+            spec.rows.emplace_back(0, o);
+        }
+        for (std::uint64_t at = 0; at < side * side; ++at) {
+            for (std::uint64_t c = 0; c < 3; ++c) { spec.chunk_of.push_back(c * side * side + at); }
+        }
+        spec.note = "[c, y, x] read as (y, x, c)";
+        m.add(t + to, std::move(shape), std::move(spec));
+    };
+    add_patch("patch_ln1.weight", {width}, "v.patch_norm.1.weight");
+    add_patch("patch_ln1.bias", {width}, "v.patch_norm.1.bias");
+    add_patch("patch_dense.weight", {h, width}, "v.patch_embd.weight");
+    add("patch_dense.bias", {h}, "v.patch_embd.bias");
+    add("patch_ln2.weight", {h}, "v.patch_norm.2.weight");
+    add("patch_ln2.bias", {h}, "v.patch_norm.2.bias");
+    add("pos_norm.weight", {h}, "v.patch_norm.3.weight");
+    add("pos_norm.bias", {h}, "v.patch_norm.3.bias");
+    // llama.cpp: the x table, then the y table; transformers: [table, 2, h].
+    Spec spec;
+    spec.parts = {m.part(pos)};
+    spec.cols  = h;
+    for (std::uint64_t at = 0; at < table; ++at) {
+        spec.rows.emplace_back(0, at);
+        spec.rows.emplace_back(0, table + at);
+    }
+    spec.note = "[2, table, h] read as [table, 2, h]";
+    m.add(t + "pos_embedding", {table, 2, h}, std::move(spec));
+    m.add("model.embed_vision.embedding_projection.weight", {out, h},
+          m.whole(m.need("mm.input_projection.weight")));
+    m.note("vision tensors renamed v.* / mm.* -> model.vision_embedder.* / model.embed_vision.*; "
+           "the audio projection is not read");
+
+    OJson vision                  = OJson::object();
+    vision["model_type"]          = "gemma4_unified_vision";
+    vision["mm_embed_dim"]        = h;
+    vision["patch_size"]          = ps;
+    vision["pooling_kernel_size"] = kPool;
+    vision["mm_posemb_size"]      = table;
+    vision["num_soft_tokens"]     = 280;
+    vision["rms_norm_eps"] =
+        eps_value && eps_value->is_number() ? eps_value->get<double>() : 1.0e-6;
+    OJson config            = OJson::object();
+    config["model_type"]    = "gemma4_vision_projector";
+    config["vision_config"] = std::move(vision);
+    m.out.config            = std::move(config);
+}
+
+// ---------------------------------------------------------------------------------------------
 // clip: a Qwen3.5 / 3.6 / 3.8 vision projector (mmproj-*.gguf, projector type qwen3vl_merger)
 
 void map_clip(Mapper& m) {
     const std::string type = clip_projector_type(m.file());
     if (type == "gemma4v") {
         map_clip_gemma4(m);
+        return;
+    }
+    if (type == "gemma4uv") {
+        map_clip_gemma4_unified(m);
         return;
     }
     if (type != "qwen3vl_merger") {
@@ -3250,7 +3333,7 @@ std::string clip_projector_type(const GgufFile& file) {
 }
 
 bool clip_projector_supported(const std::string& type) {
-    return type == "qwen3vl_merger" || type == "gemma4v";
+    return type == "qwen3vl_merger" || type == "gemma4v" || type == "gemma4uv";
 }
 
 // ---------------------------------------------------------------------------------------------
