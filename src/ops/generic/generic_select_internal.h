@@ -190,12 +190,9 @@ std::optional<Route> ring_verify_route(const Problem& problem, const Weight& wei
 std::optional<Route> ring_prefill_route(const Problem& problem, const Weight& weight,
                                         std::int32_t tokens);
 // Whether the exact profile, which needs one kernel's sums at every width, takes the tile's 16-bit
-// schedule for a format on `board`. Not for NVFP4, whose long prompts the register MMA reads whole
-// and not in passes of 48 tokens. For the int4 weights with zero points on RTX 30 and 50: summed
-// over a model's matrices it takes -8 to +2 % of the register MMA's time at 1 to 8 tokens there and
-// -41 to -59 % at 9 to 32. RTX 40 would win 18 to 37 % too, but an RTX 4090 loses 6 to 21 % on
-// narrow calls (#2685), and the boards of one architecture give the same bytes (DECISIONS 497).
-bool ring_exact_profile(const DeviceClass& board, QType qtype);
+// schedule for a format. Not for NVFP4, whose long prompts the register MMA reads whole and not in
+// passes of 48 tokens.
+bool ring_exact_profile(QType qtype);
 // Whether the dispatch can give a call of the width to the schedule, on a device that has the
 // tile's instructions: under the invariant profile
 // the 16-bit one at every width; in a prefill the one of ring_prefill_route; else the one of

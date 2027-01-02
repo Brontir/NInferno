@@ -9,8 +9,8 @@
 // that takes over the shorter one. No GPU.
 //
 // Then the int4 weights with zero points (AWQ, GPTQ; DECISIONS 497) on every board of the facts
-// table that has the tile: the widths and the bits a round has it in, and the exact profile, whose
-// bytes the boards of one architecture share and so its kernel too.
+// table that has the tile: the widths and the bits a round has it in, and the exact profile, which
+// has it at every width.
 
 #include "core/device_class.h"
 #include "core/machine_facts.h"
@@ -84,8 +84,8 @@ std::map<int, int> check_int4_zero_points(int& failures) {
                              what.c_str());
                 ++failures;
             };
-            if (generic::ring_exact_profile(board, qtype) != (arch != 89)) {
-                fail("the exact profile's kernel is not its architecture's");
+            if (!generic::ring_exact_profile(qtype)) {
+                fail("the exact profile's kernel is not the tile");
             }
             const generic::Problem problem{qtype, ops::LinearPolicy::AllowA8, 12288, 4096,
                                            generic::Epilogue::SwiGlu};
