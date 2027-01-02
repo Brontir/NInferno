@@ -1,5 +1,6 @@
 // ninferno::ops - target_logprobs wrapper: public contract validation and launcher dispatch.
 #include "ninferno/ops/target_logprobs.h"
+#include "ninferno/ops/token_distribution.h"
 
 #include "ops/launcher/target_logprobs.h"
 
@@ -40,10 +41,8 @@ void require_accessible(const Tensor& tensor, std::size_t alignment, const char*
     }
 }
 
-} // namespace
-
-void target_logprobs(const Tensor& logits, const Tensor& target_ids, std::int32_t valid_rows,
-                     Tensor& output, cudaStream_t stream) {
+void validate_target(const Tensor& logits, const Tensor& target_ids, std::int32_t valid_rows,
+                     const Tensor& output) {
     if (logits.dtype != DType::BF16) {
         throw std::invalid_argument("target_logprobs: logits must be BF16");
     }
@@ -71,8 +70,30 @@ void target_logprobs(const Tensor& logits, const Tensor& target_ids, std::int32_
     if (overlaps(output, logits) || overlaps(output, target_ids)) {
         throw std::invalid_argument("target_logprobs: output must not overlap either input");
     }
+}
 
+} // namespace
+
+void target_logprobs(const Tensor& logits, const Tensor& target_ids, std::int32_t valid_rows,
+                     Tensor& output, cudaStream_t stream) {
+    validate_target(logits, target_ids, valid_rows, output);
     detail::target_logprobs_launch(logits, target_ids, valid_rows, output, stream);
+}
+
+void target_logprobs(const Tensor& logits, const Tensor& target_ids, std::int32_t valid_rows,
+                     Tensor& output, const Tensor& ids, Tensor& given, cudaStream_t stream) {
+    validate_target(logits, target_ids, valid_rows, output);
+    require_rank_two(ids, "ids");
+    require_rank_two(given, "given");
+    if (ids.dtype != DType::I32 || given.dtype != DType::FP32 || ids.ne[0] > kTokenTopkMax ||
+        ids.ne[0] != given.ne[0] || ids.ne[1] != logits.ne[1] || given.ne[1] != logits.ne[1])
+        throw std::invalid_argument("target_logprobs: invalid gathered id or value matrix");
+    require_accessible(ids, alignof(std::int32_t), "ids");
+    require_accessible(given, alignof(float), "given");
+    if (overlaps(output, ids) || overlaps(given, output) || overlaps(given, ids) ||
+        overlaps(given, logits) || overlaps(given, target_ids))
+        throw std::invalid_argument("target_logprobs: gathered outputs overlap");
+    detail::target_logprobs_launch(logits, target_ids, valid_rows, output, ids, given, stream);
 }
 
 } // namespace ninferno::ops

@@ -1,4 +1,5 @@
 #include "ninferno/ops/target_logprobs.h"
+#include "ninferno/ops/token_distribution.h"
 #include "ops/op_tester.h"
 
 #include <algorithm>
@@ -173,6 +174,42 @@ int expect_invalid(const char* label, Function&& function) {
     return 1;
 }
 
+int check_given(int k) {
+    constexpr int pitch = 131080, rows = 131073, c = 7;
+    auto values  = to_device(make_random_logits(pitch, rows, c));
+    auto targets = to_device(make_targets(rows, c));
+    std::vector<std::int32_t> picked(k * c);
+    for (int i = 0; i < k * c; ++i) {
+        picked[i] = i % 5 == 0 ? -1 : i % 3 == 0 ? rows - 1 : i % 2 == 0 ? 1 : 0;
+    }
+    auto ids = to_device(picked);
+    DeviceBuffer out(c * 4), ref(c * 4), detail(k * c * 4), old(k * c * 4);
+    Tensor x(values.p, DType::BF16, {pitch, c}), q(targets.p, DType::I32, {c}),
+        given(ids.p, DType::I32, {k, c});
+    Tensor a(out.p, DType::FP32, {c}), b(ref.p, DType::FP32, {c});
+    Tensor u(detail.p, DType::FP32, {k, c}), v(old.p, DType::FP32, {k, c});
+    cudaStream_t stream{};
+    cuda_check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "given stream");
+    ops::target_logprobs(x, q, rows, b, stream);
+    ops::gather_logprobs(x, rows, given, v, stream);
+    ops::target_logprobs(x, q, rows, a, given, u, stream);
+    cuda_synchronize(stream);
+    int failures = verify_exact("fused target bits", from_device<std::uint32_t>(out.p, c),
+                                from_device<std::uint32_t>(ref.p, c));
+    failures += verify_exact("fused given bits", from_device<std::uint32_t>(detail.p, k * c),
+                             from_device<std::uint32_t>(old.p, k * c));
+    failures += expect_invalid("given alias", [&] {
+        Tensor alias(ids.p, DType::FP32, {k, c});
+        ops::target_logprobs(x, q, rows, a, given, alias, stream);
+    });
+    failures += expect_invalid("given shape", [&] {
+        Tensor wrong(detail.p, DType::FP32, {k, c - 1});
+        ops::target_logprobs(x, q, rows, a, given, wrong, stream);
+    });
+    cuda_check(cudaStreamDestroy(stream), "given stream release");
+    return failures;
+}
+
 int run_validation_cases() {
     DeviceBuffer logits_data(8 * 3 * sizeof(std::uint16_t));
     DeviceBuffer targets_data(3 * sizeof(std::int32_t));
@@ -258,6 +295,7 @@ int main() {
         }
         failures += run_case("target_logprobs mixed updates", stride, rows, 3, logits);
     }
+    for (int k : {1, 8, 32, 64}) failures += check_given(k);
     failures += run_validation_cases();
 
     std::cout << (failures ? "FAIL" : "OK") << " target_logprobs\n";
