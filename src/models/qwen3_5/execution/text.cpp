@@ -2917,7 +2917,7 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
                                   static_cast<std::uint64_t>(len));
     const auto roots  = workspace::text_prefill_roots(work_, config_, len, turned ? 1 : 0, 0);
     Tensor ids_device = roots.ids;
-    Tensor positions  = roots.positions;
+    Tensor positions      = roots.positions;
     Tensor rope_positions = turned ? roots.rope_positions : positions;
     Tensor table_rows = work_.alloc(DType::I32, {static_cast<std::int32_t>(rows.size())});
     upload_joint_inputs(ids, starts, static_cast<int*>(ids_device.data),
