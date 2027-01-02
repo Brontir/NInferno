@@ -71,7 +71,8 @@ std::size_t accept_row_bytes(std::int32_t token_domain, std::int32_t min_drafts,
 } // namespace
 
 void speculative_argmax(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
-                        std::int32_t width, const SamplingConfig* configs, cudaStream_t stream) {
+                        std::int32_t width, const SamplingConfig* configs, cudaStream_t stream,
+                        const std::int32_t* raw_columns) {
     constexpr const char* op = "speculative_argmax";
     if (width <= 0 || logits.ne[1] % width || valid_rows <= 0 || valid_rows > logits.ne[0])
         throw std::invalid_argument("speculative_argmax: invalid width or token domain");
@@ -81,7 +82,8 @@ void speculative_argmax(const Tensor& logits, Tensor& out, std::int32_t valid_ro
         argmax(logits, out, valid_rows, stream);
         return;
     }
-    detail::argmax_verification_launch(logits, out, valid_rows, width, configs, stream);
+    detail::argmax_verification_launch(logits, out, valid_rows, width, configs, stream,
+                                       raw_columns);
 }
 
 std::size_t speculative_accept_greedy_drafts_workspace_capacity_bytes(std::int32_t token_domain,

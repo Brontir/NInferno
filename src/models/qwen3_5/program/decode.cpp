@@ -10,6 +10,7 @@
 #include "core/debug_poison.h"
 #include "core/nvtx.h"
 #include "core/device.h"
+#include "ninferno/ops/speculative_round.h"
 #include "ninferno/ops/position.h"
 #include "ninferno/ops/scalar.h"
 #include "ninferno/ops/prepare_ragged_prefix.h"
@@ -71,6 +72,7 @@ void poison_ingress_tail(MtpDecodeIngress& in, std::size_t rows, std::size_t dra
     poison_tail(in.draft_caps, rows, *byte);
     poison_tail(in.current_extents, rows, *byte);
     poison_tail(in.verify_extents, rows, *byte);
+    poison_tail(in.raw_columns, rows, *byte);
     poison_tail(in.target_valid_columns, rows, *byte);
     poison_tail(in.current_drafts, rows * draft_window, *byte);
     poison_tail(in.target_rope_positions, rows * width, *byte);
@@ -1429,6 +1431,9 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         mtp_host_ingress->state_destination_slots[row] = selectors.destination;
         mtp_host_ingress->rope_deltas[row]             = sequence.rope_delta;
         mtp_host_ingress->sampling[row] = masks.config(part.rows[row], request.sampling_host);
+        // Includes every possible side column, even before DFlash chooses its tree.
+        mtp_host_ingress->raw_columns[row] = ops::raw_winner_columns(
+            mtp_host_ingress->sampling[row], static_cast<int>(verified + 1U));
         ensure_sequence_kv_mapped(sequence, frontier + verified + 1,
                                   backend_kv_cache() != nullptr
                                       ? std::min(capacity, frontier + extent + drafting.depth)
@@ -1612,6 +1617,9 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         dflash_host_ingress->state_source_slots[row] = selectors.source;
         dflash_host_ingress->state_destination_slots[row] = selectors.destination;
         dflash_host_ingress->sampling[row] = masks.config(part.rows[row], request.sampling_host);
+        // Includes every possible side column, even before DFlash chooses its tree.
+        dflash_host_ingress->raw_columns[row] = ops::raw_winner_columns(
+            dflash_host_ingress->sampling[row], static_cast<int>(room + 1U));
         ensure_sequence_kv_mapped(sequence, frontier + std::max(extent, room) + 1U,
                                   backend_kv_cache() ? frontier : 0U);
     }

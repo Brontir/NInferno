@@ -209,6 +209,7 @@ struct TargetVerifyFrameView {
     Tensor selected_hidden;
     const GdnReplayRecords* replay_records = nullptr;
     const ops::SamplingConfig* sampling    = nullptr;
+    const std::int32_t* raw_columns        = nullptr;
     DFlashFeatureSink* feature_sink        = nullptr;
     // The rows verify side drafts after their chains' chain_columns[b] columns. An accepted one's
     // id, hidden, keys and values then stand in its own place, as a chain's would.

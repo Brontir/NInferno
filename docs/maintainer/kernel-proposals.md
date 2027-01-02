@@ -7676,6 +7676,34 @@ boundaries. Check the pre-wait loads and use only already-complete weights there
 15–45% for the pair, at risk on small cards and where PDL overlap dominates. Keep other
 projections and the long-row path unchanged.
 
+### Supply the live raw-winner prefix alongside speculative ingress
+
+- **Regime.** Adjusted greedy verification with 256 complete 4096-row CTAs on the deployed
+  speculative winner path. Include positive temperatures, full neutral columns, mixed batches,
+  live prefixes of 1, 2 and half the window, replay and geometry fallbacks.
+- **Counted law.** An adjusted request needs zero raw ids. An unadjusted request needs at most
+  the verified chain and its side columns. The host already prepares its actual config and its
+  upper bound on this prefix for each ingress. Feed this one I32 predicate instead of extra
+  dependent config loads per CTA. Keep the existing temperature-only guard when no prefix vector
+  is available.
+- **Prediction.** Aim for 3x on entirely adjusted verification, without material regression in
+  sampled or neutral controls. Measure exactly the verifier operation, excluding the extra host
+  I32 per row of ingress.
+- **Check.** Check every active id by independent CPU maximum, sentinels in skipped slots, and
+  transitions from live to dead and back across one graph. Include inactive pointers, all
+  adjustment types, negative zero, dirty targets, score ties and the unaligned fallback. Require
+  exact results and a conservative gain of 5% across the primary grid on at least two GPUs.
+  Reject repeatable control regressions above 2% in the aggregate. Report slower cells and
+  controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 11.081 to 1.692 us, 6.548x paired and 6.498x
+  against the faster stock repeat. 1240/1240 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 3.714x on RTX 3080 at `262144_2_2_7_0`. Other confirmation groups
+  include greedy 1.001x paired and 0.993x strict (525/744 slower, minimum 0.875x), mixed
+  1.248x paired and 1.237x strict (121/384 slower, minimum 0.877x), offset 1.000x paired and
+  0.986x strict (319/364 slower, minimum 0.957x), prefix 1.887x paired and 1.873x strict
+  (25/992 slower, minimum 0.894x), sampled 1.032x paired and 1.024x strict (37/248 slower,
+  minimum 0.909x), short 1.000x paired and 0.982x strict (892/1036 slower, minimum 0.909x).
+
 ### Prune adjusted speculative tiles to eight keys inside each warp
 
 - **Regime.** Adjusted speculative partial lists of 2 through 8 entries. The standalone one-warp
