@@ -6097,6 +6097,35 @@ and the rest of the model are outside the speed claim.
 - **Final comparison.** 1.335x, 639/660 at 1.05x or better, 2 below 1.0x, minimum 0.993x. Weakest RTX 5060 Ti fp8row K=12288, rows=1024.
 - **Initial design.** 1.033x, 68/144 at 1.05x or better, 57 below 1.0x, minimum 0.575x. Predication replaced the early exits before confirmation.
 
+### Gather ternary embeddings with plane-specific coverage limits
+
+- **Regime.** Generic TQ1_0 and TQ2_0 plane-major embedding rows in long prompts with
+  wide-aligned output and complete 256-value blocks. Require at least 512 full 1024-value tiles
+  for TQ1 and 2048 for TQ2. Count only complete tiles per token.
+- **Counted law.** TQ1 currently computes a full 64-bit index division and selects a plane
+  separately for each digit. TQ2 already uses a packed quartet. A warp per block removes
+  redundant address and scale calculations, but halves the TQ2 grid. A first experiment at 512
+  full tiles showed TQ2 losses just above this boundary. Retain the incumbent quartet below the
+  larger coverage limit already used in the other eight-value proposals.
+- **Prediction.** Expect more than double for TQ1 and more than five percent for TQ2 with
+  neutral controls.
+- **Check.** Exercise both sides of both coverage limits, random and repeated ids, arbitrary
+  trits, signed scales, unaligned output and neighboring grids with an independent CPU decoder.
+  Keep the removed region visible separately. Require exact results and a conservative gain of
+  5% across the primary grid on at least two GPUs. Reject repeatable control regressions above
+  2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 7 GPUs gave 19.286 to 7.232 us, 2.668x paired and 2.652x
+  against the faster stock repeat. 1419/1484 primary cells reached 1.05x, 14 were slower. The
+  lowest primary ratio was 0.974x on RTX 3080 at `6144_1_384_0_16`. Other confirmation groups
+  include offset 1.000x paired and 0.993x strict (130/189 slower, minimum 0.938x), short
+  1.000x paired and 0.990x strict (526/770 slower, minimum 0.886x), transition 1.001x paired
+  and 0.987x strict (291/406 slower, minimum 0.880x).
+- **Revision check.** The e438689e3 cross-check at seed 16547 kept the two timing series
+  separate. Isolated measured 19.922 to 7.222 us, 2.742x strict across 1060 primary cells (4
+  slower, minimum 0.980x). TQ1 was 4.443x and TQ2 1.314x. Combined measured 19.958 to 7.233
+  us, 2.742x strict across 1060 primary cells (7 slower, minimum 0.930x). TQ1 was 4.430x and
+  TQ2 1.320x.
+
 ### SparseMoE prefill, a two-row SIMT tile with separate encoder blocks
 
 Qwen4 35B NVFP4 uses a 257 by 2048 BF16 projection for the router

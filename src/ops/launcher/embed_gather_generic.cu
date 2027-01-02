@@ -5,6 +5,7 @@
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.cuh"
 #include "ops/launcher/embed_gather.h"
+#include "ops/kernel/embed_gather_ternary.cuh"
 #include "ops/common/arch_limits.h"
 
 #include <cuda_bf16.h>
@@ -449,6 +450,21 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
         return true;
     }
     constexpr int threads = 128;
+    // The full tile minimum implies the wide-grid size check below.
+    if (a.k % 256 == 0 && address % alignof(uint2) == 0) {
+        // Count complete tiles. The existing TQ2 quartet retains higher
+        // parallelism on shorter prompts than a warp per block.
+        const auto tiles = static_cast<std::int64_t>(a.k / 1024) * tokens;
+        const dim3 grid((a.k / 256 + 3) / 4, tokens);
+        if (codec == WeightCodec::GgmlTq10 && tiles >= 512) {
+            embed_gather_ternary<true><<<grid, threads, 0, stream>>>(ids, a, out);
+            return true;
+        }
+        if (codec == WeightCodec::GgmlTq20 && tiles >= 2048) {
+            embed_gather_ternary<false><<<grid, threads, 0, stream>>>(ids, a, out);
+            return true;
+        }
+    }
     // Keep two values per lane on small grids. Switch to four when at
     // least 512 full CTAs remain, to reuse more metadata at prefill.
     const bool wide = static_cast<std::int64_t>(a.k) * tokens >= 512 * threads * 4 &&
