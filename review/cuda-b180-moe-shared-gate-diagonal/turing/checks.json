@@ -1,0 +1,7 @@
+{
+  "RTX_2080_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 2080 Ti sm75 sms 68",
+    "check": "PASS same schedule bytes, FP64 dots, row offsets and odd strides."
+  }
+}

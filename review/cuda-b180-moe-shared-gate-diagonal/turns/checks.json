@@ -1,0 +1,17 @@
+{
+  "RTX_2080_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 2080 Ti sm75 sms 68",
+    "check": "PASS same schedule bytes, FP64 dots, row offsets and odd strides."
+  },
+  "RTX_3080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3080 sm86 sms 68",
+    "check": "PASS same schedule bytes, FP64 dots, row offsets and odd strides."
+  },
+  "RTX_4070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4070 Ti sm89 sms 60",
+    "check": "PASS same schedule bytes, FP64 dots, row offsets and odd strides."
+  }
+}

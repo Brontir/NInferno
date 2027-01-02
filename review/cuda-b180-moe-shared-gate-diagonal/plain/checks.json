@@ -1,0 +1,37 @@
+{
+  "RTX_3060": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3060 sm86 sms 28",
+    "check": "PASS same schedule bytes, FP64 dots, row offsets and odd strides."
+  },
+  "RTX_4070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4070 Ti sm89 sms 60",
+    "check": "PASS same schedule bytes, FP64 dots, row offsets and odd strides."
+  },
+  "RTX_3080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3080 sm86 sms 68",
+    "check": "PASS same schedule bytes, FP64 dots, row offsets and odd strides."
+  },
+  "RTX_3090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3090 sm86 sms 82",
+    "check": "PASS same schedule bytes, FP64 dots, row offsets and odd strides."
+  },
+  "RTX_4090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4090 sm89 sms 128",
+    "check": "PASS same schedule bytes, FP64 dots, row offsets and odd strides."
+  },
+  "RTX_5060_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5060 Ti sm120 sms 36",
+    "check": "PASS same schedule bytes, FP64 dots, row offsets and odd strides."
+  },
+  "RTX_5070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5070 Ti sm120 sms 70",
+    "check": "PASS same schedule bytes, FP64 dots, row offsets and odd strides."
+  }
+}
