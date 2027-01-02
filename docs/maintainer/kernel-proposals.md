@@ -10536,6 +10536,25 @@ This retains the selector's existing price for GGML preparation.
   gave 1.093x and 1.004x. The 2x2 schedule is still faster
   in some high-reuse cases. This change leaves it available.
 
+### Merge two QSA union heads per block without a shared coefficient pass
+
+- **Regime.** Qwen3.8 Flash-Next or Qwen4 sparse prompt attention over the union of groups of eight rows. Split capacity between two and sixteen, a wider call than the 16-row decode grid. Gate present or absent. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_qsa/sparse_attention.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The current 256-thread scalar block repeats split arithmetic and broadcasts up to 16 weights through shared memory. Use two warps per head and two complete heads per CTA. Load four aligned numerator components at a time for the contiguous prefix of written records only. Warp-replicate the maximum, broadcast weights and preserve the original multiply and serial denominator order. Keep the existing single-row invariant route, dense masked tiles, INT8 row route and unsplit calls.
+- **Prediction.** 0.41 to 0.75 of the existing merge. The smallest-bandwidth cards may be limited by the unchanged FP32 partial bytes. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 930 target cases, median stage time moved from
+  40.9280 to 16.9380 us. The geometric mean paired speedup was 2.022x.
+  The confirmation ranged from 1.536x to 2.354x per GPU.
+  930 cases cleared 1.05x, 0 lost and the weakest reached 1.067x.
+  Both arms passed the independent reference and byte checks.
+
 ### Fold invariant QSA prefill in four two-column warps
 
 - **Regime.** Invariant Qwen4 and Flash-Next prefill, width over eight at 16 split capacity. The gap map has no isolated row for this attention-side

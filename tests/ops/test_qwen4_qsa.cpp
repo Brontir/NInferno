@@ -1734,6 +1734,21 @@ int main(int argc, char** argv) {
             h.seed     = 870 + context;
             cases.push_back(h);
         }
+        // The last union has a different number of live rows and splits.
+        // Keep a partial final group, then poison the unused cache tail.
+        for (int sms : {20, 36, 80}) {
+            Case h;
+            h.name         = "h24_union_fold_" + std::to_string(sms);
+            h.width        = 43;
+            h.contexts     = {283, 622};
+            h.valid        = {43, 31};
+            h.heads        = 24;
+            h.sms          = sms;
+            h.gate         = sms != 36;
+            h.poison_pages = true;
+            h.seed         = 8910 + sms;
+            cases.push_back(h);
+        }
         // Below the dense context (2051 keys) every block is selected: Flash-Next runs these
         // through the union-sparse kernel too (the dense causal kernels have no 24/2 instance).
         for (const int width : {1, 8, 45}) {
