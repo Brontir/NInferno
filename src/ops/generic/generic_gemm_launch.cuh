@@ -320,11 +320,13 @@ inline constexpr bool kRmmaFp8Store =
     std::is_same_v<Decoder, Fp8RowF32Decoder> && E == Epilogue::Store &&
     std::is_same_v<Schedule, Fp8FourStore>;
 
-// The tile of 32 columns eight warps walk, and the narrower ones a call it would leave half empty
-// takes in its place (rmma_nvfp4_tiles). They add no schedule to the public menu.
+// The tile whose narrower calls run on tiles of their own (rmma_nvfp4_tiles). These add no
+// schedule to the public menu, as the three-tile Store above.
 template <class Decoder, class Schedule>
 inline constexpr bool kRmmaNvfp4Wide =
-    std::is_same_v<Decoder, Nvfp4Decoder> && std::is_same_v<Schedule, RmmaSchedule<1, 8, 1, 4, 1>>;
+    std::is_same_v<Decoder, Nvfp4Decoder> &&
+    rmma_nvfp4_wide_shape(Schedule::kWarpsM, Schedule::kWarpsK, Schedule::kMTiles,
+                          Schedule::kNTiles, Schedule::kCluster);
 
 template <class Decoder, class Schedule, Epilogue E>
 void launch_rmma_schedule(const GemmArgs& args, cudaStream_t stream) {

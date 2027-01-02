@@ -1745,6 +1745,12 @@ std::optional<KernelFacts> launched_rmma_row(const Card& c, const Call& call, co
         detail::generic::rmma_fp8_packet_width(call.tokens)) {
         return rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, true);
     }
+    if (call.kernels == KernelView::Execution && call.qtype == QType::NVFP4 &&
+        detail::generic::rmma_nvfp4_wide_shape(m.A, m.B, m.M, m.N, m.C)) {
+        const int tiles = detail::generic::rmma_nvfp4_tiles(call.tokens);
+        if (actual_tiles) *actual_tiles = tiles;
+        return rmma_row(c, dec, m.A, m.B, m.M, tiles, m.C, ep, false);
+    }
     // The fitted features retain the original decoder. Execution needs
     // the compact kernel's own instruction and shared-memory costs.
     if ((call.qtype == QType::GGML_Q4_K || call.qtype == QType::GGML_Q5_K) &&
