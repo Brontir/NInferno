@@ -6082,6 +6082,30 @@ control is excluded from all D256 speedup counts.
   grids lost 16.88% to forced controls and keep the original launch.
   These are operator timings on generated inputs.
 
+### Compute the low activation in the four FP32 inject blocks for short HC calls
+
+For Qwen3.8 Flash-Next, the unfused HC call launches the low SiLU over rank 320 followed by four dots of length 10240. Up depends on the low output and eventually waits for the inject output too. Partition the rank across those four blocks. Each dot retains the lane, reduction, and weight order. Compare folding the work before or after the dot and exposing four consecutive dot iterations at once. Expect at least 1.25x on grids up to one CTA wave and one fewer launch, require 1.05x aggregate with exact low and inject results and independent FP64 checks. Report saturated-prefix and PDL controls separately.
+
+Validate the low BF16 values and FP32 dots against an independent double precision reference for every element, then compare the two complete output buffers and tails byte-for-byte against the two stock launches. Enable dependent launch attributes on SM90 and above.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3080 | 3.594 | 2.678 | 1.342× | 144/144 | 0 | 1.222× |
+| RTX 4060 Ti | 2.715 | 1.983 | 1.369× | 72/72 | 0 | 1.268× |
+| RTX 5080 | 2.210 | 1.742 | 1.268× | 143/144 | 0 | 1.032× |
+| RTX 5090 | 2.095 | 1.598 | 1.311× | 144/144 | 0 | 1.152× |
+| All | 2.576 | 1.958 | 1.316× | 503/504 | 0 | 1.032× |
+
+Cases are hidden width 2048, 2560 or 3072, token count, rank 256, 320 or 512 and SM count. Measure both launches against the fused one. Adjacent downstream projection, upstream normalization and their overlap are outside the timed interval. The low and normalized inputs are separate device arrays.
+
+CUDA 12.8.93. Isolated operators from `016320005cffdffbe23c87a0277f0f85c59404f3` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. CUDA events bracket graph replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 109811 and 13 pairs. The lowest primary ratio is on RTX 5080 at `3072-14-256-84`.
+
+The original one-wave hypothesis gave 3.959 to 3.010 µs, 1.315×, 760/774 at 1.05× or better, 10 slower, minimum 0.857×. On Blackwell some medium calls had a slower tail within one wave. For the proposed decode and verification interval I selected the additional limit of 16 columns after that sweep. I then repeated every column count 1–44 with seed 109811 and 13 pairs, on a separate set of instances. That is the primary table above. This patch is a narrower revision of the initial proposal. The entire previous screen and wider forced interval remain in the kit.
+
+In the first one-wave sweep before that restriction, the 5090 lost at 28 and 36 columns. The proposed short scope on all nine cards from that sweep gave 3.708 to 2.794 µs, 1.327×, 718/720 at 1.05× or better, 0 slower, minimum 1.030×. The independent repeat of three GPUs in job 17 gave 2.791 to 2.116 µs, 1.319×, 359/360 at 1.05× or better, 0 slower, minimum 1.047×. In the initial Flash-Next screen I also tried placing the activation at the end of the FFMA loop and unrolling the dot. For up to one wave, the initial early version gave 2.636 to 1.994 µs, 1.322×, 16/16 at 1.05× or better, 0 slower, minimum 1.203×. The late version unrolled by two gave 2.636 to 2.566 µs, 1.028×, 9/16 at 1.05× or better, 6 slower, minimum 0.844×.
+
+Outside the primary interval, 4.325 to 3.719 µs, 1.163×, 948/1080 at 1.05× or better, 63 slower, minimum 0.826×.
+
 ### AI. The Qwen4 kernels at Qwen3.8-Flash-Next's geometry (#1590, PR #1592): built before its entry
 - **Regime.** Qwen3.8-Flash-Next (`qwen4exp`) on every card. It has hidden 2560, 24 query heads
   over 2 KV heads (group 12), HC low rank 320 with the inject rows apart (F32 [streams, hc]),
