@@ -308,9 +308,44 @@ public:
         MaterializationStopReason stop_reason = MaterializationStopReason::QueueExhausted;
         bool budget_exhausted                 = false;
         auto search_phase                     = MaterializationSearchPhase::Setup;
+        // What any plan from a source gives up at least, once its first scan has told (see settle).
+        std::vector<std::optional<std::uint64_t>> least_loss(candidates.size());
+        std::uint64_t gain_left = std::numeric_limits<std::uint64_t>::max();
+        bool settled            = false;
+        // A source that leaves no free place in the catalog needs a private owner evicted, and a
+        // plan's losses only grow with each further action. So none of its plans gives up less than
+        // the cheapest eviction that frees one. Once the plan in hand is an eviction that gives up
+        // no more than that, only its copies are left to save: the search goes on for as long as
+        // they pay for it. (One with further actions may still hand back what costs nothing.)
+        const auto settle = [&] {
+            if (incumbent.owner_outcomes.size() != 1) {
+                gain_left = std::numeric_limits<std::uint64_t>::max();
+                return;
+            }
+            gain_left = 0;
+            for (const IdentityRoot& root : roots) {
+                if (!root.expandable || root.lower_bound_ns > incumbent.cost.total_ns) { continue; }
+                const auto& least = least_loss[root.candidate_index];
+                if (!least || incumbent.cost.future_loss_ns > *least) {
+                    gain_left = std::numeric_limits<std::uint64_t>::max();
+                    return;
+                }
+                const std::uint64_t bound = saturating_add(root.lower_bound_ns, *least);
+                if (bound < incumbent.cost.total_ns) {
+                    gain_left = std::max(gain_left, incumbent.cost.total_ns - bound);
+                }
+            }
+        };
         const auto allow_work = [&](std::uint64_t operation, std::uint64_t completion,
                                     std::uint64_t gain, bool complete,
                                     bool discovery_eligible = true) {
+            if (!search_budget.pays(allowance.spent(), operation, gain_left)) {
+                stop_reason      = gain_left == 0 ? MaterializationStopReason::QueueExhausted
+                                                  : MaterializationStopReason::InsufficientExpectedGain;
+                budget_exhausted = false;
+                settled          = true;
+                return false;
+            }
             if (search_work >= work_limit) {
                 stop_reason      = MaterializationStopReason::WorkBudget;
                 budget_exhausted = true;
@@ -326,6 +361,9 @@ public:
             stop_reason      = MaterializationStopReason::QueueExhausted;
             budget_exhausted = false;
             return true;
+        };
+        const auto out_of_work = [&] {
+            return settled || search_work >= work_limit || allowance.remaining() == 0;
         };
         const auto observe_step = [&](std::uint64_t& estimate, std::uint64_t charged) {
             allowance.charge(charged);
@@ -412,6 +450,7 @@ public:
                 improved_at = search_work + 1;
                 incumbent   = make_incumbent(target, expected_candidate, assessment,
                                              std::move(assessed), cost, *goal);
+                settle();
             }
             if (!assessment.expandable) { return std::nullopt; }
             mark_target(assessment.stable_target_ordinal, kTargetExpandable);
@@ -472,6 +511,13 @@ public:
             bool restore                  = false;
             // Leaves the target it completes to the pending ones, which are assessed best first.
             bool deferred = false;
+            // Scans, for the first time, what can be done to a source that leaves no place in the
+            // catalog, and the least that an option which frees one gives up.
+            bool first_scan          = false;
+            std::uint64_t least_loss = std::numeric_limits<std::uint64_t>::max();
+            // The best of those options that is a whole plan, in the order of exact plans.
+            std::optional<GuidanceCost> whole;
+            PressureConstructionOptionId whole_option;
             GuidanceCost parent;
             std::optional<GuidanceCost> best;
             PressureConstructionOptionId best_option;
@@ -513,6 +559,9 @@ public:
             path.parent = rank_guidance(candidate, session.guidance(target));
             path.repair = path.parent.requires_exact_feedback;
             path.visited.push_back(path.parent.stable_target_ordinal);
+            path.first_scan = !restore && !deferred && !path.parent.logical_ready;
+            path.least_loss = std::numeric_limits<std::uint64_t>::max();
+            path.whole.reset();
             path.cursor.emplace(session.begin_construction(target, restore));
         };
         std::size_t next_path  = 0;
@@ -538,7 +587,7 @@ public:
                                         : MaterializationSearchPhase::Construction;
             if (!allow_work(option_step, completion, gain, complete,
                             !candidate_seeded[path.candidate_index])) {
-                search_stopped = search_work >= work_limit || allowance.remaining() == 0;
+                search_stopped = out_of_work();
                 path.cursor.reset();
                 return;
             }
@@ -547,6 +596,15 @@ public:
             ++search_work;
             if (step.guidance) {
                 auto cost = rank_guidance(path.candidate_index, *step.guidance);
+                if (path.first_scan && cost.logical_ready) {
+                    path.least_loss =
+                        std::min(path.least_loss, cost.recovery_complete ? cost.lost_ns : 0U);
+                    if (cost.unsatisfied_constraints == 0 &&
+                        (!path.whole || cost.exact_key() < path.whole->exact_key())) {
+                        path.whole        = cost;
+                        path.whole_option = step.option;
+                    }
+                }
                 if (construction_option_better(path.parent, path.best, cost, path.feasibility_first,
                                                path.restore)) {
                     path.best        = cost;
@@ -554,6 +612,18 @@ public:
                 }
             }
             if (!step.exhausted) { return; }
+            if (path.first_scan) {
+                path.first_scan = false;
+                if (path.least_loss != std::numeric_limits<std::uint64_t>::max()) {
+                    least_loss[path.candidate_index] = path.least_loss;
+                    settle();
+                }
+                // No plan gives up less: the further actions of another choice gain nothing.
+                if (path.whole && path.whole->lost_ns == path.least_loss) {
+                    path.best        = path.whole;
+                    path.best_option = path.whole_option;
+                }
+            }
             if (!path.best || optional_targets >= kTargetBudget) {
                 path.cursor.reset();
                 return;
@@ -604,7 +674,7 @@ public:
                                 chosen.recovery_complete ? target_gain : gain,
                                 chosen.recovery_complete && chosen.unsatisfied_constraints == 0,
                                 !candidate_seeded[path.candidate_index])) {
-                    search_stopped = search_work >= work_limit || allowance.remaining() == 0;
+                    search_stopped = out_of_work();
                     path.cursor.reset();
                     return;
                 }
@@ -621,6 +691,12 @@ public:
                 path.cursor.emplace(session.begin_construction(*target));
                 path.repair = true;
             }
+        };
+        // While a path scans such a source for the first time no other starts: a second path from
+        // it would scan the same, and the source of a third may have no chance any more.
+        const auto scanning = [&] {
+            return std::any_of(paths.begin(), paths.end(),
+                               [](const auto& path) { return path.cursor && path.first_scan; });
         };
         const auto have_paths = [&] {
             return std::any_of(paths.begin(), paths.end(),
@@ -665,8 +741,12 @@ public:
                 if (!have_paths()) { break; }
             }
             for (auto& path : paths) {
-                if (!path.cursor && next_path < 2U * order.size()) {
+                if (!path.cursor && next_path < 2U * order.size() && !scanning()) {
                     const auto candidate = order[next_path / 2];
+                    if (identity_costs_[candidate].lower_bound_ns > incumbent.cost.total_ns) {
+                        ++next_path;
+                        continue;
+                    }
                     start_path(path, candidate, session.identity_target(candidates[candidate].id),
                                (next_path % 2) != 0, false);
                     ++next_path;
@@ -742,7 +822,7 @@ public:
                                 pending_.front().guidance.logical_ready,
                             !candidate_seeded[assess_pending ? pending_.front().candidate_index
                                                              : queue_.front().candidate_index])) {
-                if (search_work >= work_limit || allowance.remaining() == 0) { break; }
+                if (out_of_work()) { break; }
                 // A forecast that cannot justify another window must not starve a different source.
                 if (assess_pending) {
                     (void)pending_pop();
@@ -925,6 +1005,7 @@ private:
         std::uint64_t estimated_total_ns        = 0;
         // The same without the copies that a further action could still cancel.
         std::uint64_t optimistic_total_ns       = 0;
+        std::uint64_t lost_ns                   = 0; // what of it is given up
         bool recovery_complete                  = false;
         bool requires_exact_feedback            = false;
         bool logical_ready                      = false;
@@ -947,6 +1028,24 @@ private:
         bool current_session_binding            = false;
         std::uint32_t candidate_ordinal         = 0;
         std::uint32_t stable_target_ordinal     = 0;
+
+        // The order of FoldedCost: whole plans by their estimates.
+        [[nodiscard]] auto exact_key() const noexcept {
+            return std::tuple{
+                estimated_total_ns,
+                affected_selected_hits,
+                newest_affected_hit_epoch,
+                owner_evictions,
+                checkpoint_drops,
+                copy_operations,
+                transferred_bytes,
+                remaining_prefill,
+                remaining_vision_prefill,
+                std::numeric_limits<std::uint32_t>::max() - reused_prompt_tokens,
+                current_session_binding ? 0U : 1U,
+                candidate_ordinal,
+            };
+        }
 
         [[nodiscard]] auto key() const noexcept {
             return std::tuple{
@@ -1191,6 +1290,7 @@ private:
         const std::uint64_t lost_ns           = saturating_add(loss.ns, given_up_ns());
         cost.estimated_total_ns               = saturating_add(priced.immediate_ns, lost_ns);
         cost.optimistic_total_ns = saturating_add(priced.optimistic_request_ns, lost_ns);
+        cost.lost_ns                          = lost_ns;
         cost.recovery_complete   = guidance.recovery_estimate_complete && !loss.saturated;
         return cost;
     }

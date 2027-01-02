@@ -261,8 +261,8 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "and the boards of HBM go by kRingVerifyUnits",
      ""},
     {"kRingVerifyUnits", Basis::Fitted, "generic_ring_shape.h",
-     "inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{22.0, 1.5, 1.5, 0.0, 24, 1.5}, "
-     "{32.0, 0.0, 1.5, 0.0, 24, 1.5}, {100.0, 0.0, 1.0, 0.125, 48, 0.0}};",
+     "inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{22.0, 1.5, 1.5, 0.0, 24, {1.5, "
+     "1.5}}, {32.0, 0.0, 1.5, 0.0, 24, {1.5, 1.5}}, {100.0, 0.0, 1.0, 0.125, 48, {11.0, 0.0}}};",
      0, "ga106:28sm, ga102:82sm", "RTX 3060, RTX 3090",
      "ring_verify_pays's comment: the 16-bit tile against what the board runs without it, on one "
      "build's kernels, 2026-12-24. Fourteen formats on eight shapes and more a board of 0.8 to 4.6 "
@@ -272,11 +272,10 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "for the 22 leave the same within a tenth, 24 twice that; 30 to 34 for the 32 0.7 to 1.0. The "
      "third row: Q8_0 on sixteen shapes a board of 0.6 to 31 units an SM, 5 to 48 tokens, three "
      "epilogues, 960 calls: 0.7 and 1.1 % by it, 2.4 and 3.4 by the first row; 95 to 105 for the "
-     "100 leave 0.8 to 1.0 in the mean of the two. The last column, a second launch past 64 "
-     "tokens: "
-     "the first row's own 1.5 for one, held against five shapes in seven formats at 72 tokens on "
-     "an "
-     "RTX 3090 (decision 493)",
+     "100 leave 0.8 to 1.0 in the mean of the two. The last column, a second launch of 49 to "
+     "63 tokens and past 64: the first row's own 1.5 for one, held against five shapes in seven "
+     "formats at 72 tokens on an RTX 3090 (decision 493) and five a board in six at 56. Q8_0's 11 "
+     "by the 55 races of 56 tokens stored with decision 462: 10.7 to 12.0 pick the same",
      ""},
     {"kRingVerifyWork", Basis::Fitted, "generic_ring_shape.h",
      "inline constexpr long long kRingVerifyWork = 700000;", 700000,
