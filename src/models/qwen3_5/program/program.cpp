@@ -354,6 +354,8 @@ PrefillProgress Program::advance_prefill(SequenceHandle sequence,
     return impl_->advance_prefill(sequence, failed_timing, masks, widest, beside);
 }
 
+bool Program::joins_prompts() const noexcept { return impl_->joins_prompts; }
+
 std::uint32_t Program::joint_prefill_tokens(SequenceHandle sequence) const {
     return impl_->joint_prefill_tokens(sequence);
 }

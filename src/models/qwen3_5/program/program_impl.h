@@ -972,6 +972,7 @@ public:
     };
 
     std::optional<PrefillAhead> prefill_ahead;
+    bool joins_prompts = false; // Program::joins_prompts
     std::optional<Tensor> score_hidden;
     Tensor sampling_config;
     Tensor token_counts;

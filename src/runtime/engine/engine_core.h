@@ -1740,7 +1740,10 @@ private:
 
     [[nodiscard]] JointPrompts joint_prompts() const {
         JointPrompts out;
-        if (scheduler_.concurrent_prefill() || max_concurrency_ == 1) { return out; }
+        if (scheduler_.concurrent_prefill() || max_concurrency_ == 1 ||
+            !instance_.program->joins_prompts()) {
+            return out;
+        }
         bool shared = false;
         bool room   = false;
         for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {

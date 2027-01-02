@@ -54,7 +54,7 @@ inline void check_joint_prompts(const char* artifact, const std::string& label,
         }
         for (std::size_t i = 0; i < sent.size(); ++i) {
             const GenerationResult got = sent[i].get();
-            bool same = got.generated_token_ids == alone[i].generated_token_ids &&
+            bool same                  = got.generated_token_ids == alone[i].generated_token_ids &&
                         got.logprobs.size() == alone[i].logprobs.size();
             for (std::size_t t = 0; same && t < got.logprobs.size(); ++t) {
                 same = got.logprobs[t].logprob == alone[i].logprobs[t].logprob;

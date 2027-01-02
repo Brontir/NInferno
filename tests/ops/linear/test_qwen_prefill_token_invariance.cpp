@@ -36,6 +36,7 @@
 #include "ninferno/ops/sparse_moe.h"
 #include "ops/common/native_nvfp4.h"
 #include "ops/op_tester.h"
+#include "ops/prefill_widths.h"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -84,6 +85,17 @@ std::vector<Window> windows() {
                            Window{4591, 49}, Window{8431, 17}, Window{256, 8192}, Window{300, 100},
                            Window{5000, 64}, Window{123, 128}, Window{2000, 33}}) {
         out.push_back(w);
+    }
+    return out;
+}
+
+// Those of a call with `weight`. Without a tensor core for integers (Volta) a prompt's call of up
+// to 128 tokens runs a kernel of its own, whose sums go by the width (prefill_widths.h): left out.
+std::vector<Window> prompt_windows(const Weight& weight, ops::LinearPolicy policy) {
+    std::vector<Window> out = windows();
+    if (!device_class().features.mma_tensor) {
+        const std::int32_t apart = narrow_prefill_tokens(weight, policy);
+        std::erase_if(out, [&](const Window& w) { return w.tokens <= apart; });
     }
     return out;
 }
@@ -406,7 +418,7 @@ int check_gdn_input(Inputs& inputs, WeightGenerator generator, std::int32_t pare
               },
               {{&qkv, static_cast<std::size_t>(qkv_rows) * 2},
                {&z, static_cast<std::size_t>(z_rows) * 2}}};
-    return check_case(op, every_width ? exact_windows() : windows());
+    return check_case(op, every_width ? exact_windows() : prompt_windows(w.weight, policy));
 }
 
 int check_attn_input(Inputs& inputs, WeightGenerator generator, std::int32_t parent_rows,
@@ -438,7 +450,7 @@ int check_attn_input(Inputs& inputs, WeightGenerator generator, std::int32_t par
                {&gate, static_cast<std::size_t>(q_rows) * 2},
                {&k, static_cast<std::size_t>(kv_rows) * 2},
                {&v, static_cast<std::size_t>(kv_rows) * 2}}};
-    return check_case(op, every_width ? exact_windows() : windows());
+    return check_case(op, every_width ? exact_windows() : prompt_windows(w.weight, policy));
 }
 
 // The 27B Q4/Q5 pairs (qwen3_8_27b): a Q4 parent and a Q5 parent per projection, under the
@@ -529,7 +541,7 @@ int check_linear_add(Inputs& inputs, WeightGenerator generator, std::int32_t n, 
                   ops::linear_add(tx, w.weight, tr, policy, workspace, stream());
               },
               {{&out, static_cast<std::size_t>(n) * 2}}};
-    return check_case(op, every_width ? exact_windows() : windows());
+    return check_case(op, every_width ? exact_windows() : prompt_windows(w.weight, policy));
 }
 
 int check_linear_swiglu(Inputs& inputs, WeightGenerator generator, std::int32_t n, std::int32_t k,
@@ -551,7 +563,7 @@ int check_linear_swiglu(Inputs& inputs, WeightGenerator generator, std::int32_t 
                   ops::linear_swiglu(tx, w.weight, to, policy, workspace, stream());
               },
               {{&out, static_cast<std::size_t>(n / 2) * 2}}};
-    return check_case(op, every_width ? exact_windows() : windows());
+    return check_case(op, every_width ? exact_windows() : prompt_windows(w.weight, policy));
 }
 
 int check_rmsnorm(Inputs& inputs, std::int32_t hidden, const char* name) {

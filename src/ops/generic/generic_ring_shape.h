@@ -306,13 +306,22 @@ inline constexpr double kRingDirectShare = 0.9;
     return run <= kRingDirectShare * read;
 }
 
+// The columns to which a 16-bit tile sets back the memory of its sums on Blackwell
+// (ring_sets_back): those of 40 tokens, beside those of a long call's passes. In a round of 40 rows
+// of Gemma 4 12B the quantizers of an RTX 5090 take 0.8 ms less so and the tiles 0.1 more, of 10.4.
+// On an RTX 4090 and a 4070 Ti SUPER the tiles take what the quantizers save, 0.2 to 0.4 ms. Wider
+// ones have no register left for it on sm_120a: four formats' (IQ1_M, IQ2_XS, IQ2_S, IQ3_S) kept up
+// to 16 words of their loop in the frame.
+inline constexpr int kRingSetsBackColumns = 80;
+
 // Whether the tile sets back the memory it reads other CTAs' sums from (generic_ring.cuh, "Who
 // quantizes"), which then nobody has to set before it: one that quantizes its activation itself
-// (`direct`), and a 16-bit one of the columns a long call's passes have. The wider ones, which only
-// end a call, have no register left for it: on Blackwell IQ2_S's of 96 columns kept 16 words of its
-// loop in the frame.
+// (`direct`), and a 16-bit one to kRingMaxColumns, on Blackwell to kRingSetsBackColumns. The
+// quantizer sets all of it, 7 MB a call for the tile of 80 columns of an RTX 5090, of which that
+// tile reads 30 CTAs' of 170 for a matrix of 3,840 rows.
 [[nodiscard]] constexpr bool ring_sets_back(const RingTile& tile, bool direct) noexcept {
-    return direct || (tile.planes == 2 && tile.columns <= kRingMaxColumns);
+    const int most = kRingBuildArch >= 120 ? kRingSetsBackColumns : kRingMaxColumns;
+    return direct || (tile.planes == 2 && tile.columns <= most);
 }
 
 // The bytes of a pass's activation in the workspace, a launch before the tile's: its codes, scales

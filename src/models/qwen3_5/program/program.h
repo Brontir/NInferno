@@ -963,6 +963,11 @@ public:
                                                   runtime::TokenMaskSource* masks         = nullptr,
                                                   std::uint32_t widest                    = 0,
                                                   std::span<const SequenceHandle> beside  = {});
+    // Whether one call may read the prompts of several requests (ModelTraits::joint_prompts): where
+    // the states that prompts go on from and leave are copied within the device. With fewer places
+    // for them than requests (context_cache.device_state_slots) each goes over the bus, 6 ms for
+    // the 76 MB of Qwen3.6 35B at 13 GB/s, and the prompts would wait for one another's.
+    [[nodiscard]] bool joins_prompts() const noexcept;
     // The tokens a prefilling sequence has left up to where it stops next, a capture or its
     // prompt's end, if one call may read them with those of others; 0: it may not.
     [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;

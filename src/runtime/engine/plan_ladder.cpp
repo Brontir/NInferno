@@ -81,10 +81,13 @@ std::uint32_t plan_scaled(std::uint32_t x, std::uint32_t step) noexcept {
     return static_cast<std::uint32_t>((base * kSixteenthRoots[step % 16U]) >> 32U);
 }
 
-std::uint32_t plan_widest_chunk(std::uint32_t experts, std::uint32_t experts_per_token) noexcept {
-    // A dense model takes no widest: its configured chunk stays the top (a configured 512 is not
-    // widened to 1024).
-    if (experts == 0 || experts_per_token == 0) { return 0; }
+std::uint32_t plan_widest_chunk(std::uint32_t experts, std::uint32_t experts_per_token,
+                                int compute_capability) noexcept {
+    // A dense model takes no widest but on Volta: its configured chunk stays the top (a configured
+    // 512 is not widened to 1024).
+    if (experts == 0 || experts_per_token == 0) {
+        return compute_capability == 70 ? kPlanWidestAutomaticChunk : 0;
+    }
     std::uint32_t chunk = kPlanFloorQualityChunk;
     // Every expert's tokens: chunk x experts_per_token / experts >= the saturated count.
     const std::uint64_t needed =
