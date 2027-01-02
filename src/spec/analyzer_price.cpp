@@ -197,12 +197,11 @@ std::vector<QType> nearest_formats(QType format) {
     return out;
 }
 
-// The analyzer puts the kernels of a zero point every 32 or 64 values in the right order, but its
-// time for them is no step's: on seven boards it is 13 to 146 % off the measured calls, and the
-// time of a zero point every 128 by the bytes read 6 to 32 % (DECISIONS 516).
-constexpr bool only_ranked(QType format) {
-    return format == QType::U4_G32_ZP_FP16 || format == QType::U4_G64_ZP_FP16;
-}
+// The analyzer puts the kernels of a zero point every 64 values in the right order, but its time
+// for them is no step's (DECISIONS 516). Groups of 32 had the same fault until the queue law was
+// scored on them (497): by their own price the rounds of seven boards are 16 % too dear to 15 % too
+// cheap, by that of a zero point every 128 up to 50 % too dear.
+constexpr bool only_ranked(QType format) { return format == QType::U4_G64_ZP_FP16; }
 
 // A matrix's time over `rows` rows. A format the analyzer has no time of (only_ranked, and those
 // without facts of their kernels: the three-bit integers, the ternary ones, ...) takes the time of

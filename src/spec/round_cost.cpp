@@ -316,10 +316,11 @@ std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const Car
     return at;
 }
 
-// Tells NVFP4's gates and ups, which one kernel multiplies: two calls of half the rows gain twice
-// as much from 8 to 16 rows by their price as that kernel takes (DECISIONS 525). They are told by
-// their shape, twice as many as the matrices that turn their product back. The other formats keep
-// the two calls that the constants were fitted with.
+// Tells the gates and ups of NVFP4 and of int4 with a zero point for 32 values, which one kernel
+// multiplies: two calls of half the rows gain twice as much from 8 to 16 rows by their price as
+// that kernel takes (DECISIONS 525, 497). They are told by their shape, twice as many as the
+// matrices that turn their product back. The other formats keep the two calls that the constants
+// were fitted with.
 void mark_halves(std::vector<LinearGroup>& groups) {
     const auto dense = [](const LinearGroup& g) { return !g.head && g.mix == MixPart::None; };
     const auto count = [&](std::int64_t n, std::int64_t k) {
@@ -330,7 +331,8 @@ void mark_halves(std::vector<LinearGroup>& groups) {
         return all;
     };
     for (LinearGroup& g : groups) {
-        g.halves = format_of_facts(g.format) == QType::NVFP4 && dense(g) && g.n > g.k &&
+        const auto q = format_of_facts(g.format);
+        g.halves     = (q == QType::NVFP4 || q == QType::U4_G32_ZP_FP16) && dense(g) && g.n > g.k &&
                    g.count % 2 == 0 && count(g.n, g.k) == 2 * count(g.k, g.n);
     }
 }
