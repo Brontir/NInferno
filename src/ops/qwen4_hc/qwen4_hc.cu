@@ -2006,6 +2006,25 @@ __global__ void gate_mix_kernel(const float* res, const float* rstd, const float
         __floats2bfloat162_rn(m.x * (1.0F / S), m.y * (1.0F / S));
 }
 
+__global__ void gate_mix_scalar_kernel(const float* res, const float* rstd, const float* gamma,
+                                       const __nv_bfloat16* gate, int hidden, __nv_bfloat16* out) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int c = blockIdx.x * blockDim.x + threadIdx.x, t = blockIdx.y;
+    if (c >= hidden) { return; }
+    const long long base = static_cast<long long>(t) * S * hidden;
+    float m              = 0.f;
+#pragma unroll
+    for (int s = 0; s < S; ++s) {
+        const long long at = base + s * hidden + c;
+        const float r = res[at], g = gamma[s * hidden + c];
+        const float gt = __bfloat162float(gate[at]);
+        m              = fmaf(r * rstd[t * S + s] * g, sigmoidf_(gt), m);
+    }
+    out[static_cast<long long>(t) * hidden + c] = __float2bfloat16_rn(m * (1.0F / S));
+}
+
+
 __global__ void combine_kernel(const float* res, const __nv_bfloat16* block, const float* inject,
                                int hidden, long long count, float* out) {
     const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -2757,8 +2776,13 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         }
     }
     linear(lo, weights.up, gate, policy, workspace, stream);
-    CUDA_CHECK(pdl::launch_dependent({dim3((hidden + 255) / 256, tokens), dim3(128), 0, stream},
-                                     gate_mix_kernel, static_cast<const float*>(out.residual.data),
+    // When all the scalar blocks fit in a single wave, assign one
+    // sigmoid chain per lane. Keep pairs once that would cost coverage.
+    const bool scalar = static_cast<long long>(hidden / 128) * tokens <= device_class().sms;
+    const auto mix    = scalar ? gate_mix_scalar_kernel : gate_mix_kernel;
+    const int columns = scalar ? 128 : 256;
+    CUDA_CHECK(pdl::launch_dependent({dim3(hidden / columns, tokens), dim3(128), 0, stream}, mix,
+                                     static_cast<const float*>(out.residual.data),
                                      static_cast<const float*>(rstd), gamma,
                                      static_cast<const __nv_bfloat16*>(gate.data), hidden,
                                      static_cast<__nv_bfloat16*>(out.mixed.data)));

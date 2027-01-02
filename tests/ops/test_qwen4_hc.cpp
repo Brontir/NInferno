@@ -776,6 +776,8 @@ int main() {
         failures += mix_case(q8, Qwen4HcEntry::Init, 9, 1400, true, Form::Prompt);
         failures += mix_case(q8, Qwen4HcEntry::Widen, 33, 1401, true, Form::Prompt);
         failures += mix_case(q8, Qwen4HcEntry::Plain, 5, 1402, true, Form::Prompt);
+        failures += mix_case(q8, Qwen4HcEntry::Combine, 1, 4971, true, Form::Prompt);
+        failures += mix_case(q8, Qwen4HcEntry::Combine, 16, 4972, true, Form::Prompt);
         for (int t : {1, 8, 13, 36, 150, 1100}) { failures += half_residual_case(q8, t, 5150 + t); }
         failures += one_arithmetic_case(q8, false, 150, 5100);
         for (int t : {150, 1100}) { failures += one_arithmetic_case(q8, true, t, 5200 + t); }

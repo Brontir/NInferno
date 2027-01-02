@@ -225,6 +225,12 @@ length, so the sliding gain alone would overstate the benefit.
   Every Q and K field matched. These are isolated operation timings.
   The fitted constant is recorded in fitted_holdouts.h.
 
+### Spread sparse HC gate mixes over scalar lanes
+
+One channel per lane lowered the four-stream sigmoid latency while there were enough idle SMs. Keep pairs once more than one 128-value block per SM would be needed. Preserve dependent wait and trigger. This concerns the unfused paths such as rank 320. Expect 6 to 20% including non-power widths, require BF16 parity on all calls and at least 5% on two generations.
+
+Measured against 81784a18b on generated inputs. All / 1.222 / 1.053 / 1.161× / 242/242 / 0 / 1.050× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). A scalar launch on busy grids lost up to 22% in the screen. The patch retains pairs there. Measurements use plain kernel launches under graph replay, without the upstream projection or its overlap. The SM120a object passed the PDL pre-wait load audit using cu++filt with normalized anonymous namespace spelling.
+
 ### Bound Inkling 2 depth mixes by live state count
 
 - **Regime.** The two-launch BF16 depth mix on RTX 3090, RTX 4060 Ti, RTX 4080 SUPER, RTX 5080. For
