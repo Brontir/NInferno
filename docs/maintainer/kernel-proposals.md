@@ -9189,6 +9189,31 @@ Only specialize Plain, which has no second write or block sigmoid, through two r
 
 Measured against 4f786813b on generated inputs. All / 8.276 / 7.553 / 1.096× / 941/1360 / 62 / 0.899× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). An unguarded experiment extending retention to Init and Widen fell as low as 0.60×. Repeating the final sum in every thread also failed to improve the main path. These alternatives were dropped. The harness uses the original dependent launch intrinsics without an overlapping producer.
 
+### Rebuild host expert rows from constant plane widths
+
+- **Regime.** CPU offload reconstructs the original GGML
+  blocks for each gate/up and down row. GgmlPlanes has two
+  or three planes. A tiny runtime-length copy per field per
+  block is expensive, especially on 32-value formats.
+- **Prediction.** Specialize only the plane reconstruction
+  loop with the existing central format descriptors. Target
+  3× shorter row materialization on split-plane rows with
+  32 values per block. Check modern K-quant and IQ rows,
+  misaligned storage and streaming input. Host measurements
+  only. No claim about CPU dot products or GPU arithmetic.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean of at least 1.05x on multiple CPU hosts and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Confirmation.** Reassemble rows from the configured CPU
+  expert formats. Verify each result against both the host
+  bytes and the real AVX2 GGML dot on the original rows.
+  Measure through one dot per row as an additional control.
+- **Measured.** Across 5 x86-64 hosts, full host row materialization yielded
+  3.931x, 280/280 at 1.05x or better, 0 below 1.0x, minimum 1.283x. The 32-value subset (Q5_0, Q5_1 and IQ4_NL) is 7.007x, 120/120 at 1.05x or better, 0 below 1.0x, minimum 3.341x.
+  Including one real GGML dot per row, 1.827x, 280/280 at 1.05x or better, 0 below 1.0x, minimum 1.088x.
+  CPU-offload stage only. CUDA identifies hosts in the probe.
+
 ### Share GGML affine and symmetric metadata across both nibble planes
 
 - **Regime.** Generic prefill embeddings on 2048 through 6144 features, 262144 or more outputs
