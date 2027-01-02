@@ -816,6 +816,53 @@ int bf16_state_case(const Case& test_case, std::uint32_t seed, const std::vector
 // The last token reads the first chunk's FP16 state. A one-hot key at
 // token zero and no further updates leave both signs outside FP16 range
 // until the chunk boundary. BF16 rounds +/-65504 back to +/-65536.
+int prompt_rows_case() {
+    const ops::ScopedPrefillRoutes prefill;
+    constexpr int n = 28, width = 128 * 128 * 32;
+    const auto in = make_inputs({"prompt rows", 16, 32, n, true}, 421u);
+    DeviceInputs d(in);
+    DeviceContext context;
+    auto exec = execution(context.stream);
+    if (exec.multiprocessor_count < 128 || exec.multiprocessor_count >= 256) return 0;
+    DeviceBuffer a(in.v.size() * 2), b(in.v.size() * 2);
+    Tensor q(d.q.p, DType::BF16, {128, 16, n}), k(d.k.p, DType::BF16, {128, 16, n});
+    Tensor v(d.v.p, DType::BF16, {128, 32, n}), g(d.g.p, DType::FP32, {32, n}),
+        beta(d.beta.p, DType::FP32, {32, n});
+    Tensor ref(a.p, DType::BF16, {128, 32, n}), joined(b.p, DType::BF16, {128, 32, n});
+    DeviceBuffer src = to_device_f32(in.state), sa(width * 4 * sizeof(float)),
+                 sb(width * 4 * sizeof(float));
+    const Tensor source(src.p, DType::FP32, {128, 128, 32});
+    Tensor dst_a(sa.p, DType::FP32, {128, 128, 32, 4}), dst_b(sb.p, DType::FP32, {128, 128, 32, 4});
+    const float scale = 1.f / std::sqrt(128.f);
+    WorkspaceArena ws(ops::gated_delta_net_workspace_capacity_bytes(16, 32, 1, 4 * 16));
+    ops::GdnPrompt rows[4]{};
+    int j = 0, at = 0;
+    for (int count : {1, 8, 3, 16}) {
+        auto out   = ref.slice(2, at, count);
+        auto state = dst_a.slice(3, j, 1);
+        ops::gated_delta_net(q.slice(2, at, count), k.slice(2, at, count), v.slice(2, at, count),
+                             g.slice(1, at, count), beta.slice(1, at, count), scale, true, ws,
+                             source, state, out, exec);
+        at += count;
+        rows[j] = {source, dst_b.slice(3, j, 1), at};
+        ++j;
+    }
+    const auto launch = [&] {
+        return ops::try_gated_delta_net_prompts(q, k, v, g, beta, scale, rows, ws, joined, exec);
+    };
+    rows[2].source = rows[1].destination;
+    if (launch()) return 1;
+    rows[2].source = source;
+    {
+        const ops::ScopedInvariantRoutes invariant;
+        if (launch()) return 1;
+    }
+    if (!launch()) return 1;
+    context.synchronize();
+    return from_device<float>(sa, width * 4) != from_device<float>(sb, width * 4) ||
+           from_device<std::uint16_t>(a, in.v.size()) != from_device<std::uint16_t>(b, in.v.size());
+}
+
 int clipped_chunk_case() {
     constexpr int width = 17;
     auto in             = make_inputs({"clipped chunk", 1, 1, width, false}, 17720U);
@@ -1257,6 +1304,7 @@ int main() {
 
     int failures = 0;
 
+    failures += prompt_rows_case();
     for (int n : {1, 2, 3, 4, 8, 9}) failures += gdp_decode_case(n);
 
     failures += gdp_verify_case(1, 2, 2, 128, true, true);

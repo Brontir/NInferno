@@ -14,6 +14,32 @@
 
 namespace ninferno::models::qwen3_5::execution {
 namespace {
+__global__ void prompt_windows(const __grid_constant__ Qwen4PromptBorders borders, int count,
+                               int columns, const int* ids, int* context, int* slots) {
+    const int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i < count) slots[i] = borders.rows[i].slot;
+    if (i >= columns) return;
+    int b = 0;
+    while (b + 1 < count && i >= borders.rows[b].end) ++b;
+    const auto row = borders.rows[b];
+    const int n    = i - row.begin;
+    auto* out      = context + std::size_t(i) * 3;
+    out[0]         = ids[i];
+    out[1]         = n ? ids[i - 1] : row.previous;
+    out[2]         = n >= 2 ? ids[i - 2] : n ? row.previous : row.older;
+}
+} // namespace
+
+void qwen4_prompt_windows(const Qwen4PromptBorders& borders, int count, int columns, const int* ids,
+                          int* context, int* slots, cudaStream_t stream) {
+    if (count < 1 || count > 8 || columns < count)
+        throw std::invalid_argument("Qwen4: invalid prompt shape");
+    prompt_windows<<<(columns + 255) / 256, 256, 0, stream>>>(borders, count, columns, ids, context,
+                                                              slots);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+namespace {
 
 // The aux row of a slot (bytes from its start): the token history (2 I32), then from byte 256 the
 // tails' keys (layer l: 128 x 4 BF16 at 256 + 1024 l), then their positions (layer l: 3 I32 at
@@ -85,6 +111,25 @@ __device__ __forceinline__ void sync_layer(SyncArgs a, int b, int part, int step
 template <bool Store, bool Split>
 __global__ void state_sync_kernel(SyncArgs a) {
     sync_layer<Store, Split>(a, blockIdx.x, blockIdx.y, gridDim.y);
+}
+
+// Each row reads the old slot, including its auxiliary history. The caller
+// checked that no written slot is an input to any other row in this grid.
+__global__ void bring_histories(SyncArgs a, Qwen4Sources sources, int stripes) {
+    const int b    = blockIdx.y;
+    const int dest = a.slots[b];
+    const int src  = sources.from[b];
+    if (src < 0 || dest < 0) return;
+    auto* input = a.plane + src * a.slot_stride;
+    if (blockIdx.x < stripes) {
+        if (src == dest) return;
+        auto* output = a.plane + dest * a.slot_stride;
+        for (auto k = blockIdx.x * blockDim.x + threadIdx.x; k < a.slot_stride / 4;
+             k += stripes * blockDim.x)
+            reinterpret_cast<float4*>(output)[k] = reinterpret_cast<const float4*>(input)[k];
+    } else {
+        sync_layer<false, true>(a, b, blockIdx.x - stripes, gridDim.x - stripes, input);
+    }
 }
 
 template <bool Rows>
@@ -399,6 +444,25 @@ __global__ void mtp_pack_kernel(const __nv_bfloat16* embedding, const __nv_bfloa
 
 } // namespace
 
+namespace {
+__global__ void bridge_inputs(int position, int x, int y, int z, int slot, int* at, int* axes,
+                              int* count, int* destination) {
+    *at          = position;
+    axes[0]      = x;
+    axes[1]      = y;
+    axes[2]      = z;
+    *count       = 1;
+    *destination = slot;
+}
+} // namespace
+
+void qwen4_bridge_inputs(int position, const int* rope, int slot, int* at, int* axes, int* count,
+                         int* destination, cudaStream_t stream) {
+    bridge_inputs<<<1, 1, 0, stream>>>(position, rope[0], rope[1], rope[2], slot, at, axes, count,
+                                       destination);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor& enorm,
                     const Tensor& hnorm, float eps, Tensor& out, cudaStream_t stream) {
     const int H = embedding.ne[0];
@@ -470,6 +534,107 @@ void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t st
 
 bool qwen4_qsa_available() noexcept { return true; }
 
+namespace {
+struct Qwen4TailGrid {
+    Qwen4TailPrompt prompts[8];
+    const std::int32_t* ranks;
+    const std::int32_t* positions;
+    const __nv_bfloat16* keys;
+    int columns;
+    int bound_layers;
+    std::int32_t* tokens;
+    std::byte* tails;
+    std::size_t layer_bytes;
+    std::size_t pos_offset;
+};
+
+// A block owns one layer of a single prompt. Each lane keeps its
+// fraction of a working pool member across the capture boundaries.
+template <class Word>
+__global__ void publish_tail_kernel(const __grid_constant__ Qwen4TailGrid a) {
+    const auto& prompt = a.prompts[blockIdx.y];
+    const int tid = threadIdx.x, layer = blockIdx.x, row = *prompt.row;
+    constexpr int width = 128 * 2 / sizeof(Word);
+    const int rank = tid / width, lane = tid % width;
+    auto* store           = a.tails + std::size_t(layer) * a.layer_bytes;
+    auto* dest            = reinterpret_cast<Word*>(store) + std::size_t(row) * 4 * width;
+    auto* stored_position = reinterpret_cast<std::int32_t*>(store + a.pos_offset) + row;
+    const auto* keys =
+        reinterpret_cast<const Word*>(a.keys) + std::size_t(layer) * a.columns * width;
+    Word key     = dest[tid];
+    int position = tid == 0 ? *stored_position : 0;
+    int begin    = prompt.begin;
+    for (int i = 0; i < 3; i++) {
+        const auto& cut = prompt.cuts[i];
+        if (!cut.aux) break;
+        const int first  = a.ranks[begin];
+        const int next   = first + (cut.end - begin);
+        const int head   = (next - 1) & ~3;
+        const int member = head + rank;
+        if (member >= first && member < next)
+            key = keys[std::size_t(begin + (member - first)) * width + lane];
+        if (tid == 0 && head >= first) position = a.positions[begin + (head - first)];
+        auto* image = reinterpret_cast<std::byte*>(cut.aux);
+        auto* out   = reinterpret_cast<Word*>(image + kAuxKeys + kTailKeyB * layer);
+        out[tid]    = key;
+        if (!tid) {
+            auto* positions =
+                reinterpret_cast<int*>(image + kAuxKeys + kTailKeyB * a.bound_layers) + 3 * layer;
+            positions[0] = positions[1] = positions[2] = position;
+        }
+        if (!layer && tid < 2) {
+            reinterpret_cast<int*>(image)[tid] = cut.tokens[tid];
+            if (i == 2 || !prompt.cuts[i + 1].aux)
+                a.tokens[2 * prompt.home + tid] = cut.tokens[tid];
+        }
+        begin = cut.end;
+    }
+    dest[tid] = key;
+    if (!tid) *stored_position = position;
+}
+} // namespace
+
+bool qwen4_publish_prompt_tails(Qwen4RuntimeState& state, const Tensor& keys, const Tensor& ranks,
+                                const Tensor& positions, std::span<const Qwen4TailPrompt> prompts,
+                                cudaStream_t stream) {
+    const int n = keys.ne[1], layers = state.trunk_layers;
+    if (prompts.empty() || prompts.size() > 8 || !state.tail_storage.p ||
+        !state.token_history.data || !keys.data || !ranks.data || !positions.data ||
+        keys.dtype != DType::BF16 || keys.ne[0] != 128 || keys.ne[2] != layers || keys.ne[3] != 1 ||
+        n < 1 || layers < 1 || layers > 16 || ranks.dtype != DType::I32 ||
+        positions.dtype != DType::I32 || ranks.numel() != n || positions.numel() != n ||
+        !keys.is_contiguous() || !ranks.is_contiguous() || !positions.is_contiguous() ||
+        reinterpret_cast<std::uintptr_t>(keys.data) % 8 != 0)
+        return false;
+    Qwen4TailGrid grid{};
+    int i = 0, at = 0;
+    for (const auto& p : prompts) {
+        if (!p.row || p.begin != at || !p.cuts[0].aux || p.home < 0 ||
+            p.home >= state.token_history.ne[1])
+            return false;
+        for (const auto& cut : p.cuts) {
+            if (!cut.aux) break;
+            if (cut.end <= at || cut.end > n || reinterpret_cast<std::uintptr_t>(cut.aux) % 8 != 0)
+                return false;
+            at = cut.end;
+        }
+        grid.prompts[i++] = p;
+    }
+    if (at != n) return false;
+    grid.ranks        = static_cast<const int*>(ranks.data);
+    grid.positions    = static_cast<const int*>(positions.data);
+    grid.keys         = static_cast<const __nv_bfloat16*>(keys.data);
+    grid.columns      = n;
+    grid.bound_layers = static_cast<int>(state.tail_keys.size());
+    grid.tokens       = static_cast<int*>(state.token_history.data);
+    grid.tails        = static_cast<std::byte*>(state.tail_storage.p);
+    grid.layer_bytes  = state.tail_layer_bytes;
+    grid.pos_offset   = static_cast<std::byte*>(state.tail_positions1.front().data) - grid.tails;
+    publish_tail_kernel<uint2><<<dim3(layers, i), 128, 0, stream>>>(grid);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
 Tensor qwen4_round_index_keys(const Qwen4RuntimeState& state, std::int32_t columns,
                               std::int32_t layers) {
     const Tensor& keys = state.round_index_keys;
@@ -478,6 +643,35 @@ Tensor qwen4_round_index_keys(const Qwen4RuntimeState& state, std::int32_t colum
         throw std::logic_error("Qwen4 verify round exceeds its kept QSA keys");
     }
     return Tensor(keys.data, DType::BF16, {keys.ne[0], columns, layers});
+}
+
+namespace {
+
+__global__ void prepare_backend(const __grid_constant__ Qwen4Shift shift, int rows, int tokens,
+                                const int* ids, const int* sampled, int* shifted, int* backend) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < rows) backend[i] = shift.ends[i].backend;
+    if (i >= tokens) return;
+    for (int j = 0; j < rows; ++j) {
+        const auto e = shift.ends[j];
+        if (e.last == i) {
+            shifted[i] = e.sample < 0 ? e.next : sampled[e.sample];
+            return;
+        }
+    }
+    shifted[i] = ids[i + 1];
+}
+
+} // namespace
+
+void qwen4_prepare_backend(const Qwen4Shift& shift, int rows, int tokens, const int* ids,
+                           const int* sampled, int* shifted, int* backend, cudaStream_t stream) {
+    if (rows < 1 || rows > 8 || tokens < rows || shift.ends[rows - 1].last != tokens - 1) {
+        throw std::invalid_argument("Qwen4 MTP prompt boundaries");
+    }
+    prepare_backend<<<(static_cast<unsigned>(tokens) + 255) / 256, 256, 0, stream>>>(
+        shift, rows, tokens, ids, sampled, shifted, backend);
+    CUDA_CHECK(cudaGetLastError());
 }
 
 void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_t conv_rows,
@@ -561,10 +755,27 @@ void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_
 
 namespace {
 
+
+__global__ void store_prompt_tail(SyncArgs a, Qwen4TokenTail tail) {
+    if (blockIdx.y == 0 && threadIdx.x < 2) {
+        const int slot = a.slots[0];
+        if (slot >= 0) {
+            const int token                  = threadIdx.x ? tail.previous : tail.latest;
+            a.tokens[2 * slot + threadIdx.x] = token;
+            if (a.rows[0] >= 0) {
+                auto* aux = a.plane + slot * a.slot_stride + a.aux_offset;
+                reinterpret_cast<int*>(aux)[threadIdx.x] = token;
+            }
+        }
+    }
+    a.tokens_too = false;
+    sync_layer<true, true>(a, 0, blockIdx.y, gridDim.y);
+}
+
 template <bool Store, bool Restore = false>
 void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
                 std::int32_t sequences, std::int32_t axes, bool mtp, cudaStream_t stream,
-                const Qwen4StatePlace& place = {}) {
+                const Qwen4StatePlace& place = {}, const Qwen4Sources* sources = nullptr) {
     if (state.conv_history.data == nullptr || state.token_history.data == nullptr) {
         throw std::logic_error("Qwen4 state is unbound");
     }
@@ -593,11 +804,21 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
     // Distinct layers occupy disjoint key and position ranges. Block
     // zero also handles the token history, even without any tails.
     const int layers = std::clamp(a.layer_end - a.layer_begin, 1, 65535);
-    if constexpr (Restore) {
+    if (sources) {
+        if (Store || Restore || mtp || sequences > 8 || a.slot_stride != 81920)
+            throw std::invalid_argument("invalid Qwen4 prompt history transfer");
+        constexpr int stripes = 80;
+        bring_histories<<<dim3(stripes + layers, sequences), 256, 0, stream>>>(a, *sources,
+                                                                               stripes);
+    } else if constexpr (Restore) {
         static_assert(!Store);
         const int stripes = slot_grid(a.slot_stride, sequences).x;
         restore_parallel<<<dim3(stripes + layers, sequences), 256, 0, stream>>>(
             a, static_cast<float*>(state.round_slots.data), stripes);
+    } else if (Store && place.prompt) {
+        if (mtp || sequences != 1 || place.plane)
+            throw std::invalid_argument("Qwen4 token tail requires one prompt in its own slot");
+        store_prompt_tail<<<dim3(1, layers), 256, 0, stream>>>(a, *place.prompt);
     } else if (layers > 1) {
         state_sync_kernel<Store, true><<<dim3(sequences, layers), 256, 0, stream>>>(a);
     } else {
@@ -609,8 +830,9 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
 } // namespace
 
 void qwen4_state_load(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
-                      std::int32_t sequences, cudaStream_t stream, bool mtp) {
-    state_sync<false>(state, slots, rows, sequences, 3, mtp, stream);
+                      std::int32_t sequences, cudaStream_t stream, bool mtp,
+                      const Qwen4Sources* sources) {
+    state_sync<false>(state, slots, rows, sequences, 3, mtp, stream, {}, sources);
 }
 
 void qwen4_state_store(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
@@ -699,6 +921,19 @@ void qwen4_ple_advance_tokens(Qwen4RuntimeState& state, const std::int32_t* toke
     }
     advance_tokens_kernel<<<1, 32, 0, stream>>>(
         tokens, rows, sequences, slots, static_cast<std::int32_t*>(state.token_history.data));
+    CUDA_CHECK(cudaGetLastError());
+}
+
+namespace {
+__global__ void piece_words_kernel(const __grid_constant__ Qwen4PieceWords pack, int count) {
+    const int i = threadIdx.x;
+    if (i < count) *pack.words[i].address = pack.words[i].value;
+}
+} // namespace
+
+void qwen4_write_piece_words(const Qwen4PieceWords& pack, int count, cudaStream_t stream) {
+    if (count < 1 || count > 24) throw std::invalid_argument("Qwen4: invalid piece metadata count");
+    piece_words_kernel<<<1, 32, 0, stream>>>(pack, count);
     CUDA_CHECK(cudaGetLastError());
 }
 

@@ -233,6 +233,10 @@ struct AllPoolsCache : CacheView {
     SelectionView selection;
 };
 
+struct SuffixCache : CacheView {
+    int begin;
+};
+
 // The grid starts with ceil(width / kPool) pool items. Even with kPool - 1
 // retained keys, no call can complete more pools. The queries follow.
 // One warp per head. Warp zero shares the phase with the other heads.
@@ -250,7 +254,7 @@ __global__ void __launch_bounds__(kPrepareThreads)
     const int block = static_cast<int>(blockIdx.x);
     const int pools = 1 + (width - 1) / kPool;
     const int h = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int axis = rows.axes == 3 ? lane % 3 : 0;
+    const int axis   = rows.axes == 3 ? lane % 3 : 0;
     const int groups = Group ? 1 + (pools - 1) / 4 : pools;
     if constexpr (requires { cache.selection; }) {
         // Four independent row masks per pool block. Warp zero still
@@ -265,7 +269,8 @@ __global__ void __launch_bounds__(kPrepareThreads)
             sel.row_blocks[word] = n == 32 ? 0xffffffffU : (1U << n) - 1U;
         }
     } else if (block >= groups) {
-        const int item    = block - groups;
+        int item = block - groups;
+        if constexpr (requires { cache.begin; }) item += cache.begin;
         const auto row    = static_cast<std::int64_t>(b) * width + item;
         const auto offset = (row * kHeads + h) * kDim;
         if (item >= live) {
@@ -856,6 +861,132 @@ __device__ __forceinline__ int fill_equal(unsigned* bits, const unsigned* equal,
 __device__ __forceinline__ unsigned score_key(float s) { return __float_as_uint(s); }
 
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+// A 4,096-pool sector owns 128 words of the still-unpublished mask.
+// Fold a partial final sector into the preceding one. The filter keeps
+// every score in the boundary bin, so the exact step still resolves ties.
+constexpr int kSectorPools = 4096;
+constexpr int kFilterBins  = kSectorPools / 32;
+constexpr int kListStart   = 128;
+
+__device__ __forceinline__ int score_bin(float score) {
+    // Four mantissa bits in the middle eight binades. Saturated tails
+    // cost extra candidates, never a reversal of score order.
+    return min(kFilterBins - 1, max(0, int(score_key(score) >> 19) - 125 * 16));
+}
+
+struct FilterRow {
+    const float* score;
+    unsigned* mask;
+    int count;
+};
+
+__device__ __forceinline__ FilterRow filter_row(RowsView rows, SelectionView sel) {
+    const int row = sel.row0 + blockIdx.y, b = blockIdx.z;
+    const int end = row < live_rows(rows, b) ? rows.positions[b * rows.width] + row + 1 : 0;
+    return {sel.scores + (std::int64_t(b) * sel.score_rows + blockIdx.y) * sel.pools,
+            sel.row_blocks + (std::int64_t(b) * rows.width + row) * sel.words, end / kPool};
+}
+
+__global__ void qsa_sector_votes(RowsView rows, SelectionView sel) {
+    const auto row = filter_row(rows, sel);
+    if (row.count <= kTopPools) return;
+    constexpr int warps = 8;
+    __shared__ unsigned votes[warps][kFilterBins];
+    const int sector = blockIdx.x, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int first = sector * kSectorPools;
+    const int stop  = sector + 1 == gridDim.x ? row.count : min(row.count, first + kSectorPools);
+#    pragma unroll
+    for (int j = lane; j < kFilterBins; j += 32) votes[warp][j] = 0;
+    __syncwarp();
+    for (int j = first + tid; j < stop; j += warps * 32)
+        atomicAdd(&votes[warp][score_bin(__ldcg(row.score + j))], 1U);
+    __syncthreads();
+    if (tid < kFilterBins) {
+        unsigned sum = 0;
+#    pragma unroll
+        for (int w = 0; w < warps; w++) sum += votes[w][tid];
+        row.mask[sector * kFilterBins + tid] = sum;
+    }
+}
+
+__global__ void qsa_sector_boundary(RowsView rows, SelectionView sel, int sectors) {
+    const auto row = filter_row(rows, sel);
+    if (row.count <= kTopPools) return;
+    constexpr int warps = 8;
+    __shared__ int totals[4], cut, size, counts[64];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    int n = 0;
+    if (tid < kFilterBins) {
+        const int bucket = kFilterBins - 1 - tid;
+        for (int g = 0; g < sectors; g++) n += row.mask[g * kFilterBins + bucket];
+        int sum = __reduce_add_sync(0xffffffffU, n);
+        if (!lane) totals[warp] = sum;
+    }
+    __syncthreads();
+    if (tid < kFilterBins) {
+        int end = n;
+#    pragma unroll
+        for (int d = 1; d < 32; d *= 2) {
+            int x = __shfl_up_sync(0xffffffffU, end, d);
+            if (lane >= d) end += x;
+        }
+#    pragma unroll
+        for (int w = 0; w < 4; ++w)
+            if (w < warp) end += totals[w];
+        if (end >= kTopPools && end - n < kTopPools) {
+            cut  = kFilterBins - 1 - tid;
+            size = end;
+        }
+    }
+    __syncthreads();
+    if (size > kSelectThreads) {
+        if (!tid) row.mask[0] = 0;
+        return;
+    }
+    for (int g = warp; g < sectors; g += warps) {
+        int own = 0;
+#    pragma unroll
+        for (int i = lane; i < kFilterBins; i += 32)
+            if (i >= cut) own += row.mask[g * kFilterBins + i];
+        const int sum = __reduce_add_sync(0xffffffffU, own);
+        if (!lane) counts[g] = sum;
+    }
+    __syncthreads();
+    if (!tid) {
+        row.mask[0] = size;
+        row.mask[1] = cut;
+    }
+    if (tid < sectors) {
+        int base = 0;
+        for (int i = 0; i < tid; ++i) base += counts[i];
+        row.mask[2 + tid] = base;
+    }
+}
+
+__global__ void qsa_sector_gather(RowsView rows, SelectionView sel) {
+    const auto row = filter_row(rows, sel);
+    if (row.count <= kTopPools || !row.mask[0]) return;
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int cut = row.mask[1], sector = blockIdx.x;
+    const int first = sector * kSectorPools;
+    const int stop  = sector + 1 == gridDim.x ? row.count : min(row.count, first + kSectorPools);
+    int base        = row.mask[2 + sector];
+    __shared__ int counts[kSelectWarps];
+    for (int k = first; k < stop; k += kSelectThreads) {
+        const int i         = k + tid;
+        const bool take     = i < stop && score_bin(__ldcg(row.score + i)) >= cut;
+        const unsigned mask = __ballot_sync(0xffffffffU, take);
+        if (!lane) counts[warp] = __popc(mask);
+        __syncthreads();
+        const int n     = counts[lane];
+        const int prior = __reduce_add_sync(0xffffffffU, lane < warp ? n : 0);
+        const int rank  = prior + __popc(mask & ((1U << lane) - 1));
+        if (take) row.mask[kListStart + base + rank] = i;
+        base += __reduce_add_sync(0xffffffffU, n);
+        __syncthreads();
+    }
+}
+
 // A QSA row of at most 4096 pools cannot carry between the two
 // 16-bit counts of a packed histogram word, even after aggregating
 // any subset of its bins. A single thread then resolves the final pair.
@@ -1017,7 +1148,8 @@ __global__ void __launch_bounds__(256) qsa_striped_mask_kernel(RowsView rows, Se
 // One CTA selects one row. The register capacity bounds the number of keys held by
 // a thread. Larger rows use the streaming path when the capacity is exhausted.
 // Ties are resolved in pool order, even when the equality bitmap needs several chunks.
-template <int kHeld, bool TieBallots = false, bool RegisterRows = (kHeld < 16)>
+template <int kHeld, bool TieBallots = false, bool RegisterRows = (kHeld < 16),
+          bool EarlyZeros = false>
 __global__ void __launch_bounds__(kSelectThreads)
     qsa_select_kernel(RowsView rows, SelectionView sel) {
     extern __shared__ __align__(16) unsigned char select_smem[];
@@ -1031,7 +1163,7 @@ __global__ void __launch_bounds__(kSelectThreads)
     std::uint32_t* row_out =
         sel.row_blocks + (static_cast<std::int64_t>(b) * width + i) * sel.words;
     const int end = i < live ? first + i + 1 : 0;
-    const int nv  = end / kPool;
+    int nv        = end / kPool;
     if (nv <= kTopPools) {
         const int visible = nv + (end % kPool != 0);
         for (int w = tid; w < sel.words; w += kSelectThreads) {
@@ -1042,6 +1174,22 @@ __global__ void __launch_bounds__(kSelectThreads)
     }
     const float* s =
         sel.scores + (static_cast<std::int64_t>(b) * sel.score_rows + i - sel.row0) * sel.pools;
+    // A one-register specialization without a register-only envelope
+    // consumes a candidate list or streams all keys when it did not fit.
+    constexpr bool Filtered = kHeld == 1 && !TieBallots && !RegisterRows;
+    bool filtered           = false;
+    int ordinal             = tid;
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    if constexpr (Filtered) {
+        static_assert(kHeld == 1 && !RegisterRows);
+        const int candidates = row_out[0];
+        if (candidates) {
+            filtered = true;
+            nv       = candidates;
+            if (tid < nv) ordinal = row_out[kListStart + tid];
+        }
+    }
+#endif
     // Up to three radix passes (12, 11, 8 bits) find T, the 512th largest key, and how many
     // of the keys equal to T the selection takes. Up to kHeld keys per thread, the row's
     // keys stay in registers, loaded once for the passes.
@@ -1056,7 +1204,7 @@ __global__ void __launch_bounds__(kSelectThreads)
 #pragma unroll
         for (int e = 0; e < kHeld; ++e) {
             const int j = e * kSelectThreads + tid;
-            keys[e]     = j < nv ? score_key(__ldcg(s + j)) : 0U;
+            keys[e]     = j < nv ? score_key(__ldcg(s + (Filtered ? ordinal : j))) : 0U;
         }
     }
     unsigned prefix = 0;
@@ -1070,7 +1218,30 @@ __global__ void __launch_bounds__(kSelectThreads)
     for (int pass = 0; pass < 3; ++pass) {
         const int bins = 1 << kBits[pass];
         for (int e = tid; e < bins; e += kSelectThreads) hist[e] = 0;
-        __syncthreads();
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+        if constexpr (EarlyZeros) {
+            static_assert(kHeld == 1 && RegisterRows && kSelectWarps == 32);
+            const bool zero = tid < nv && keys[0] == 0;
+            // Count at the reset barrier. If all positives fit, remove excess
+            // zeros from high to low pool index instead of issuing votes.
+            const int zeros = __syncthreads_count(zero);
+            if (pass == 0 && zeros >= nv - kTopPools) {
+                const int lane = tid & 31, warp = tid >> 5;
+                const unsigned mask = __ballot_sync(0xffffffffU, zero);
+                if (lane == 0) warp_totals[warp] = __popc(mask);
+                __syncthreads();
+                const int above =
+                    __reduce_add_sync(0xffffffffU, lane > warp ? warp_totals[lane] : 0);
+                const int after   = above + __popc(mask & (~1U << lane));
+                const bool select = tid < nv && (!zero || after >= nv - kTopPools);
+                const unsigned word =
+                    __ballot_sync(0xffffffffU, select || (tid == nv && end % kPool));
+                if (lane == 0 && warp < sel.words) row_out[warp] = word;
+                return;
+            }
+        } else
+#endif
+            __syncthreads();
         const unsigned high_mask = pass == 0 ? 0U : ~0U << (kShift[pass] + kBits[pass]);
         const auto count         = [&](int j, unsigned key) {
             if (j < nv && (pass != 0 || key != 0) && (key & high_mask) == prefix)
@@ -1194,6 +1365,17 @@ __global__ void __launch_bounds__(kSelectThreads)
                 k = fill_equal<RegisterRows>(bits + base, equal, len, k, warp_totals);
                 __syncthreads();
             }
+        }
+    }
+    if constexpr (Filtered) {
+        if (filtered) {
+            const int tail = end / kPool;
+            for (int w = tid; w < sel.words; w += kSelectThreads)
+                row_out[w] = end % kPool && w == (tail >> 5) ? 1U << (tail & 31) : 0U;
+            __syncthreads();
+            if (tid < nv && (bits[tid >> 5] & (1U << (tid & 31))))
+                atomicOr(row_out + (ordinal >> 5), 1U << (ordinal & 31));
+            return;
         }
     }
     // Every visible word has one writer. Publish the unfinished pool and the
@@ -1491,7 +1673,7 @@ Qwen4QsaSelection qwen4_qsa_allocate_selection(WorkspaceArena& arena, std::int32
 void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
                              const Qwen4QsaIndexNorms& norms, const Qwen4QsaRows& rows,
                              const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream,
-                             const Qwen4QsaSelection* all) {
+                             const Qwen4QsaSelection* all, std::int32_t query_begin) {
     constexpr const char* op = "qwen4_qsa_index_prepare";
     const int width = index_k.ne[1], batch = index_k.ne[2];
     const bool queries = query.data != nullptr || index_q.data != nullptr;
@@ -1532,6 +1714,21 @@ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
             <<<dim3(pools, batch), kPrepareThreads, 0, stream>>>(
                 nullptr, static_cast<const __nv_bfloat16*>(index_k.data), nullptr,
                 static_cast<const float*>(norms.k_norm.data), norms.eps, freq, r, both, nullptr);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    if (query_begin) {
+        if (!queries || query_begin < 0 || query_begin >= width || batch != 1 || r.valid)
+            throw std::invalid_argument(std::string(op) + ": invalid query suffix");
+        const SuffixCache suffix{c, query_begin};
+        const int groups = 1 + (pools - 1) / 4;
+        qsa_prepare_warp_kernel<true, SuffixCache>
+            <<<groups + (width - query_begin), kPrepareThreads, 0, stream>>>(
+                static_cast<const __nv_bfloat16*>(index_q.data),
+                static_cast<const __nv_bfloat16*>(index_k.data),
+                static_cast<const float*>(norms.q_norm.data),
+                static_cast<const float*>(norms.k_norm.data), norms.eps, freq, r, suffix,
+                static_cast<float*>(query.data));
         CUDA_CHECK(cudaGetLastError());
         return;
     }
@@ -1591,10 +1788,20 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     else if (s.pools <= 16 * kSelectThreads)
         select = qsa_select_kernel<16, false, true>;
 #endif
-    if (shared > 48 * 1024) {
+    // The limit before opt-in includes the static warp totals and rank
+    // record in addition to the dynamic histogram and bitmap.
+    const bool opt_in = shared >= 48 * 1024 - 256;
+    if (opt_in) {
         CUDA_CHECK(cudaFuncSetAttribute(select, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                         static_cast<int>(shared)));
     }
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 120
+    constexpr auto filtered = qsa_select_kernel<1, false, false>;
+    const bool long_row     = s.pools >= 65536 && s.pools < 262144;
+    if (long_row && opt_in)
+        CUDA_CHECK(cudaFuncSetAttribute(filtered, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                        static_cast<int>(shared)));
+#endif
     // The rows in tiles of the scores' rows (#1577): each tile's scores, then its selection.
     for (s.row0 = 0; s.row0 < width; s.row0 += s.score_rows) {
         const int tile = std::min(s.score_rows, width - s.row0);
@@ -1654,6 +1861,24 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
             launch_score<16, 64, 4>(q, r, c, s, stream);
 #endif
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+#    if NINFERNO_BUILD_ARCH == 120
+        if (long_row && tile <= 8 / batch) {
+            // At least 2,048 words per row. Every sector histogram and
+            // the list each fit in the unpublished output, in sequence.
+            static_assert(kListStart + kSelectThreads <= 65536 / 32);
+            const int sectors = s.pools / kSectorPools;
+            const dim3 grid(sectors, tile, batch);
+            qsa_sector_votes<<<grid, 256, 0, stream>>>(r, s);
+            CUDA_CHECK(cudaGetLastError());
+            qsa_sector_boundary<<<dim3(1, tile, batch), 256, 0, stream>>>(r, s, sectors);
+            CUDA_CHECK(cudaGetLastError());
+            qsa_sector_gather<<<grid, kSelectThreads, 0, stream>>>(r, s);
+            CUDA_CHECK(cudaGetLastError());
+            filtered<<<dim3(tile, batch), kSelectThreads, shared, stream>>>(r, s);
+            CUDA_CHECK(cudaGetLastError());
+            continue;
+        }
+#    endif
         // The narrow CTA needs enough rows to hide digit-scan latency.
         if (s.pools <= 2048 && std::int64_t(tile) * batch >= device_class().wave(3)) {
             auto compact =
@@ -1668,6 +1893,9 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
         if (tile <= 32 / batch && s.pools > kTopPools && s.pools <= 2 * kSelectThreads) {
             kernel =
                 s.pools <= kSelectThreads ? qsa_select_kernel<1, true> : qsa_select_kernel<2, true>;
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+            if (s.pools <= kTopPools + 32) kernel = qsa_select_kernel<1, true, true, true>;
+#endif
         }
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
         if (s.pools > 2048 && s.pools <= 4096 &&

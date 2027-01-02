@@ -111,6 +111,13 @@ struct MtpDecodeIngress {
     // (DecodeGraphExecutable::parts_unrun).
     std::int32_t run_all_steps = 0;
     std::array<ops::SamplingConfig, kMaximumConcurrency> sampling{};
+    // Append to keep all established offsets. Warmup and unprepared
+    // calls use every raw id until the host supplies this round's limits.
+    std::array<std::int32_t, kMaximumConcurrency> raw_columns = [] {
+        std::array<std::int32_t, kMaximumConcurrency> out{};
+        out.fill(INT32_MAX);
+        return out;
+    }();
 };
 
 struct MtpDecodeEgress {
@@ -181,6 +188,13 @@ struct DFlashDecodeIngress {
     std::array<ops::SamplingConfig, kMaximumConcurrency> sampling{};
     // Stamped on the round's drafts when they reach the host (DFlashDecodeEgress::drafts).
     std::uint32_t round_epoch = 0;
+    // Append to keep all established offsets. Warmup and unprepared
+    // calls use every raw id until the host supplies this round's limits.
+    std::array<std::int32_t, kMaximumConcurrency> raw_columns = [] {
+        std::array<std::int32_t, kMaximumConcurrency> out{};
+        out.fill(INT32_MAX);
+        return out;
+    }();
 };
 
 struct DFlashDecodeEgress {
@@ -360,6 +374,7 @@ struct MtpDecodeState {
     Tensor state_destination_slots;
     Tensor rope_deltas;
     Tensor run_all_steps; // [1]
+    const std::int32_t* raw_columns     = nullptr;
     const ops::SamplingConfig* sampling = nullptr;
     Tensor licensed_tokens;
     Tensor licensed_counts;
@@ -430,6 +445,7 @@ struct DFlashDecodeState {
     Tensor active_lanes;
     Tensor state_source_slots;
     Tensor state_destination_slots;
+    const std::int32_t* raw_columns     = nullptr;
     const ops::SamplingConfig* sampling = nullptr;
     Tensor licensed_tokens;
     Tensor licensed_counts;

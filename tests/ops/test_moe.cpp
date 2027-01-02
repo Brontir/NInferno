@@ -816,6 +816,25 @@ int check_shared_gate() {
                 a.rows   = 1;
                 a.out[0] = output.data;
                 a.ld[0] = a.segment_end[0] = 1;
+                if (k == 2048 && build_features().mma_bf16_native) {
+                    const auto single = result([&] {
+                        if (!g::try_single_row_staged(a, context.stream))
+                            throw std::runtime_error("shared gate staged path not exercised");
+                    });
+                    for (int i = 0; i < g::staged_schedule_count(); ++i) {
+                        const auto tile = g::staged_schedule_info(i);
+                        if (tile.rows != 64 || tile.tokens != 64 || !g::staged_fits(i)) continue;
+                        const auto full = result(
+                            [&] { g::launch_staged(i, g::Epilogue::Store, a, context.stream); });
+                        if (single != full)
+                            throw std::runtime_error("shared gate staged order mismatch");
+                    }
+                    auto misaligned = a;
+                    misaligned.ldx++;
+                    if (g::try_single_row_staged(misaligned, context.stream))
+                        throw std::runtime_error("shared gate accepted unaligned rows");
+                }
+
                 for (int schedule : schedules) {
                     const auto stock = result([&] {
                         g::launch_rmma_bf16(schedule, g::Epilogue::Store, a, context.stream);
@@ -2907,6 +2926,36 @@ int check_borrowed_slots() {
         a.chunks[q]      = 1;
         ++a.chunks_per_expert;
     }
+    {
+        constexpr int layers = ops::kMoeLoanLayers;
+        DeviceBuffer targets(layers * tables.bytes);
+        check(cudaMemsetAsync(targets.p, 0, targets.bytes, s), "clear loan tables");
+        std::vector<Ptr> expected(layers * n * planes), actual(expected.size());
+        m::LoanBatch batch{};
+        for (int l = 0; l < layers; ++l) {
+            auto layer      = a;
+            const int count = 257 - 13 * l;
+            for (int q = 0; q < planes; q += 3)
+                layer.tables[q / 3] = static_cast<Ptr*>(targets.p) + (l * planes + q) * n;
+            batch.layers[l] = m::loan_entry(layer, count);
+            for (int i = 0; i < count; ++i) {
+                if (owner[i] < 0) continue;
+                for (int q = 0; q < planes; ++q)
+                    if (q % 3 != 1)
+                        expected[(l * planes + q) * n + owner[i]] =
+                            a.cache.bank[q] + owner[i] * stride;
+            }
+        }
+        m::launch_loan_batch(batch, layers, s);
+        check(cudaMemcpyAsync(actual.data(), targets.p, targets.bytes, cudaMemcpyDeviceToHost, s),
+              "read loan tables");
+        check(cudaStreamSynchronize(s), "check loan prefixes");
+        if (actual != expected) {
+            std::cerr << "expert loan changed a different layer or slot\n";
+            return 1;
+        }
+    }
+
     constexpr int first = 4;
     for (int count : {63, 64, 65, 257}) {
         check(cudaMemsetAsync(tables.p, 0, tables.bytes, s), "clear cache table");

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <span>
 #include <string>
 
 namespace ninferno::ops {
@@ -344,6 +345,17 @@ struct MoeConfig {
 /// the layer has no device cache or its banks stay in the file.
 bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int* ids,
                   int assignments, int ctas, cudaStream_t stream);
+
+/// Loan prefixes from distinct layers of the same cache, on one
+/// stream. Each layer retains its own table and device-side owner map.
+inline constexpr int kMoeLoanLayers = 16;
+
+struct MoeLoan {
+    const MoeWeights* weights;
+    int count;
+};
+
+void moe_lend_batch(std::span<const MoeLoan> layers, cudaStream_t stream);
 
 /// The slots [first, first + count) of a layer's device cache lent to other work (#2335): their
 /// experts' table entries point at the bank until moe_take_back, which copies them into their slots

@@ -154,6 +154,9 @@ int hash_context_case(const RefHparams& hp, const char* label) {
                                  host.data() + std::size_t(j) * std::size_t(hp.heads()));
     }
     failures += verify_exact((std::string(label) + " host rows").c_str(), host, expected);
+    std::fill(host.begin(), host.end(), -1);
+    ops::qwen4_ple_hash_rows(h, context.data(), host.data(), columns);
+    failures += verify_exact((std::string(label) + " host block").c_str(), host, expected);
     // device, context form
     auto dctx = to_device_i32(context);
     DeviceBuffer drows(expected.size() * 4);
@@ -598,6 +601,40 @@ void run_post(const PostWeights& w, PostDevice& d, const CallInputs& in, int T, 
     if (normalized) { *normalized = from_device_f32(dnorm, std::size_t(kChannels) * N); }
 }
 
+// Four unrelated sequences, including a prompt shorter than one
+// stride. Compare every residual and history lane to serial post calls.
+int post_joint_case() {
+    constexpr int n  = 1 + 8 + 17 + 39;
+    const auto w     = make_post_weights(562u);
+    const auto input = make_inputs(n, 563u);
+    const auto key = to_device_bf16(input.key), value = to_device_bf16(input.value);
+    auto a = to_device_f32(input.res), b = to_device_f32(input.res);
+    const int stride = kHistory * kChannels;
+    std::vector<float> state(4 * stride);
+    fill_uniform(state, 564u, -.5f, .5f);
+    auto base = to_device_f32(state), group = to_device_f32(state);
+    DeviceBuffer scratch(ops::qwen4_ple_post_workspace_bytes(n, kHidden));
+    const Tensor k(key.p, DType::BF16, {kChannels, n}), v(value.p, DType::BF16, {kHidden, n});
+    Tensor x(a.p, DType::FP32, {kHidden, 4, n}), y(b.p, DType::FP32, {kHidden, 4, n});
+    Tensor work(scratch.p, DType::FP32, {static_cast<int>(scratch.bytes / 4)});
+    ops::Qwen4PlePrompt prompts[4]{};
+    int first = 0, i = 0;
+    for (int count : {1, 8, 17, 39}) {
+        const int offset = (3 - i) * stride;
+        prompts[i++]     = {static_cast<float*>(group.p) + offset, count};
+        auto res         = x.slice(2, first, count);
+        const ops::Qwen4PleConvState st{static_cast<float*>(base.p) + offset, stride, nullptr};
+        ops::qwen4_ple_post(k.slice(1, first, count), v.slice(1, first, count), res, res, w.op, st,
+                            {}, count, 1, work, nullptr);
+        first += count;
+    }
+    const ops::Qwen4PleConvState st{static_cast<float*>(group.p), stride, nullptr};
+    ops::qwen4_ple_post(k, v, y, y, w.op, st, {}, n, 1, work, nullptr, prompts);
+    cuda_synchronize();
+    return from_device<float>(a, input.res.size()) != from_device<float>(b, input.res.size()) ||
+           from_device<float>(base, state.size()) != from_device<float>(group, state.size());
+}
+
 std::vector<History> random_history(int B, std::uint32_t seed, bool zero_first) {
     std::vector<History> h(static_cast<std::size_t>(B));
     std::mt19937 rng(seed);
@@ -632,6 +669,47 @@ int post_chain_case(const std::vector<int>& calls, int B, bool fused, bool in_pl
         }
     }
     return failures;
+}
+
+int post_cuts_case() {
+    constexpr int n  = 1 + 3 + 18 + 7 + 35;
+    const auto w     = make_post_weights(641u);
+    const auto input = make_inputs(n, 642u);
+    const auto key = to_device_bf16(input.key), value = to_device_bf16(input.value);
+    auto a = to_device_f32(input.res), b = to_device_f32(input.res);
+    const int stride = kHistory * kChannels;
+    std::vector<float> state(5 * stride);
+    fill_uniform(state, 643u, -.5f, .5f);
+    auto base = to_device_f32(state), group = to_device_f32(state);
+    DeviceBuffer scratch(ops::qwen4_ple_post_workspace_bytes(n, kHidden));
+    const Tensor k(key.p, DType::BF16, {kChannels, n}), v(value.p, DType::BF16, {kHidden, n});
+    Tensor x(a.p, DType::FP32, {kHidden, 4, n}), y(b.p, DType::FP32, {kHidden, 4, n});
+    Tensor work(scratch.p, DType::FP32, {static_cast<int>(scratch.bytes / 4)});
+    DeviceContext context;
+    ops::Qwen4PleCuts cuts{};
+    int at = 0, i = 0;
+    for (int count : {1, 3, 18, 7, 35}) {
+        const int offset = (4 - i) * stride;
+        if (i == 0 || i == 3) cuts.rows[cuts.count++].begin = at;
+        auto& row     = cuts.rows[cuts.count - 1];
+        auto* history = static_cast<float*>(base.p) + offset;
+        if (row.count)
+            CUDA_CHECK(cudaMemcpyAsync(history, history + stride, stride * sizeof(float),
+                                       cudaMemcpyDeviceToDevice, context.stream));
+        row.history[row.count] = static_cast<float*>(group.p) + offset;
+        row.end[row.count++]   = at + count - row.begin;
+        auto res               = x.slice(2, at, count);
+        const ops::Qwen4PleConvState st{history, stride, nullptr};
+        ops::qwen4_ple_post(k.slice(1, at, count), v.slice(1, at, count), res, res, w.op, st, {},
+                            count, 1, work, context.stream);
+        at += count;
+        ++i;
+    }
+    const ops::Qwen4PleConvState st{static_cast<float*>(group.p), stride, nullptr, &cuts};
+    ops::qwen4_ple_post(k, v, y, y, w.op, st, {}, n, 1, work, context.stream);
+    context.synchronize();
+    return from_device<float>(a, input.res.size()) != from_device<float>(b, input.res.size()) ||
+           from_device<float>(base, state.size()) != from_device<float>(group, state.size());
 }
 
 // The conv's shape carries its layout: a taps-major [8192, 4] tensor (the GDN conv's layout, which
@@ -983,6 +1061,7 @@ int main(int argc, char** argv) {
     }
     failures += gather_case(QType::GGML_IQ4_NL, 8, true, 57u);
     failures += gather_case(QType::Q8_G32_FP16, 8, true, 59u);
+    failures += post_joint_case();
     // plain calls: a sequence start, then decode steps and a verify-width call on one state
     failures += post_chain_case({1, 1, 3, 8}, 1, false, false, 61u);
     failures += post_chain_case({3, 1, 8}, 3, true, true, 67u);
@@ -992,6 +1071,7 @@ int main(int argc, char** argv) {
     // all nine saved planes through a multi-row continuation.
     failures += post_chain_case({3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 9}, 6, true, true, 14635u);
     failures += post_layout_case(77u);
+    failures += post_cuts_case();
     failures += post_chunked_case({5, 16, 1, 42}, 79u);
     failures += post_chunked_case({7, 9, 2, 30, 1}, 83u);
     for (int width : {3, 4, 5, 16, 64}) {

@@ -3,15 +3,18 @@
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "models/qwen3_5/program/sparse_bias.h"
 #include "models/qwen3_5/program/context_clock.h"
+#include "models/qwen3_5/program/long_penalty.h"
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/graph_execution.h"
 #include "models/qwen3_5/program/planning/graph_profiles.h"
 #include "models/qwen3_5/program/planning/copy_finder.h"
 #include "models/qwen3_5/program/penalty_counts.h"
+#include "models/qwen3_5/program/long_bias.h"
 #include "core/debug_poison.h"
 #include "core/nvtx.h"
 #include "core/device.h"
+#include "ninferno/ops/speculative_round.h"
 #include "ninferno/ops/position.h"
 #include "ninferno/ops/scalar.h"
 #include "ninferno/ops/prepare_ragged_prefix.h"
@@ -73,6 +76,7 @@ void poison_ingress_tail(MtpDecodeIngress& in, std::size_t rows, std::size_t dra
     poison_tail(in.draft_caps, rows, *byte);
     poison_tail(in.current_extents, rows, *byte);
     poison_tail(in.verify_extents, rows, *byte);
+    poison_tail(in.raw_columns, rows, *byte);
     poison_tail(in.target_valid_columns, rows, *byte);
     poison_tail(in.current_drafts, rows * draft_window, *byte);
     poison_tail(in.target_rope_positions, rows * width, *byte);
@@ -348,7 +352,10 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
         const std::span<const TokenId> tokens = request.prefill->prompt.token_ids;
         const std::size_t answer              = tokens.size() - answered_tokens;
         if (!install_penalty_counts(static_cast<std::int32_t*>(counts.data),
-                                    model.traits().public_tokens, tokens, answer, device.stream)) {
+                                    model.traits().public_tokens, tokens, answer, device.stream) &&
+            !try_long_penalty_counts(static_cast<std::int32_t*>(counts.data),
+                                     model.traits().public_tokens, tokens, answer, work,
+                                     device.stream)) {
             const auto domain = static_cast<std::size_t>(model.traits().public_tokens);
             token_counts_host_.assign(domain, 0);
             for (std::size_t i = 0; i < tokens.size(); ++i) {
@@ -375,7 +382,9 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
         Tensor table = logit_bias_table.slice(1, static_cast<std::int32_t>(sequence.lane), 1)
                            .view({model.traits().public_tokens});
         if (!install_sparse_bias(static_cast<float*>(table.data), model.traits().public_tokens,
-                                 logit_bias, device.stream)) {
+                                 logit_bias, device.stream) &&
+            !try_long_bias(static_cast<float*>(table.data), model.traits().public_tokens,
+                           logit_bias, work, device.stream)) {
             logit_bias_host_.assign(static_cast<std::size_t>(model.traits().public_tokens), 0.0F);
             for (const LogitBias& entry : logit_bias) {
                 logit_bias_host_[static_cast<std::size_t>(entry.token)] = entry.bias;
@@ -1436,6 +1445,9 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         mtp_host_ingress->state_destination_slots[row] = selectors.destination;
         mtp_host_ingress->rope_deltas[row]             = sequence.rope_delta;
         mtp_host_ingress->sampling[row] = masks.config(part.rows[row], request.sampling_host);
+        // Includes every possible side column, even before DFlash chooses its tree.
+        mtp_host_ingress->raw_columns[row] = ops::raw_winner_columns(
+            mtp_host_ingress->sampling[row], static_cast<int>(verified + 1U));
         ensure_sequence_kv_mapped(sequence, frontier + verified + 1,
                                   backend_kv_cache() != nullptr
                                       ? std::min(capacity, frontier + extent + drafting.depth)
@@ -1619,6 +1631,9 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         dflash_host_ingress->state_source_slots[row] = selectors.source;
         dflash_host_ingress->state_destination_slots[row] = selectors.destination;
         dflash_host_ingress->sampling[row] = masks.config(part.rows[row], request.sampling_host);
+        // Includes every possible side column, even before DFlash chooses its tree.
+        dflash_host_ingress->raw_columns[row] = ops::raw_winner_columns(
+            dflash_host_ingress->sampling[row], static_cast<int>(room + 1U));
         ensure_sequence_kv_mapped(sequence, frontier + std::max(extent, room) + 1U,
                                   backend_kv_cache() ? frontier : 0U);
     }

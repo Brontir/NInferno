@@ -317,6 +317,8 @@ bool launch_volta_cutlass(WeightCodec codec, Epilogue epilogue, const GemmArgs& 
 
 // Staged register MMA (generic_staged.cu): BF16 weights only.
 void launch_staged(int schedule, Epilogue epilogue, const GemmArgs& args, cudaStream_t stream);
+// A one-row shared expert score under a staged BF16 Store schedule.
+[[nodiscard]] bool try_single_row_staged(const GemmArgs& args, cudaStream_t stream);
 
 // NVFP4 A16 in shared-memory activation tiles (generic_nvfp4_tiled.cu), summing in the order of
 // the register MMA with WarpsK = classes (1, 4 or 8).

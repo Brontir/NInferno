@@ -111,6 +111,23 @@ __device__ __forceinline__ float sigmoid_approx(float x) {
     return rcp_approx(1.0F + e);
 }
 
+// A chunk with no head reader still owes the MTP and checkpoint residual.
+// Match the int8 mix's up tile, including the intervening half round trip.
+__global__ void finish_half_carry(const __half2* res, const __nv_bfloat162* block,
+                                  const float* inject, __nv_bfloat162* out, int pairs) {
+    constexpr float u = kQwen4HcHalfUnit;
+    const int i       = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= pairs) return;
+    constexpr int width = 2048 / 2;
+    const int row       = i / width;
+    const float h       = 2.0F * sigmoid_approx(inject[row]);
+    const float2 b      = __bfloat1622float2(block[(row / S) * width + (i % width)]);
+    const float2 a      = __half22float2(res[i]);
+    const float2 r =
+        __half22float2(__floats2half2_rn(fmaf(h, b.x, a.x * u) / u, fmaf(h, b.y, a.y * u) / u));
+    out[i] = __floats2bfloat162_rn(r.x * u, r.y * u);
+}
+
 // The largest code: of gamma R' an int8, of lo the two of 256 high + low, each an operand of an
 // int8 MMA of its own. (With lo in one the KL divergence from the exact mode grew by a quarter,
 // with gamma R' in two it did not fall.)
@@ -1241,3 +1258,27 @@ void int8_mix(const Int8Mix& mix, WorkspaceArena& workspace, cudaStream_t stream
 }
 
 } // namespace ninferno::ops::hc
+
+namespace ninferno::ops {
+
+void qwen4_hc_finish_carry(const Qwen4HcEntryInputs& entry, Tensor& carried, cudaStream_t stream) {
+    const auto& r = entry.residual;
+    const auto& x = entry.block_out;
+    const auto& j = entry.inject;
+    const int t   = r.ne[1];
+    if (entry.kind != Qwen4HcEntry::Combine || t <= 0 || t > 524287 || r.dtype != DType::FP16 ||
+        x.dtype != DType::BF16 || j.dtype != DType::FP32 || carried.dtype != DType::BF16 ||
+        r.ne[0] != 8192 || x.ne[0] != 2048 || j.ne[0] != 4 || carried.ne[0] != 8192 ||
+        x.ne[1] != t || j.ne[1] != t || carried.ne[1] != t || !r.is_contiguous() ||
+        !x.is_contiguous() || !j.is_contiguous() || !carried.is_contiguous()) {
+        throw std::invalid_argument(
+            "qwen4_hc_finish_carry: expected a compact four-stream half head");
+    }
+    const int pairs = t * 4096;
+    hc::finish_half_carry<<<pairs / 256, 256, 0, stream>>>(
+        static_cast<const __half2*>(r.data), static_cast<const __nv_bfloat162*>(x.data),
+        static_cast<const float*>(j.data), static_cast<__nv_bfloat162*>(carried.data), pairs);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+} // namespace ninferno::ops

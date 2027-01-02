@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace ninferno::ops {
 
@@ -206,5 +207,20 @@ struct GdpPlanes {
 [[nodiscard]] bool try_gdp_commit(const Tensor& k, const Tensor& v, const Tensor& g,
                                   const Tensor& beta, const Tensor& source, Tensor& destination,
                                   cudaStream_t stream);
+
+struct GdnPrompt {
+    Tensor source;
+    Tensor destination;
+    std::int32_t end;
+};
+
+// One normalized prefill call per row on the supplied contiguous Q/K/V and gate planes.
+// 'end' is the exclusive column in those planes. The rows have independent states and must
+// have the same head counts and storage. The same disjointness rules as gated_delta_net
+// apply. Returns false before launching if unsupported or without enough unused scratch.
+[[nodiscard]] bool try_gated_delta_net_prompts(const Tensor& q, const Tensor& k, const Tensor& v,
+                                               const Tensor& g, const Tensor& beta, float scale,
+                                               std::span<const GdnPrompt> rows, WorkspaceArena& ws,
+                                               Tensor& out, DeviceExecutionView execution);
 
 } // namespace ninferno::ops

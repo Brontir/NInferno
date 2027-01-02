@@ -459,6 +459,29 @@ struct Fixture {
         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, batch}),
                                      Tensor(d_ik.p, DType::BF16, {128, width, batch}), norms(),
                                      rows, cache, query, stream);
+        if (batch == 1 && all_live && width >= 16) {
+            // The suffix can start inside a pool. Its queries retain the original
+            // ranks and the same call must still produce every completed pool.
+            const int begin = width - 3;
+            DeviceBuffer scratch(std::size_t(width) * 512 * sizeof(float));
+            scratch.fill(0x55);
+            Tensor suffix(scratch.p, DType::FP32, {128, 4, width, 1});
+            cuda_synchronize(stream);
+            auto expected = from_device<std::uint32_t>(query.data, std::size_t(width) * 512);
+            std::fill_n(expected.begin(), std::size_t(begin) * 512, 0x55555555U);
+            const auto full_pools = from_device<std::uint16_t>(d_pooled.p, pool_values);
+            auto reset            = to_device(pools_before);
+            auto copy             = cache;
+            copy.pooled.data      = reset.p;
+            ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, 1}),
+                                         Tensor(d_ik.p, DType::BF16, {128, width, 1}), norms(),
+                                         rows, copy, suffix, stream, nullptr, begin);
+            cuda_synchronize(stream);
+            check(from_device<std::uint32_t>(scratch.p, expected.size()) == expected,
+                  label + ": partial query writes");
+            check(from_device<std::uint16_t>(reset.p, pool_values) == full_pools,
+                  label + ": every pool across a dense cut");
+        }
         DeviceArena selected(ops::qwen4_qsa_selection_bytes(max_keys, width, batch) + (1 << 20));
         const auto masked_bytes = [&](int rows_planned) {
             return ops::qwen4_qsa_masked_attention_workspace_bytes(
@@ -1288,8 +1311,8 @@ void selection_chunks(cudaStream_t stream, int stripe = 0) {
     auto valid = to_device_i32({live}), table_row = to_device_i32({0});
     DeviceBuffer tail(128 * 4 * sizeof(std::uint16_t)), tail_pos(sizeof(int));
     // Both sides of the register-tile and streaming capacity boundaries.
-    for (int pools :
-         {513, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16384, 16385, 33337, 66067}) {
+    for (int pools : {513, 514, 543, 544, 545, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193,
+                      16384, 16385, 33337, 66067}) {
         if (stripe && pools != 2049 && pools != 4096) continue;
         const int max_keys = 4 * pools + 3;
         const int pages = (pools + 16) / 16, words = (pools + 32) / 32;
@@ -1309,6 +1332,10 @@ void selection_chunks(cudaStream_t stream, int stripe = 0) {
                 // A one-hot query preserves this ordering across the four
                 // heads. Resolve bins at several scales and with ties.
                 if (i == 7) return (j * 3011 + 17) % 4096;
+                // A short list of exactly 1,024 tied winners, then one
+                // too many. Cross a 4,096-score sector boundary.
+                if (pools >= 65536 && (i == 8 || i == 9))
+                    return j >= 32768 - 512 && j < 32768 + 512 + i - 8 ? 2176 : 0;
                 if (i == 8) return (j / 17) % 113;
                 return (j * 5 + 13) % 32;
             };
@@ -1907,6 +1934,20 @@ int main(int argc, char** argv) {
             h.seed     = ties ? 4301 : 4302;
             cases.push_back(h);
         }
+        // Long, single-sequence sparse unions. Check both codecs and
+        // both ends of a live group, including an inactive tail.
+        for (auto storage : {KvCacheStorage::BFloat16, KvCacheStorage::Fp8E4M3Row256}) {
+            Case h;
+            h.storage      = storage;
+            const bool fp8 = storage == KvCacheStorage::Fp8E4M3Row256;
+            h.name         = fp8 ? "union_fp8_131073" : "union_bf16_131072";
+            h.width        = fp8 ? 8 : 1;
+            h.valid        = {fp8 ? 7 : 1};
+            h.contexts     = {fp8 ? 131073 : 131072};
+            h.gate         = true;
+            h.seed         = fp8 ? 5321 : 5322;
+            cases.push_back(h);
+        }
         // Under the invariant route profile: decode, verify and more rows than one launch takes,
         // with inert rows.
         for (const int heads : {16, 24})
@@ -1924,6 +1965,18 @@ int main(int argc, char** argv) {
                 e.seed    = seed++;
                 cases.push_back(e);
             }
+        // Short uniform Qwen4 prompt continuations share an INT8 launch
+        // across independent sequences. Keep different histories and tails.
+        for (int width : {1, 4}) {
+            Case joint;
+            joint.name     = "int8_continuations_T" + std::to_string(width);
+            joint.width    = width;
+            joint.contexts = {2055, 2459, 4095, 4096, 5099, 3097, 2056, 4097};
+            joint.storage  = KvCacheStorage::Int8Group64;
+            joint.gate     = true;
+            joint.seed     = 7381 + width;
+            cases.push_back(joint);
+        }
         // BF16 grouped cache reads with an inert tail. The widest case
         // crosses from the grouped plan into the full tiled producer.
         // Several rows take at most 16 columns each (the execution contract).

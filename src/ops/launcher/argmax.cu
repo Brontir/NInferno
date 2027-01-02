@@ -91,7 +91,8 @@ void argmax_launch(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
 }
 
 void argmax_verification_launch(const Tensor& logits, Tensor& out, std::int32_t valid_rows,
-                                int width, const SamplingConfig* configs, cudaStream_t stream) {
+                                int width, const SamplingConfig* configs, cudaStream_t stream,
+                                const std::int32_t* raw_columns) {
     const int n = logits.ne[1], batch = n / width;
     // Preserve at least 256 full blocks after doubling the coarse tile.
     const auto tiles = static_cast<std::int64_t>(valid_rows / 4096) * n;
@@ -101,9 +102,15 @@ void argmax_verification_launch(const Tensor& logits, Tensor& out, std::int32_t 
         return;
     }
     const dim3 grid(div_up(valid_rows, 4096), width, batch);
-    argmax_tiled_atomic_kernel<16, false, 4096, true><<<grid, 256, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(logits.data), static_cast<std::int32_t*>(out.data),
-        valid_rows, logits.ne[0], configs);
+    auto submit = [&](const auto* requests) {
+        argmax_tiled_atomic_kernel<16, false, 4096, true><<<grid, 256, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(logits.data), static_cast<std::int32_t*>(out.data),
+            valid_rows, logits.ne[0], requests);
+    };
+    if (raw_columns)
+        submit(raw_columns);
+    else
+        submit(configs);
     CUDA_CHECK(cudaGetLastError());
 }
 

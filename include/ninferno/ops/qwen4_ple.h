@@ -10,7 +10,7 @@
 //   linear              key = ple_key emb [4H, N], value = ple_value emb [H, N] (BF16
 //                       weights through ops::linear; one [5H, H] call when the two weights
 //                       are stored as one parent, key rows first)
-//   qwen4_ple_post      gate, norms, dilated causal conv, SiLU, residual add      (one launch)
+//   qwen4_ple_post      gate, norms, dilated causal conv, SiLU, residual add
 //   qwen4_ple_commit    speculative rounds only: the accepted branch into the conv state
 //
 // Columns: N = T * B, column j = b * T + t (B sequences of T rows each, as llama.cpp's equal-length
@@ -23,6 +23,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace ninferno::ops {
 
@@ -74,7 +75,9 @@ struct Qwen4PleHash {
  * as the reference stores ple_embd_token in the cell; that holds for the predecessors too.
  * Host form: the reference of the device Ops and the rows of a host-side gather.
  */
-void qwen4_ple_hash_rows(const Qwen4PleHash& hash, const std::int32_t* context, std::int32_t* rows);
+// The host buffers cover consecutive columns, each with ngram inputs and heads() output rows.
+void qwen4_ple_hash_rows(const Qwen4PleHash& hash, const std::int32_t* context, std::int32_t* rows,
+                         std::int32_t columns = 1);
 
 /**
  * Where a call finds its columns' n-gram contexts. Exactly one form is set.
@@ -148,6 +151,21 @@ struct Qwen4PleWeights {
     float eps = 1e-6F;
 };
 
+/// A packed call with intermediate capture points. Each row has one
+/// original history and up to two extra snapshots. The first pointer is
+/// both input and first output. All outputs are disjoint [4H,9] planes.
+/// Ends are relative to the row's start, in increasing order.
+struct Qwen4PleCuts {
+    struct Row {
+        float* history[3];
+        int end[3];
+        int begin, count;
+    };
+
+    Row rows[8];
+    int count;
+};
+
 /**
  * Each sequence's conv history: the FP32 [4H, 9] plane (channel fastest; column i holds the conv
  * input 9 - i rows before the next row, i = 8 the latest) at data + slot * slot_stride, slot =
@@ -158,6 +176,9 @@ struct Qwen4PleConvState {
     float* data               = nullptr;
     std::int64_t slot_stride  = 0; // floats
     const std::int32_t* slots = nullptr;
+    // Plain post only. For a packed H=2048 capture call (B=1, 1..127 columns per
+    // piece), use the supplied host descriptors in place of data and omit slots.
+    const Qwen4PleCuts* cuts = nullptr;
 };
 
 /**
@@ -175,6 +196,13 @@ struct Qwen4PleRound {
 
 /// FP32 scratch of qwen4_ple_post at N columns of hidden width H (H / 4 N bytes: 512 N at H 2048).
 [[nodiscard]] std::size_t qwen4_ple_post_workspace_bytes(std::int32_t columns, std::int32_t hidden);
+
+/// A complete prompt in a joint post call and the beginning of its
+/// independent nine-plane history. Counts are in packed column order.
+struct Qwen4PlePrompt {
+    float* history;
+    std::int32_t columns;
+};
 
 /**
  * Op: the PLE layer after its two projections (llama.cpp build_ple), per column j and stream s:
@@ -198,13 +226,16 @@ struct Qwen4PleRound {
  * 16-byte-aligned column stride (row views of one [10240, N] projection output). residual_in,
  * residual_out: contiguous FP32 [H, 4, N], the same storage or disjoint. workspace: FP32
  * qwen4_ple_post_workspace_bytes(N). T >= 1, B >= 1. FP32 arithmetic; residual_out is FP32.
- * One cooperative launch (CUDA-graph capturable), no host synchronization.
+ * CUDA-graph capturable, no host synchronization. With prompts, use
+ * B = 1, T = sum(columns), H of 2048 or 2560 and a plain round. The
+ * 4..8 segments have 1..127 columns each and disjoint histories
+ * addressed by prompts instead of state. Two regular launches.
  */
 void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residual_in,
                     Tensor& residual_out, const Qwen4PleWeights& weights,
                     const Qwen4PleConvState& state, const Qwen4PleRound& round,
                     std::int32_t rows_per_sequence, std::int32_t sequences, const Tensor& workspace,
-                    cudaStream_t stream);
+                    cudaStream_t stream, std::span<const Qwen4PlePrompt> prompts = {});
 
 /**
  * Op: commit a speculative round's accepted branch. tips: device I32 [B], the last accepted row of

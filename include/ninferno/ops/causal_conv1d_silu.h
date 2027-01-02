@@ -3,6 +3,7 @@
 #include "core/tensor.h"
 
 #include <cuda_runtime.h>
+#include <span>
 
 namespace ninferno::ops {
 
@@ -39,6 +40,20 @@ void causal_conv1d_silu(const Tensor& x, const Tensor& weight, const Tensor& con
 void causal_conv1d_silu_split(const Tensor& x, const Tensor& weight, const Tensor& conv_state_in,
                               Tensor& conv_state_out, Tensor& out0, Tensor& out1, Tensor& out2,
                               cudaStream_t stream);
+
+// As causal_conv1d_silu_split on each adjacent independent prompt, with
+// four to eight prompt histories. An exact alias within one pair is OK.
+// Return false without launching for unsupported geometry or dependencies.
+struct CausalConvPrompt {
+    Tensor input;
+    Tensor output;
+    int length;
+};
+
+[[nodiscard]] bool try_causal_conv1d_short_prompts(const Tensor& x, const Tensor& weight,
+                                                   std::span<const CausalConvPrompt> prompts,
+                                                   Tensor& q, Tensor& k, Tensor& v,
+                                                   cudaStream_t stream);
 
 /**
  * Snapshot form for B independent sequences. `x` and `out` are contiguous BF16 [C,W,B],

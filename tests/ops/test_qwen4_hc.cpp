@@ -459,7 +459,26 @@ int half_residual_case(const Pair& w, int T, std::uint32_t seed) {
     check(first, run(start, DType::FP32, DType::FP32, {T}), "the first FP16 residual");
     const DeviceBuffer wide = to_device_f32(half_values(first.residual, n));
     const Got full          = run(wide, DType::FP32, DType::FP32, {T});
-    check(run(first.residual, DType::FP16, DType::FP16, {T}), full, "one call");
+    const auto combined     = run(first.residual, DType::FP16, DType::FP16, {T});
+    check(combined, full, "one call");
+    if (!inject && H == 2048) {
+        DeviceBuffer carry(n * 2);
+        Tensor dst(carry.p, DType::BF16, {K, T});
+        const ops::Qwen4HcEntryInputs entry{
+            Qwen4HcEntry::Combine, Tensor(first.residual.p, DType::FP16, {K, T}),
+            Tensor(d_block.p, DType::BF16, {H, T}), Tensor(d_inj.p, DType::FP32, {S, T})};
+        ops::qwen4_hc_finish_carry(entry, dst, nullptr);
+        cuda_synchronize();
+        const auto got      = from_device<std::uint16_t>(carry, n);
+        const auto expected = half_values(combined.residual, n);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (got[i] != f32_to_bf16(expected[i])) {
+                std::cerr << "FAIL: " << label << " BF16 carry at " << i << '\n';
+                ++failures;
+                break;
+            }
+        }
+    }
     if (T > 60) {
         check(run(first.residual, DType::FP16, DType::FP16, {1, 2, 3, 5, 8, 9, 17, T - 45}), full,
               "calls of several widths");

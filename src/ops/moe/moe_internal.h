@@ -902,6 +902,36 @@ void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream);
 // beside the previous layer's kernels).
 void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t stream);
 
+// A loan needs the owner map and original bank, not the copy plan
+// or an admission policy. The final layer can lend a partial prefix.
+struct LoanEntry {
+    const int* owner;
+    const std::uint8_t** table[kExpertPlanes / 3];
+    const std::uint8_t* source[kExpertPlanes];
+    std::size_t stride[kExpertPlanes];
+    int count, planes, experts;
+};
+
+struct LoanBatch {
+    LoanEntry layers[kMoeLoanLayers];
+};
+
+inline LoanEntry loan_entry(const StageArgs& a, int count) {
+    LoanEntry row{};
+    row.owner   = a.cache.expert_of;
+    row.count   = count;
+    row.planes  = a.planes;
+    row.experts = a.experts;
+    for (int q = 0; q < a.planes; ++q) {
+        row.source[q]    = a.chunks[q] ? a.cache.bank[q] : nullptr;
+        row.stride[q]    = a.cache.plane[q];
+        row.table[q / 3] = const_cast<const std::uint8_t**>(a.tables[q / 3]);
+    }
+    return row;
+}
+
+void launch_loan_batch(const LoanBatch& layers, int count, cudaStream_t stream);
+
 // moe_lend and moe_take_back (ninferno/ops/moe.h), for the slots [first, first + count).
 void launch_lend(const StageArgs& args, int first, int count, cudaStream_t stream);
 void launch_take_back(const StageArgs& args, int first, int count, int ctas, cudaStream_t stream);

@@ -11,6 +11,7 @@
 #include <cuda/atomic>
 #include <cuda_bf16.h>
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops {
 
@@ -62,15 +63,20 @@ struct alignas(Items > 8 ? 16 : 2 * Items) ArgmaxPack {
     __nv_bfloat16 values[Items];
 };
 
-template <int Items, bool Striped = false, int Tile = kArgmaxBlock, bool Verify = false>
+template <int Items, bool Striped = false, int Tile = kArgmaxBlock, bool Verify = false,
+          class Request = SamplingConfig>
 __launch_bounds__(Tile / Items) __global__
     void argmax_tiled_atomic_kernel(const __nv_bfloat16* logits, std::int32_t* out,
                                     std::int32_t valid_rows, std::int32_t physical_rows,
-                                    const SamplingConfig* cfg = nullptr) {
-    // Positive-temperature acceptance uses the sampling lists directly.
-    // All threads in a CTA verify the same request.
+                                    const Request* cfg = nullptr) {
     if constexpr (Verify) {
-        if (__ldg(&cfg[blockIdx.z].temperature) > 0.0F) return;
+        // A prepared request supplies the number of unadjusted raw
+        // ids acceptance may read. It can change on each replay.
+        if constexpr (std::is_same_v<Request, std::int32_t>) {
+            if (static_cast<int>(blockIdx.y) >= __ldg(cfg + blockIdx.z)) return;
+        } else {
+            if (__ldg(&cfg[blockIdx.z].temperature) > 0.0F) return;
+        }
     }
     const std::int32_t t          = Verify ? blockIdx.z * gridDim.y + blockIdx.y : blockIdx.y;
     const std::int64_t base       = static_cast<std::int64_t>(t) * physical_rows;

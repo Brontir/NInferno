@@ -10,9 +10,23 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace ninferno::models::qwen3_5::execution {
+
+// A Qwen4 joint prompt is already packed on the device. Only the two
+// predecessors of each row need to come from its original host span.
+struct Qwen4PromptBorders {
+    struct Border {
+        int begin, end, previous, older, slot;
+    };
+
+    Border rows[8];
+};
+
+void qwen4_prompt_windows(const Qwen4PromptBorders& borders, int count, int columns, const int* ids,
+                          int* context, int* slots, cudaStream_t stream);
 
 class Qwen4EngramStage; // qwen4_engram.h
 
@@ -64,17 +78,66 @@ struct Qwen4RuntimeState {
 // Whether this build has the QSA Ops (until then Qwen4 attends densely).
 [[nodiscard]] bool qwen4_qsa_available() noexcept;
 
+// MTP consumes the next token in each independent prompt. Only the last
+// token of a span can come from the host or a compact sampling result.
+struct Qwen4Shift {
+    struct Boundary {
+        int last, sample, next, backend;
+    };
+
+    Boundary ends[8];
+};
+
+void qwen4_prepare_backend(const Qwen4Shift& shift, int rows, int tokens, const int* ids,
+                           const int* sampled, int* shifted, int* backend, cudaStream_t stream);
+
 // Binds the history plane (conv_rows PLE rows, then the aux row) and allocates the working token
 // history for its slots and the QSA tails of trunk_layers + mtp_layers layers over table_rows KV
 // table rows (again whenever the plane or the geometry differs from the bound one).
 void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_t conv_rows,
                       std::int32_t trunk_layers, std::int32_t mtp_layers, std::int32_t table_rows);
 
+// End-of-call state of a packed text prefill. Each prompt owns
+// one disjoint working table row and token history slot. All cuts
+// target distinct auxiliary rows. end is exclusive in packed columns.
+struct Qwen4TailCut {
+    float* aux;
+    int end;
+    int tokens[2];
+};
+
+struct Qwen4TailPrompt {
+    const std::int32_t* row;
+    int home;
+    int begin;
+    Qwen4TailCut cuts[3];
+};
+
+// Publish complete prompt pieces only. Every piece retains its own
+// image. Working tokens and trunk tails end at the last cut. The
+// MTP layer, if bound, is not part of this operation.
+[[nodiscard]] bool qwen4_publish_prompt_tails(Qwen4RuntimeState& state, const Tensor& keys,
+                                              const Tensor& ranks, const Tensor& positions,
+                                              std::span<const Qwen4TailPrompt> prompts,
+                                              cudaStream_t stream);
+
 // Slots of a plane with the layout of Qwen4RuntimeState::conv_history: a state the sequence takes
 // later (PrefillAheadLayout::history).
+
+// On a prompt with no intermediate image, the final two tokens are known
+// on the host. Carry them through the store instead of staging an H2D copy.
+struct Qwen4TokenTail {
+    int latest, previous;
+};
+
 struct Qwen4StatePlace {
     float* plane              = nullptr; // null: conv_history, at the call's own slots
     const std::int32_t* slots = nullptr; // device I32 [B]
+    const Qwen4TokenTail* prompt = nullptr; // host pair, one trunk row only
+};
+
+struct Qwen4Sources {
+    int from[8];
 };
 
 // Before a call: each sequence's working token history (at slots[b]) and its trunk QSA tails (at
@@ -83,7 +146,8 @@ struct Qwen4StatePlace {
 // three). Device I32
 // [B] slots and rows. `mtp`: the MTP block's tail alone, at its own KV rows.
 void qwen4_state_load(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
-                      std::int32_t sequences, cudaStream_t stream, bool mtp = false);
+                      std::int32_t sequences, cudaStream_t stream, bool mtp = false,
+                      const Qwen4Sources* sources = nullptr);
 void qwen4_state_store(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
                        std::int32_t sequences, std::int32_t axes, cudaStream_t stream,
                        bool mtp = false, const Qwen4StatePlace& place = {});
@@ -95,6 +159,12 @@ void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bi
 
 // out[k, t] = BF16_RNE(residual[k, t]): the FP32 residual as the BF16 hidden the program carries.
 void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream);
+
+
+// The reuse bridge has one column even on an exact prompt hit. Values
+// travel with the launch, so the caller may release its host RoPE triple.
+void qwen4_bridge_inputs(int position, const int* rope, int slot, int* at, int* axes, int* count,
+                         int* destination, cudaStream_t stream);
 
 // The MTP block's eh_proj input (llama.cpp graph_mtp): for every column t and stream s,
 //   out[0:H, s, t]  = rmsnorm(embedding[:, t]) * enorm
@@ -122,5 +192,18 @@ void qwen4_return_slots(Qwen4RuntimeState& state, const std::int32_t* destinatio
 void qwen4_ple_advance_tokens(Qwen4RuntimeState& state, const std::int32_t* tokens,
                               std::int32_t rows, std::int32_t sequences, const std::int32_t* slots,
                               cudaStream_t stream);
+
+// The state, history and column-count selectors for up to eight pieces.
+// Each pointed-to scalar is a separate I32 allocated in the prompt's workspace.
+struct Qwen4PieceWords {
+    struct Word {
+        std::int32_t* address;
+        std::int32_t value;
+    };
+
+    Word words[24];
+};
+
+void qwen4_write_piece_words(const Qwen4PieceWords& pack, int count, cudaStream_t stream);
 
 } // namespace ninferno::models::qwen3_5::execution

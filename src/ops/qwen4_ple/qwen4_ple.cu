@@ -818,6 +818,63 @@ __global__ void ple_stream_kernel(PostArgs a) {
     }
 }
 
+// Later tiles use only gates and values from this call. The first
+// three warps stage all nine old planes before replacing any of them:
+// a short cut can shift a plane between different dilation residues.
+__global__ void ple_capture_sweep(PostArgs a, const __grid_constant__ Qwen4PleCuts cuts) {
+    constexpr int width = 32, steps = 6;
+    const auto& group = cuts.rows[blockIdx.z];
+    const int first = group.begin, n = group.end[group.count - 1];
+    const int r = threadIdx.x / width, lane = threadIdx.x % width;
+    const int c = blockIdx.x * width + lane, s = c / a.hidden, i = c % a.hidden;
+    const int start = blockIdx.y * 3 * steps;
+    if (start >= n) return;
+    __shared__ float initial[9][width];
+    if (start == 0) {
+#pragma unroll
+        for (int j = 0; j < 3; j++)
+            initial[r + 3 * j][lane] = group.history[0][(r + 3 * j) * a.channels + c];
+        __syncthreads();
+    }
+    const float wn       = a.norm_conv[c];
+    const float4 weights = reinterpret_cast<const float4*>(a.conv)[c];
+    auto value           = [&](int t) {
+        return __bfloat162float(a.value[std::int64_t(first + t) * a.value_ld + i]);
+    };
+    auto normalized = [&](int t) {
+        if (t < 0) return initial[9 + t][lane];
+        return value(t) * a.part[(first + t) * 4 + s].y * wn;
+    };
+    const int t = start + r;
+    float x[steps + 3];
+#pragma unroll
+    for (int j = 0; j < 3; j++) x[j] = normalized(t - 9 + 3 * j);
+#pragma unroll
+    for (int j = 0; j < steps; j++) {
+        const int row = t + 3 * j;
+        if (row < n) {
+            const auto part = a.part[(first + row) * 4 + s];
+            const float v   = value(row);
+            x[j + 3]        = v * part.y * wn;
+            float y         = weights.w * x[j + 3];
+            y               = fmaf(weights.z, x[j + 2], y);
+            y               = fmaf(weights.y, x[j + 1], y);
+            y               = fmaf(weights.x, x[j], y);
+            const auto at   = std::int64_t(first + row) * a.channels + c;
+            a.r_out[at]     = a.r_in[at] + (v * part.x + y * sigmoid(y));
+        }
+    }
+    if (start == 0) {
+        for (int p = 0; p < group.count; p++) {
+#pragma unroll
+            for (int j = 0; j < 3; j++) {
+                const int plane                          = r + 3 * j;
+                group.history[p][plane * a.channels + c] = normalized(group.end[p] - 9 + plane);
+            }
+        }
+    }
+}
+
 template <int Rows>
 __global__ void ple_chain_sweep_kernel(PostArgs a) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
@@ -948,12 +1005,24 @@ void need_columns_bf16(const Tensor& t, int rows, int columns, const char* op, c
 
 } // namespace
 
-void qwen4_ple_hash_rows(const Qwen4PleHash& hash, const std::int32_t* context,
-                         std::int32_t* rows) {
+void qwen4_ple_hash_rows(const Qwen4PleHash& hash, const std::int32_t* context, std::int32_t* rows,
+                         std::int32_t columns) {
     check_hash(hash, "qwen4_ple_hash_rows");
-    long long ctx[kQwen4PleMaxNgram];
-    cut_window(hash, context, ctx);
-    for (int head = 0; head < hash.heads(); ++head) { rows[head] = head_row(hash, ctx, head); }
+    if (columns < 0) throw std::invalid_argument("qwen4_ple_hash_rows: negative column count");
+    for (int j = 0; j < columns; j++) {
+        long long ctx[kQwen4PleMaxNgram];
+        cut_window(hash, context, ctx);
+        // All heads of a given order use the same mixed window.
+        std::uint64_t mixed = std::uint64_t(ctx[0]) * hash.multipliers[0];
+        int head            = 0;
+        for (int i = 1; i < hash.ngram; i++) {
+            mixed ^= std::uint64_t(ctx[i]) * hash.multipliers[i];
+            for (int h = 0; h < hash.heads_per_ngram; ++h, ++head)
+                rows[head] = std::int32_t(mixed % hash.head_vocab[head] + hash.head_offsets[head]);
+        }
+        context += hash.ngram;
+        rows += hash.heads();
+    }
 }
 
 void qwen4_ple_rows(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std::int32_t columns,
@@ -1030,11 +1099,110 @@ std::size_t qwen4_ple_post_workspace_bytes(std::int32_t columns, std::int32_t hi
     return std::size_t(columns) * (kQwen4PleStreams * hidden / kPostThreads) * sizeof(float4);
 }
 
+namespace {
+struct PackedPost {
+    float* state[8];
+    int start[9];
+};
+
+// Keep each 256-channel sum in the order of its eight original
+// warp sums. Each pair of warps stages half a chunk per warp.
+template <int Chunks>
+__global__ void packed_gate_kernel(PostArgs a) {
+    const int row = blockIdx.x / 4, s = blockIdx.x % 4, warp = threadIdx.x / 32,
+              lane  = threadIdx.x % 32;
+    const int chunk = warp / 2, side = warp % 2;
+    const int col = 128 * warp + lane;
+    __shared__ float4 red[Chunks][8];
+#pragma unroll
+    for (int q = 0; q < 4; q++) {
+        const int c = s * a.hidden + col + q * 32;
+        float k     = __bfloat162float(a.key[std::int64_t(row) * a.key_ld + c]);
+        float r     = a.r_in[std::int64_t(row) * a.channels + c];
+        float v     = __bfloat162float(a.value[std::int64_t(row) * a.value_ld + col + q * 32]);
+        float4 w    = {warp_sum(k * k), warp_sum(r * r),
+                       warp_sum((k * a.norm_key[c]) * (r * a.norm_query[c])), warp_sum(v * v)};
+        if (lane == 0) red[chunk][side * 4 + q] = w;
+    }
+    __syncthreads();
+    __shared__ float4 partial[Chunks], squares[Chunks];
+    if (threadIdx.x < Chunks) {
+        const int i = threadIdx.x;
+        float4 sum  = red[i][0];
+#pragma unroll
+        for (int j = 1; j < 8; j++) {
+            sum.x += red[i][j].x;
+            sum.y += red[i][j].y;
+            sum.z += red[i][j].z;
+        }
+        partial[i] = sum;
+        squares[i] = make_float4(red[i][0].w + red[i][1].w, red[i][2].w + red[i][3].w,
+                                 red[i][4].w + red[i][5].w, red[i][6].w + red[i][7].w);
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float sk = 0, sr = 0, sd = 0, sv = 0;
+#pragma unroll
+        for (int i = 0; i < Chunks; i++) {
+            sk += partial[i].x;
+            sr += partial[i].y;
+            sd += partial[i].z;
+            sv += squares[i].x;
+            sv += squares[i].y;
+            sv += squares[i].z;
+            sv += squares[i].w;
+        }
+        const float h  = 1.f / float(a.hidden);
+        const float rk = 1.f / sqrtf(sk * h + a.eps), rq = 1.f / sqrtf(sr * h + a.eps);
+        const float sc      = sd * rk * rq / sqrtf(float(a.hidden));
+        const float sg      = sc > 0 ? 1.f : sc < 0 ? -1.f : 0.f;
+        const float g       = sigmoid(sg * sqrtf(fmaxf(fabsf(sc), 1.e-6f)));
+        a.part[row * 4 + s] = make_float4(g, g / sqrtf(g * g * (sv * h) + a.eps), 0.f, 0.f);
+    }
+}
+
+// A group handles one residue of the stride-three convolution.
+// Its three values form a shift register regardless of prompt length.
+template <int Channels>
+__global__ void packed_history_kernel(PostArgs a, const __grid_constant__ PackedPost rows) {
+    const int b = blockIdx.y, c = blockIdx.x * Channels + threadIdx.x % Channels,
+              r      = threadIdx.x / Channels;
+    const int stream = c / a.hidden, i = c % a.hidden, first = rows.start[b],
+              n          = rows.start[b + 1] - first;
+    float* const history = rows.state[b] + c;
+    const float wn       = a.norm_conv[c];
+    const auto weight    = reinterpret_cast<const float4*>(a.conv)[c];
+    float u = history[r * a.channels], v = history[(r + 3) * a.channels],
+          w = history[(r + 6) * a.channels];
+    for (int t = r; t < n; t += 3) {
+        const auto factor = a.part[(first + t) * 4 + stream];
+        float x           = __bfloat162float(a.value[std::int64_t(first + t) * a.value_ld + i]);
+        float newest      = x * factor.y * wn;
+        float z           = weight.w * newest;
+        z                 = fmaf(weight.z, w, z);
+        z                 = fmaf(weight.y, v, z);
+        z                 = fmaf(weight.x, u, z);
+        const auto at     = std::int64_t(first + t) * a.channels + c;
+        a.r_out[at]       = a.r_in[at] + (x * factor.x + z * sigmoid(z));
+        u                 = v;
+        v                 = w;
+        w                 = newest;
+    }
+    // When the prompt is not a multiple of three the writer and
+    // reader of a history plane belong to different warp groups.
+    __syncthreads();
+    const int q                   = (r + 3 - (n % 3)) % 3;
+    history[q * a.channels]       = u;
+    history[(q + 3) * a.channels] = v;
+    history[(q + 6) * a.channels] = w;
+}
+} // namespace
+
 void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residual_in,
                     Tensor& residual_out, const Qwen4PleWeights& weights,
                     const Qwen4PleConvState& state, const Qwen4PleRound& round,
                     std::int32_t rows_per_sequence, std::int32_t sequences, const Tensor& workspace,
-                    cudaStream_t stream) {
+                    cudaStream_t stream, std::span<const Qwen4PlePrompt> prompts) {
     constexpr const char* op = "qwen4_ple_post";
     const int T = rows_per_sequence, B = sequences;
     need(T >= 1 && B >= 1, op, "T and B must be positive");
@@ -1089,6 +1257,32 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     a.parents     = round.parents;
     a.normalized  = round.normalized;
     a.part        = static_cast<float4*>(workspace.data);
+    if (!prompts.empty()) {
+        need(B == 1 && (hidden == 2048 || hidden == 2560) && !a.parents && !a.normalized &&
+                 prompts.size() >= 4 && prompts.size() <= 8,
+             op, "expected four to eight independent text prompts");
+        PackedPost packed{};
+        int row = 0, first = 0;
+        for (const auto& p : prompts) {
+            need(p.history && p.columns >= 1 && p.columns <= 127, op,
+                 "expected a history and 1..127 columns per prompt");
+            packed.state[row]   = p.history;
+            packed.start[row++] = first;
+            first += p.columns;
+        }
+        need(first == N, op, "the prompt columns must cover the call");
+        packed.start[row] = N;
+        a.channels        = channels;
+        a.hidden          = hidden;
+        if (hidden == 2048)
+            packed_gate_kernel<8><<<N * 4, 512, 0, stream>>>(a);
+        else
+            packed_gate_kernel<10><<<N * 4, 640, 0, stream>>>(a);
+        CUDA_CHECK(cudaGetLastError());
+        packed_history_kernel<32><<<dim3(channels / 32, row), 96, 0, stream>>>(a, packed);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     a.T           = T;
     a.B           = B;
     a.N           = N;
@@ -1096,6 +1290,34 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     a.chunks      = hidden / kPostThreads;
     a.blocks      = kQwen4PleStreams * a.chunks;
     a.channels    = channels;
+
+    if (state.cuts) {
+        const auto& cuts = *state.cuts;
+        need(B == 1 && hidden == 2048 && !state.slots && !a.parents && !a.normalized &&
+                 cuts.count >= 1 && cuts.count <= 8,
+             op, "expected one to eight plain Qwen4 prompt rows");
+        int columns = 0, longest = 0;
+        for (int b = 0; b < cuts.count; ++b) {
+            const auto& group = cuts.rows[b];
+            need(group.begin == columns && group.count >= 1 && group.count <= 3, op,
+                 "invalid prompt capture range");
+            int last = 0;
+            for (int j = 0; j < group.count; j++) {
+                need(group.history[j] && group.end[j] > last && group.end[j] <= last + 127, op,
+                     "invalid prompt capture");
+                last = group.end[j];
+            }
+            columns += last;
+            longest = std::max(longest, last);
+        }
+        need(columns == T, op, "captured prompts must cover the input");
+        ple_stream_kernel<8><<<N * 4, 256, 0, stream>>>(a);
+        CUDA_CHECK(cudaGetLastError());
+        ple_capture_sweep<<<dim3(channels / 32, (longest + 17) / 18, cuts.count), 96, 0, stream>>>(
+            a, cuts);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
 
     // No speculative record or tree. The first three residue classes
     // can publish all nine planes from the last nine values directly.

@@ -114,6 +114,47 @@ The branch test `tests/models/qwen3_5/test_mtp_prompt.cpp` passed as a standalon
   include large 1.000x paired and 0.994x strict (602/850 slower, minimum 0.919x), tail 1.000x
   paired and 0.993x strict (547/780 slower, minimum 0.926x).
 
+### Reset the sliding drafter's occupied slot across every layer
+
+- **Regime.** Qwen StateStore reserve_reset and reset of a DFlash
+  state image zero a K and V slot per layer, including all cached
+  padding. The planner interleaves planes of a fixed layer size.
+- **Prediction.** Verify the device-only planes are regular, then
+  issue one pitched fill. Include one-slot contiguous and multiple
+  slots with untouched data. Target 3× on the smaller two-head
+  image, expect less on DFlash2 eight-head planes. Measure full
+  request to completion, including validation, using eager submits.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean of at least 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+
+- **Confirmation.** Recheck both small and large D128 planes
+  with Tensor-level slicing and neighboring slots. Use odd
+  lane counts and a displaced first layer. Keep a generic
+  fallback for nonuniform layer strides and oversized pitches.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  1.431x, 70/80 at 1.05x or better, 9 below 1.0x, minimum 0.992x. The weakest cell was RTX 4060 Ti integer4096 K=8, rows=1.
+- **Scope.** The 3× target was missed. For smaller two-head images,
+  1.691x, 40/40 at 1.05x or better, 0 below 1.0x, minimum 1.195x. Eight heads yielded 1.210x, 30/40 at 1.05x or better, 9 below 1.0x, minimum 0.992x.
+  The separate mapped checkpoint experiment lost too much at longer
+  frontiers. The proposed host path keeps the CUDA copy engine.
+- **Host checkpoint transfer.** The rejected mapped path lost on
+  wider frontiers. Instead use the current packed host planes
+  as depth slices for pitched CUDA copies. Require uniform
+  device and host strides. For split planes use this only
+  for integral slices and retain the original DMA for the
+  other plane. Include larger frontiers, and full planes.
+
+- **Confirmation.** Reuse the proven K/V pitch for saves and
+  restores as well. Test integral layers and split integer planes
+  with a nonintegral code stride. Verify the untouched ranges
+  at new checkpoint frontiers, including a full ring and
+  unaligned widths. Include both host pin methods.
+- **Measured.** Across both directions and both pin methods,
+  1.136x, 172/360 at 1.05x or better, 8 below 1.0x, minimum 0.986x. At live frontiers through 128 rows, 1.262x, 150/180 at 1.05x or better, 0 below 1.0x, minimum 1.003x.
+  Full and larger partial transfers together gave 1.021x, 22/180 at 1.05x or better, 8 below 1.0x, minimum 0.986x.
+
 ### Spread short BF16 batch appends below half a wave
 
 - **Regime.** D256 BF16 batch append, >=8 token heads per sequence and <=1 per SM across the batch. The gap map has no isolated row for this attention-side
@@ -297,6 +338,34 @@ Measured with the same dispatch above. The separate fill result is recorded in t
   744 cases cleared 1.05x, 0 lost and the weakest reached 1.014x.
   Both arms passed the independent reference and byte checks.
 
+### Build independent Qwen4 n-gram windows at joint prompt boundaries
+
+- **Regime.** Qwen4-35B-A3B joint prefill, 2–8 clients, 3-grams on RTX 5090. The earlier
+  unsplit PLE proposal never handles this path. No isolated gap-map row. At aeca5ceaa
+  qwen4_prefill_rows loops over every column and uploads the result and slots separately.
+- **Law.** For T columns, n = 3 and B clients, replace 3T host insertions plus two H2D
+  copies of 12T + 4B bytes with O(B) border words, one grid on resident IDs and O(1)
+  host work per checkpoint. Keep the two tail words available to the checkpoint consumer.
+- **Prediction.** 0.08–0.33 of current preparation time for T >= 512 and 0.2–0.8 for
+  short inputs. Compare complete context/slot creation including host work and extraction
+  of piece tails. Also time an optimistic upload with the host windows prepared.
+- **Acceptance.** Require exact windows, slots and tails, including resumed sequences,
+  ragged pieces and missing predecessors. At least 1.05x aggregate on valid joint calls.
+  No change to other n-grams, the disk stage or a single-prompt input.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 3919, 8663. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 3.271 | 1.439 | 2.275 | 2.270 | 360/360 | 0 | 1.485 |
+| Seed 3919 | 3.177 | 1.430 | 2.225 | 2.220 | 180/180 | 0 | 1.592 |
+| Seed 8663 | 3.368 | 1.448 | 2.327 | 2.321 | 180/180 | 0 | 1.485 |
+| T ≥ 512 | 4.203 | 1.476 | 2.851 | 2.843 | 200/200 | 0 | 1.875 |
+| T < 512 | 2.392 | 1.394 | 1.716 | 1.713 | 160/160 | 0 | 1.485 |
+| Prebuilt host control | 2.496 | 1.437 | 1.739 | 1.735 | 360/360 | 0 | 1.436 |
+
+The long-input aggregate falls short of the prediction of at most 0.33 of baseline time. The short group lands inside the forecast. This passes the 1.05× acceptance rule but stays outside the 3× primary set.
+
 ### Double-buffer unsaturated 64-row Inkling 2 prompt CTAs
 
 - **Regime.** D128/G3 prompt calls where at most one four-warp CTA is needed per SM and two tile buffers fit. The gap map has no isolated row for this attention-side
@@ -337,6 +406,35 @@ Measured with the same dispatch above. The separate fill result is recorded in t
   The confirmation ranged from 1.048x to 1.078x per GPU.
   710 cases cleared 1.05x, 0 lost and the weakest reached 1.000x.
   Both arms passed the independent reference and byte checks.
+
+### Expose intermediate Qwen4 PLE histories without serial checkpoint copies
+
+- **Regime.** Qwen4-35B-A3B prefill with intra-request checkpoints, hidden 2048 on RTX 5090.
+  No gap-map row covers the per-piece execution loop at aeca5ceaa. The packed independent
+  prompt path cannot run on pieces whose histories depend on their predecessor.
+- **Law.** For P pieces in a chain, P post calls plus P-1 copies of 9 × 8192 FP32 elements.
+  A later history equals the preceding nine normalized rows with negative indices in the
+  initial state. Publish every checkpoint directly from those immutable values, so the first
+  state is read before any write to it. Keep the original accumulation order at each token.
+- **Prediction.** 0.10–0.33 of serial post time on 3–8 checkpoint pieces of 1–64 columns.
+  Time all gates, convolution, histories and transfers, including a two-piece control and
+  lengths above 64. Acceptance requires at least 1.05x aggregate on the tested active route
+  and exact output including all history planes. Preserve independent prompts and unsupported
+  sizes on their existing route.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 9997, 7311. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 47.270 | 9.597 | 4.926 | 4.924 | 432/432 | 0 | 1.688 |
+| Seed 7311 | 46.671 | 9.428 | 4.952 | 4.948 | 216/216 | 0 | 1.688 |
+| Seed 9997 | 47.877 | 9.768 | 4.901 | 4.899 | 216/216 | 0 | 1.693 |
+| 3–8 pieces, width ≤ 64 | 44.311 | 7.971 | 5.560 | 5.557 | 280/280 | 0 | 2.387 |
+| Two pieces | 24.372 | 7.664 | 3.181 | 3.179 | 72/72 | 0 | 1.688 |
+| Width > 64 | 94.010 | 20.407 | 4.606 | 4.604 | 96/96 | 0 | 3.185 |
+| Disjoint residual control | 46.749 | 9.506 | 4.919 | 4.916 | 216/216 | 0 | 1.705 |
+
+Across three to eight segments with width up to 64 the strict ratio was 5.557×, within the predicted time interval. The two-piece series has less room. Its floor is 1.688×. The serial comparison validates the capture mapping bit for bit but does not independently validate model mathematics.
 
 ### Send Inkling 2 filtered K and V directly to the prompt cache
 
@@ -629,6 +727,29 @@ length, so the sliding gain alone would overstate the benefit.
   groups include flat 1.213x (0/48 slower, minimum 1.166x), narrow 1.313x (0/48 slower,
   minimum 1.253x), peaked 1.308x (0/48 slower, minimum 1.252x), sweep 1.641x (0/48 slower,
   minimum 1.570x).
+
+### Pack short per-tile prefixes for the resident top-eight planner
+
+- **Regime.** At 4097–16383 tokens with 256 experts and top-eight routing,
+  the resident planner replicates the whole route scan up to 32 times,
+  then leaves one thread to emit all jobs for a concentrated expert.
+  The long planner requires 2048 writable entries per tile. A 64-way
+  split here only guarantees 512.
+- **Prediction.** Give 64 tiles 512–2048 choices each. Pack both per-expert
+  metadata words into the unfilled local inverse map, exploiting the
+  bounded tile counts and 8/16/32/64 job widths. Rank each choice locally
+  once, use the job boundary lane to publish, then overwrite the metadata
+  only after a block-wide handoff. Expect 2–4× over the dispatched plan.
+- **Acceptance.** Require the complete plan on RTX 5090, including
+  ticket resets and unused slots, to match an independent CPU solution.
+  Include held-out token counts at each end, full, concentrated and hot
+  route distributions and each job width. Report the strict paired
+  geometric mean over the whole selected grid against the dispatched plan
+  and a repeat of that plan. Accept above 1.05× and record slower cells.
+- **Measured.** RTX 5090 at SM120a, CUDA 12.8.93, 192 held-out
+  cells, 18.516 → 8.983 µs, strict 2.059×, 192/192 reached 1.05×,
+  0 slower, floor 1.105×. The exact oracle passed.
+  The 2–4× prediction holds in aggregate, with only 28/192 reaching 3×.
 
 ### Pack the two BF16 boundaries of the Mamba2 gated norm
 
@@ -1047,6 +1168,24 @@ In the fused 768/1024 vision branch update, the first two Welford subtrees diffe
 
 Measured against 09c65fda6 on generated inputs. All / 4.452 / 3.699 / 1.204× / 142/160 / 0 / 1.007× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). An alternative 128-thread mapping that retained two partial subtrees per lane slowed small grids. The attached CSV retains the two 256-thread arms, and the table reports only the proposed one.
 
+### Stage ragged Qwen4 MTP inputs and the backend rows as one device operation
+
+- **Regime.** Qwen4-35B-A3B joint prompt with MTP, two through eight clients on RTX 5090.
+  No gap-map timing. The joint MTP loop of TextContext::prefill_rows_impl handles each
+  sequence separately, with an independent backend row even for a partial prompt.
+- **Law.** The token column except each row's last is already resident one position ahead.
+  A partial last column comes from the next host token, a final one from the compact draw.
+  Instead of up to three copies per client, publish all boundaries and backend rows in
+  kernel arguments, and reuse the dead, private BF16 head scratch as I32 storage.
+  Preserve the sequential calls of the MTP block and their own KV, positions and tails.
+- **Prediction.** At least 3x over the complete input transfer group, timed eagerly on
+  mixtures of finishing, continuing and single-token rows. Require bitwise agreement on
+  every token and backend row, aggregate gain >=5% and no regression in confirmation.
+  Include independent host allocations and an already-pinned control.
+
+Measured with two RTX 5090 hosts. 19.787 to 2.056 µs, strict 9.610x across 252
+cases, floor 3.002x, 252 at or above 1.05x, 0 slower. The eager input group exceeded the 3x prediction.
+
 ### Gather the winning draft rows in one warp
 
 - **Regime.** DFlash, Gemma and MTP draft top eight. The final block holds up to 256 lists of
@@ -1128,6 +1267,32 @@ Measured against 09c65fda6 on generated inputs. All / 4.452 / 3.699 / 1.204× / 
   lowest primary ratio was 1.427x on RTX 5070 Ti at `4096_0_256_1_16`. Other confirmation
   groups include offset 1.000x paired and 0.996x strict (63/72 slower, minimum 0.980x), short
   1.000x paired and 0.992x strict (424/480 slower, minimum 0.923x).
+
+### Run short sparse Qwen4 prompt continuations as one INT8 batch
+
+- **Regime.** Four to eight concurrent text continuations of equal width
+  (one to four tokens each), starting after the dense cut, through 16,383
+  visible keys. The gap map has no row for this six-launch sequence.
+- **Law.** The joint prompt has already packed contiguous row IDs, positions,
+  projections and gates. A loop serializes one prepare, score, select, KV
+  append, ordered INT8 row attention and merge per sequence. Use their
+  existing batch axes instead. Every attended row follows its own mask and
+  INT8 reduction. Skip unequal lengths, dense or crossing segments, calls
+  with unsupported metadata or insufficient plan capacity, and BF16/FP8 KV.
+- **Prediction.** 2–6× over the serialized six-launch chain on RTX 5090,
+  bounded by aggregate cache bandwidth. No credit for the unchanged dense
+  layers, indexer projection, state commit or output projection.
+- **Acceptance.** Compare all new pools, queries, key/value bytes, scales,
+  selected rows and projected attention outputs to the independent calls
+  byte for byte. Check full masks against host partial sorting with causal
+  tails. Measure ABBA/BAAB eager and graph pairs, padded table rows and
+  mixed starting lengths. Require ≥1.05× paired geometric mean and inspect
+  every slower cell. Report two and three clients as controls.
+
+- **Result.** RTX 5090, CUDA 12.8. Over 640 target cases 89.5185 to
+  19.0377 µs, paired 4.7023×, strict 4.7002×. 640 met
+  1.05×, 0 lost and the weakest reached 2.7378×. See the draft
+  for controls and caveats.
 
 ### Transpose Q scales once per eight rows in parallel INT8 prompt attention
 
@@ -1313,6 +1478,56 @@ Outside the primary interval, 1.676 to 1.704 µs, 0.982×, 0/24 at 1.05× or bet
   830 cases cleared 1.05x, 11 lost and the weakest reached 0.995x.
   Both arms passed the independent reference and byte checks.
 
+### Resolve long Qwen4 logit-bias lists with an in-place winner index
+
+- **Regime.** Qwen4 request setup with long token exclusions or adjustments on
+  RTX 5090. The base aeca5ceaa and the pending short-list proposal both
+  transfer the full dense vocabulary above 256 entries. A literal extension
+  of the latter scans subsequent entries for each token, 32640 potential
+  comparisons in each full 256-entry block. There is no gap-map row.
+- **Law.** For V=248077 and 257..floor(V/8) entries the active list
+  consumes 2056..248072 bytes instead of 992308 bytes. Use the precleared
+  output table as one-based winner indices. Atomic max gives each token's
+  last writer regardless of CTA order. A second grid materializes actual
+  FP32 adjustments after the grid boundary, preserving signed zero.
+- **Prediction.** 0.08–0.40 of existing CPU build plus upload for the
+  whole active range. Require at least 1.05x aggregate without repeatable
+  >5% regression. Compare a stacked short-list extension and a transfer
+  of an already built table too. Test random, clustered, repeated and
+  all-equal IDs, bans, fractional values, both signed zeros and bounds.
+  Include both neighbours and the scratch guard in the byte checks.
+- **Second screen.** All 13 losses against the forced 256-entry transport
+  occurred with a single repeated ID in short lists. Collapse an initial run
+  of identical IDs before validation and transfer. Every discarded entry
+  has the same token as its retained successor. If there is a single
+  survivor, pass that adjustment by value. Predict no more than half
+  the time of forced repeated lists in the previously losing cells. Include
+  partial runs with a later winning rewrite and repeat the original grid.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 6791, 20087. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 44.368 | 7.901 | 5.619 | 5.610 | 300/300 | 0 | 1.602 |
+| Seed 6791 | 42.329 | 7.227 | 5.864 | 5.852 | 150/150 | 0 | 1.630 |
+| Seed 20087 | 46.504 | 8.638 | 5.385 | 5.378 | 150/150 | 0 | 1.602 |
+| V=248077 and 248320 | 52.607 | 8.309 | 6.335 | 6.326 | 260/260 | 0 | 2.240 |
+| V=65536 control | 14.662 | 5.696 | 2.578 | 2.571 | 40/40 | 0 | 1.602 |
+| N=257–1024 | 38.545 | 5.118 | 7.537 | 7.528 | 100/100 | 0 | 2.493 |
+| N>1024 | 47.601 | 9.817 | 4.852 | 4.843 | 200/200 | 0 | 1.602 |
+| parameter controls | 68.927 | 9.046 | 7.622 | 7.608 | 300/300 | 0 | 1.140 |
+| prebuilt controls | 35.589 | 7.900 | 4.507 | 4.498 | 300/300 | 0 | 1.270 |
+| outer controls | 54.427 | 9.723 | 5.612 | 5.593 | 40/40 | 0 | 2.354 |
+| Forced 256, one ID ≤ 517 | 5.321 | 3.923 | 1.357 | 1.353 | 14/14 | 0 | 1.158 |
+| Forced 256, partial run | 62.460 | 9.399 | 6.641 | 6.633 | 60/60 | 0 | 1.140 |
+| Forced 256, other patterns | 103.241 | 10.559 | 9.778 | 9.762 | 180/180 | 0 | 1.610 |
+| First screen, dense | 128.504 | 16.403 | 7.840 | 7.830 | 240/240 | 0 | 1.520 |
+| First screen, forced 256 | 93.074 | 17.959 | 5.185 | 5.178 | 222/240 | 13 | 0.676 |
+| First screen, prebuilt | 103.022 | 16.315 | 6.323 | 6.312 | 239/240 | 1 | 0.997 |
+| Lower per-cell gain across algorithms | 28.797 | 8.455 | 3.408 | 3.400 | 300/300 | 0 | 1.140 |
+
+The proposed path took 0.178 of the current time, inside the predicted 0.08–0.40 range. At 257–517 repeated entries the 1.353× gain over extended short lists was below the second forecast of 2×, though the confirmation had no slower cells. This is once-per-request bias setup. Host and PCIe costs are material and no model throughput gain is claimed.
+
 ### Publish DSA stable indices with two warp ballots
 
 - **Regime.** NemoChonk DSA top 2048, 2050 to 8192 visible keys, resident score rows. The gap map has no isolated row for this attention-side
@@ -1373,6 +1588,27 @@ Outside the primary interval, 1.676 to 1.704 µs, 0.982×, 0/24 at 1.05× or bet
   (+0.00% vs dispatch). No new scratch, encoding or fused path.
   This measures generated data and standalone writes. Grouped attention
   can fuse the write at short widths. No end-to-end speedup is implied.
+
+### Retain Qwen4 prompt keys in registers between trunk commit and image publication
+
+- **Regime.** Qwen4 trunk prefill with two or more pieces, including separate clients and intra-prompt captures. Target 3x on two through eight clients and triple windows in a single prompt. Test 1 to 16 trunk layers with and without a reserved MTP tail. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/models/qwen3_5/execution/qwen4_kernels.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** A CTA owns one prompt and trunk layer. Carry four BF16 key rows through up to three capture cuts. Write directly to each state image and save only the final state back to the working tail. Also publish the host-known token pair. Leave drafter bytes and working three-axis positions untouched. Compare against packed existing commit plus the split state store with prepositioned tokens, excluding host copies from the cost.
+- **Prediction.** 0.07 to 0.35 of the two serial launches per piece. Long projections may leave raw input keys cold and lower the gain. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1620 target cases, median stage time moved from
+  15.3049 to 1.4791 us. The geometric mean paired speedup was 9.068x.
+  The confirmation ranged from 9.107x to 9.914x per GPU.
+  1620 cases cleared 1.05x, 0 lost and the weakest reached 3.025x.
+  Both arms passed the independent reference and byte checks.
+  On multiple clients or three checkpoint pieces the confirmation measured 10.274x over 1008 cases.
+  On one client crossing one capture the confirmation measured 3.321x over 72 cases.
 
 ### One column of Qwen4 PLE can advance its history without a grid rendezvous
 
@@ -2113,6 +2349,29 @@ kernel applies on this capture under both guards.
   lowest primary ratio was 1.430x on RTX 5080 at `8192_0_32_0_0`. Other confirmation groups
   include offset 1.000x paired and 0.998x strict (73/96 slower, minimum 0.987x), tail 1.000x
   paired and 0.997x strict (34/48 slower, minimum 0.985x).
+
+### Compute the shared expert's one-row staged projection without the empty rows
+
+- **Regime.** The Qwen4 35B-A3B shared score in generic MoE is a
+  single BF16 row of 2048 weights. The GB202 prefill table gives that
+  shape a 64 by 64 staged tile. The register-MMA single-row override
+  does not take this family. The single weight row has no useful
+  reuse across the tile's warps along M, and 63 staged rows are zeros.
+- **Prediction.** Give eight token columns to an independent warp.
+  Walk K in the same order, feed aligned runs directly to MMA, and
+  write only the first quad's outputs. Expect a 2–5× geometric speedup
+  over the two staged schedules at prefill widths up to 8192 on
+  RTX 5090. The regular unsplit register MMA can remove staging too,
+  so include the narrow registered schedules as controls.
+- **Acceptance.** Keep generic tuning and every other caller unchanged.
+  Require exact outputs and guards for arbitrary finite inputs and
+  dyadic CPU checks, token tails and strides. Require strict geometric
+  means above 1.05× vs the applicable staged schedule and the narrower
+  control on independent confirmation data. Keep the staged fallback.
+  Performance here is for the shared-score projection only.
+- **Measured.** RTX 5090 at SM120a, CUDA 12.8.93, 60 held-out
+  cells, 18.379 → 4.168 µs, strict 4.406×, 60/60 reached 1.05×,
+  0 slower, floor 2.283×. The exact oracle passed.
 
 ### C. Turing int8 tile: dense `w4a8_kernel` and MoE `moe_w4a8` (#619 steps 7-8)
 - Regime: int8 prefill on sm_75: 30-34 SM clocks per K, against 12 on Ada. MMQ Q4_K reaches 22 % of
@@ -4049,6 +4308,41 @@ My initial four-column split attempt on lengths 4–15 gave 2.443 to 2.236 µs, 
   R8-against-HMMA grid for NVFP4 at T 1-4 runs on the GV100 (cov nvr8gv), and its numbers go here.
 - **Decision.** Kept, on the HMMA route of the NVFP4 calls the dispatch takes it for.
 
+### Stage long Qwen4 repetition inputs once and coalesce the updates by token
+
+- **Regime.** Qwen4 long prompts and resumed generation with repetition,
+  frequency or presence penalties, RTX 5090. The pending 768-word parameter path above aeca5ceaa stops at 4096 words.
+  Above it both the base and the pending overlay clear, scatter and upload a full lane. No gap-map row exists for request setup.
+- **Law.** In a domain V=248077 that means 992308 bytes over PCIe. For
+  4097–floor(V/4) tokens, stage at most one quarter of those bytes in a
+  borrowed arena slice, clear one lane and visit the input once. Within a
+  warp group by token, ballot the prompt/answer split and let the leader
+  set the seen bit and add the exact number of answer occurrences. Even
+  all-equal prompts cannot overflow bit 30. Keep an older-chip fallback.
+- **Prediction.** 0.06–0.32 of ordinary setup time, tapering at the long
+  edge. Include a ready-made host histogram and an experimental extension
+  of the old parameter transport as controls. Require >=1.05x aggregate
+  over the shipped fallback and no repeatable regression beyond 5%.
+  Compare integer bytes on every output and both neighbouring lanes for
+  random, repeated, out-of-range and mixed IDs. No decode throughput claim.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 3919, 9641. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 92.213 | 11.294 | 8.169 | 8.158 | 224/224 | 0 | 2.261 |
+| Seed 3919 | 57.354 | 9.199 | 6.241 | 6.230 | 112/112 | 0 | 2.261 |
+| Seed 9641 | 148.258 | 13.866 | 10.692 | 10.683 | 112/112 | 0 | 4.505 |
+| V=248077 and 248320 | 109.415 | 11.888 | 9.208 | 9.196 | 192/192 | 0 | 2.698 |
+| V=65536 control | 33.043 | 8.301 | 3.982 | 3.977 | 32/32 | 0 | 2.261 |
+| N=4097–16384 | 76.237 | 8.501 | 8.970 | 8.959 | 144/144 | 0 | 2.261 |
+| N>16384 | 129.872 | 18.832 | 6.903 | 6.892 | 80/80 | 0 | 2.698 |
+| parameter controls | 43.410 | 11.313 | 3.837 | 3.833 | 224/224 | 0 | 1.826 |
+| prebuilt controls | 50.680 | 11.288 | 4.492 | 4.486 | 224/224 | 0 | 1.459 |
+| outer controls | 117.173 | 13.010 | 9.015 | 9.002 | 32/32 | 0 | 2.725 |
+
+The aggregate took 0.122 of baseline within the predicted 0.06–0.32 range. The staged variant also beat the extended 768-word transport in all active cells. Host speed and PCIe traffic materially affect the gain. This is once-per-request sampling setup for penalties, with no claim about model throughput.
+
 ### Filter an in-place Inkling prompt through eight four-token warps
 
 - **Regime.** At Inkling 2 block starts the output convolution has no residual and writes its input plane. Static filters with a multiple of 32 channels, at least 32 tokens, and at most four proposed blocks per SM. The gap map has no isolated row for this attention-side
@@ -4288,6 +4582,21 @@ Measured against 81784a18b on generated inputs. All / 3.446 / 3.050 / 1.130× / 
 - **Decision.** Kept, as an intercept in `generic::run`; its route on the selector side (describe,
   goldens, manifests) is #1265.
 
+### Publish the two prompt token IDs with the Qwen4 auxiliary row
+
+- **Regime.** Ordinary single-sequence Qwen4 prefill without a cut in the state image.
+  No separate gap-map row. The last two token IDs are known on the host. A pageable
+  two-word copy immediately precedes the state store.
+- **Law.** The token part of the store reads back exactly those two words. Pass both
+  values in kernel arguments, update the working history and the persistent row together,
+  retaining every QSA layer write. Cut one transfer and the read-after-write dependency.
+- **Prediction.** Over 1.5x for the complete host-to-state submission and execution on
+  RTX 5090 with one or three axes. Require >=1.05x aggregate with full byte equivalence.
+  Include pinned and pageable controls. Split images stay on their existing path.
+
+Measured with two RTX 5090 hosts. 3.807 to 1.913 µs, strict 1.982x across 48
+cases, floor 1.835x, 48 at or above 1.05x, 0 slower. The pageable result clears 1.5x.
+
 ### Elect only draft ids that can affect the two token stripes of a warp
 
 - **Regime.** Speculative partial sampling with count-based penalties at K=7 through 15, with
@@ -4309,6 +4618,29 @@ Measured against 81784a18b on generated inputs. All / 3.446 / 3.050 / 1.130× / 
   include bias-control 0.999x (355/714 slower, minimum 0.948x), collisions 1.065x (13/210
   slower, minimum 0.933x), greedy 1.094x (12/126 slower, minimum 0.941x), raw 0.991x (161/210
   slower, minimum 0.907x), short-prefix 1.003x (76/196 slower, minimum 0.959x).
+
+### Consume a prestaged layer from its job identities alone
+
+- **Regime.** After the first offloaded layer, the next prompt call
+  normally inherits a prestaged bank. The untiled path already holds
+  job identities. The old consumer reads every assignment a second
+  time to mark active experts. A bank with no staging slots left needs
+  no priority order, row counts or copy destinations.
+- **Prediction.** One shared flag per expert, set by the positive jobs
+  in an existing plan on the same stream. A Qwen4 35B-A3B call of
+  1024–4096 tokens at top eight and 32 or 64 columns reads under
+  16% of its old integer traffic. Expect 2–5× over the current
+  single-CTA consumer for 256 experts, and an advantage over forcing
+  the two-kernel grid used on longer prompts.
+- **Acceptance.** Compare all published pointers, plan header, counters,
+  guard slots and unchanged inputs to a CPU oracle. Include sparse and
+  late hits, full and partial caches, both table counts and job widths.
+  Require strict confirmation improvement of at least 1.05× on RTX 5090
+  and report the long-path control. Leave admission, copy planning and
+  tiled calls unchanged. This measures only prestage consumption.
+- **Measured.** RTX 5090 at SM120a, CUDA 12.8.93, 216 held-out
+  cells, 4.660 → 3.353 µs, strict 1.387×, 216/216 reached 1.05×,
+  0 slower, floor 1.077×. The exact oracle passed.
 
 ### Delay global expert offsets until sparse MoE index publication
 
@@ -4955,6 +5287,22 @@ Unprofiled requests (BAAB) matched 2/2 output hashes and counters. Steady genera
 step measured C1 2.6520 → 2.6525 ms (0.9998×), C4 4.2185 → 4.2025 ms (1.0038×), C8 5.5445 →
 5.5230 ms (1.0039×). Prompt ratios were 1.0028×, 1.0019×.
 
+### Copy disjoint Qwen4 histories and load their state rows together
+
+- **Regime.** Joint Qwen4 prompt on RTX 5090 with independent continued sequences that
+  change destination slots. No gap-map cell. The loop in qwen4_prefill_rows does one
+  device copy per changed slot before loading the saved auxiliary rows.
+- **Law.** Each slot is ten FP32 rows of 8192 values. The last row contains the tokens
+  and indexer tails. On disjoint moves read this row from the original slot, scatter the
+  session into its home, and stripe all full-plane copies beside the load, avoiding a
+  stream dependency between the copied auxiliary row and its subsequent read.
+- **Prediction.** 1.4x or more across two to eight moved slots on RTX 5090 with disjoint
+  sources. Require exact full slots, tokens and ten live tails and aggregate >=1.05x.
+  Reject dependencies, wrong geometry and repeated targets. Report the single move separately.
+
+Measured with two RTX 5090 hosts. 11.653 to 2.287 µs, strict 5.091x across 40
+cases, floor 2.822x, 40 at or above 1.05x, 0 slower. The full group clears the estimate.
+
 ### Read Qwen4 recommit tails directly from the saved round
 
 A partial recommit copies a full slot to its destination, then launches a grid to read the just-copied auxiliary bytes into the working token history and the QSA tail cache. There is one saved slot per row. The second grid can directly read the saved one. Measure combining both grids with disjoint CTAs, and distributing tail layers over copy CTAs. Expect at least 1.2x on one to four rows from an eliminated graph node and less waiting on the memory dependency. Require identical copies, tokens, positions and tail data, a separate byte oracle and >=1.05x across GPUs with both positive and skipped row ids. Report five to eight rows separately.
@@ -5355,6 +5703,39 @@ step measured C1 2.6520 → 2.6520 ms (1.0000×), C4 4.2175 → 4.0510 ms (1.041
   The confirmation ranged from 1.052x to 1.081x per GPU.
   518 cases cleared 1.05x, 3 lost and the weakest reached 0.985x.
   Both arms passed the independent reference and byte checks.
+
+### Select the zero cutoff before issuing QSA histogram votes
+
+- **Regime.** Qwen4 decode, verification and narrow prompt tiles, 513–544
+  complete pools. This is the first 32 pools over the causal frontier.
+  Use the short register selector on up to 32 rows in total. The gap map has
+  no row for this integer step.
+- **Law.** In an independent symmetric four-head score a visible pool is
+  zero with probability 1/16. One CTA-wide predicate count can settle the
+  row whenever 512 or fewer scores are positive. Drop excess zeros from
+  high to low pool number, with a ballot per word and one warp reduction.
+  Positive-only rows still use the full existing radix path.
+- **Prediction.** 1.25–2.5× for the complete selection after the score
+  plane on RTX 5090 with four independent rectified heads. Compare against
+  the 1,024-thread tie-ballot path. Expect little gain on positive-only
+  scores. The decision never depends on measured score probabilities.
+- **Acceptance.** Bit-exact mask bytes including every tail and padded
+  word against stock and independent partial sorting. Require at least
+  1.05× paired geometric mean over target rows in graph and eager A/Bs.
+  Report 0, 511, 512, 513 positives and smooth all-positive controls
+  separately, including the cost of the unsuccessful shortcut.
+
+#### Reuse the histogram reset barrier
+
+The extra barrier in the first version cost positive-only controls 6–8%.
+Use the histogram reset's own barrier to count zero predicates. Only ballot
+and write shared totals after a successful count. Predict <3% overhead on a
+miss with most of the positive result retained. Use the same entire domain.
+
+- **Result.** RTX 5090, CUDA 12.8. Over 240 target cases 2.2165 to
+  2.0065 µs, paired 1.1050×, strict 1.1034×. 95 met
+  1.05×, 50 lost and the weakest reached 0.9252×. See the draft
+  for controls and caveats.
 
 ### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
@@ -5889,6 +6270,32 @@ CUDA 12.8.93. Isolated operators from `016320005cffdffbe23c87a0277f0f85c59404f3`
 The larger screen on RTX 3060, 4060 Ti and 5090 gave 33.133 to 23.553 µs, 1.407×, 972/972 at 1.05× or better, 0 slower, minimum 1.090× inside the selected range. On 4060 Ti above 256 positions the same candidate gave 267.864 to 261.224 µs, 1.025×, 6/24 at 1.05× or better, 17 slower, minimum 0.874×. These inputs keep the old path. The exploratory code includes a short-chain variant that is not shipped.
 
 Outside the primary interval, 9.892 to 8.602 µs, 1.150×, 130/192 at 1.05× or better, 54 slower, minimum 0.826×.
+
+### Validate Qwen4 disk-stage hashes once per engram block
+
+- **Regime.** The Qwen4-35B-A3B disk table on an RTX 5090 host. This is host code only.
+  No gap-map GPU cell. In qwen4_engram.cpp at aeca5ceaa each of warm and gather_into
+  calls the single-column hash for every column.
+- **Law.** 16 heads and a trigram. A 256-column read validates 4096 head ranges and
+  constructs range diagnostics for each call. Check the descriptor just once, compute
+  the two n-gram mixes once per window and retain the same unsigned modulus per head.
+- **Prediction.** 0.08–0.33 of hash-only wall time at 16–4096 columns, tapering at
+  1–8. Exact rows including EOS, missing predecessors, powers of two and large ranges.
+  Require at least 1.05x aggregate on calls of 1–4096 columns. No I/O claim.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 8071, 30343. Host-only timing. Seed 8071 used AMD Ryzen 7 7800X3D, seed 30343 used AMD EPYC 7542, generated inputs, operation-level wall times in microseconds. Each host ran the same shape set with its own inputs.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 22.709 | 5.130 | 4.425 | 4.420 | 30/30 | 0 | 1.062 |
+| Seed 8071 | 15.318 | 2.296 | 6.664 | 6.657 | 15/15 | 0 | 1.062 |
+| Seed 30343 | 33.668 | 11.462 | 2.938 | 2.935 | 15/15 | 0 | 1.141 |
+| 16–4096 columns | 69.760 | 12.108 | 5.754 | 5.752 | 22/22 | 0 | 3.144 |
+| 2–8 columns | 1.461 | 0.545 | 2.677 | 2.674 | 6/6 | 0 | 1.717 |
+| One column | 0.371 | 0.337 | 1.110 | 1.101 | 2/2 | 0 | 1.062 |
+| Boundary controls | 22.758 | 5.214 | 4.359 | 4.357 | 120/120 | 0 | 1.053 |
+
+The 16–4096-column result took 0.174 of baseline, inside the predicted 0.08–0.33 range. A singleton has almost nothing to amortize. The two hosts differ markedly, so report both.
 
 ### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
@@ -6648,6 +7055,32 @@ Keep the original byte, gain and round-value acceptance.
 - **Measured.** Final operator comparison across 4 boards in the selected regime,
   1.721x, 921/921 at 1.05x or better, 0 below 1.0x, minimum 1.092x. The weakest cell was RTX 5090 pad256 K=2816, rows=135.
 
+### Publish expert-cache loans for several prefill layers in one grid
+
+- **Regime.** A wider prompt using borrowed offloaded expert slots
+  calls the single-layer publication path once per affected layer,
+  prior to its first prefill step. The owner-per-slot path accelerates
+  a single layer. With a 256-expert Qwen4 trunk, that produces one CTA
+  per layer out of 170 SMs on RTX 5090, each in a separate launch.
+- **Prediction.** Collect up to 16 independent layer prefixes in one
+  grid. A compact descriptor holds plane strides, bank and table
+  addresses and the pointer to the live owner array. Stay within
+  4 KiB of launch arguments and issue one CTA per layer. Expect 3–10×
+  over 4–32 affected layers for the lend metadata operation, with
+  full and partial final layers and a residual group under four.
+  No change to the take-back copies or cache admission.
+- **Acceptance.** Compare submission plus completion at the eager
+  metadata boundary and report graph replay as a control. Require
+  a strict geometric mean above 1.05× on RTX 5090 with new inputs,
+  exact pointer, empty-slot, missing-plane and guard checks against
+  the CPU and a repeat of current dispatch. Keep calls below four
+  layers on their usual launches. This does not predict prompt
+  throughput or the frequency of loans in served requests.
+- **Measured.** RTX 5090 at SM120a, CUDA 12.8.93, 240 held-out
+  cells, 40.362 → 5.622 µs, strict 7.174×, 240/240 reached 1.05×,
+  0 slower, floor 3.332×. The exact oracle passed.
+  Graph replay is a control. The primary metric includes eager submission.
+
 ### Publish all borrowed expert planes from one owner lookup per cache slot
 
 - **Regime.** A prompt can borrow VRAM cache slots from the offloaded experts.
@@ -6772,6 +7205,44 @@ On DFlash and DFlash2, full or clipped proposals, batch 1 to 8, the anchor looku
 
 Measured against 4f786813b on generated inputs. All / 1.350 / 1.212 / 1.114× / 6974/7920 / 345 / 0.870× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Reuse alone did not clear the multi-GPU threshold in screening. Cycling 16 addresses varies locality without guaranteeing cold cache. The extra CTA can cost more than it saves on individual shapes. The controls and slow cases are retained.
 
+### Make Qwen4 single-chunk GDN controls and transitions across short prompts
+
+- **Regime.** Qwen4-35B-A3B speed-profile joint prompts on RTX 5090, four to eight
+  independent rows up to 16 columns each, BF16 Q/K/V with 16/32 heads. The launch gaps
+  are outside the gap map. At aeca5ceaa, each row produces a separate 32-block prepare
+  and 128-block recurrence at 170 SMs. Neither operation fills one wave.
+- **Law.** A single chunk uses 16 × 8192 + 32 × 2304 bytes of controls per client.
+  The preparation solves one triangle per value head with no cross-head dependency.
+  Batch these packets in one grid, preserving individual normalization and padding.
+  The following grid can consume all the packets at once. Its FP32 state traffic is
+  at least 4 MiB per client so the 1792 GB/s data floor will cap the latter gain.
+  Consider the existing 32/64-wide private warp forms as controls against the ordinary
+  DV32 public form. No new approximation is allowed.
+- **Prediction.** 0.13–0.32 of serial preparation time and 0.25–0.65 of total time
+  for both passes. Record both. The gain for the first pass cannot be advertised for
+  the combined operation. Require bit-for-bit equivalence on packets, BF16 outputs and
+  state for FP32, BF16 and FP16 storage. Accept at least 1.05x aggregate combined and
+  reject any repeatable regression of more than 5%. Leave exact mode and unsupported
+  geometries on their original dispatch.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 3919, 4471, 7331. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 34.344 | 12.792 | 2.686 | 2.684 | 162/162 | 0 | 2.105 |
+| Seed 3919 | 29.088 | 11.896 | 2.445 | 2.445 | 54/54 | 0 | 2.129 |
+| Seed 4471 | 47.417 | 14.482 | 3.275 | 3.274 | 54/54 | 0 | 2.644 |
+| Seed 7331 | 29.370 | 12.150 | 2.419 | 2.416 | 54/54 | 0 | 2.105 |
+| Prepare only | 16.160 | 3.267 | 4.949 | 4.945 | 162/162 | 0 | 3.311 |
+| Four rows | 23.899 | 10.414 | 2.296 | 2.295 | 54/54 | 0 | 2.105 |
+| Eight rows | 47.500 | 15.114 | 3.143 | 3.142 | 54/54 | 0 | 2.734 |
+| Two-row control | 12.122 | 7.527 | 1.610 | 1.609 | 54/54 | 0 | 1.517 |
+| Graph replay, 8 rows | 40.436 | 15.622 | 2.589 | 2.588 | 54/54 | 0 | 2.479 |
+| private32 controls | 34.418 | 12.827 | 2.683 | 2.682 | 162/162 | 0 | 2.056 |
+| private64 controls | 34.416 | 12.793 | 2.690 | 2.689 | 162/162 | 0 | 2.148 |
+
+The two-grid operation took 0.372 of the serial time, inside the predicted 0.25–0.65 interval. Its 2.684× strict gain is below 3×. Preparation alone took 0.202 of serial, within the predicted 0.13–0.32. The 4.945× figure applies only to preparation. The private alternatives do not justify another arithmetic path.
+
 ### Advance short GDP prompts directly in the selected FP32 slot
 
 On row-major NemoChonk prefill the ordinary recurrence reads and writes a temporary 128 x 128 FP32 matrix for each head. For a short recurrent tail, try selecting the slot inside the transition and publishing only token-end readouts. Preserve row order, including repeated slots. Predict at least 1.05x over both vectorized transfers and the actual recurrence. Require bitwise agreement on consumed BF16 positions and the entire FP32 pool. Test wider rows against the actual staged or lanes dispatch before extending the gate.
@@ -6817,6 +7288,31 @@ expert scales or many equal ranks. Check all ids, weights, forward
 and inverse slot maps, packed job lists and zeroed tickets. Cover
 ties, tiny scores, infinities, shared bias, sigmoid, expert scale,
 different job widths, boundary counts and consecutive graph replay.
+
+### Pair stable miss ranks with compact expert histograms before a tiled prompt
+
+- **Regime.** An offloaded generic Qwen4 prefill splits at 4096 tokens. Its
+  count of eight choices per token stays at or below 131072 through 16384
+  tokens. No per-tile job list is available yet. The general planner on an
+  independent layer without a prestaged bank sends the entire list to 256
+  threads. With 256 experts, each thread issues up to 512 dependent shared
+  updates before the serial priority comparisons.
+- **Prediction.** Split 32769–131072 choices over 32 producers. Cut the
+  partial counts from 32 to 16 bits and the expert stride from 512 to 256.
+  Use two lanes per expert and population count over pairwise ordered
+  comparisons to publish stable slots. Expect 3× over current dispatch and
+  test the previously proposed long-prompt route forced at shorter lengths.
+- **Acceptance.** On RTX 5090 at 256 experts and eight distinct picks per
+  token, require stable order, unchanged plane pointers, inactive entries,
+  counters and guards against an independent CPU solution, and a strict
+  geometric mean above 1.05× on unseen inputs. Measure the complete copy
+  planner including every new launch, excluding unchanged transfers;
+  compare uniform, hot, ties and concentrated sets with and without cache.
+  Publish slower cells and both the forced alternative and repeat controls.
+- **Measured.** RTX 5090 at SM120a, CUDA 12.8.93, 160 held-out
+  cells, 44.536 → 5.333 µs, strict 8.346×, 160/160 reached 1.05×,
+  0 slower, floor 3.771×. The exact oracle passed.
+  The forced long-prompt route in this band is only 1.120× slower.
 
 ### Compress only a provable top window of exact expert ranks
 
@@ -7189,6 +7685,13 @@ Outside the primary interval, 40.367 to 10.106 µs, 3.993×, 724/1170 at 1.05× 
   plain 1.003x paired and 0.997x strict (140/270 slower, minimum 0.897x), singleton 1.090x
   paired and 1.081x strict (134/576 slower, minimum 0.857x), sparse 1.781x paired and 1.775x
   strict (0/810 slower, minimum 1.325x).
+
+### Qwen4 MTP prefix reuse bridge packet
+
+Before measuring on RTX 5090. The private endpoint, rewrite and shared-prefix paths feed one bridge column with a position, three rotary axes, one committed column and the state destination. Supply all six integers by value in one CUDA launch. Predict 3–6× for that complete eager metadata handoff over the existing three scalar launches and short host upload. Compare normal pageable triples and pinned triples with independent position, axes and slot values. Also compare using an already resident one. Reject any word or guard mismatch and report slower cases. The bridge runs at a prefix handoff, not on normal decode iterations. No projection speed prediction.
+
+Measured with two RTX 5090 hosts. 4.520 to 1.136 µs, strict 3.974x across 80
+cases, floor 3.812x, 80 at or above 1.05x, 0 slower.
 
 ### Publish rounded DFlash2 prefix keys and FP16 values directly to a BF16 ring
 
@@ -7786,6 +8289,31 @@ launch geometry and call counts apart from the K template argument.
 Their replay frequencies differ. Graph spans changed by less than 1%.
 The four-stream graph uses the existing SIMT kernel. The longer route
 and the rest of the model are outside the speed claim.
+
+### Publish the QSA union once for narrow same-sequence sparse consumers
+
+- **Regime.** Qwen4-35B-A3B's BF16 and FP8 KV paths, 16 query heads, one
+  stream of 1–8 rows on SM120. Compare long contexts 64–256 Ki and
+  short controls at 8 and 32 Ki. No gap row captures sparse metadata.
+- **Law.** The same union of causal blocks is reconstructed by every KV
+  head and split. Each of W rows admits at most 513 pools. With at most
+  eight rows a split takes one tile for W ≤ 2 and at least four otherwise.
+  Consequently at most 129 splits have work, even with no shared pools.
+  Reuse one never-read split in the FP32 partial plane for ordered
+  block, page and membership triples. Build it once and issue only CTAs
+  that could read it. Preserve all split boundaries, order and arithmetic.
+- **Prediction.** 1.25–3× for 64–256 Ki sparse attention and gated merge.
+  Narrow contexts and unions with only one active split may lose.
+- **Acceptance.** Compare complete gated outputs and union counts against
+  the current CUDA path for random independent, overlapping and equal
+  selections, shuffled pages, partial tails and inactive rows. Include
+  metadata construction on the new side. Inspect 8 and 32 Ki controls.
+  Require a paired geometric mean ≥1.05× over the long cases on RTX 5090.
+
+- **Result.** RTX 5090, CUDA 12.8. Over 528 target cases 46.0099 to
+  22.3131 µs, paired 2.0621×, strict 2.0611×. 528 met
+  1.05×, 0 lost and the weakest reached 1.0748×. See the draft
+  for controls and caveats.
 
 ### Stage generic FP8 row packets once across the scale barrier
 
@@ -8539,6 +9067,32 @@ on the main stream can hide this operation completely.
   Summing 28 T1 launch savings suggests 51 to 111 us. Prefetch
   can hide this time entirely, and fully resident models skip it.
 
+### Filter long QSA score planes into a stable shortlist before selection
+
+- **Regime.** Qwen4 long-context scores, at most eight rows per selection
+  tile, 65,536 to 262,143 pools, SM120. This covers 256 Ki to 1 Mi tokens,
+  subject to the artifact, KV format and memory budget. No such gap row.
+- **Law.** A 1,024-thread CTA scans the entire score row several times
+  with shared-memory atomics. Derive a monotone 128-bin histogram for each
+  group of 4,096 pools instead. The mask allocation already has one word
+  per 32 pools. A row CTA finds the bin of rank 512, then the original
+  pool-ordered indices in that bin and all higher bins can be gathered in
+  parallel. At most 1,024 candidates go to the exact radix step. Otherwise
+  keep the complete selector. No change to ordering, scores or workspace.
+- **Prediction.** 1.5–5× over complete streaming selection on generated
+  four-head ReLU sums. Extra launches cost time on short live prefixes,
+  constant inputs and concentrated distributions. Measure those too.
+- **Acceptance.** Compare full output words with stock and independent
+  partial sorting on RTX 5090. Require ≥1.05× paired geometric mean over
+  all target lengths and widths for independent four-head sums. Test
+  concentrated, repeated and all-zero controls. Keep the score kernel
+  outside both arms. No claim for contexts the model cannot serve.
+
+- **Result.** RTX 5090, CUDA 12.8. Over 448 target cases 40.1843 to
+  12.4991 µs, paired 3.2154×, strict 3.2139×. 448 met
+  1.05×, 0 lost and the weakest reached 1.5078×. See the draft
+  for controls and caveats.
+
 ### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
   start capped the context at 2048). Per attention layer and query column, as Mistral 5 runs it:
@@ -8691,6 +9245,34 @@ boundaries. Check the pre-wait loads and use only already-complete weights there
 15–45% for the pair, at risk on small cards and where PDL overlap dominates. Keep other
 projections and the long-row path unchanged.
 
+### Supply the live raw-winner prefix alongside speculative ingress
+
+- **Regime.** Adjusted greedy verification with 256 complete 4096-row CTAs on the deployed
+  speculative winner path. Include positive temperatures, full neutral columns, mixed batches,
+  live prefixes of 1, 2 and half the window, replay and geometry fallbacks.
+- **Counted law.** An adjusted request needs zero raw ids. An unadjusted request needs at most
+  the verified chain and its side columns. The host already prepares its actual config and its
+  upper bound on this prefix for each ingress. Feed this one I32 predicate instead of extra
+  dependent config loads per CTA. Keep the existing temperature-only guard when no prefix vector
+  is available.
+- **Prediction.** Aim for 3x on entirely adjusted verification, without material regression in
+  sampled or neutral controls. Measure exactly the verifier operation, excluding the extra host
+  I32 per row of ingress.
+- **Check.** Check every active id by independent CPU maximum, sentinels in skipped slots, and
+  transitions from live to dead and back across one graph. Include inactive pointers, all
+  adjustment types, negative zero, dirty targets, score ties and the unaligned fallback. Require
+  exact results and a conservative gain of 5% across the primary grid on at least two GPUs.
+  Reject repeatable control regressions above 2% in the aggregate. Report slower cells and
+  controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 11.081 to 1.692 us, 6.548x paired and 6.498x
+  against the faster stock repeat. 1240/1240 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 3.714x on RTX 3080 at `262144_2_2_7_0`. Other confirmation groups
+  include greedy 1.001x paired and 0.993x strict (525/744 slower, minimum 0.875x), mixed
+  1.248x paired and 1.237x strict (121/384 slower, minimum 0.877x), offset 1.000x paired and
+  0.986x strict (319/364 slower, minimum 0.957x), prefix 1.887x paired and 1.873x strict
+  (25/992 slower, minimum 0.894x), sampled 1.032x paired and 1.024x strict (37/248 slower,
+  minimum 0.909x), short 1.000x paired and 0.982x strict (892/1036 slower, minimum 0.909x).
+
 ### Prune adjusted speculative tiles to eight keys inside each warp
 
 - **Regime.** Adjusted speculative partial lists of 2 through 8 entries. The standalone one-warp
@@ -8781,6 +9363,26 @@ and output rounding on every path. Hold this rule fixed for the next GPU familie
 Expect ≥10% over the original pair at most shapes and ≥5% over the fastest standalone
 BF16 register-MMA schedule on the real projection widths. Check cold weights and
 speculative widths where the before/after profile showed weaker gains. Keep losses.
+
+### Keep independent Qwen4 prompt gates and convolution histories in two grids
+
+- **Regime.** Qwen4 PLE postprojection in joint prefill with four to eight disjoint prompts of 1..127 rows each, 2048 or 2560 hidden. Target 3x through 32 columns of fresh context. Leave split sequences and speculative records unchanged. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_ple/qwen4_ple.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Start with the individual warp sums, then fold eight of them for each chunk and sum in the original order in one grid for the packed columns. The second grid computes the residual and commits the nine planes of every prompt. Carry three values per dilation residue. Rotate the final writes by the prompt length modulo three after one barrier. Old rows that survive a short call follow the same permutation. This uses 96 threads for 32 channels per prompt and no cooperative barrier.
+- **Prediction.** 0.14 to 0.6 of the serialized post time on small frames. The case with longer requests is increasingly memory bound. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 672 target cases, median stage time moved from
+  77.2464 to 20.3880 us. The geometric mean paired speedup was 3.514x.
+  The confirmation ranged from 2.068x to 5.460x per GPU.
+  672 cases cleared 1.05x, 0 lost and the weakest reached 1.313x.
+  Both arms passed the independent reference and byte checks.
+  On short clients through 32 columns the confirmation measured 3.818x over 320 cases.
 
 ### Diagnose the whole-model PLE loss with independent layer slices
 
@@ -9366,6 +9968,25 @@ model and short prompts only.
   945 cases cleared 1.05x, 0 lost and the weakest reached 1.006x.
   Both arms passed the independent reference and byte checks.
 
+### Carry the Qwen4 final residual without computing an unread head
+
+- **Regime.** Qwen4-35B-A3B fast prompt, FP16 residuals, H=2048, four streams, no tap
+  and no completion in this chunk. The head mix has no individual gap-map row. See
+  qwen4-model.md and TextContext::prefill_impl and prefill_rows_impl. Both callers only
+  project on completion. The MTP and checkpoint consumers read the carried residual instead.
+- **Law.** The Q8 head computes 2 x 8192 x 256 multiply-adds per token and writes a mixed
+  2048-channel column that the caller discards. What survives is a 4 x 2048-channel FMA
+  with the same fast sigmoid, scaling, FP16 rounding and a final conversion to BF16.
+  Fuse that carry into one bandwidth pass. Keep the complete mix on any observing path.
+- **Prediction.** At least 3x for the complete head mix plus carry on RTX 5090 over
+  T=64..4096. Require bitwise carries against the shipping int8 form and a separate
+  scalar expression, no slower shape and at least 1.05x paired geometric speedup.
+  Confirm on a second physical host. Test the actual Q8 head weights of both published
+  quantizations. This does not predict the speedup of an entire layer.
+
+Measured with two RTX 5090 hosts. 49.186 to 6.272 µs, strict 7.839x across 36
+cases, floor 3.204x, 36 at or above 1.05x, 0 slower. Above the forecast for the unobserved prompt head.
+
 ### Keep HC gamma and residual in registers for plain prompt rows
 
 Only specialize Plain, which has no second write or block sigmoid, through two rounds. The other modes saw 0.60x in the broader screen. For MTP hnorm and plain HC entries expect 7 to 14% on H 2048–4096 after the small-grid path. Require exact answers and 5% on two generations. Repeat with and without inverse RMS storage.
@@ -9819,6 +10440,32 @@ control. Both of its output checks matched. All D128 model results exclude this 
 - Independent serial recheck with CUDA 12.8. All 32 cells and 640 paired trials were at least 5% faster than the fastest eligible control. The medians for H=2048 were 19.760 to 14.048 us on RTX 3090 and 15.424 to 12.064 us on RTX 4090. This measures the fused Down only.
 - Served (DECISIONS 363). The kernel never launched with a GGUF, whose mixers are Q8, so the pairing has a Q8 instance too. Qwen4 35B IQ3_XXS, `--activations exact`: +2.8% at four chats on RTX 3090 and 4090, 0 at one.
 
+### Keep every completed QSA pool but prepare only the queries after the dense cut
+
+- **Regime.** Qwen4 35B INT8-G64 prefill that crosses the 2,051-key frontier.
+  The dense operator consumes a strict prefix, the indexer serves the remaining
+  rows. Require a single segment, at least 1,024 rows, at least seven eighths
+  of them dense, and at least one sparse row. No such row in the gap map.
+- **Law.** At a width W with D dense rows the current index preparation issues
+  W four-warp query CTAs and ceil(W/4) pool items. Every query reads 1 KiB
+  and produces 2 KiB. Selection slices away the first D queries. Dispatch a
+  warp-based pool prefix plus W-D query items at their original offsets.
+  Keep all projections, cache slots, query space, positions and sparse work.
+- **Prediction.** 1.7–4× over current preparation on RTX 5090. Compare one
+  and four pools per CTA. Freeze the faster geometric-mean schedule before
+  fresh confirmation. No credit for the query projection or attention.
+- **Acceptance.** At least 1.05× paired geometric mean over the entire band
+  above. Target 3×. Alternate ABBA or BAAB over graph replay and eager execution.
+  Require byte equality of every pool byte and every consumed FP32 query.
+  Check the map against a host reference, including carried keys and one or
+  three axes. Repeat shorter prefixes as controls. Leave non-crossing and
+  padded calls on their old paths.
+
+- **Result.** RTX 5090, CUDA 12.8. Over 148 target cases 3.4834 to
+  2.3040 µs, paired 1.5118×, strict 1.5108×. 128 met
+  1.05×, 10 lost and the weakest reached 0.9921×. See the draft
+  for controls and caveats.
+
 ### AP. Qwen4's hyper-connection mix on int8 tiles in two passes (DECISIONS 162)
 - **Regime.** The mix of a prompt's call, 1 to 4 096 tokens, and since DECISIONS 194 of a round's under
   `fast`, `qwen4_hc_mix` of rank 256, down in Q8_0 and up in an integer format, boards whose tensor cores
@@ -10175,6 +10822,36 @@ relocated banks, split K or the price model.
   at least five percent vs the best measured stock control across
   families and no repeatable losses over two percent.
 
+### Publish the Qwen4 PLE piece metadata in slabs
+
+- **Regime.** Qwen4-35B-A3B on RTX 5090, joint or checkpointed prompt with at least two
+  state pieces. No isolated gap-map cell. The counted work in TextContext::cut_qwen4_pieces
+  at aeca5ceaa is three calls of set_i32_scalar per piece.
+- **Law.** For N pieces, 3N single-thread submissions write just 12N bytes. At 1,792 GB/s
+  even 32 sectors take under a nanosecond by the DRAM bound. Launches bind. Set the same
+  addresses from a single warp carrying eight triples by value, repeated per eight pieces.
+- **Prediction.** 0.06 to 0.33 of existing wall time on 2–8 pieces, allowing for packing.
+  Include a one-piece control, partial final slabs, displaced destinations and more than
+  eight pieces. The single-piece case also uses the slab.
+- **Acceptance.** Require every destination and surrounding word exact, with at least
+  1.05x aggregate and no technical change outside piece metadata. Measure eager submission
+  through synchronization, with a second graph control. No graph claim for prompt input.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 3919, 8663, 9997. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples. Seeds 3919 and 8663 share a host.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 32.732 | 2.464 | 13.281 | 13.259 | 117/117 | 0 | 2.867 |
+| Seed 3919 | 24.924 | 1.874 | 13.294 | 13.289 | 39/39 | 0 | 2.867 |
+| Seed 8663 | 24.952 | 1.863 | 13.386 | 13.379 | 39/39 | 0 | 2.882 |
+| Seed 9997 | 56.389 | 4.285 | 13.162 | 13.111 | 39/39 | 0 | 2.876 |
+| 2–8 pieces | 23.389 | 1.803 | 12.979 | 12.945 | 63/63 | 0 | 5.668 |
+| One piece | 5.179 | 1.780 | 2.899 | 2.898 | 9/9 | 0 | 2.867 |
+| 9–24 pieces | 75.766 | 4.074 | 18.596 | 18.586 | 45/45 | 0 | 12.859 |
+| Graph replay | 12.215 | 2.717 | 4.495 | 4.493 | 117/117 | 0 | 1.154 |
+
+The measured two-to-eight-piece time lies within the predicted 0.06–0.33 fraction. A one-piece call still benefits but can fall below 3×. Graph replay has much less launch overhead to remove.
+
 ### Apply the same IQ2 selectors to prompt Down
 
 - On the first 24 layers of Qwen4 35B-A3B UD-IQ2_XXS the Down
@@ -10489,6 +11166,38 @@ relocated banks, split K or the price model.
   seed and the fallback. Require a direct SM70 run and at least one other device.
 - **Measured.** Final operator comparison across 2 boards in the selected regime,
   1.116x, 118/198 at 1.05x or better, 8 below 1.0x, minimum 0.971x. The weakest cell was RTX 3070 flat K=2304, rows=2048.
+
+### Coalesce short Qwen4 GDN histories and their split prefill outputs
+
+- **Regime.** Qwen4-35B-A3B joint prefill on RTX 5090. The gap map has no row for
+  adjacent convolution parts. At aeca5ceaa, gdn_mix issues one causal_conv1d_silu_split
+  per independent history at each of 30 GDN layers. Target 4–8 rows of 1–8 columns,
+  BF16 2048 / 2048 / 4096, no captured intermediate states.
+- **Law.** N small launch grids reach at most 64 blocks per launch at T=1. Even the
+  256-block short grid spends one warp on history and taps before a block barrier. Each
+  prompt reads or writes 8192 × (10 + 2T) BF16 values without reuse between launches.
+  A 170-SM 5090 has a 1792 GB/s DRAM ceiling. Combine launches and keep the three inputs
+  in registers for each lane, preserving the four FP32 products and SiLU.
+- **Prediction.** 0.15–0.33 of serial launch time for adjacent four-to-eight-way short
+  rows, less gain with long rows or graph replay. Timings include all Q, K, V writes
+  and all history stores. Check 2–3 rows outside the route and graph replay separately.
+- **Acceptance.** Exact BF16 state and split arrays against stock, in-place or disjoint
+  histories, plus a naive FP64 check. Require 1.05x aggregate. Longer, unrelated or
+  overlapping parts stay on the serial path.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 3919, 312799. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 11.391 | 2.387 | 4.771 | 4.767 | 360/360 | 0 | 2.093 |
+| Seed 3919 | 16.921 | 3.009 | 5.624 | 5.619 | 180/180 | 0 | 3.777 |
+| Seed 312799 | 7.668 | 1.894 | 4.047 | 4.044 | 180/180 | 0 | 2.093 |
+| Four-way | 7.882 | 2.346 | 3.357 | 3.354 | 72/72 | 0 | 2.093 |
+| Eight-way | 15.557 | 2.438 | 6.383 | 6.377 | 72/72 | 0 | 3.802 |
+| 2–3 row control | 4.873 | 2.300 | 2.120 | 2.116 | 143/144 | 0 | 1.048 |
+| Graph 2–8 rows | 6.862 | 2.924 | 2.347 | 2.346 | 482/504 | 0 | 1.001 |
+
+The observed fraction of serial time was 0.21, inside the predicted 0.15–0.33 range. Host launch costs vary appreciably. The two-run aggregate is not a per-cell guarantee. The graph control has little margin at its floor.
 
 ### Share an activation block across four lanes on short W4A8 prefill grids
 

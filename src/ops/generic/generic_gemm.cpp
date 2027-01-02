@@ -1146,6 +1146,11 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         launch_tiled(route.schedule, codec, call.epilogue, args, stream);
         return;
     case Family::StagedMma:
+        if (compact && codec == WeightCodec::Bf16 && call.epilogue == Epilogue::Store &&
+            try_single_row_staged(args, stream)) {
+            compact->used = true;
+            return;
+        }
         launch_staged(route.schedule, call.epilogue, args, stream);
         return;
     case Family::Nvfp4TiledMma:

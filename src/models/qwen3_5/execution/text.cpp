@@ -403,14 +403,21 @@ void TextContext::append_row_parts(const PrefillRow& row, std::int32_t column) {
     }
 }
 
-void TextContext::cut_qwen4_pieces(std::span<const std::int32_t> context) {
+void TextContext::cut_qwen4_pieces(std::span<const std::int32_t> context,
+                                   std::span<const PrefillRow> prompts) {
     q4_pieces_.clear();
     cudaStream_t s         = ctx_.stream;
     const auto& state      = q4_state();
     const auto ngram       = static_cast<std::size_t>(parameters_.qwen4->ple_hash.ngram);
+    Qwen4PieceWords pack{};
+    int pending            = 0;
     const auto device_word = [&](std::int32_t value) {
-        Tensor out = work_.alloc(DType::I32, {1});
-        ops::set_i32_scalar(out, value, s);
+        Tensor out            = work_.alloc(DType::I32, {1});
+        pack.words[pending++] = {static_cast<std::int32_t*>(out.data), value};
+        if (pending == 24) {
+            qwen4_write_piece_words(pack, pending, s);
+            pending = 0;
+        }
         return out;
     };
     std::int32_t begin = 0;
@@ -445,13 +452,25 @@ void TextContext::cut_qwen4_pieces(std::span<const std::int32_t> context) {
                           : active_kv_table_rows_ != nullptr
                               ? active_kv_table_rows_->view({1})
                               : Tensor(io_.text_kv_table_row).view({1});
-        for (std::size_t back = 0; back < std::min<std::size_t>(ngram, 2); ++back) {
-            piece.tokens[back] = context[ngram * (static_cast<std::size_t>(piece.end) - 1) + back];
+        if (!prompts.empty()) {
+            // The cut may be inside the row. Its last two raw IDs are relative to
+            // that row's start in the joint call and may precede the resumed span.
+            const auto& input = prompts[row - 1];
+            const std::size_t end =
+                std::size_t(input.begin) + (piece.end - attended_rows_[row - 1].begin);
+            piece.tokens[0] = input.token_ids[end - 1];
+            piece.tokens[1] = end > 1 ? input.token_ids[end - 2] : -1;
+        } else {
+            for (std::size_t back = 0; back < std::min<std::size_t>(ngram, 2); ++back) {
+                piece.tokens[back] =
+                    context[ngram * (static_cast<std::size_t>(piece.end) - 1) + back];
+            }
         }
         q4_pieces_.push_back(piece);
         begin = part.end;
         first = false;
     }
+    if (pending) qwen4_write_piece_words(pack, pending, s);
 }
 
 void TextContext::qwen4_store_piece(const Qwen4Piece& piece, const Tensor& table_row,
@@ -871,7 +890,7 @@ void TextContext::mtp_forward_batch(const Tensor& ids, const Tensor& hidden,
                                     ops::CausalAttentionExecutionEnvelope envelope,
                                     Tensor& mtp_hidden, int logits_column, Tensor* logits,
                                     Tensor* draft_token, const Tensor* explicit_rope_positions,
-                                    const Tensor* input_embeddings) {
+                                    const Tensor* input_embeddings, const BridgeInput* bridge) {
     if (batch_mtp_kv_ == nullptr) { throw std::runtime_error("MTP forward is not enabled"); }
     const int T = ids.ne[0];
     if (T <= 0 || static_cast<std::uint32_t>(T) > prefill_chunk_) {
@@ -907,11 +926,22 @@ void TextContext::mtp_forward_batch(const Tensor& ids, const Tensor& hidden,
     // Qwen4: the bridge's columns are the prompt's last tokens, committed.
     Tensor committed;
     Tensor slot;
+    if (bridge && (!config_.qwen4 || T != 1 || !explicit_rope_positions ||
+                   explicit_rope_positions->ne[1] != 3 || !bridge->axes)) {
+        throw std::invalid_argument("Qwen4 bridge requires one column and three axes");
+    }
     if (config_.qwen4) {
         committed = work_.alloc(DType::I32, {1});
-        ops::set_i32_scalar(committed, T, ctx_.stream);
         slot = work_.alloc(DType::I32, {1});
-        ops::set_i32_scalar(slot, linear_state_destination_slot_, ctx_.stream);
+        if (bridge) {
+            qwen4_bridge_inputs(
+                bridge->position, bridge->axes, linear_state_destination_slot_,
+                static_cast<int*>(positions.data), static_cast<int*>(rope_positions->data),
+                static_cast<int*>(committed.data), static_cast<int*>(slot.data), ctx_.stream);
+        } else {
+            ops::set_i32_scalar(committed, T, ctx_.stream);
+            ops::set_i32_scalar(slot, linear_state_destination_slot_, ctx_.stream);
+        }
     }
     ScopedValue<const Tensor*> commit_binding(q4_mtp_committed_,
                                               config_.qwen4 ? &committed : nullptr);
@@ -1040,14 +1070,12 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
 }
 
 template <class Tap>
-void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cache_positions,
-                                           const Tensor& rope_positions,
-                                           const Tensor& valid_columns, const Tensor& kv_table_rows,
-                                           const Tensor& linear_state_source_slots,
-                                           ops::CausalAttentionExecutionEnvelope envelope,
-                                           Tensor& hidden, Tensor& logits, Tensor& target_tokens,
-                                           const ops::SamplingConfig* sampling, Tap& tap,
-                                           const ops::GdnSideColumns* sides) {
+void TextContext::target_verify_batch_impl(
+    const Tensor& ids, const Tensor& cache_positions, const Tensor& rope_positions,
+    const Tensor& valid_columns, const Tensor& kv_table_rows,
+    const Tensor& linear_state_source_slots, ops::CausalAttentionExecutionEnvelope envelope,
+    Tensor& hidden, Tensor& logits, Tensor& target_tokens, const ops::SamplingConfig* sampling,
+    Tap& tap, const ops::GdnSideColumns* sides, const std::int32_t* raw_columns) {
     const std::int32_t width = ids.ne[0];
     const std::int32_t batch = ids.ne[1];
     if (width <= 0 || batch <= 0 ||
@@ -1131,36 +1159,33 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
         if constexpr (requires { tap.capture_positions(cache_positions, stream); }) {
             tap.capture_positions(cache_positions, stream);
         }
-        ops::speculative_argmax(flat_logits, flat_tokens, public_tokens, width, sampling, stream);
+        ops::speculative_argmax(flat_logits, flat_tokens, public_tokens, width, sampling, stream,
+                                raw_columns);
     }
     work_.reset();
 }
 
-void TextContext::target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
-                                      const Tensor& rope_positions, const Tensor& valid_columns,
-                                      const Tensor& kv_table_rows,
-                                      const Tensor& linear_state_source_slots,
-                                      ops::CausalAttentionExecutionEnvelope envelope,
-                                      Tensor& hidden, Tensor& logits, Tensor& target_tokens,
-                                      const ops::SamplingConfig* sampling,
-                                      const ops::GdnSideColumns* sides) {
+void TextContext::target_verify_batch(
+    const Tensor& ids, const Tensor& cache_positions, const Tensor& rope_positions,
+    const Tensor& valid_columns, const Tensor& kv_table_rows,
+    const Tensor& linear_state_source_slots, ops::CausalAttentionExecutionEnvelope envelope,
+    Tensor& hidden, Tensor& logits, Tensor& target_tokens, const ops::SamplingConfig* sampling,
+    const ops::GdnSideColumns* sides, const std::int32_t* raw_columns) {
     NullTap tap;
     target_verify_batch_impl(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
                              linear_state_source_slots, envelope, hidden, logits, target_tokens,
-                             sampling, tap, sides);
+                             sampling, tap, sides, raw_columns);
 }
 
-void TextContext::target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
-                                      const Tensor& rope_positions, const Tensor& valid_columns,
-                                      const Tensor& kv_table_rows,
-                                      const Tensor& linear_state_source_slots,
-                                      ops::CausalAttentionExecutionEnvelope envelope,
-                                      Tensor& hidden, Tensor& logits, Tensor& target_tokens,
-                                      const ops::SamplingConfig* sampling, DFlashFeatureSink& sink,
-                                      const ops::GdnSideColumns* sides) {
+void TextContext::target_verify_batch(
+    const Tensor& ids, const Tensor& cache_positions, const Tensor& rope_positions,
+    const Tensor& valid_columns, const Tensor& kv_table_rows,
+    const Tensor& linear_state_source_slots, ops::CausalAttentionExecutionEnvelope envelope,
+    Tensor& hidden, Tensor& logits, Tensor& target_tokens, const ops::SamplingConfig* sampling,
+    DFlashFeatureSink& sink, const ops::GdnSideColumns* sides, const std::int32_t* raw_columns) {
     target_verify_batch_impl(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
                              linear_state_source_slots, envelope, hidden, logits, target_tokens,
-                             sampling, sink, sides);
+                             sampling, sink, sides, raw_columns);
 }
 
 void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidden,
@@ -1460,24 +1485,43 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
         dump(z_flat, T, "z", s);
         // Each column's convolution is its own, so a launch covers the parts that end in one state.
         const auto layer   = static_cast<std::uint32_t>(gidx);
-        Tensor state;
-        std::int32_t begin = 0;
-        for (std::size_t at = 0; at < prefill_parts_.size(); ++at) {
-            const PrefillPart& part = prefill_parts_[at];
-            if (part.source >= 0) { state = state_.conv_slot(layer, part.source); }
-            if (at + 1 != prefill_parts_.size() && prefill_parts_[at + 1].state == part.state &&
-                prefill_parts_[at + 1].source < 0) {
-                continue;
+        const auto joined  = [&] {
+            if (!config_.qwen4 || prefill_parts_.size() < 4 || prefill_parts_.size() > 8 ||
+                prefill_parts_.size() != attended_rows_.size())
+                return false;
+            int begin = 0;
+            ops::CausalConvPrompt rows[8];
+            int count = 0;
+            for (const auto& part : prefill_parts_) {
+                const int n = part.end - begin;
+                if (part.state >= 0 || part.source < 0 || n < 1 || n > 8) return false;
+                rows[count++] = {state_.conv_slot(layer, part.source),
+                                 state_.conv_slot(layer, part.destination), n};
+                begin         = part.end;
             }
-            const auto columns = [&](const Tensor& t) {
-                return t.slice(1, begin, part.end - begin);
-            };
-            Tensor next = part.state < 0 ? state_.conv_slot(layer, part.destination)
-                                         : passed_states_->conv_slot(layer, part.state);
-            Tensor q = columns(qc), k = columns(kc), v = columns(vc);
-            ops::causal_conv1d_silu_split(columns(qkv), p.convolution, state, next, q, k, v, s);
-            state = next;
-            begin = part.end;
+            return ops::try_causal_conv1d_short_prompts(
+                qkv, p.convolution, {rows, static_cast<std::size_t>(count)}, qc, kc, vc, s);
+        };
+        if (!joined()) {
+            Tensor state;
+            std::int32_t begin = 0;
+            for (std::size_t at = 0; at < prefill_parts_.size(); ++at) {
+                const PrefillPart& part = prefill_parts_[at];
+                if (part.source >= 0) { state = state_.conv_slot(layer, part.source); }
+                if (at + 1 != prefill_parts_.size() && prefill_parts_[at + 1].state == part.state &&
+                    prefill_parts_[at + 1].source < 0) {
+                    continue;
+                }
+                const auto columns = [&](const Tensor& t) {
+                    return t.slice(1, begin, part.end - begin);
+                };
+                Tensor next = part.state < 0 ? state_.conv_slot(layer, part.destination)
+                                             : passed_states_->conv_slot(layer, part.state);
+                Tensor q = columns(qc), k = columns(kc), v = columns(vc);
+                ops::causal_conv1d_silu_split(columns(qkv), p.convolution, state, next, q, k, v, s);
+                state = next;
+                begin = part.end;
+            }
         }
         dump(qc, T, "cq", s);
         dump(kc, T, "ck", s);
@@ -1512,25 +1556,41 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
             *active_linear_state_destination_slots_, out_rows, s);
     } else if (!recorded) {
         const auto layer   = static_cast<std::uint32_t>(gidx);
-        Tensor state;
-        std::int32_t begin = 0;
-        for (const PrefillPart& piece : prefill_parts_) {
-            if (piece.source >= 0) { state = state_.recurrent_slot(layer, piece.source); }
-            const auto part = [&](const Tensor& t, int columns) {
-                return t.slice(columns, begin, piece.end - begin);
-            };
-            Tensor next = piece.state < 0 ? state_.recurrent_slot(layer, piece.destination)
-                                          : passed_states_->recurrent_slot(layer, piece.state);
-            Tensor out  = part(o, 2);
-            // The launch before a later part's wrote the state it reads; a sequence's first part
-            // reads one that no launch of this call writes.
-            DeviceExecutionView execution = ctx_.execution_view();
-            execution.state_loads_early   = piece.source >= 0;
-            ops::gated_delta_net(part(q_recurrent, 2), part(k_recurrent, 2), part(vv, 2),
-                                 part(g, 1), part(beta, 1), scale, /*normalize_qk=*/true, work_,
-                                 state, next, out, execution);
-            state = next;
-            begin = piece.end;
+        const auto joint_recurrence = [&] {
+            if (!config_.qwen4 || prefill_parts_.size() < 4 || prefill_parts_.size() > 8)
+                return false;
+            ops::GdnPrompt prompts[8]{};
+            for (std::size_t i = 0; i < prefill_parts_.size(); i++) {
+                const auto& part = prefill_parts_[i];
+                if (part.source < 0 || part.state >= 0 || part.destination < 0) return false;
+                prompts[i] = {state_.recurrent_slot(layer, part.source),
+                              state_.recurrent_slot(layer, part.destination), part.end};
+            }
+            return ops::try_gated_delta_net_prompts(q_recurrent, k_recurrent, vv, g, beta, scale,
+                                                    {prompts, prefill_parts_.size()}, work_, o,
+                                                    ctx_.execution_view());
+        };
+        if (!joint_recurrence()) {
+            Tensor state;
+            std::int32_t begin = 0;
+            for (const PrefillPart& piece : prefill_parts_) {
+                if (piece.source >= 0) { state = state_.recurrent_slot(layer, piece.source); }
+                const auto part = [&](const Tensor& t, int columns) {
+                    return t.slice(columns, begin, piece.end - begin);
+                };
+                Tensor next = piece.state < 0 ? state_.recurrent_slot(layer, piece.destination)
+                                              : passed_states_->recurrent_slot(layer, piece.state);
+                Tensor out  = part(o, 2);
+                // The launch before a later part's wrote the state it reads; a sequence's first
+                // part reads one that no launch of this call writes.
+                DeviceExecutionView execution = ctx_.execution_view();
+                execution.state_loads_early   = piece.source >= 0;
+                ops::gated_delta_net(part(q_recurrent, 2), part(k_recurrent, 2), part(vv, 2),
+                                     part(g, 1), part(beta, 1), scale, /*normalize_qk=*/true, work_,
+                                     state, next, out, execution);
+                state = next;
+                begin = piece.end;
+            }
         }
     }
 
@@ -1830,6 +1890,42 @@ void TextContext::qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std
                          v, gate, a, ph);
         return;
     }
+    // A short joint continuation already packs the inputs in sequence order.
+    // INT8 rows merge their own splits in order regardless of the batch.
+    // The full score plane here is at most 32 * 4095 floats, well below
+    // the tiling budget. The planner reserves the same total prefill width.
+    const auto joint_sparse = [&] {
+        if (ph != Phase::Prefill || mtp || attended_rows_.size() < 4 || attended_rows_.size() > 8 ||
+            !active_cache_positions_ || !active_rope_positions_ || active_valid_columns_ ||
+            ctx_.compute_capability() != 120 || qn.ne[1] != 16 ||
+            batch_text_kv_->batch_layer_view(fidx).storage != KvCacheStorage::Int8Group64)
+            return false;
+        const auto batch = static_cast<std::int32_t>(attended_rows_.size());
+        const auto width = attended_rows_[0].count;
+        if (width < 1 || width > 4 || T != width * batch || active_cache_positions_->numel() != T ||
+            active_rope_positions_->numel() != T ||
+            active_causal_attention_envelope_->max_visible_keys >= 16384)
+            return false;
+        auto* tables = static_cast<std::int32_t*>(attended_rows_[0].table_row.data);
+        if (!tables) return false;
+        for (int i = 0; i < batch; ++i) {
+            const auto& row = attended_rows_[i];
+            if (row.count != width || row.begin != i * width || row.dense != 0 ||
+                row.envelope.max_visible_keys < config_.qwen4->indexer.dense_context() + width ||
+                row.table_row.dtype != DType::I32 || row.table_row.data != tables + i)
+                return false;
+        }
+        Qwen4QsaRowsView view;
+        view.width               = width;
+        view.batch               = batch;
+        view.rows.positions      = active_cache_positions_->view({width, batch});
+        view.rows.rope_positions = active_rope_positions_->view({width, batch, 1});
+        view.rows.table_rows     = Tensor(tables, DType::I32, {batch});
+        auto scope               = work_.scope();
+        qwen4_qsa_attend(indexer, fidx, false, view, 0, queries, keys, qn, kn, v, gate, a, ph);
+        return true;
+    };
+    if (joint_sparse()) return;
     // A joint call: each sequence its own rows, pools and keys.
     for (const AttendedRow& row : attended_rows_) {
         ScopedValue<const ops::CausalAttentionExecutionEnvelope*> own(
@@ -1859,8 +1955,14 @@ void TextContext::qwen4_qsa_attend(const Qwen4IndexerParameters& indexer, std::i
                                         config_.rope_parameters->rope_theta};
     const auto raw = queries.data ? queries.view({dim, heads, view.width, view.batch}) : Tensor{};
     if (queries.data || dense > 0) {
+        // The INT8 prefill cut passes only the remaining rows to the selector.
+        // Keep the projection width and all raw keys, including any pool that
+        // spans this cut. Reserve the packed grid for long, mostly dense calls.
+        const bool suffix = ph == Phase::Prefill && view.batch == 1 && queries.data &&
+                            !view.rows.valid_columns.data && dense < view.width &&
+                            view.width >= 1024 && 8LL * dense >= 7LL * view.width;
         ops::qwen4_qsa_index_prepare(raw, keys.view({dim, view.width, view.batch}), norms,
-                                     view.rows, cache, query, s);
+                                     view.rows, cache, query, s, nullptr, suffix ? dense : 0);
     }
     if (dense == view.width * view.batch) { return; }
     // The rows past the dense context: all of them, or one sequence's last.
@@ -2233,9 +2335,70 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
     Tensor ws           = work_.alloc(DType::FP32, {static_cast<std::int32_t>((ws_bytes + 3) / 4)});
     Tensor res          = residual.view({h, dimension(config_.qwen4->hc.count), T});
     dump(residual, T, "ple_in", s);
+    if (q4_pieces_.size() >= 4 && q4_pieces_.size() <= 8 && (h == 2048 || h == 2560) &&
+        !call.round.parents && !call.round.normalized) {
+        ops::Qwen4PlePrompt prompts[8]{};
+        int at            = 0;
+        std::size_t count = 0;
+        for (const auto& piece : q4_pieces_) {
+            const int width = piece.end - piece.begin;
+            if (!piece.first || piece.begin != at || width < 1 || width > 127) break;
+            auto* const history = piece.plane + call.state.slot_stride * piece.slot;
+            bool shared         = false;
+            for (std::size_t j = 0; j < count; ++j) shared |= (prompts[j].history == history);
+            if (shared) break;
+            prompts[count++] = {history, width};
+            at               = piece.end;
+        }
+        // A split prompt consumes the preceding piece's state.
+        // Only independent histories can share this grid.
+        if (count == q4_pieces_.size() && at == T) {
+            ops::qwen4_ple_post(key, value, res, res, pp.post, call.state, call.round, T, 1, ws, s,
+                                {prompts, count});
+            dump(residual, T, "ple_res", s);
+            return;
+        }
+    }
     if (q4_pieces_.empty()) {
         ops::qwen4_ple_post(key, value, res, res, pp.post, call.state, call.round,
                             call.rows_per_sequence, call.sequences, ws, s);
+    }
+    // A captured prompt needs each intermediate history intact. Unlike
+    // independent rows, pieces in that prompt form a single convolution.
+    if (h == 2048 && q4_pieces_.size() >= 2 && q4_pieces_.size() <= 24 && !call.round.parents &&
+        !call.round.normalized && !call.state.slots &&
+        std::any_of(q4_pieces_.begin(), q4_pieces_.end(),
+                    [](const Qwen4Piece& piece) { return !piece.first; })) {
+        ops::Qwen4PleCuts cuts{};
+        int at = 0;
+        for (const auto& piece : q4_pieces_) {
+            const int n = piece.end - piece.begin;
+            if (piece.begin != at || n < 1 || n > 127 || !piece.plane || piece.slot < 0) break;
+            if (piece.first) {
+                if (cuts.count == 8) break;
+                cuts.rows[cuts.count++].begin = at;
+            }
+            if (!cuts.count) break;
+            auto& row = cuts.rows[cuts.count - 1];
+            if (row.count == 3) break;
+            auto* history = piece.plane + call.state.slot_stride * piece.slot;
+            bool shared   = false;
+            for (int b = 0; b < cuts.count; b++) {
+                for (int p = 0; p < cuts.rows[b].count; p++)
+                    shared |= cuts.rows[b].history[p] == history;
+            }
+            if (shared) break;
+            row.history[row.count] = history;
+            row.end[row.count++]   = piece.end - row.begin;
+            at                     = piece.end;
+        }
+        if (at == T) {
+            auto state = call.state;
+            state.cuts = &cuts;
+            ops::qwen4_ple_post(key, value, res, res, pp.post, state, call.round, T, 1, ws, s);
+            dump(residual, T, "ple_res", s);
+            return;
+        }
     }
     // By piece: each behind its sequence's convolution history, or what the piece before it left.
     for (std::size_t i = 0; i < q4_pieces_.size(); ++i) {
@@ -2291,7 +2454,7 @@ Qwen4PleCall TextContext::qwen4_chain_call(const Tensor& ids, std::int32_t width
 template <class Tap>
 void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
                                 const Qwen4PleCall& ple, Tensor& hidden, Tensor* carried,
-                                const Tensor* qsa_committed) {
+                                const Tensor* qsa_committed, bool reads_head) {
     const auto& q      = *parameters_.qwen4;
     const auto& cfg    = *config_.qwen4;
     cudaStream_t s     = ctx_.stream;
@@ -2411,13 +2574,59 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
         }
     }
     t_dump_layer = 99;
-    mix(q.head, true, hidden);
+    const bool carry_only = !Tap::enabled && prefill && !reads_head && half && h == 2048 &&
+                            entry.kind == ops::Qwen4HcEntry::Combine &&
+                            entry.residual.dtype == DType::FP16 && carried;
+    if (carry_only) {
+        ops::qwen4_hc_finish_carry(entry, *carried, s);
+    } else {
+        mix(q.head, true, hidden);
+    }
     if constexpr (Tap::enabled) {
         tap.capture_layer(static_cast<int>(parameters_.text.layers.size()) - 1, hidden, s);
     }
-    if (carried != nullptr) { qwen4_residual_to_bf16(res[cur], *carried, s); }
+    if (carried != nullptr && !carry_only) { qwen4_residual_to_bf16(res[cur], *carried, s); }
     if (qsa_committed != nullptr && qwen4_qsa_available() && q4_pieces_.empty()) {
         qwen4_qsa_commit(T, *qsa_committed, ops::Qwen4QsaCount::Rows);
+    }
+    const auto publish_tails = [&] {
+        if (!prefill || q4_pieces_.size() < 2 || !qwen4_qsa_available() ||
+            !active_cache_positions_ || !active_rope_positions_)
+            return false;
+        auto& state         = q4_state();
+        const auto channels = std::int64_t(state.conv_history.ne[0]);
+        Qwen4TailPrompt prompts[8]{};
+        int count = 0, stop = 0, at = 0;
+        for (const auto& piece : q4_pieces_) {
+            if (piece.begin != at || piece.slot < 0 || !piece.plane || !piece.table_row.data ||
+                piece.table_row.dtype != DType::I32)
+                return false;
+            if (piece.first) {
+                if (count >= 8) return false;
+                for (int i = 0; i < count; i++)
+                    if (prompts[i].home == piece.home) return false;
+                auto& row = prompts[count++];
+                row.row   = static_cast<const std::int32_t*>(piece.table_row.data);
+                row.home  = piece.home;
+                row.begin = piece.begin;
+                stop      = 0;
+            }
+            if (count == 0 || stop >= 3) return false;
+            auto& row = prompts[count - 1];
+            if (row.row != piece.table_row.data || row.home != piece.home) return false;
+            auto* aux =
+                piece.plane +
+                (std::int64_t(piece.slot) * state.conv_history.ne[1] + state.conv_rows) * channels;
+            row.cuts[stop++] = {aux, piece.end, {piece.tokens[0], piece.tokens[1]}};
+            at               = piece.end;
+        }
+        return qwen4_publish_prompt_tails(state, q4_index_keys_, *active_cache_positions_,
+                                          *active_rope_positions_,
+                                          {prompts, static_cast<std::size_t>(count)}, s);
+    };
+    if (publish_tails()) {
+        q4_index_keys_ = Tensor{};
+        return;
     }
     auto* history = static_cast<std::int32_t*>(q4_state().token_history.data);
     for (const Qwen4Piece& piece : q4_pieces_) {
@@ -2714,18 +2923,21 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                     committed          = work_.alloc(DType::I32, {1});
                     copy_from_host(&ple_committed_host, committed, s);
                 }
-                qwen4_forward(x, Phase::Prefill, tap, call, xh, &xf, &committed);
+                qwen4_forward(x, Phase::Prefill, tap, call, xh, &xf, &committed, is_last);
                 if (!resident_ple) {
                     const std::size_t last = static_cast<std::size_t>(ngram) * (len - 1);
                     ple_token_tail[0]      = ple_context_host[last];
                     ple_token_tail[1]      = ngram > 1 ? ple_context_host[last + 1] : -1;
                 }
-                CUDA_CHECK(cudaMemcpyAsync(hist + 2 * linear_state_destination_slot_,
-                                           ple_token_tail, sizeof(ple_token_tail),
-                                           cudaMemcpyHostToDevice, s));
                 if (q4_pieces_.empty()) {
+                    const Qwen4TokenTail tail{ple_token_tail[0], ple_token_tail[1]};
                     qwen4_state_store(q4_state(), slot_ptr, state_rows.rows.table_rows, 1,
-                                      state_rows.rows.rope_positions.ne[2], s);
+                                      state_rows.rows.rope_positions.ne[2], s, false,
+                                      {.prompt = &tail});
+                } else {
+                    CUDA_CHECK(cudaMemcpyAsync(hist + 2 * linear_state_destination_slot_,
+                                               ple_token_tail, sizeof(ple_token_tail),
+                                               cudaMemcpyHostToDevice, s));
                 }
             } else {
                 run_layers(x, Phase::Prefill, tap);
@@ -2880,43 +3092,82 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
 // slot and go back into it, as in a call for it alone.
 template <class Tap>
 void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x, Tap& tap,
-                                     Tensor& hidden, Tensor& carried, const Tensor& table_rows) {
+                                     Tensor& hidden, Tensor& carried, const Tensor& table_rows,
+                                     const Tensor& ids) {
     cudaStream_t s = ctx_.stream;
     auto& state    = q4_state();
     if (state.conv_history.data == nullptr || state.engram != nullptr) {
         throw std::logic_error("Qwen4's PLE state does not take a joint prefill call");
     }
     const int len   = x.ne[1];
-    const int ngram = parameters_.qwen4->ple_hash.ngram;
-    std::vector<std::int32_t> tokens; // each column's n-gram: itself, then those before it
-    std::vector<std::int32_t> slots;
-    tokens.reserve(static_cast<std::size_t>(ngram) * len);
-    for (const PrefillRow& row : rows) {
-        for (std::uint32_t at = row.begin; at < row.begin + row.tokens; ++at) {
-            for (int back = 0; back < ngram; ++back) {
-                tokens.push_back(at >= static_cast<std::uint32_t>(back)
-                                     ? row.token_ids[at - static_cast<std::uint32_t>(back)]
-                                     : -1);
-            }
-        }
-        slots.push_back(row.state_destination_slot);
-    }
+    const int ngram  = parameters_.qwen4->ple_hash.ngram;
     const auto count = static_cast<std::int32_t>(rows.size());
     Tensor context   = work_.alloc(DType::I32, {ngram * len});
     Tensor slot_ids  = work_.alloc(DType::I32, {count});
-    copy_from_host(tokens.data(), context, s);
-    copy_from_host(slots.data(), slot_ids, s);
+    std::vector<std::int32_t> tokens;
+    const bool resident = ngram == 3 && count >= 2 && count <= 8;
+    if (resident) {
+        Qwen4PromptBorders borders{};
+        int column = 0;
+        for (int i = 0; i < count; ++i) {
+            const auto& row = rows[i];
+            const int end   = column + static_cast<int>(row.tokens);
+            borders.rows[i] = {column, end, row.begin ? row.token_ids[row.begin - 1] : -1,
+                               row.begin > 1 ? row.token_ids[row.begin - 2] : -1,
+                               row.state_destination_slot};
+            column          = end;
+        }
+        qwen4_prompt_windows(borders, count, len, static_cast<const int*>(ids.data),
+                             static_cast<int*>(context.data), static_cast<int*>(slot_ids.data), s);
+    } else {
+        std::vector<std::int32_t> slots;
+        tokens.reserve(static_cast<std::size_t>(ngram) * len);
+        for (const PrefillRow& row : rows) {
+            for (std::uint32_t at = row.begin; at < row.begin + row.tokens; ++at) {
+                for (int back = 0; back < ngram; ++back) {
+                    tokens.push_back(at >= static_cast<std::uint32_t>(back)
+                                         ? row.token_ids[at - static_cast<std::uint32_t>(back)]
+                                         : -1);
+                }
+            }
+            slots.push_back(row.state_destination_slot);
+        }
+        copy_from_host(tokens.data(), context, s);
+        copy_from_host(slots.data(), slot_ids, s);
+    }
     const auto stride =
         static_cast<std::int64_t>(state.conv_history.ne[0]) * state.conv_history.ne[1];
     auto* conv = static_cast<float*>(state.conv_history.data);
-    for (const PrefillRow& row : rows) {
-        if (row.state_source_slot == row.state_destination_slot) { continue; }
-        CUDA_CHECK(cudaMemcpyAsync(
-            conv + stride * row.state_destination_slot, conv + stride * row.state_source_slot,
-            static_cast<std::size_t>(stride) * sizeof(float), cudaMemcpyDeviceToDevice, s));
+    Qwen4Sources sources{};
+    int changes      = 0;
+    bool independent = count >= 2 && count <= 8 && stride == 81920;
+    for (int i = 0; independent && i < count; ++i) {
+        const auto& row = rows[i];
+        const int dest  = row.state_destination_slot;
+        const int src   = row.state_source_slot;
+        sources.from[i] = src;
+        if (src != dest) ++changes;
+        for (int j = 0; j < i; ++j) {
+            const auto& prev = rows[j];
+            if (dest == prev.state_destination_slot || dest == prev.state_source_slot ||
+                src == prev.state_destination_slot)
+                independent = false;
+        }
     }
-    qwen4_state_load(state, static_cast<const std::int32_t*>(slot_ids.data), table_rows, count, s);
-    cut_qwen4_pieces(tokens);
+    if (independent && changes >= 2) {
+        qwen4_state_load(state, static_cast<const int*>(slot_ids.data), table_rows, count, s, false,
+                         &sources);
+    } else {
+        for (const PrefillRow& row : rows) {
+            if (row.state_source_slot == row.state_destination_slot) { continue; }
+            CUDA_CHECK(cudaMemcpyAsync(
+                conv + stride * row.state_destination_slot, conv + stride * row.state_source_slot,
+                static_cast<std::size_t>(stride) * sizeof(float), cudaMemcpyDeviceToDevice, s));
+        }
+        qwen4_state_load(state, static_cast<const std::int32_t*>(slot_ids.data), table_rows, count,
+                         s);
+    }
+    cut_qwen4_pieces(tokens, resident ? rows : std::span<const PrefillRow>{});
     Qwen4PleCall call;
     call.tokens.context    = static_cast<const std::int32_t*>(context.data);
     call.state.data        = conv;
@@ -2924,7 +3175,9 @@ void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x
     call.rows_per_sequence = len;
     call.sequences         = 1;
     const Tensor every     = q4_state().ones.slice(0, 0, 1); // the pieces carry their own counts
-    qwen4_forward(x, Phase::Prefill, tap, call, hidden, &carried, &every);
+    const bool reads_head =
+        std::any_of(rows.begin(), rows.end(), [](const PrefillRow& r) { return r.finalizes(); });
+    qwen4_forward(x, Phase::Prefill, tap, call, hidden, &carried, &every, reads_head);
 }
 
 template <class Tap>
@@ -3001,7 +3254,7 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
     Tensor xh =
         config_.qwen4 ? work_.alloc(DType::BF16, {dimension(config_.hidden_size), len}) : xf;
     if (config_.qwen4) {
-        qwen4_prefill_rows(rows, x, tap, xh, xf, table_rows);
+        qwen4_prefill_rows(rows, x, tap, xh, xf, table_rows, ids_device);
     } else {
         run_layers(x, Phase::Prefill, tap);
         ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, xf, s);
@@ -3045,6 +3298,30 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
     }
 
     if (mtp_enabled() && io_.mtp.has_value()) {
+        // A joint Qwen4 call has finished reading its private head scratch.
+        // Reuse it for the shifted ID vector and all per-client backend rows.
+        Tensor shifted;
+        Tensor backends;
+        if (config_.qwen4 && rows.size() >= 2 && rows.size() <= 8 &&
+            xh.bytes() >= (rows.size() + ids.size()) * sizeof(int)) {
+            Qwen4Shift shift{};
+            int draw = 0;
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                const auto& r    = rows[i];
+                const auto& span = attended_rows_[i];
+                const bool final = r.finalizes();
+                shift.ends[i]    = {span.begin + span.count - 1, final ? draw++ : -1,
+                                 final ? 0 : r.token_ids[r.begin + r.tokens],
+                                    r.backend_kv_table_row};
+            }
+            shifted  = Tensor(xh.data, DType::I32, {len});
+            backends = Tensor(static_cast<int*>(xh.data) + len, DType::I32,
+                              {static_cast<int>(rows.size())});
+            qwen4_prepare_backend(
+                shift, static_cast<int>(rows.size()), len, static_cast<const int*>(ids_device.data),
+                static_cast<const int*>(out.sampled_tokens.data), static_cast<int*>(shifted.data),
+                static_cast<int*>(backends.data), s);
+        }
         // The drafter's block reads one sequence at a time.
         const std::vector<AttendedRow> spans = std::exchange(attended_rows_, {});
         std::int32_t taken                   = 0;
@@ -3057,22 +3334,29 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
                 static_cast<std::uint32_t>(row.token_ids.size()), row.begin, row.tokens);
             const std::int32_t from_prompt =
                 span.count - static_cast<std::int32_t>(window.final_column_uses_generated_token);
-            Tensor mtp_ids = work_.alloc(DType::I32, {span.count});
-            if (from_prompt != 0) {
-                Tensor known = mtp_ids.slice(0, 0, from_prompt);
-                copy_from_host(row.token_ids.data() + window.shifted_embedding_begin, known, s);
-            }
-            if (final) {
-                CUDA_CHECK(cudaMemcpyAsync(mtp_ids.slice(0, span.count - 1, 1).data,
-                                           out.sampled_tokens.slice(0, taken, 1).data,
-                                           sizeof(std::int32_t), cudaMemcpyDeviceToDevice, s));
+            Tensor mtp_ids;
+            if (shifted.data) {
+                mtp_ids = shifted.slice(0, span.begin, span.count);
+            } else {
+                mtp_ids = work_.alloc(DType::I32, {span.count});
+                if (from_prompt != 0) {
+                    Tensor known = mtp_ids.slice(0, 0, from_prompt);
+                    copy_from_host(row.token_ids.data() + window.shifted_embedding_begin, known, s);
+                }
+                if (final) {
+                    CUDA_CHECK(cudaMemcpyAsync(mtp_ids.slice(0, span.count - 1, 1).data,
+                                               out.sampled_tokens.slice(0, taken, 1).data,
+                                               sizeof(std::int32_t), cudaMemcpyDeviceToDevice, s));
+                }
             }
             ScopedValue<qwen3_5::PagedKVCacheView> cache(mtp_kv_, row.mtp_kv);
             // Qwen4's keeps its keys in the paged store of the backend, its tail in the slot.
             ScopedValue<std::int32_t> own_slot(linear_state_destination_slot_,
                                                row.state_destination_slot);
             Tensor backend_row;
-            if (config_.qwen4) {
+            if (backends.data) {
+                backend_row = backends.slice(0, static_cast<int>(r), 1);
+            } else if (config_.qwen4) {
                 backend_row = work_.alloc(DType::I32, {1});
                 copy_from_host(&row.backend_kv_table_row, backend_row, s);
             }

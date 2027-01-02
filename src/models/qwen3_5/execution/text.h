@@ -212,20 +212,23 @@ public:
     // `target_tokens` is acceptance scratch, defined only for the greedy requests.
     // `sides`: columns beside the rows' chains (side drafts), their places counted as
     // cache_positions are.
+    // With raw_columns, only the consumed raw prefix is defined.
     void target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
                              const Tensor& rope_positions, const Tensor& valid_columns,
                              const Tensor& kv_table_rows, const Tensor& linear_state_source_slots,
                              ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
                              Tensor& logits, Tensor& target_tokens,
                              const ops::SamplingConfig* sampling,
-                             const ops::GdnSideColumns* sides = nullptr);
+                             const ops::GdnSideColumns* sides = nullptr,
+                             const std::int32_t* raw_columns  = nullptr);
     void target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
                              const Tensor& rope_positions, const Tensor& valid_columns,
                              const Tensor& kv_table_rows, const Tensor& linear_state_source_slots,
                              ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
                              Tensor& logits, Tensor& target_tokens,
                              const ops::SamplingConfig* sampling, DFlashFeatureSink& sink,
-                             const ops::GdnSideColumns* sides = nullptr);
+                             const ops::GdnSideColumns* sides = nullptr,
+                             const std::int32_t* raw_columns  = nullptr);
     // Every attention layer's keys and values of batch row b from position from[b] to to[b]
     // (ops::causal_kv_move).
     void move_text_keys(const Tensor& kv_table_rows, const Tensor& from, const Tensor& to);
@@ -237,11 +240,20 @@ public:
     // `choices` also takes the step's best tokens.
     void mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens,
                            ops::DraftChoices* choices = nullptr);
+
+    // For a one-column Qwen4 prefix bridge, fill the two position views
+    // alongside the commit count and state slot. Axes live on the host.
+    struct BridgeInput {
+        int position;
+        const int* axes;
+    };
+
     void mtp_forward_batch(const Tensor& ids, const Tensor& hidden, const Tensor& positions,
                            ops::CausalAttentionExecutionEnvelope envelope, Tensor& mtp_hidden,
                            int logits_column, Tensor* logits, Tensor* draft_token,
                            const Tensor* explicit_rope_positions = nullptr,
-                           const Tensor* input_embeddings        = nullptr);
+                           const Tensor* input_embeddings        = nullptr,
+                           const BridgeInput* bridge             = nullptr);
     // Qwen4: after a verify round's acceptance, its PLE and QSA state along each sequence's
     // accepted rows (`accepted` device I32 [B]: the drafts each accepted).
     void qwen4_commit_round(const Tensor& ids, const Tensor& cache_positions,
@@ -292,7 +304,7 @@ private:
     // Its layers for Qwen4: `hidden` [H, T] for the head, `carried` the final residual.
     template <class Tap>
     void qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x, Tap& tap, Tensor& hidden,
-                            Tensor& carried, const Tensor& table_rows);
+                            Tensor& carried, const Tensor& table_rows, const Tensor& ids);
     struct AttendedRow;
     void mlp_tail(const BlockParameters& weights, Tensor& x, Phase phase,
                   const ops::SparseMoeHints& hints);
@@ -305,7 +317,8 @@ private:
     // as BF16 [S*H, T] (the hidden a Qwen4 program carries: the MTP head's h).
     template <class Tap>
     void qwen4_forward(const Tensor& embedding, Phase phase, Tap& tap, const Qwen4PleCall& ple,
-                       Tensor& hidden, Tensor* carried, const Tensor* qsa_committed);
+                       Tensor& hidden, Tensor* carried, const Tensor* qsa_committed,
+                       bool reads_head = true);
     void qwen4_ple(const Qwen4PleCall& ple, Tensor& residual);
     void qwen4_mtp_stem(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
                         ops::Qwen4HcMixOutputs& out);
@@ -316,9 +329,10 @@ private:
     // The call's QSA rows: the trunk's KV rows, or the MTP block's (`mtp`).
     [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(std::int32_t columns, bool mtp = false) const;
     [[nodiscard]] Qwen4QsaRowsView qwen4_qsa_rows(const AttendedRow& row) const;
-    // prefill_parts_ as pieces of states; `context`: the n-gram tokens of every column.
+    // State pieces take their n-gram tails from a host context array or the original prompts.
     struct Qwen4Piece;
-    void cut_qwen4_pieces(std::span<const std::int32_t> context);
+    void cut_qwen4_pieces(std::span<const std::int32_t> context,
+                          std::span<const PrefillRow> prompts = {});
     void qwen4_store_piece(const Qwen4Piece& piece, const Tensor& table_row, std::int32_t axes,
                            bool mtp);
     [[nodiscard]] ops::Qwen4QsaIndexCache qwen4_qsa_cache(std::int32_t fidx, bool mtp,
@@ -344,14 +358,12 @@ private:
                                                 std::int32_t batch, const Tensor& slots,
                                                 bool keep_round);
     template <class Tap>
-    void target_verify_batch_impl(const Tensor& ids, const Tensor& cache_positions,
-                                  const Tensor& rope_positions, const Tensor& valid_columns,
-                                  const Tensor& kv_table_rows,
-                                  const Tensor& linear_state_source_slots,
-                                  ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
-                                  Tensor& logits, Tensor& target_tokens,
-                                  const ops::SamplingConfig* sampling, Tap& tap,
-                                  const ops::GdnSideColumns* sides);
+    void target_verify_batch_impl(
+        const Tensor& ids, const Tensor& cache_positions, const Tensor& rope_positions,
+        const Tensor& valid_columns, const Tensor& kv_table_rows,
+        const Tensor& linear_state_source_slots, ops::CausalAttentionExecutionEnvelope envelope,
+        Tensor& hidden, Tensor& logits, Tensor& target_tokens, const ops::SamplingConfig* sampling,
+        Tap& tap, const ops::GdnSideColumns* sides, const std::int32_t* raw_columns);
 
     void mtp_forward_stem(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
                           Tensor& x, Tensor& ah);

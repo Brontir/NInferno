@@ -61,9 +61,8 @@ int main() {
                local_work.copy_operations == 2 * dflash.host.spec.dflash_local->layers,
            "DFlash-local work does not match physical K/V layer copies");
     expect(full_work.payload_bytes == common_work.payload_bytes + local_work.payload_bytes &&
-               full_work.copy_operations ==
-                   common_work.copy_operations + local_work.copy_operations,
-           "full DFlash StateImage work is not common plus local state");
+               full_work.copy_operations == common_work.copy_operations + 2U,
+           "full DFlash host image groups both local planes across layers");
 
     if (failures == 0) { std::cout << "ok\n"; }
     return failures == 0 ? 0 : 1;
