@@ -1,0 +1,6 @@
+gpu,seed,pairs,cases_per_variant,status
+RTX_3080,937,11,576,group audits passed
+RTX_4070_Ti,937,11,576,group audits passed
+RTX_5080,937,11,576,group audits passed
+RTX_5090,937,11,576,group audits passed
+RTX_4090,937,11,576,group audits passed
