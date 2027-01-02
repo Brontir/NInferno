@@ -335,11 +335,10 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
                                 .has_value();
     }
     apply_builtin_default(out, gpu);
-    out.at_key = [target = std::make_shared<const PlannedTarget>(target), gpu](const auto& change) {
-        spec::GpuKey other = gpu;
-        change(other);
-        return planned_subject(*target, other);
-    };
+    out.at_key = at_key_once(
+        gpu, [target = std::make_shared<const PlannedTarget>(target)](const spec::GpuKey& other) {
+            return planned_subject(*target, other);
+        });
     return out;
 }
 
@@ -354,12 +353,10 @@ SpeculationSubject hub_quant_subject(const PlannedTarget& target, const spec::Gp
         present.drafter_downloads = true;
         out.attached_drafters     = declared_drafters(present).attached;
     } catch (const std::exception&) {} // the drafters not planned: none counted
-    out.at_key = [target = std::make_shared<const PlannedTarget>(target), gpu, cached,
-                  spec_profile](const auto& change) {
-        spec::GpuKey other = gpu;
-        change(other);
+    out.at_key = at_key_once(gpu, [target = std::make_shared<const PlannedTarget>(target), cached,
+                                   spec_profile](const spec::GpuKey& other) {
         return hub_quant_subject(*target, other, cached, spec_profile);
-    };
+    });
     return out;
 }
 

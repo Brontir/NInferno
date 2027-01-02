@@ -19,9 +19,11 @@
 #include <exception>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ninferno::product {
@@ -674,12 +676,24 @@ SpeculationSubject speculation_subject(const std::filesystem::path& artifact,
     out.components        = startable_components(artifact, gpu);
     out.proposal_drafters = proposal_head_drafters(artifact);
     out.support       = engine_support(artifact);
-    out.at_key            = [artifact, gpu, local_profile](const auto& change) {
+    out.at_key            = at_key_once(gpu, [artifact, local_profile](const spec::GpuKey& other) {
+        return speculation_subject(artifact, other, local_profile);
+    });
+    return out;
+}
+
+SpeculationSubject::AtKey at_key_once(spec::GpuKey gpu,
+                                      std::function<SpeculationSubject(const spec::GpuKey&)> make) {
+    using Made = std::vector<std::pair<spec::GpuKey, SpeculationSubject>>;
+    return [gpu = std::move(gpu), make = std::move(make),
+            made = std::make_shared<Made>()](const SpeculationSubject::KeyChange& change) {
         spec::GpuKey other = gpu;
         change(other);
-        return speculation_subject(artifact, other, local_profile);
+        for (const auto& [key, subject] : *made) {
+            if (key == other) { return subject; }
+        }
+        return made->emplace_back(other, make(other)).second;
     };
-    return out;
 }
 
 SpeculationSubject subject_at(const SpeculationSubject& subject, ActivationMode mode) {
