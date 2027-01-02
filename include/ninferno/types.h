@@ -202,10 +202,10 @@ struct SpeculationLoad {
 };
 
 // Whether a round of `backend` can verify side drafts (SpeculativeOptions::side_draft_tokens): its
-// drafter weighs several tokens for each place (an MTP step's best tokens, DFlash2's candidates;
-// the first DFlash drafts one).
+// drafter weighs several tokens for each place (the best tokens of an MTP step or of a DFlash
+// column, DFlash2's candidates).
 [[nodiscard]] constexpr bool drafts_beside_chains(SpeculativeBackend backend) noexcept {
-    return backend == SpeculativeBackend::Mtp || backend == SpeculativeBackend::DFlash2;
+    return backend != SpeculativeBackend::None;
 }
 
 // How many side drafts a row of a launch gets (SpeculativeOptions::side_drafts): `columns` past its

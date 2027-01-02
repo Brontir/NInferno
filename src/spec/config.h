@@ -67,9 +67,9 @@ struct SpecConfig {
 [[nodiscard]] const char* mode_name(Mode mode) noexcept;
 
 // Whether a round of `mode` can verify side drafts: its drafter weighs several tokens for each
-// place (an MTP step's best tokens, DFlash2's candidates; the first DFlash drafts one).
+// place (the best tokens of an MTP step or of a DFlash column, DFlash2's candidates).
 [[nodiscard]] constexpr bool drafts_beside_chains(Mode mode) noexcept {
-    return mode == Mode::Mtp || mode == Mode::DFlash2;
+    return mode == Mode::Mtp || mode == Mode::DFlash || mode == Mode::DFlash2;
 }
 
 } // namespace ninferno::spec

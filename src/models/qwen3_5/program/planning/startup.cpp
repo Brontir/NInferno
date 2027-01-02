@@ -205,7 +205,7 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
         (!drafts_beside_chains(options.speculative.backend) || !side_drafts ||
          options.activations == ActivationMode::Exact)) {
         throw std::invalid_argument(
-            "side drafts (--side-drafts) need MTP or DFlash2 speculation on a model whose verify "
+            "side drafts (--side-drafts) need speculation on a model whose verify "
             "runs them (Qwen 3.5/3.6/3.8, Gemma 4, the dense decoders), without --activations "
             "exact");
     }

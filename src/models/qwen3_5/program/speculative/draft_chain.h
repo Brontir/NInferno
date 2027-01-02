@@ -29,15 +29,16 @@ inline constexpr float kRowChainFloor = 0.2F;
 }
 
 // The drafts of a DFlash block without a selector, frame.draft_tokens of its first `batch` rows,
-// from the logits of `steps` columns a row: each is weighed as an MTP step's (step_choices).
+// from the logits of `steps` columns a row: each is weighed as an MTP step's (step_choices). What
+// each place might hold instead stays in the frame, for the choice of the round's columns.
 inline void block_drafts(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
                          const qwen3_5::DFlashDecodeState& frame, std::int32_t steps,
                          std::int32_t batch, WorkspaceArena& work, cudaStream_t stream) {
     const std::int32_t columns = steps * batch;
     Tensor drafts              = frame.draft_tokens.slice(1, 0, batch).view({columns});
-    auto scope                 = work.scope();
-    ops::DraftChoices choices{work.alloc(DType::I32, {ops::kDraftChoices, columns}),
-                              work.alloc(DType::FP32, {ops::kDraftChoices, columns}),
+    ops::DraftChoices choices{
+        frame.candidate_ids.slice(2, 0, batch).view({ops::kDraftChoices, columns}),
+        frame.proposal_q.slice(2, 0, batch).view({ops::kDraftChoices, columns}),
                               frame.choices_arrived,
                               {frame.sampling, frame.execution_frontiers.slice(0, 0, batch), 0,
                                qwen3_5::detail::kDraftNoise, steps}};

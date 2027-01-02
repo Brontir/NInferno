@@ -201,14 +201,14 @@ void complete_round_state_layout(LayoutBuilder& builder, RoundStateLayout& layou
         decode.verify_places      = i32(columns, "target verify places");
         decode.verify_drafts      = i32(columns, "target verify drafts");
         decode.chain_columns      = i32(batch, "target verify chain columns");
-        if (layout.spec.backend == SpeculativeBackend::DFlash2) {
-            decode.candidate_ids =
-                add_tensor(builder, DType::I32, {16, columns}, "DFlash2 candidate ids");
-            decode.proposal_q =
-                add_tensor(builder, DType::FP32, {16, columns}, "DFlash2 sampled proposal q");
-        } else {
-            decode.choices_arrived = i32(columns, "DFlash draft choice counters");
-        }
+        // What each place might hold: DFlash2's candidates, or the best tokens of a DFlash column.
+        const bool selects         = layout.spec.backend == SpeculativeBackend::DFlash2;
+        const std::int32_t choices = selects ? 16 : detail::kDraftStepChoices;
+        decode.candidate_ids =
+            add_tensor(builder, DType::I32, {choices, columns}, "DFlash candidate ids");
+        decode.proposal_q =
+            add_tensor(builder, DType::FP32, {choices, columns}, "DFlash candidate shares");
+        if (!selects) { decode.choices_arrived = i32(columns, "DFlash draft choice counters"); }
         decode.append_positions = i32(columns, "DFlash append positions");
         decode.append_counts    = i32(batch, "DFlash append counts");
         decode.draft_tokens     = i32(columns, "DFlash proposal draft tokens");
