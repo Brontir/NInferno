@@ -1,0 +1,12 @@
+{
+  "RTX_3060": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3060 sm86 sms 28",
+    "check": "PASS stock FP32 logits, dyadic CPU reference, guards."
+  },
+  "RTX_3080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3080 sm86 sms 68",
+    "check": "PASS stock FP32 logits, dyadic CPU reference, guards."
+  }
+}

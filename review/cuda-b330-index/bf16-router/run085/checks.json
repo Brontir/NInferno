@@ -1,0 +1,12 @@
+{
+  "RTX_5080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5080 sm120 sms 84",
+    "check": "PASS stock FP32 logits, dyadic CPU reference, guards."
+  },
+  "RTX_5090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5090 sm120 sms 170",
+    "check": "PASS stock FP32 logits, dyadic CPU reference, guards."
+  }
+}

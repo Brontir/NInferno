@@ -1,0 +1,30 @@
+{
+  "base": "3827c23403d41b0d8ccd5a7c95dd7b998ccd6ec9",
+  "tree": "8a4baa518276b031df29398dadf6d632f8fbd6fa",
+  "paths": {
+    ".cu": [
+      "src/models/nemotron_h/pass_nemochonk.cu",
+      "src/ops/gemma4_moe/gemma4_moe_prefill.cu",
+      "src/ops/inkling2/prompt_attention.cu",
+      "src/ops/linear_attention/gated_delta_net/recurrent.cu"
+    ],
+    ".cpp": [
+      "src/models/qwen3_5/execution/text.cpp",
+      "src/ops/linear_attention/gated_delta_net/gated_delta_net.cpp",
+      "tests/ops/test_gated_delta_net.cpp",
+      "tests/ops/test_gemma4_moe.cpp",
+      "tests/ops/test_inkling2.cpp"
+    ]
+  },
+  "sources": {
+    "src/models/qwen3_5/execution/text.cpp": "1faebb971fdd75b88a3548934bfab0d8649df6fe0dc03f0777e5dbd1868ebfe2",
+    "src/ops/linear_attention/gated_delta_net/gated_delta_net.cpp": "30ce641b3168668bfb4c9fd045b1a18ac55208d6ab3a3efcd7082095f1009062",
+    "tests/ops/test_gated_delta_net.cpp": "4964262dc57204c3ff96d25cf656d0a0bda8d808bd7e524928c978bc4986d5f1",
+    "tests/ops/test_gemma4_moe.cpp": "a8f3c7656b672f73fcb98832c0849c244d4123a91b244c56f3553255296a5e33",
+    "tests/ops/test_inkling2.cpp": "7f86b2fafcc05b7ab950cc0223263260016732c3c259023c64376faab71615e0",
+    "src/models/nemotron_h/pass_nemochonk.cu": "bd335400842202efa639d9614814c98e3e170e7a891f5f8219b941f0d7172092",
+    "src/ops/gemma4_moe/gemma4_moe_prefill.cu": "d217bda89cfc8ee8c3eb868c9414d68de10dc7881856a6cfb766825a1e028b4f",
+    "src/ops/inkling2/prompt_attention.cu": "284d19f76d545651eaf90edeae1dd87e143433bf7cdacc004c0cb8f6247f4c72",
+    "src/ops/linear_attention/gated_delta_net/recurrent.cu": "52a911a83e0956a40a4c9d0d6ed457e4ba0993772e3efcd12265d34407b0c4e9"
+  }
+}
