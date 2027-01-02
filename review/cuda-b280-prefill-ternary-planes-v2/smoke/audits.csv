@@ -1,0 +1,11 @@
+gpu,group,seed,cases,pairs,check
+RTX_3060,isolated,16547,407,11,"all BF16 words, ids, guards passed"
+RTX_3060,combined,16547,407,11,"all BF16 words, ids, guards passed"
+RTX_3080,isolated,16547,407,11,"all BF16 words, ids, guards passed"
+RTX_3080,combined,16547,407,11,"all BF16 words, ids, guards passed"
+RTX_4060_Ti,isolated,16547,407,11,"all BF16 words, ids, guards passed"
+RTX_4060_Ti,combined,16547,407,11,"all BF16 words, ids, guards passed"
+RTX_5080,isolated,16547,407,11,"all BF16 words, ids, guards passed"
+RTX_5080,combined,16547,407,11,"all BF16 words, ids, guards passed"
+RTX_5090,isolated,16547,407,11,"all BF16 words, ids, guards passed"
+RTX_5090,combined,16547,407,11,"all BF16 words, ids, guards passed"
