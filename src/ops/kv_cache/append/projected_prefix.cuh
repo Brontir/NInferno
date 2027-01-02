@@ -141,32 +141,22 @@ __device__ __forceinline__ void append_quantized_head(const QuantizedPrefix& p, 
     };
     __shared__ float cosines[64], sines[64];
     if (Rotate && threadIdx.x < 64) {
-        dflash_rope_sincos(p.positions, static_cast<int>(t), threadIdx.x, &sines[threadIdx.x],
-                           &cosines[threadIdx.x]);
+        const int i     = threadIdx.x;
+        const auto freq = __ldg(kDraftRingFrequencies.values + i);
+        rope_angle_sincos(static_cast<double>(p.positions[t]) * freq, sines + i, cosines + i);
     }
     const auto a  = pair(key);
     const auto b  = pair(key + 64);
     const auto wa = pair(p.k_norm + lane * 2);
     const auto wb = pair(p.k_norm + lane * 2 + 64);
     // Keep the D128 reduction order and the BF16 boundary before rotation.
-    const float sum    = warp_reduce_sum(a.x * a.x + a.y * a.y + b.x * b.x + b.y * b.y);
-    float inv          = lane == 0 ? rsqrtf(sum * (1.f / D) + p.eps) : 0.f;
-    inv                = __shfl_sync(kFullWarpMask, inv, 0);
+    const float sum    = warp_sum(a.x * a.x + a.y * a.y + b.x * b.x + b.y * b.y);
+    const float inv    = rsqrtf(sum * (1.f / D) + p.eps);
     const auto rounded = [](float x, float y) {
         return __bfloat1622float2(__floats2bfloat162_rn(x, y));
     };
     auto lo = rounded(a.x * inv * wa.x, a.y * inv * wa.y);
     auto hi = rounded(b.x * inv * wb.x, b.y * inv * wb.y);
-    if constexpr (Rotate) {
-        __syncthreads();
-        const int i      = lane * 2;
-        const auto first = lo;
-        lo               = rounded(first.x * cosines[i] - hi.x * sines[i],
-                                   first.y * cosines[i + 1] - hi.y * sines[i + 1]);
-        hi               = rounded(hi.x * cosines[i] + first.x * sines[i],
-                                   hi.y * cosines[i + 1] + first.y * sines[i + 1]);
-    }
-
     auto* keys   = reinterpret_cast<std::int8_t*>(p.cache_k);
     auto* values = reinterpret_cast<std::int8_t*>(p.cache_v);
     auto* sk     = p.key_scales;
@@ -180,8 +170,18 @@ __device__ __forceinline__ void append_quantized_head(const QuantizedPrefix& p, 
         sv = reinterpret_cast<__half*>(values + rows * D);
         row -= selector * rows;
     }
-    encode_group(lo, hi, keys + row * D, sk + row * 2, lane);
     encode_group(pair(value), pair(value + 64), values + row * D, sv + row * 2, lane);
+    if constexpr (Rotate) {
+        __syncthreads();
+        const int i      = lane * 2;
+        const auto first = lo;
+        lo               = rounded(first.x * cosines[i] - hi.x * sines[i],
+                                   first.y * cosines[i + 1] - hi.y * sines[i + 1]);
+        hi               = rounded(hi.x * cosines[i] + first.x * sines[i],
+                                   hi.y * cosines[i + 1] + first.y * sines[i + 1]);
+    }
+
+    encode_group(lo, hi, keys + row * D, sk + row * 2, lane);
 }
 
 // The eight warps share the angle table for a live token. Each warp normalizes
