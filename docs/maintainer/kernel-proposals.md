@@ -3631,6 +3631,27 @@ shapes per board plus 100 correctness cases.
   cache has room for it (a fixed cache, or one already holding every expert), and layer-major
   prefill (one staging a layer a prompt).
 
+### Publish a prestaged call's tables with fixed plane offsets
+
+- **Regime.** Wide MoE calls can consume a bank that the previous layer
+  already staged. The last step of this plan walks six or nine planes for
+  every live expert and computes a full prefix for three optional counters.
+- **Prediction.** Unroll the small plane loop, resolve source table entries
+  and slot addresses independently, and take only the needed counts for
+  statistics. Expect 10% lower latency. Compare the unrolled loop alone.
+- **Acceptance.** Require identical live and inactive pointers, counters,
+  headers, untouched storage and a host oracle. Check held, staged,
+  uncopied and absent planes across two or three banks, with and without
+  counters. Time only the consume launch. Require 5% geomean on two GPU
+  families and hold out sizes and a fresh seed before publication.
+
+- **Confirmation plan.** Use direct plane addresses and count reductions
+  together for at most 256 experts. Include partial warps and non-round
+  assignment counts, with a separate seed. Check the original fallback
+  on larger banks. Time with counters enabled as in the runtime cache.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  1.110x, 894/1080 at 1.05x or better, 0 below 1.0x, minimum 1.003x. The weakest cell was RTX 3070 use9h100 K=175, rows=1400.
+
 ### Publish rounded DFlash2 prefix keys and FP16 values directly to a BF16 ring
 
 In Qwen3.8 27B traces on five boards, the per-layer context path for

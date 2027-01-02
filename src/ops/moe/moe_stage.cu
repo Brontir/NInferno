@@ -551,6 +551,50 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     }
 }
 
+// An active expert publishes either its original entry or one address
+// in the prestaged slot for each nonempty plane. Only totals are needed.
+__global__ __launch_bounds__(kStageThreads) void consume_direct_kernel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    __shared__ int active[kStageThreads];
+    const int tid = threadIdx.x;
+    active[tid]   = 0;
+    __syncthreads();
+    for (int i = tid; i < a.assignments; i += kStageThreads) atomicExch(&active[a.ids[i]], 1);
+    __syncthreads();
+    const bool used  = tid < a.experts && active[tid] != 0;
+    const auto* code = used ? a.tables[0][tid] : nullptr;
+    const bool miss  = used && !(code >= a.arena_begin && code < a.arena_end);
+    const int slot   = miss ? a.prestage_slot_of[tid] : -1;
+    if (used) {
+#pragma unroll
+        for (int q = 0; q < kExpertPlanes; ++q) {
+            if (q >= a.planes) continue;
+            const int row   = q % 3 * a.experts + tid;
+            const auto* ptr = a.tables[q / 3][row];
+            if (slot >= 0) {
+                const bool present = a.cache.slots > 0
+                                         ? (a.cache.plane[q] != 0 && a.cache.bank[q] != nullptr)
+                                         : ptr != nullptr;
+                ptr = present ? a.prestage + static_cast<std::size_t>(slot) * a.slot_bytes + a.at[q]
+                              : nullptr;
+            }
+            a.out[q / 3][row] = ptr;
+        }
+    }
+    if (tid == 0) static_cast<StagePlan*>(a.plan)->count = 0;
+    if (a.stats) {
+        const int requested = __syncthreads_count(used);
+        const int missing   = __syncthreads_count(miss);
+        if (tid == 0) {
+            auto* stats = a.stats + (a.admits ? 0 : 4);
+            ++stats[0];
+            stats[1] += requested;
+            stats[2] += missing;
+        }
+    }
+}
+
 // Wide call consuming a previously prestaged bank. With no staging destination
 // or admission left, an uncovered expert stays at its original address.
 __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageArgs a) {
@@ -813,8 +857,11 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     if (independent && args.prestage != nullptr && args.prestage_slot_of != nullptr &&
         args.staging_slots == 0 && args.fetch == nullptr && args.out[0] != nullptr &&
         args.out[1] != nullptr) {
-        CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false,
-                               consume_prestaged_kernel, args));
+        const auto consume = args.experts <= kStageThreads && args.stats != nullptr
+                                 ? consume_direct_kernel
+                                 : consume_prestaged_kernel;
+        CUDA_CHECK(
+            pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false, consume, args));
         return;
     }
     const bool admit = args.cache.slots > 0 && args.admits;
