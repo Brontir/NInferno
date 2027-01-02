@@ -5,9 +5,9 @@
 namespace ninferno::models {
 namespace {
 
-// The widest call the bound is for. On RTX 30 the copy's kernel has 8-column tiles alone, a read of
-// the copy each: at 24 columns 1.98 ms against 2.28 for the whole head of 248,320 x 4,096 on an RTX
-// 3090, at 32 columns 2.46 (decision 507).
+// The widest call the bound is for. On RTX 30 the copy's kernel falls behind the whole head's past 24
+// columns: for 248,320 x 4,096 on an RTX 3090 it takes 1.98 ms at 24 and 2.46 at 32, the whole head
+// 2.28 (decision 507).
 std::int32_t widest_bounded_call() {
     const int cc = device_class().compute_capability();
     return cc >= 80 && cc < 89 ? 24 : ops::kPrunedHeadColumns;
