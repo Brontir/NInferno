@@ -11084,6 +11084,28 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
 - On our boards (decision 415): kept on RTX 30 and later. Served with decisions 414, 416, 418 and
   419: +1.2 % with one chat and +2.1 % with two, `exact`, Qwen3.6 35B UD-IQ3_XXS on an RTX 3090.
 
+### Check each sparse draft with a dedicated warp
+
+- **Regime.** Sparse DFlash2 acceptance at 5 through 15 draft steps, target support through 32
+  and 16 proposal ids.
+- **Counted law.** One lane per step currently serializes up to 32 target reads and 16 proposal
+  reads from different columns. The finishing CTA contains at least 16 warps. One warp per step
+  can look up both probabilities in parallel. The earliest failed acceptance still determines
+  the first rejected position and the final warp keeps its existing correction calculation.
+- **Prediction.** Expect 10 to 30% off the grouping and acceptance kernel for sparse
+  verification with target support 20 or 32. Report shorter supports and extents separately.
+- **Check.** Compare all distribution and token bits, states and counters. Check the accepted
+  prefix and terminal membership independently, poison unused columns and check deterministic
+  rejection cases. Require exact results and at least 5% paired speedup on multiple GPUs in the
+  stated regime. Report slower cells and controls separately.
+- **Measured.** Confirmation on 8 GPUs gave 27.502 to 25.308 us, 1.086x paired and 1.074x
+  against the faster stock repeat. 235/336 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.003x on RTX 5080 at `131072_1_7_0_32`. Other confirmation groups
+  include accept 0.971x (84/96 slower, minimum 0.891x), filter-support 1.011x (24/96 slower,
+  minimum 0.909x), narrow 1.026x (15/256 slower, minimum 0.982x), reject 1.020x (31/96 slower,
+  minimum 0.923x), short-control 1.056x (2/176 slower, minimum 0.994x), singleton 1.014x
+  (37/256 slower, minimum 0.947x).
+
 ### IQ2_S fragment Down at four row warps, one K warp
 
 - **Regime.** Eight-slot A16 jobs, native BF16, K512, full 64-row CTAs. Four 128-value steps select schedule 3 in narrow decode, including R8 GateUp followed by A16 Down. Decision 415 handles the separate split-K tile. Decision 401 supplied the shared short loop for IQ2_XS.
