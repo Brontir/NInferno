@@ -88,6 +88,8 @@ build_tool_call_output_contract(std::span<const std::string> tool_jsons, bool en
 // for certain (the region starts at the held bytes).
 enum class ToolCallStart : std::uint8_t { No, Partial, Complete };
 
+struct CallTags; // the tags of an XML call syntax
+
 // One tool-call language: the marker that opens its region of the output, the parser of that
 // region and the XGrammar structural tag that constrains a model to it.
 class ToolCallSyntax {
@@ -150,12 +152,13 @@ public:
     }
 
     // The region's first call while the model writes it, where its arguments are one object that
-    // WrittenObject reads: nullopt while its header may still come, no name where the call is
-    // read whole.
+    // WrittenObject reads or stand in tags: nullopt while its header may still come, no name where
+    // the call is read whole.
     struct WrittenHead {
         std::string_view name;
-        std::size_t arguments = 0; // the object's '{' in the region
+        std::size_t arguments = 0; // in the region: the object's '{', or behind the header's tags
         bool gemma4           = false;
+        const CallTags* tags  = nullptr; // set where every argument stands in tags of its own
     };
 
     [[nodiscard]] virtual std::optional<WrittenHead>
@@ -237,10 +240,10 @@ private:
 };
 
 // Reads the first call of a region while the model writes it, and gives out the bytes of its
-// arguments_json that hold however the region ends, provided it ends as a call. Of Qwen XML: an
-// argument up to the first tag that might end it, and that tag only where the next parameter
-// follows. Of a syntax that writes the arguments as an object: what WrittenObject reads. What comes
-// after waits for the parser, which reads the region whole.
+// arguments_json that hold however the region ends, provided it ends as a call. Of Qwen XML and
+// ATEM: an argument up to the first tag that might end it, and that tag only where the next
+// parameter follows. Of a syntax that writes the arguments as an object: what WrittenObject reads.
+// What comes after waits for the parser, which reads the region whole.
 class WrittenToolCall {
 public:
     // `region` is the call region so far; it only grows from one call to the next.
@@ -261,6 +264,7 @@ private:
     void write_name();
 
     At at_                                         = At::Header;
+    const CallTags* tags_                          = nullptr; // where each argument has its own
     const ToolCallOutputContract::Tool* tool_      = nullptr;
     const ToolCallOutputContract::Parameter* type_ = nullptr; // of the parameter being read
     std::vector<std::string> names_;                          // of the parameters, it the last
