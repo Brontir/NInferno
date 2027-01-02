@@ -6454,6 +6454,28 @@ Require all inverse maps and job fields to agree with the host.
 Predict another 8–20% over the best existing scatter at 96–128
 and possible losses at 32 or fewer tokens.
 
+### Reuse the nonlinear IQ4 register lookup in embedding gathers
+
+- **Regime.** Generic prefill embeddings on 2048 through 6144 features, 262144 or more outputs
+  and an aligned destination. GGML IQ4_NL and IQ4_XS.
+- **Counted law.** Each codebook lookup currently performs one data-dependent load per output.
+  Apply the projection kernel’s register lookup to four packed codes in a single word, repeat on
+  the high nibbles and preserve the original FP32 scaling. The same packed code word supplies
+  eight outputs separated into two groups sixteen features apart.
+- **Prediction.** Expect 10 to 30% less time per full gather for nonlinear IQ4 codebooks.
+  Compare 64 and 128 thread schedules and inspect each format separately.
+- **Check.** Exercise the original packed dispatcher and compare every BF16 output to an
+  independent scalar host unpack. Use the canonical lookup tables, independently parse each sign
+  bit and group scale and check id and guard integrity. Include random, repeated, short and
+  offset controls. Require exact results and a conservative gain of 5% across the primary grid
+  on at least two GPUs. Reject repeatable control regressions above 2% in the aggregate. Report
+  slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 4.158 to 3.098 us, 1.342x paired and 1.321x
+  against the faster stock repeat. 352/400 primary cells reached 1.05x, 11 were slower. The
+  lowest primary ratio was 0.969x on RTX 5080 at `4096_2_64_1_16`. Other confirmation groups
+  include offset 0.997x paired and 0.984x strict (25/40 slower, minimum 0.918x), short 1.001x
+  paired and 0.989x strict (234/320 slower, minimum 0.912x).
+
 ### Reuse the prefill tile prefix for up to 512 tokens
 
 Direct tests of the fused map cleared 5% against both split

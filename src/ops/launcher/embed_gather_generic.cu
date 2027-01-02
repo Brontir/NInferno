@@ -248,6 +248,9 @@ __global__ void embed_gather_packed_kernel(const std::int32_t* ids, generic::Gem
 
 // Generate dispatch from the same format facts as generic::codec_of.
 // A new generic codec uses its existing decode_element without another list.
+template <WeightCodec Codec>
+__global__ void embed_gather_iq4(const std::int32_t* ids, generic::GemmArgs a, __nv_bfloat16* out);
+
 template <std::size_t... I>
 bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCodec codec,
                    __nv_bfloat16* out, int tokens, cudaStream_t stream, std::index_sequence<I...>) {
@@ -317,7 +320,59 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
         }
         return false;
     };
+    if (wide && a.k % 32 == 0 && reinterpret_cast<std::uintptr_t>(a.codes) % 4 == 0) {
+        constexpr int size = 64;
+        const dim3 grid((a.k / 8 + size - 1) / size, tokens);
+        if (codec == WeightCodec::GgmlIq4Nl) {
+            embed_gather_iq4<WeightCodec::GgmlIq4Nl><<<grid, size, 0, stream>>>(ids, a, out);
+            return true;
+        }
+        if (codec == WeightCodec::GgmlIq4Xs) {
+            embed_gather_iq4<WeightCodec::GgmlIq4Xs><<<grid, size, 0, stream>>>(ids, a, out);
+            return true;
+        }
+    }
     return (launch.template operator()<I>() || ...);
+}
+
+// A word supplies two sets of four nonlinear values. Reuse
+// the register lookup from generic GEMM, converting only exact
+// integer codebook entries through BF16 before FP32 scaling.
+template <WeightCodec Codec>
+__global__ void embed_gather_iq4(const std::int32_t* ids, generic::GemmArgs a, __nv_bfloat16* out) {
+    constexpr bool xs = Codec == WeightCodec::GgmlIq4Xs;
+    const int group   = (blockIdx.x * blockDim.x + threadIdx.x) / 4;
+    if (group >= a.k / 32) return;
+    const int offset = (threadIdx.x & 3) * 4;
+    const auto t     = static_cast<std::int64_t>(blockIdx.y);
+    const auto ix    = static_cast<std::int64_t>(ids[t]) * a.groups_per_row + group / (xs ? 8 : 1);
+    const auto i     = group % 8;
+    float d;
+    if constexpr (xs) {
+        const unsigned word = reinterpret_cast<const unsigned*>(a.scales)[ix];
+        const int lo        = (a.high[ix * 4 + i / 2] >> (4 * (i % 2))) & 15;
+        const int hi        = (word >> (16 + 2 * i)) & 3;
+        d                   = __fmul_rn(generic::half_bits(word), float((lo | (hi << 4)) - 32));
+    } else
+        d = generic::half_bits(reinterpret_cast<const unsigned short*>(a.scales)[ix]);
+    const auto* row     = a.codes + ix * (xs ? 128 : 16) + (xs ? 16 * i : 0);
+    const unsigned word = *reinterpret_cast<const unsigned*>(row + offset);
+#pragma unroll
+    for (int p = 0; p < 2; ++p) {
+        unsigned x, y;
+        generic::iq4nl_bf16((word >> (4 * p)) & 0x0f0f0f0fu, x, y);
+        auto convert = [&](unsigned bits) {
+            const auto v = __bfloat1622float2(load_vec<__nv_bfloat162>(&bits));
+            return __floats2bfloat162_rn(__fmul_rn(d, v.x), __fmul_rn(d, v.y));
+        };
+
+        struct alignas(8) Four {
+            __nv_bfloat162 a, b;
+        };
+
+        *reinterpret_cast<Four*>(out + t * a.k + 32 * group + offset + 16 * p) =
+            Four{convert(x), convert(y)};
+    }
 }
 
 } // namespace
