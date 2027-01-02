@@ -162,14 +162,18 @@ __launch_bounds__(WarpsPerCta * 32, 2) __global__ void context_fold_partial_kern
 
 // The merge: o = (Z_N o_N + Z_F o_F) / (Z_N + Z_F), log Z_N the window's log-sum-exp, log Z_F the
 // far branch's divided by alpha (its scores were alpha times the ordinary ones).
-template <class Geo, int Tokens>
-__launch_bounds__(128) __global__ void context_fold_reduce_kernel(
-    const __nv_bfloat16* __restrict__ window_acc, const float* __restrict__ window_m,
-    const float* __restrict__ window_l, int window_splits, const __nv_bfloat16* __restrict__ far_acc,
-    const float* __restrict__ far_m, const float* __restrict__ far_l, int far_splits,
-    const std::int32_t* __restrict__ context_length, const std::int32_t* __restrict__ valid_columns,
-    int max_context, int window, int window_key_block, int far_key_block, float alpha,
-    __nv_bfloat16* __restrict__ out) {
+template <class Geo, int Tokens, bool Panel = false>
+__launch_bounds__(128) __global__
+    void context_fold_reduce_kernel(const __nv_bfloat16* __restrict__ window_acc,
+                                    const float* __restrict__ window_m,
+                                    const float* __restrict__ window_l, int window_splits,
+                                    const __nv_bfloat16* __restrict__ far_acc,
+                                    const float* __restrict__ far_m,
+                                    const float* __restrict__ far_l, int far_splits,
+                                    const std::int32_t* __restrict__ context_length,
+                                    const std::int32_t* __restrict__ valid_columns, int max_context,
+                                    int window, int window_key_block, int far_key_block,
+                                    float alpha, __nv_bfloat16* __restrict__ out) {
     const int q_head = static_cast<int>(blockIdx.x);
     const int token  = static_cast<int>(blockIdx.y);
     const int batch  = static_cast<int>(blockIdx.z);
@@ -204,6 +208,110 @@ __launch_bounds__(128) __global__ void context_fold_reduce_kernel(
     const int window_count = length - (window_begin & -window_key_block);
     const int nw           = active(window_count, window_key_block, window_splits);
     const int nf           = active(length, far_key_block, far_splits);
+    // One panel: process the two probability measures side by
+    // side. Two warps per branch, two columns per lane. Exchange
+    // normalized FP32 values only after each branch finishes.
+    if constexpr (Panel) {
+        static_assert(Geo::D == 128);
+        const int branch = d / 64, pair = d % 64, lane = d & 31;
+        const auto stat = context_query_stat_index<Tokens, Geo>(q_head, token, lane);
+        if (length <= window) {
+            // FoldFarPolicy accepts neither a context key nor a query
+            // key here. Its normalized output and its mass are both zero.
+            // Use the entire CTA for the window. Keep the final FP32 merge
+            // and its signed-zero behavior even with only one nonempty side.
+            const float m    = lane < nw ? window_m[stat] : -CUDART_INF_F;
+            const float l    = lane < nw ? window_l[stat] : 0.f;
+            const float peak = warp_max(fmaxf(m, -CUDART_INF_F));
+            const float w    = peak == -CUDART_INF_F ? 0.f : expf(m - peak);
+            float total = 0.f, num = 0.f;
+            const auto fold = [&]<int Slots>() {
+                __nv_bfloat16 x[Slots];
+#pragma unroll
+                for (int j = 0; j < Slots; ++j) {
+                    if (j < nw)
+                        x[j] = window_acc[context_query_partial_index<Tokens, Geo>(q_head, d, token,
+                                                                                   j)];
+                }
+#pragma unroll
+                for (int j = 0; j < Slots; ++j) {
+                    const float weight = __shfl_sync(kFullWarpMask, w, j);
+                    const float count  = __shfl_sync(kFullWarpMask, l, j);
+                    if (j < nw) {
+                        total += count * weight;
+                        num += __bfloat162float(x[j]) * weight;
+                    }
+                }
+            };
+            if (nw <= 8)
+                fold.template operator()<8>();
+            else if (nw <= 16)
+                fold.template operator()<16>();
+            else if (nw <= 24)
+                fold.template operator()<24>();
+            else
+                fold.template operator()<32>();
+            const float ln = total > 0.f ? peak + logf(total) : -CUDART_INF_F;
+            float result   = 0.f;
+            if (ln > -CUDART_INF_F) {
+                const float zw = expf(ln - ln);
+                result         = (zw * (num / total) + 0.f) / zw;
+            }
+            out[context_query_q_index<Geo>(q_head, d, token)] = __float2bfloat16(result);
+            return;
+        }
+        const int n        = branch ? nf : nw;
+        const float m      = lane < n ? (branch ? far_m : window_m)[stat] : -CUDART_INF_F;
+        const float l      = lane < n ? (branch ? far_l : window_l)[stat] : 0.f;
+        const auto* acc    = branch ? far_acc : window_acc;
+        const float peak   = warp_max(fmaxf(m, -CUDART_INF_F));
+        const float weight = peak == -CUDART_INF_F ? 0.f : expf(m - peak);
+        float sum = 0.f, lo = 0.f, hi = 0.f;
+        const auto combine = [&]<bool Full>() {
+            // The producer leaves slots beyond the live count untouched.
+            __nv_bfloat162 x[32];
+#pragma unroll
+            for (int j = 0; j < 32; ++j) {
+                if (Full || j < n) {
+                    const auto idx =
+                        context_query_partial_index<Tokens, Geo>(q_head, pair * 2, token, j);
+                    x[j] = load_vec<__nv_bfloat162>(acc + idx);
+                }
+            }
+#pragma unroll
+            for (int j = 0; j < 32; ++j) {
+                if (!Full && j >= n) break;
+                const float w  = __shfl_sync(kFullWarpMask, weight, j);
+                const float2 a = __bfloat1622float2(x[j]);
+                sum += __shfl_sync(kFullWarpMask, l, j) * w;
+                lo += a.x * w;
+                hi += a.y * w;
+            }
+        };
+        if (peak != -CUDART_INF_F) {
+            if (n == 32)
+                combine.template operator()<true>();
+            else
+                combine.template operator()<false>();
+        }
+        __shared__ float2 rows[2][64];
+        __shared__ float mass[2];
+        if (!pair) mass[branch] = sum > 0.f ? peak + logf(sum) : -CUDART_INF_F;
+        rows[branch][pair] = sum > 0.f ? make_float2(lo / sum, hi / sum) : make_float2(0.f, 0.f);
+        __syncthreads();
+        const float ln = mass[0], lf = mass[1] == -CUDART_INF_F ? mass[1] : mass[1] / alpha;
+        const float top = fmaxf(ln, lf);
+        float value     = 0.f;
+        if (top > -CUDART_INF_F) {
+            const float zw = ln == -CUDART_INF_F ? 0.f : expf(ln - top);
+            const float zf = lf == -CUDART_INF_F ? 0.f : expf(lf - top);
+            const float2 a = rows[0][d / 2], b = rows[1][d / 2];
+            const float near_value = (d & 1) ? a.y : a.x, far_pair = (d & 1) ? b.y : b.x;
+            value = (zw * near_value + zf * far_pair) / (zw + zf);
+        }
+        out[context_query_q_index<Geo>(q_head, d, token)] = __float2bfloat16(value);
+        return;
+    }
     // Warp zero stages the window and warp one the far memory. Each lane
     // owns up to two splits. Keep every output's two FMA chains in the
     // original order, including the per-branch normalization.

@@ -1,3 +1,4 @@
+#include "core/device_class.h"
 #include "ops/softmax_attention/dense/context/launch_common.cuh"
 #include "ops/softmax_attention/dense/context/fold.cuh"
 
@@ -78,7 +79,14 @@ void context_fold_launch(const Tensor& q, const Tensor& query_k, const Tensor& q
     dispatch_tokens<ContextQueryD128>(q.ne[2], kOp, [&]<int Tokens, int>() {
         using Geo = ContextQueryD128;
         const dim3 grid(Geo::Hq, Tokens, q.ne[3]);
-        context_fold_reduce_kernel<Geo, Tokens><<<grid, Geo::D, 0, stream>>>(
+        // Avoid the register cost of two concurrent normalizations
+        // on saturated grids or on a different capacity pair.
+        const bool panel =
+            plan.window.split_capacity == 32 && plan.far.split_capacity == 32 &&
+            static_cast<std::int64_t>(Geo::Hq) * Tokens * q.ne[3] <= 3LL * device_class().sms;
+        const auto reduce = panel ? context_fold_reduce_kernel<Geo, Tokens, true>
+                                  : context_fold_reduce_kernel<Geo, Tokens>;
+        reduce<<<grid, Geo::D, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(window.acc.data),
             static_cast<const float*>(window.m.data), static_cast<const float*>(window.l.data),
             plan.window.split_capacity, static_cast<const __nv_bfloat16*>(far.acc.data),
