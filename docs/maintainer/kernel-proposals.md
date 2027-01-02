@@ -488,6 +488,25 @@ Measured against 4f786813b on generated inputs. All / 10.119 / 7.069 / 1.431× /
   lowest primary ratio was 1.013x on RTX 3090 at `248320_0_24_1_0`. Other confirmation groups
   include greedy 1.130x (0/120 slower, minimum 1.028x).
 
+### Retire a DSA radix search up to 16K when the whole signed bucket fits
+
+- **Regime.** DSA single-block streams over 8192 and through 16384 positions with top-k at least 2048, SM80 and later. The split path and the register-resident scans through 8192 remain separate. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/dsa/dsa.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Read sign, exponent and three significand bits together, then twice ten bits. Share a 4096-bin histogram across all threads. The winning bucket can stop the search whenever every remaining element in it belongs to the answer, including a unique winner. In that case the prefix padded with zeros is a lower bound, all ties at that bound fit, and the same ordered emission produces the exact selected set.
+- **Prediction.** 0.66 to 0.91 of current time. Keep the unbounded stream beyond sixteen stripes after a regression on tight ties at 26588 positions. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 770 target cases, median stage time moved from
+  48.5920 to 38.7253 us. The geometric mean paired speedup was 1.291x.
+  The confirmation ranged from 1.237x to 1.348x per GPU.
+  770 cases cleared 1.05x, 0 lost and the weakest reached 1.130x.
+  Both arms passed the independent reference and byte checks.
+
 ### Bound FOLD window reads by live octets in dual panels
 
 - **Regime.** DFlash FOLD at D128 with 32 slots per plan and no more than three row CTAs per SM. The gap map has no isolated row for this attention-side

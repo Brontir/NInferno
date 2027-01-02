@@ -590,6 +590,10 @@ int main(int argc, char** argv) {
     run_case(13057, 5, 2048, 561U, false, kHq, false, 4);
     run_case(21913, 1, 2048, 562U, false, kHq, true, 8);
     run_case(24000, 2, 2048, 33U); // a column's scores over several blocks
+    // A three-digit signed stream, an equal bucket, then small-rank fallback.
+    run_case(9787, 3, 2049, 601U, false, kHq, false, 4);
+    run_case(10103, 2, 2059, 602U, false, kHq, true, 8);
+    run_case(9187, 2, 2047, 603U);
     run_case(9000, 6, 2048, 34U);  // a panel of 32 query rows, partly full and full
     run_case(9000, 8, 2048, 35U);
     run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
