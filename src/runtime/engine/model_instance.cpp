@@ -967,7 +967,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     const PlanAxes axes =
         plan_axes(unfitted, context.native, host_states_configured, class_reserve,
                   warm_up_allowance, loaded.routed_experts, loaded.experts_per_token,
-                  artifact_model_type(unfitted.artifact_path), execution.traits().ring_pages);
+                  artifact_model_type(unfitted.artifact_path), execution.traits().ring_pages,
+                  device.device_class().compute_capability());
     if (axes.round_tokens != round_tokens || axes.kv_automatic != kv_automatic ||
         axes.states_pinned != configured_states || axes.states_minimum != states_minimum ||
         plan_margins(axes).allowance != (automatic_fit ? warm_up_allowance : 0)) {
@@ -1151,7 +1152,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         out.rung               = static_cast<std::uint32_t>(chosen.rung + 1U);
         out.rungs              = static_cast<std::uint32_t>(served.rungs.size());
         out.selected_rung      = static_cast<std::uint32_t>(selected_index + 1U);
-        // The rungs above the first one at the configured chunk only widen an MoE's automatic
+        // The rungs above the first one at the configured chunk only widen an automatic
         // chunk (#1483): what a lower rung gave up, and the advice to get it back, count from it.
         const std::size_t configured = plan_first_configured_rung(
             served.rungs, std::max(unfitted.prefill_chunk, axes.narrowed_from));

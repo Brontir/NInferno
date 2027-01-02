@@ -138,13 +138,15 @@ struct HostTierSpec {
 
 // The axes of `options` (normalized: normalize_engine_options) for a model of `native_context`.
 // `experts`, `experts_per_token`: the model's routed experts and how many a token selects (0:
-// dense), for the widest automatic chunk (plan_ladder.h plan_widest_chunk); `model_type`, the
-// family's (plan_family_widens); `ring_pages`: a whole sliding ring's (ModelTraits::ring_pages).
+// dense) and the card's `compute_capability`, for the widest automatic chunk (plan_ladder.h
+// plan_widest_chunk); `model_type`, the family's (plan_family_widens); `ring_pages`: a whole
+// sliding ring's (ModelTraits::ring_pages).
 [[nodiscard]] PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                                  bool host_states_configured, std::uint64_t class_reserve,
                                  std::uint64_t warm_up, std::uint32_t experts = 0,
                                  std::uint32_t experts_per_token = 0,
-                                 std::string_view model_type = {}, std::uint32_t ring_pages = 0);
+                                 std::string_view model_type = {}, std::uint32_t ring_pages = 0,
+                                 int compute_capability = 0);
 
 // The ladder inputs of a concurrency: `pins` false gives an advice ladder (every sizing axis
 // automatic but the chunk, which `chunk_pinned` keeps).
