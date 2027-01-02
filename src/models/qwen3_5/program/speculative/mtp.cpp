@@ -34,19 +34,25 @@ void mtp_bridge_and_propose(PrefillContext& state, const Tensor& next_token,
                         state.state_destination_slot, state.mtp_proposal_extent);
 
     Tensor position_view = state.execution.io.mtp->target_positions.slice(0, 0, 1);
-    ops::set_i32_scalar(position_view, position, state.execution.device.stream);
     Tensor mtp_hidden         = state.execution.io.mtp->ar_hidden;
     Tensor logits             = state.execution.io.logits.slice(1, 0, 1);
     Tensor draft0             = state.execution.io.mtp->draft_tokens.slice(0, 0, 1);
     Tensor rope_position_view = state.execution.work.alloc(DType::I32, {1, 3});
-    CUDA_CHECK(cudaMemcpyAsync(rope_position_view.data, rope_position.data(),
-                               rope_position.size_bytes(), cudaMemcpyHostToDevice,
-                               state.execution.device.stream));
+    const TextContext::BridgeInput input{position, rope_position.data()};
+    const bool packet = static_cast<bool>(
+        qwen3_5::detail::qwen_parameters(state.execution).model.config().text.qwen4);
+    if (!packet) {
+        ops::set_i32_scalar(position_view, position, state.execution.device.stream);
+        CUDA_CHECK(cudaMemcpyAsync(rope_position_view.data, rope_position.data(),
+                                   rope_position.size_bytes(), cudaMemcpyHostToDevice,
+                                   state.execution.device.stream));
+    }
     const auto bridge_visible = static_cast<std::uint32_t>(position + 1);
     const ops::CausalAttentionExecutionEnvelope bridge_envelope{bridge_visible, bridge_visible};
     card.mtp_forward_batch(next_token, previous_hidden, position_view, bridge_envelope, mtp_hidden,
                            build_proposal ? 0 : -1, build_proposal ? &logits : nullptr,
-                           build_proposal ? &draft0 : nullptr, &rope_position_view, next_embedding);
+                           build_proposal ? &draft0 : nullptr, &rope_position_view, next_embedding,
+                           packet ? &input : nullptr);
     if (!build_proposal) { return; }
 
     if (state.mtp_proposal_extent == 0 ||

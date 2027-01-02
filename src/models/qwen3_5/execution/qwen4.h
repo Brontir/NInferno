@@ -96,6 +96,12 @@ void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bi
 // out[k, t] = BF16_RNE(residual[k, t]): the FP32 residual as the BF16 hidden the program carries.
 void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream);
 
+
+// The reuse bridge has one column even on an exact prompt hit. Values
+// travel with the launch, so the caller may release its host RoPE triple.
+void qwen4_bridge_inputs(int position, const int* rope, int slot, int* at, int* axes, int* count,
+                         int* destination, cudaStream_t stream);
+
 // The MTP block's eh_proj input (llama.cpp graph_mtp): for every column t and stream s,
 //   out[0:H, s, t]  = rmsnorm(embedding[:, t]) * enorm
 //   out[H:2H, s, t] = rmsnorm(hidden[sH:(s+1)H, t]) * hnorm[sH:(s+1)H]

@@ -237,11 +237,20 @@ public:
     // `choices` also takes the step's best tokens.
     void mtp_propose_batch(const Tensor& hidden, Tensor& logits, Tensor& draft_tokens,
                            ops::DraftChoices* choices = nullptr);
+
+    // For a one-column Qwen4 prefix bridge, fill the two position views
+    // alongside the commit count and state slot. Axes live on the host.
+    struct BridgeInput {
+        int position;
+        const int* axes;
+    };
+
     void mtp_forward_batch(const Tensor& ids, const Tensor& hidden, const Tensor& positions,
                            ops::CausalAttentionExecutionEnvelope envelope, Tensor& mtp_hidden,
                            int logits_column, Tensor* logits, Tensor* draft_token,
                            const Tensor* explicit_rope_positions = nullptr,
-                           const Tensor* input_embeddings        = nullptr);
+                           const Tensor* input_embeddings        = nullptr,
+                           const BridgeInput* bridge             = nullptr);
     // Qwen4: after a verify round's acceptance, its PLE and QSA state along each sequence's
     // accepted rows (`accepted` device I32 [B]: the drafts each accepted).
     void qwen4_commit_round(const Tensor& ids, const Tensor& cache_positions,

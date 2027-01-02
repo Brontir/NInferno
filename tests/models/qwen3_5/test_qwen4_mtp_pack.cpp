@@ -65,6 +65,17 @@ int main() {
     failures += pack_case(2304, 33, 2);
     failures += pack_case(2048, 128, 3);
     failures += pack_case(2048, 128, 4);
+    {
+        using namespace ninferno::models::qwen3_5::execution;
+        auto raw = to_device_i32(std::vector<int>(10, -1));
+        auto* p  = static_cast<int*>(raw.p);
+        int axes[]{811, 12, 25};
+        qwen4_bridge_inputs(919, axes, 7, p, p + 2, p + 6, p + 8, nullptr);
+        cuda_synchronize();
+        if (from_device_i32(raw, 10) != std::vector<int>{919, -1, 811, 12, 25, -1, 1, -1, 7, -1}) {
+            ++failures;
+        }
+    }
     // Check the two-copy broadcast and both sides of the short-grid limit.
     const int limit = ninferno::device_class().sms / 6;
     for (int h : {2048, 2560}) {
