@@ -9864,6 +9864,27 @@ The comparison including A8 preparation cost yielded 96/192 at least 1.05×, min
   a gain over the best previous eligible implementation on more
   than one GPU. Do not select by GPU name or model identifier.
 
+### Reuse quantized lattice successors immediately and native ones from 128 pairs
+
+- **Regime.** DFlash2 lattices with matched Q8 or GGML Q4_0 codebooks under 128 predecessor
+  pairs, and with BF16 books between 128 and 383 pairs. Other sizes are controls.
+- **Counted law.** With tiny BF16 grids the extra occupancy of staging outweighed reuse. Keep
+  this route below the existing quantized boundary of 128 pairs. For statically quantized books
+  eliminate the repeated decode even on small grids. Keep dynamic readers and the existing
+  paired reader elsewhere.
+- **Prediction.** Expect more than fifteen percent for both active codec categories. Require
+  control neutrality across both the small BF16 route and larger paired grids.
+- **Check.** Check every probability and id bit against the stock dispatcher including its
+  original pair cutoff. Check double precision host dequantization, candidate sets, guards and
+  total probability. Include dependent, capped and noised draws. Require exact results and a
+  conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
+  control regressions above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 3 GPUs gave 8.211 to 6.497 us, 1.263x paired and 1.256x
+  against the faster stock repeat. 1511/1533 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.021x on RTX 3090 at `6_1_1_3_0`. Other confirmation groups
+  include large 1.000x paired and 0.996x strict (2431/3654 slower, minimum 0.962x), short
+  1.000x paired and 0.994x strict (224/357 slower, minimum 0.952x).
+
 ### BL.1. Remove selector masks and separate the shared-memory lane pair
 
 - **Regime.** The first grouped trial improved IQ1_M by about 10% on
