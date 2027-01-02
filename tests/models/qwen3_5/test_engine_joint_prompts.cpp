@@ -150,7 +150,7 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
             const auto alone = engine.run(ask.text, ask.tokens, false, options_of(ask));
             check(same_answer(together[i], alone),
                   name + ": prompt " + std::to_string(i) + " has another answer than alone: '" +
-                      together[i].content + "', not '" + alone.content + "'");
+                      together[i].content + "', not '" + alone.content + "' " + together[i].constraint.violation);
         }
     }
     check_state(engine, name);
