@@ -119,7 +119,11 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
         // A wide successor consumes this partially populated bank. No regular
         // staging space is available. Uncovered experts must stay in place.
         std::vector<int> wide;
-        for (int i = 0; i < 6; ++i) wide.insert(wide.end(), ids.begin(), ids.end());
+        // Long, incomplete routes must leave inactive entries untouched.
+        const bool prompt = experts == 128 || experts == 512;
+        do {
+            wide.insert(wide.end(), ids.begin(), ids.end());
+        } while (wide.size() < (prompt ? 131073u : 6 * ids.size()));
         DeviceBuffer routes = to_device_i32(wide), stats(8 * sizeof(unsigned long long));
         stats.fill();
         a.ids              = static_cast<int*>(routes.p);
