@@ -1201,6 +1201,28 @@ names, grids, blocks and call counts and average two run medians per arm.
 - A/B: not run.
 - Decision: open.
 
+### Pipeline raw log probabilities up to one alternative
+
+- **Regime.** Per-request raw log probabilities with zero or one alternative, 131072 through
+  262144 BF16 entries.
+- **Counted law.** The maximum depends on past values only. Staging eight rounds and their
+  prefix maxima ahead of the ordered sum permits independent exponentials. A rising and a
+  falling lane share exp of the negative absolute difference. The sampled-only case can also
+  leave the ranking path.
+- **Prediction.** Expect 15 to 30% on Gaussian logits at widths zero and one. Compare with just
+  replacing the split exponentials and report higher widths unchanged as controls.
+- **Check.** Audit exact output bytes against stock for full, short and masked rows, and ids and
+  log probabilities against a serial FP64 reference. Include ties and rising maxima. Require
+  exact results and at least 5% paired speedup on multiple GPUs in the stated regime. Report
+  slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 25.573 to 20.589 us, 1.243x paired and 1.238x
+  against the faster stock repeat. 120/120 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.087x on RTX 3080 at `262144_262144_4_0_1`. Other confirmation
+  groups include signed zeros 1.097x (28/80 slower, minimum 0.950x), rising 1.072x (32/80
+  slower, minimum 0.925x), stride collisions 1.236x (0/80 slower, minimum 1.087x), sparse
+  peaks 1.233x (0/80 slower, minimum 1.087x), other widths on Gaussian inputs 1.083x (28/120
+  slower, minimum 0.996x). The evidence includes every width and mode.
+
 ### O. The natural merges' split loop and CTA count at one decode token (#865)
 - Regime: the split merge after the KV-grouped decode attention, `causal_natural_merge_kernel`
   (INT8, FP8, NVFP4, K8V4) and `bf16_kv_merge_kernel` (BF16), at W = 1 on the Qwen3.5 geometry

@@ -1539,6 +1539,11 @@ int main() {
     failures += token_logprobs_contract(248320, 248077);
     failures += token_logprobs_contract(262144, 262144);
     failures += token_logprobs_contract(8195, 8193, true);
+    // A whole batch of eight stripes and either side of it. Mix
+    // sampled-only and one-alternative rows with the full top list.
+    for (const int rows : {8191, 8192, 8193, 16383, 16384, 16385}) {
+        failures += token_logprobs_contract(rows + 5, rows, false, 0, 1);
+    }
     // Maxima from several warps, including the last valid id and a high pad.
     failures += token_logprobs_contract(8195, 8193, true, 0, 1);
     failures += token_logprobs_contract(248320, 248077, false, 0, 1);
