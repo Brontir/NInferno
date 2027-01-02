@@ -45,14 +45,19 @@ void launch_wide_collect(const wide::CallArgs<Gated>& a, const WideGrid& work,
     const auto launch  = wide_collect_launch(work, device_class().sms);
     using Args         = wide::CallArgs<Gated>;
     const auto collect = [groups = launch.groups]<int Columns>() {
+        if (groups > wide_collect_groups(Columns))
+            return wide::wide_collect_kernel<Columns, Args, Columns / 16>;
         return groups == 1 ? wide::wide_collect_kernel<Columns, Args, 1>
                            : wide::wide_collect_kernel<Columns, Args>;
     };
     const auto kernel = width == 0   ? collect.template operator()<kWideColumns[0]>()
                         : width == 1 ? collect.template operator()<kWideColumns[1]>()
                                      : collect.template operator()<kWideColumns[2]>();
-    static ::ninferno::PerDevice<wide::AskedSplit> asked[2][std::size(kWideColumns)];
-    wide::ask_device(asked[launch.groups == 1][width], kernel, 0, work.under);
+    static ::ninferno::PerDevice<wide::AskedSplit> asked[3][std::size(kWideColumns)];
+    const int kind = launch.groups == 1                                  ? 0
+                     : launch.groups > wide_collect_groups(work.columns) ? 2
+                                                                         : 1;
+    wide::ask_device(asked[kind][width], kernel, 0, work.under);
     CUDA_CHECK(pdl::launch_dependent({dim3(static_cast<unsigned>(launch.ctas)),
                                       dim3(static_cast<unsigned>(32 * launch.warps)),
                                       kWideOutputBytes, stream},
