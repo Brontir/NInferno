@@ -421,9 +421,9 @@ void test_copied_while_idle(bool keyed) {
     }
 }
 
-// Four long chats, two at a time, take all four Device images, and the state of a system prompt goes
-// to Host. The people who come after them, one at a time, all go on from it: the first copies it
-// from there, and then it is on the card again.
+// Four long chats, two at a time, take all four Device images, and the state of a system prompt
+// goes to Host. The people who come after them, one at a time, all go on from it: the first copies
+// it from there, and then it is on the card again.
 void test_back_on_the_card(bool keyed) {
     constexpr std::uint32_t kPeople = 12;
     Server server(with("back on the card", keyed), small_server(4, 0, 16), 4);
