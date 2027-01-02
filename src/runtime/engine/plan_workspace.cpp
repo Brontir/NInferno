@@ -304,7 +304,7 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
     }
     const gemma4::WorkspaceLinear head{
         head_qtype,
-        static_cast<std::int32_t>(m.head_rows != 0 ? m.head_rows : m.vocab), c.hidden_size,
+        static_cast<std::int32_t>(m.rows_of_head()), c.hidden_size,
         policy_of(head_qtype)};
     const auto chunk   = static_cast<std::int32_t>(std::min(rung.prefill_chunk, rung.max_context));
     const auto batch   = static_cast<std::int32_t>(concurrency);

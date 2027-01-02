@@ -1242,7 +1242,7 @@ namespace {
 // a scorer reads every logit.
 std::uint64_t head_bound_bytes_of(const PlanModelFacts& model, const EngineOptions& options) {
     if (options.purpose != EnginePurpose::Generation || model.head_format != "bf16") { return 0; }
-    return models::verify_head_bound_bytes(QType::BF16, static_cast<std::int32_t>(model.head_rows),
+    return models::verify_head_bound_bytes(QType::BF16, static_cast<std::int32_t>(model.rows_of_head()),
                                            static_cast<std::int32_t>(model.hidden));
 }
 

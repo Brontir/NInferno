@@ -368,6 +368,12 @@ struct PlanModelFacts {
     // token table it is tied to, token_embd.weight; empty: not read).
     std::string head_format;
     std::uint64_t head_rows   = 0;
+
+    // A plan of a file whose tensors nobody counted knows the format alone: the vocabulary then.
+    [[nodiscard]] std::uint64_t rows_of_head() const noexcept {
+        return head_rows != 0 ? head_rows : vocab;
+    }
+
     std::uint32_t ple_width   = 0;
     bool ple_known            = false;
     // Qwen4's mechanisms (qwen4_moe_text; nullopt for any other family or where not read).
