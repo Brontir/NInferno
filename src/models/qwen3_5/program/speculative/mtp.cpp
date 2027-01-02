@@ -129,6 +129,7 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                                      .selected_hidden         = fb.target_continuation_hidden,
                                      .replay_records          = state.execution.replay_records,
                                      .sampling                = frame.sampling,
+                                     .raw_columns             = frame.raw_columns,
                                      .side_drafts   = state.verifies_sides() ? &sides : nullptr,
                                      .chain_columns = fb.chain_columns,
                                  },

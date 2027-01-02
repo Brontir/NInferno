@@ -1178,6 +1178,21 @@ int verification_winners_case() {
     for (int col = width; col < total; ++col) expect[col] = 83 + col;
     int failures = verify_exact("sampled scratch and greedy winners",
                                 from_device<std::int32_t>(z, total), expect);
+    DeviceContext device;
+    auto adjusted                  = cfg;
+    adjusted[0].temperature        = -0.0F;
+    adjusted[1].repetition_penalty = 1.1F;
+    std::vector<std::int32_t> live = {ops::raw_winner_columns(adjusted[0], 3),
+                                      ops::raw_winner_columns(adjusted[1], width)};
+    if (live[0] != 3 || live[1] != 0 || ops::raw_winner_columns(cfg[0], width) != 0) ++failures;
+    auto limits = to_device(live), actual = to_device(adjusted);
+    ops::speculative_argmax(input, out, stride - 1, width,
+                            static_cast<const ops::SamplingConfig*>(actual.p), device.stream,
+                            static_cast<const std::int32_t*>(limits.p));
+    device.synchronize();
+    for (int col = 0; col < 3; ++col) expect[col] = 83 + col;
+    failures +=
+        verify_exact("live prefix before acceptance", from_device<std::int32_t>(z, total), expect);
     ops::speculative_argmax(input, out, stride - 1, width, nullptr, nullptr);
     cuda_synchronize();
     for (int col = 0; col < width; ++col) expect[col] = 83 + col;

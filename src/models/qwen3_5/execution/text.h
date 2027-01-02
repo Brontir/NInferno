@@ -211,20 +211,23 @@ public:
     // `target_tokens` is acceptance scratch, defined only for the greedy requests.
     // `sides`: columns beside the rows' chains (side drafts), their places counted as
     // cache_positions are.
+    // With raw_columns, only the consumed raw prefix is defined.
     void target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
                              const Tensor& rope_positions, const Tensor& valid_columns,
                              const Tensor& kv_table_rows, const Tensor& linear_state_source_slots,
                              ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
                              Tensor& logits, Tensor& target_tokens,
                              const ops::SamplingConfig* sampling,
-                             const ops::GdnSideColumns* sides = nullptr);
+                             const ops::GdnSideColumns* sides = nullptr,
+                             const std::int32_t* raw_columns  = nullptr);
     void target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
                              const Tensor& rope_positions, const Tensor& valid_columns,
                              const Tensor& kv_table_rows, const Tensor& linear_state_source_slots,
                              ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
                              Tensor& logits, Tensor& target_tokens,
                              const ops::SamplingConfig* sampling, DFlashFeatureSink& sink,
-                             const ops::GdnSideColumns* sides = nullptr);
+                             const ops::GdnSideColumns* sides = nullptr,
+                             const std::int32_t* raw_columns  = nullptr);
     // Every attention layer's keys and values of batch row b from position from[b] to to[b]
     // (ops::causal_kv_move).
     void move_text_keys(const Tensor& kv_table_rows, const Tensor& from, const Tensor& to);
@@ -343,14 +346,12 @@ private:
                                                 std::int32_t batch, const Tensor& slots,
                                                 bool keep_round);
     template <class Tap>
-    void target_verify_batch_impl(const Tensor& ids, const Tensor& cache_positions,
-                                  const Tensor& rope_positions, const Tensor& valid_columns,
-                                  const Tensor& kv_table_rows,
-                                  const Tensor& linear_state_source_slots,
-                                  ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
-                                  Tensor& logits, Tensor& target_tokens,
-                                  const ops::SamplingConfig* sampling, Tap& tap,
-                                  const ops::GdnSideColumns* sides);
+    void target_verify_batch_impl(
+        const Tensor& ids, const Tensor& cache_positions, const Tensor& rope_positions,
+        const Tensor& valid_columns, const Tensor& kv_table_rows,
+        const Tensor& linear_state_source_slots, ops::CausalAttentionExecutionEnvelope envelope,
+        Tensor& hidden, Tensor& logits, Tensor& target_tokens, const ops::SamplingConfig* sampling,
+        Tap& tap, const ops::GdnSideColumns* sides, const std::int32_t* raw_columns);
 
     void mtp_forward_stem(const Tensor& ids, const Tensor& hidden, const Tensor* input_embeddings,
                           Tensor& x, Tensor& ah);

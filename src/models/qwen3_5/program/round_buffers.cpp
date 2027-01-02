@@ -309,6 +309,8 @@ void MtpDecodeState::bind_transfers(std::int32_t batch, std::int32_t drafts, std
     run_all_steps = ingress_tensor(offsetof(MtpDecodeIngress, run_all_steps), DType::I32, {1});
     sampling    = reinterpret_cast<const ops::SamplingConfig*>(
         static_cast<const unsigned char*>(ingress.data) + offsetof(MtpDecodeIngress, sampling));
+    raw_columns = reinterpret_cast<const std::int32_t*>(
+        static_cast<const unsigned char*>(ingress.data) + offsetof(MtpDecodeIngress, raw_columns));
 
     licensed_tokens =
         egress_tensor(offsetof(MtpDecodeEgress, licensed_tokens), DType::I32, {width, batch});
@@ -398,6 +400,9 @@ void DFlashDecodeState::bind_transfers(std::int32_t batch, std::int32_t drafts) 
         ingress_tensor(offsetof(DFlashDecodeIngress, state_destination_slots), DType::I32, {batch});
     sampling = reinterpret_cast<const ops::SamplingConfig*>(
         static_cast<const unsigned char*>(ingress.data) + offsetof(DFlashDecodeIngress, sampling));
+    raw_columns =
+        reinterpret_cast<const std::int32_t*>(static_cast<const unsigned char*>(ingress.data) +
+                                              offsetof(DFlashDecodeIngress, raw_columns));
     licensed_tokens =
         egress_tensor(offsetof(DFlashDecodeEgress, licensed_tokens), DType::I32, {width, batch});
     licensed_counts =

@@ -1032,14 +1032,12 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
 }
 
 template <class Tap>
-void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cache_positions,
-                                           const Tensor& rope_positions,
-                                           const Tensor& valid_columns, const Tensor& kv_table_rows,
-                                           const Tensor& linear_state_source_slots,
-                                           ops::CausalAttentionExecutionEnvelope envelope,
-                                           Tensor& hidden, Tensor& logits, Tensor& target_tokens,
-                                           const ops::SamplingConfig* sampling, Tap& tap,
-                                           const ops::GdnSideColumns* sides) {
+void TextContext::target_verify_batch_impl(
+    const Tensor& ids, const Tensor& cache_positions, const Tensor& rope_positions,
+    const Tensor& valid_columns, const Tensor& kv_table_rows,
+    const Tensor& linear_state_source_slots, ops::CausalAttentionExecutionEnvelope envelope,
+    Tensor& hidden, Tensor& logits, Tensor& target_tokens, const ops::SamplingConfig* sampling,
+    Tap& tap, const ops::GdnSideColumns* sides, const std::int32_t* raw_columns) {
     const std::int32_t width = ids.ne[0];
     const std::int32_t batch = ids.ne[1];
     if (width <= 0 || batch <= 0 ||
@@ -1123,36 +1121,33 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
         if constexpr (requires { tap.capture_positions(cache_positions, stream); }) {
             tap.capture_positions(cache_positions, stream);
         }
-        ops::speculative_argmax(flat_logits, flat_tokens, public_tokens, width, sampling, stream);
+        ops::speculative_argmax(flat_logits, flat_tokens, public_tokens, width, sampling, stream,
+                                raw_columns);
     }
     work_.reset();
 }
 
-void TextContext::target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
-                                      const Tensor& rope_positions, const Tensor& valid_columns,
-                                      const Tensor& kv_table_rows,
-                                      const Tensor& linear_state_source_slots,
-                                      ops::CausalAttentionExecutionEnvelope envelope,
-                                      Tensor& hidden, Tensor& logits, Tensor& target_tokens,
-                                      const ops::SamplingConfig* sampling,
-                                      const ops::GdnSideColumns* sides) {
+void TextContext::target_verify_batch(
+    const Tensor& ids, const Tensor& cache_positions, const Tensor& rope_positions,
+    const Tensor& valid_columns, const Tensor& kv_table_rows,
+    const Tensor& linear_state_source_slots, ops::CausalAttentionExecutionEnvelope envelope,
+    Tensor& hidden, Tensor& logits, Tensor& target_tokens, const ops::SamplingConfig* sampling,
+    const ops::GdnSideColumns* sides, const std::int32_t* raw_columns) {
     NullTap tap;
     target_verify_batch_impl(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
                              linear_state_source_slots, envelope, hidden, logits, target_tokens,
-                             sampling, tap, sides);
+                             sampling, tap, sides, raw_columns);
 }
 
-void TextContext::target_verify_batch(const Tensor& ids, const Tensor& cache_positions,
-                                      const Tensor& rope_positions, const Tensor& valid_columns,
-                                      const Tensor& kv_table_rows,
-                                      const Tensor& linear_state_source_slots,
-                                      ops::CausalAttentionExecutionEnvelope envelope,
-                                      Tensor& hidden, Tensor& logits, Tensor& target_tokens,
-                                      const ops::SamplingConfig* sampling, DFlashFeatureSink& sink,
-                                      const ops::GdnSideColumns* sides) {
+void TextContext::target_verify_batch(
+    const Tensor& ids, const Tensor& cache_positions, const Tensor& rope_positions,
+    const Tensor& valid_columns, const Tensor& kv_table_rows,
+    const Tensor& linear_state_source_slots, ops::CausalAttentionExecutionEnvelope envelope,
+    Tensor& hidden, Tensor& logits, Tensor& target_tokens, const ops::SamplingConfig* sampling,
+    DFlashFeatureSink& sink, const ops::GdnSideColumns* sides, const std::int32_t* raw_columns) {
     target_verify_batch_impl(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
                              linear_state_source_slots, envelope, hidden, logits, target_tokens,
-                             sampling, sink, sides);
+                             sampling, sink, sides, raw_columns);
 }
 
 void TextContext::mtp_forward_decode_batch(const Tensor& ids, const Tensor& hidden,
