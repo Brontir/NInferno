@@ -79,7 +79,8 @@ void fill_head_bound(const Weight& head, const HeadBound& bound, cudaStream_t st
                               {.codes  = bytes,
                                .high   = bytes + g.high_offset,
                                .scales = bytes + g.scale_offset,
-                               .errors = static_cast<float*>(bound.errors.data)},
+                               .errors = static_cast<float*>(bound.errors.data),
+                               .groups = bound.copy.padded_shape[1] / 64},
                               stream);
 }
 
