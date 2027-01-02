@@ -5176,6 +5176,29 @@ launch (238.380 → 238.896 µs, 0.998× paired, 0/1 ≥1.05×, minimum 0.9978×
 request checks matched hashes and counters in four runs. Timings are kernel measurements. No
 claim for overall throughput.
 
+### Read two new Inkling 2 pages with one wave of wider tiles
+
+- **Regime.** D128/G3 prompt calls spanning exactly two 64-key pages of new inputs, with the 64-row grid above one CTA per SM and the 128-row grid below it. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/prompt_attention.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** One-page prompts lost as much as 7% to the extra warps on the last
+  few keys. With a second page the wide tile amortizes its prologue,
+  shortens the grid and shares the first page with more queries.
+  Keep longer prompts and histories on the previous schedule except
+  when the new inputs alone occupy two pages.
+- **Prediction.** 0.78 to 0.94 of the current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1314 target cases, median stage time moved from
+  19.6653 to 17.4933 us. The geometric mean paired speedup was 1.117x.
+  The confirmation ranged from 1.086x to 1.181x per GPU.
+  1129 cases cleared 1.05x, 7 lost and the weakest reached 0.969x.
+  Both arms passed the independent reference and byte checks.
+
 ### AN. The wide tile: a prompt's call in FP16 from registers alone (DECISIONS 135): built before its entry
 - **Regime.** A trunk projection of a prompt, 65 to 1 024 tokens a call, GGUF block formats, boards with
   `mma.sync` (RTX 30, 40 and 50). To 64 tokens the call waits for its weights, and the ring tile (AM)
@@ -5282,29 +5305,6 @@ Replay on 9 boards reached 1.05× in 44/54 cases, median 1.100×, minimum 0.9951
 A T24 replay on RTX 5070 Ti reached 0.9951×. The original FP32 gates
 can vary between GPU families. Compare every candidate with the baseline on the same board.
 The gdn_gating_proj correctness test passed on 4070 Ti, 4070 Ti Super, 4090, Quadro GV100.
-
-### Read two new Inkling 2 pages with one wave of wider tiles
-
-- **Regime.** D128/G3 prompt calls spanning exactly two 64-key pages of new inputs, with the 64-row grid above one CTA per SM and the 128-row grid below it. The gap map has no isolated row for this attention-side
-  operation. Count the issue and latency terms of the production kernel in
-  src/ops/inkling2/prompt_attention.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
-- **Law.** One-page prompts lost as much as 7% to the extra warps on the last
-  few keys. With a second page the wide tile amortizes its prologue,
-  shortens the grid and shares the first page with more queries.
-  Keep longer prompts and histories on the previous schedule except
-  when the new inputs alone occupy two pages.
-- **Prediction.** 0.78 to 0.94 of the current time. Use the unchanged invocation time as the unit in each
-  cell. Extra live registers and the graph node floor may erase the saving.
-- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
-  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
-  mean speedup of 1.05x or better in the named band on two GPUs, identical
-  output bits and an independent oracle. Reject any repeatable regression
-  over 3% outside the band. Record outliers and test boundaries.
-- **Result.** Across 1314 target cases, median stage time moved from
-  19.6653 to 17.4933 us. The geometric mean paired speedup was 1.117x.
-  The confirmation ranged from 1.086x to 1.181x per GPU.
-  1129 cases cleared 1.05x, 7 lost and the weakest reached 0.969x.
-  Both arms passed the independent reference and byte checks.
 
 ### AO. A Gated DeltaNet's control over a prompt's call: K split among CTAs (DECISIONS 152): built before its entry
 - **Regime.** The norm, two matrices of a row a head (32 x 4096, 48 x 5120, BF16 or Q8_0) and the two
