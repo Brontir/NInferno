@@ -1353,6 +1353,10 @@ int main() {
     failures += attention_case(0, 71, 153u, KvLayout::Ring, 5, 16);
     failures += attention_case(0, 67, 154u, KvLayout::Ring, 4, 32);
     failures += attention_case(9, 9, 155u, KvLayout::Images, 2, 24, 64);
+    // D128 gated joins with a short history (possibly empty splits)
+    // and a wider batch, including a non-three-head GQA group.
+    failures += attention_case(5, 5, 252u, KvLayout::Images, 2);
+    failures += attention_case(0, 100, 253u, KvLayout::Paged, 6, 32);
     // More columns than a launch of the invariant profile takes.
     failures += attention_case(0, 40, 156u, KvLayout::Paged, 50);
     // Decode, G3 D128. At T9, row zero starts at position 142. A window of 128

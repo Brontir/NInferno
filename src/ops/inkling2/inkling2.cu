@@ -1476,13 +1476,23 @@ __global__ void attention_join_pairs_kernel(AttnParams p, const __nv_bfloat16* g
     constexpr unsigned mask = 0xffffffffU;
     const int lane = threadIdx.x, col = p.first + blockIdx.y;
     const std::int64_t qh = static_cast<std::int64_t>(col) * p.q_heads + blockIdx.x;
-    const float* part     = p.part + qh * p.splits * kAttnPart;
+    const float* part     = p.part + qh * S * kAttnPart;
     const float sink      = __bfloat162float(p.sink[qh]);
     static_assert(kAttnPart % 2 == 0 && S <= 32);
-    float ms = -INFINITY, zs = 0.0F;
-    if (lane < S) {
-        ms = part[lane * kAttnPart];
-        zs = part[lane * kAttnPart + 1];
+    // D=128 and the split stride of 130 floats both preserve
+    // pair alignment. Start the gate and partial reads together.
+    const auto* gates  = reinterpret_cast<const __nv_bfloat162*>(gate + qh * 128);
+    const float2 stats = lane < S ? *reinterpret_cast<const float2*>(part + lane * kAttnPart)
+                                  : make_float2(-INFINITY, 0.f);
+    const float ms = stats.x, zs = stats.y;
+    float2 g[2], x[S][2];
+#pragma unroll
+    for (int j = 0; j < 2; ++j) g[j] = __bfloat1622float2(gates[lane + 32 * j]);
+#pragma unroll
+    for (int i = 0; i < S; ++i) {
+        const auto* row = reinterpret_cast<const float2*>(part + i * kAttnPart + 2);
+#pragma unroll
+        for (int j = 0; j < 2; ++j) x[i][j] = row[lane + 32 * j];
     }
     float mt = sink;
 #pragma unroll
@@ -1494,22 +1504,19 @@ __global__ void attention_join_pairs_kernel(AttnParams p, const __nv_bfloat16* g
     for (int s = 0; s < S; ++s) {
         const float c   = __shfl_sync(mask, w, s);
         zt              = __fmaf_rn(__shfl_sync(mask, zs, s), c, zt);
-        const auto* row = reinterpret_cast<const float2*>(part + s * kAttnPart + 2);
 #pragma unroll
         for (int j = 0; j < 2; ++j) {
-            const float2 v = row[lane + 32 * j];
+            const float2 v = x[s][j];
             acc[j].x       = __fmaf_rn(v.x, c, acc[j].x);
             acc[j].y       = __fmaf_rn(v.y, c, acc[j].y);
         }
     }
-    auto* out         = reinterpret_cast<__nv_bfloat162*>(p.out + qh * p.d);
-    const auto* gates = reinterpret_cast<const __nv_bfloat162*>(gate + qh * p.d);
+    auto* out = reinterpret_cast<__nv_bfloat162*>(p.out + qh * 128);
 #pragma unroll
     for (int j = 0; j < 2; ++j) {
         const int i    = lane + 32 * j;
-        const float2 g = __bfloat1622float2(gates[i]);
         const float2 y = __bfloat1622float2(__floats2bfloat162_rn(acc[j].x / zt, acc[j].y / zt));
-        out[i]         = __floats2bfloat162_rn(y.x * sigmoid(g.x), y.y * sigmoid(g.y));
+        out[i]         = __floats2bfloat162_rn(y.x * sigmoid(g[j].x), y.y * sigmoid(g[j].y));
     }
 }
 
