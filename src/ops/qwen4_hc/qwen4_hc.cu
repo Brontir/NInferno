@@ -2006,6 +2006,17 @@ __global__ void gate_mix_kernel(const float* res, const float* rstd, const float
         __floats2bfloat162_rn(m.x * (1.0F / S), m.y * (1.0F / S));
 }
 
+__global__ void combine_kernel(const float* res, const __nv_bfloat16* block, const float* inject,
+                               int hidden, long long count, float* out) {
+    const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= count) { return; }
+    const long long K = static_cast<long long>(S) * hidden;
+    const int t = static_cast<int>(idx / K), k = static_cast<int>(idx % K);
+    const int s = k / hidden, c = k % hidden;
+    const float b = __bfloat162float(block[static_cast<long long>(t) * hidden + c]);
+    out[idx]      = fmaf(2.0F * sigmoidf_(inject[t * S + s]), b, res[idx]);
+}
+
 // One thread owns a channel across all four streams. Issue every
 // residual read before the first in-place store.
 __global__ void combine_read_kernel(const float* res, const __nv_bfloat16* block,
@@ -2027,17 +2038,6 @@ __global__ void combine_read_kernel(const float* res, const __nv_bfloat16* block
             out[i * hidden + c] = fmaf(2.0F * sigmoidf_(g[j]), b, base[j]);
         }
     }
-}
-
-__global__ void combine_kernel(const float* res, const __nv_bfloat16* block, const float* inject,
-                               int hidden, long long count, float* out) {
-    const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (idx >= count) { return; }
-    const long long K = static_cast<long long>(S) * hidden;
-    const int t = static_cast<int>(idx / K), k = static_cast<int>(idx % K);
-    const int s = k / hidden, c = k % hidden;
-    const float b = __bfloat162float(block[static_cast<long long>(t) * hidden + c]);
-    out[idx]      = fmaf(2.0F * sigmoidf_(inject[t * S + s]), b, res[idx]);
 }
 
 // Only the carried BF16 channels survive this combine.
