@@ -1300,7 +1300,8 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
                     score  = score_mma_kernel<4, 2, 2>;
                 }
             }
-#if NINFERNO_HAS_CP_ASYNC
+// The build's architecture, not NINFERNO_HAS_CP_ASYNC: that is 1 in the host's pass of every build.
+#if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
             // Two key pages use 34 KiB. Keep at most two such CTAs
             // per SM. An expanded two-page grid retains its old kernel.
             const auto full   = (max_keys - 1) / (kMmaKeys * kMmaKeyTiles) + 1;
