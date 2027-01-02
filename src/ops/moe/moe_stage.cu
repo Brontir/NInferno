@@ -148,7 +148,7 @@ __device__ __forceinline__ bool stage_held(const StageArgs& a, bool first) {
 // One CTA: which routed experts are held, copied (into the device cache's slot or a staging
 // slot) or the CPU's; the call's tables, the device cache's tables and state, the CPU's mailbox,
 // and the copy plan.
-template <bool Independent, bool Admit = !Independent>
+template <bool Independent, bool Admit = !Independent, bool Parallel = false>
 __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) {
     // In all under 32 KiB: a launch above it makes the SM share its memory out anew, which cost the
     // calls around this one more than fewer copies saved (DECISIONS 344).
@@ -415,10 +415,76 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             __syncthreads();
         }
     }
+    const bool split = Parallel && s_missed >= 32 && s_missed <= kStageThreads;
+    if constexpr (Parallel) {
+        static_assert(!Independent && host_moe::kMaxEntries < 65536);
+        if (split) {
+            const int bus =
+                s_missed < a.cpu_min_misses ? s_missed : s_missed * a.pcie_share256 / 256;
+            if (tid < 32) {
+                int free = host_moe::kMaxEntries, handed = 0;
+                // Each miss is an indivisible run. Skip a run too
+                // large even at the start of the batch. At the first
+                // failing prefix, skip that run and retry the suffix.
+                // Its smaller entries can still fit.
+                for (int base = bus; base < s_missed && free;) {
+                    const int rank = base + tid;
+                    const int j    = rank < s_missed ? order[rank] : -1;
+                    const int n    = j >= 0 ? rows[j] : 0;
+                    const int take = n <= free ? n : 0;
+                    int sum        = take;
+#pragma unroll
+                    for (int d = 1; d < 32; d *= 2) {
+                        const int x = __shfl_up_sync(0xffffffffu, sum, d);
+                        if (tid >= d) sum += x;
+                    }
+                    const unsigned votes = __ballot_sync(0xffffffffu, sum > free);
+                    const bool fits      = take > 0 && sum <= free;
+                    if (fits) s_miss[j] = -2;
+                    const int stop     = votes ? __ffs(votes) - 1 : 32;
+                    const int accepted = __shfl_sync(0xffffffffu, sum, (stop - 1) & 31);
+                    free -= accepted;
+                    handed += __popc(__ballot_sync(0xffffffffu, fits));
+                    base += votes ? stop + 1 : 32;
+                }
+                // The low half holds at most 64 entries. The
+                // high half counts the handed-off experts.
+                if (!tid) s_cpu_entries = (handed << 16) | (host_moe::kMaxEntries - free);
+            }
+            __syncthreads();
+            const int j    = tid < s_missed ? order[tid] : -1;
+            const bool gpu = j >= 0 && s_miss[j] != -2;
+            // A stable prefix of the remaining ranks preserves
+            // cold-slot priority ahead of the staging area.
+            const int placement = stage_prefix(int(gpu), s_scan) - 1;
+            if (gpu) {
+                const int free = Admit ? s_free : 0;
+                if (placement < free) {
+                    const int slot = s_cold[placement];
+                    victim_of[j]   = slot;
+                    s_dst[j]       = c.slot_base + static_cast<std::size_t>(slot) * c.slot_bytes;
+                    s_miss[j]      = static_cast<short>(placement);
+                } else if (placement - free < a.staging_slots) {
+                    s_dst[j] =
+                        a.staging + static_cast<std::size_t>(placement - free) * a.slot_bytes;
+                    s_miss[j] = static_cast<short>(placement);
+                } else {
+                    s_miss[j] = -3;
+                }
+            }
+        }
+    }
+
     if (tid == 0) {
         const int n = s_count, missed = s_missed;
         int cpu = 0, m = 0, cpu_rows = 0;
-        if constexpr (Independent) {
+        if (split) {
+            cpu                 = s_cpu_entries >> 16;
+            cpu_rows            = s_cpu_entries & 65535;
+            const int available = Admit ? s_free : 0;
+            m                   = min(available, missed - cpu) +
+                min(max(0, missed - cpu - available), a.staging_slots);
+        } else if constexpr (Independent) {
             if (a.fetch != nullptr && missed > a.staging_slots) {
                 printf("moe: a file-resident call misses more experts than %d slots\n",
                        a.staging_slots);
@@ -1072,9 +1138,13 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
         return;
     }
     const bool admit = args.cache.slots > 0 && args.admits;
-    const auto plan  = independent ? stage_plan_kernel<true>
-                       : admit     ? stage_plan_kernel<false, true>
-                                   : stage_plan_kernel<false, false>;
+    const bool mailbox = args.mailbox && !args.fetch && args.assignments >= 32;
+    const auto plan =
+        independent ? stage_plan_kernel<true>
+        : mailbox
+            ? (admit ? stage_plan_kernel<false, true, true> : stage_plan_kernel<false, false, true>)
+        : admit ? stage_plan_kernel<false, true>
+                : stage_plan_kernel<false, false>;
     CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false, plan, args));
     CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
                            args.fetch ? stage_fetch_kernel : stage_copy_kernel, args));
