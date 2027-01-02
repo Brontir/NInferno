@@ -156,6 +156,33 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   prompts. Keep the existing observer boundary and short path.
   This times preparation and append only.
 
+### Reduce the cost of checking adjusted key precision prooflate
+
+- **Regime.** Positive-temperature sampling and speculation with a non-null bias or count
+  penalties. Support 2 through 64, at most 64 scattered adjusted tokens per column. Include two
+  independent dense controls, one quantized and one arbitrary.
+- **Counted law.** The original nine-bit proof saved time for sparse adjustment and quantized
+  dense biases. On arbitrary dense FP32 scores it cost 2 to 4% in a rejected vote. A negative
+  ordered score complements its low bits. Use a single OR of both transformed residuals, defer
+  forming the packed id until the vote passes, or check residuals before score ordering. Let
+  incomplete tiles take the full route if necessary.
+- **Prediction.** Expect 8 to 30% less time per full partial kernel for sparse adjustments on
+  ordinary and speculative rows. Check both dense controls individually against the 2% paired
+  overhead limit.
+- **Check.** Compare all published keys against the current kernel and a separate CPU sort.
+  Exercise NaN masking, signed zero, non-power-of-two tails, count histories, one irregular
+  bias, empty masks and singletons. Require exact results and a conservative gain of 5% across
+  the primary grid on at least two GPUs. Reject repeatable control regressions above 2% in the
+  aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 29.774 to 21.041 us, 1.415x paired and 1.410x
+  against the faster stock repeat. 1553/1800 primary cells reached 1.05x, 174 were slower. The
+  lowest primary ratio was 0.939x on RTX 5090 at `151936_0_1_9_16`. Other confirmation groups
+  include dense 0.987x paired and 0.983x strict (568/600 slower, minimum 0.894x), masked
+  1.091x paired and 1.084x strict (564/1200 slower, minimum 0.957x), plain 0.998x paired and
+  0.993x strict (486/600 slower, minimum 0.895x), quantized 1.481x paired and 1.475x strict
+  (48/600 slower, minimum 0.937x), single 1.000x paired and 0.992x strict (746/960 slower,
+  minimum 0.852x).
+
 ### Emit empty constrained sampling tiles without a sort
 
 - **Regime.** Constrained BF16 sampling during decode and speculative verification, 131072

@@ -676,7 +676,8 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
         col <= extent
             ? SamplingRoundPrefix{row_drafts, col}
             : SamplingRoundPrefix{row_drafts, sides.parent(row, cols, col), row_drafts[col - 1]};
-    sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys, prefix);
+    const auto residue = sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg,
+                                                     stage, keys, prefix);
     if (cap == 1) {
         unsigned long long best = keys[0];
 #pragma unroll
@@ -694,6 +695,9 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
     if (cap <= kSamplingTileWarps) {
         sampling_store_tile_topk(keys, cap, workspace, col, partial, topk_storage.small);
     } else {
+        if (sampling_exact_tile(keys, residue, cap, tile_start, workspace, col, partial,
+                                topk_storage))
+            return;
         sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.fp32);
     }
 }

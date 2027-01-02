@@ -456,6 +456,28 @@ int logit_bias_contract(int physical_rows, int token_domain) {
     int failures = result.integrity_failures;
     failures += verify_exact("logit bias picks the lifted token", result.tokens,
                              std::vector<int>(batch, 9));
+
+    // A sub-BF16 difference must still outrank a smaller token id.
+    // The final, incomplete tile can also hold the only winner.
+    config.temperature = 0.125f;
+    config.top_k       = 20;
+    config.top_p       = 0.1f;
+    for (int row = 0; row < batch; ++row) {
+        logits[static_cast<std::size_t>(row) * physical_rows + 3] = -9.0f;
+    }
+    bias[3] = 0.0f;
+    bias[4] = 1.0f;
+    for (int winner : {4, 9, token_domain - 1}) {
+        bias[9]                 = winner == 9 ? 5.0f + 0x1p-18f : 5.0f;
+        bias.back()             = winner == token_domain - 1 ? 17.f : 0.f;
+        DeviceBuffer trial_bias = to_device(bias);
+        config.logit_bias       = static_cast<const float*>(trial_bias.p);
+        const auto trial = run_homogeneous_batch(logits, physical_rows, token_domain, batch, config,
+                                                 13, ops::kSamplePurposeDecode);
+        failures += trial.integrity_failures;
+        failures += verify_exact("adjusted tile keeps full rank and id", trial.tokens,
+                                 std::vector<int>(batch, winner));
+    }
     return failures;
 }
 
