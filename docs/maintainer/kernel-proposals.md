@@ -182,6 +182,12 @@ length, so the sliding gain alone would overstate the benefit.
   build can beat this on some workloads. Keep the existing shared layout
   and build. No change in checked split or output bytes.
 
+### Bound live products to twelve FP32 values per Mamba2 norm lane
+
+The 16-value variant lost up to 15% at 3073..4096 channels on an Ampere board with a single group at long lengths. Keep the existing fallback beyond twelve live products. Check widths from 1025 to 3072 and bypasses with new lengths and counts at the transition. Target >=5% over all admitted cases on at least two generations, expect 15 to 45% aggregate improvement and exact BF16 results.
+
+Measured against 81784a18b on generated inputs. All / 8.200 / 6.000 / 1.367× / 5161/5184 / 11 / 0.974× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). An earlier version retained up to sixteen products. The RTX 3070 slowed to 0.851× at width 3073 with one group and 257 tokens. This version keeps the old CTA above 3072 on every device. Controls above this cutoff use the original kernel in both arms. Per-run cells include repeat board classes. The distribution of large group widths in serving traffic is unknown.
+
 ### Prepare Gemma 4 shared-KV queries without the cache writer
 
 - **Regime.** After the last KV owner, E2B and E4B have 20 and 18
