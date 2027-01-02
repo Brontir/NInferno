@@ -18,7 +18,8 @@
 namespace ninferno::test::engine_exact {
 
 inline void check_joint_prompts(const char* artifact, const std::string& label,
-                                SpeculativeBackend drafter = SpeculativeBackend::None) {
+                                SpeculativeBackend drafter = SpeculativeBackend::None,
+                                const char* drafter_artifact = nullptr) {
     EngineOptions options       = ninferno::test::engine_options();
     options.artifact_path       = artifact;
     options.max_context         = 2048;
@@ -29,6 +30,7 @@ inline void check_joint_prompts(const char* artifact, const std::string& label,
     options.sliding_kv_cache    = KvCacheStorage::BFloat16;
     options.speculative.backend = drafter;
     if (drafter != SpeculativeBackend::None) { options.speculative.draft_tokens = 3; }
+    if (drafter_artifact != nullptr) { options.speculative.drafter = drafter_artifact; }
     Engine engine(options);
     const std::string text = kText;
     std::vector<std::vector<TokenId>> prompts;
