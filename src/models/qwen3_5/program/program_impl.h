@@ -230,6 +230,8 @@ struct CheckpointMovePlan {
 struct CaptureAssessmentImpl {
     PhysicalDemand demand;
     PhysicalResources capacity_preparation_removed;
+    // The capture fits once the anchor it replaces is gone: reserve_active_capture lets it go first.
+    bool anchor_goes_first = false;
     // The capture's own copies: CaptureAssessment::transfer_requirements without checkpoint_moves.
     std::vector<runtime::ContextTransferRequirement> transfers;
     CaptureReplacements replacements;
