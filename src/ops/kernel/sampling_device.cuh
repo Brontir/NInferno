@@ -404,8 +404,28 @@ sampling_merge_group_width(SamplingWorkspace workspace, int col, int begin, int 
     const int lane       = threadIdx.x & 31;
     const int warp       = threadIdx.x >> 5;
     using Word           = std::conditional_t<Compact, unsigned int, unsigned long long>;
+    static_assert(Width == 8 || Width == 16 || Width == 32 || Width == 64);
+    constexpr int lanes = Width < 32 ? Width : 32;
+    const int pair      = threadIdx.x / lanes;
+    const int rank      = threadIdx.x % lanes;
+    const auto order    = [&](Word v) {
+#pragma unroll
+        for (int d = Width / 2; d; d /= 2) {
+            const auto other = __shfl_xor_sync(0xffffffffu, v, d);
+            v                = rank & d ? min(v, other) : max(v, other);
+        }
+        return v;
+    };
+    // Finish all private runs of this warp, leaving duplicate copies
+    // of its descending prefix in every participating lane subgroup.
+    const auto collapse = [&](Word v) {
+#pragma unroll
+        for (int d = 2 * Width; d <= 32; d *= 2)
+            v = order(max(v, __shfl_xor_sync(0xffffffffu, v, d - 1)));
+        return v;
+    };
     Word a = 0, b = 0;
-    if (warp < kSamplerPartialsPerGroup / 2) {
+    if (pair < kSamplerPartialsPerGroup / 2) {
         const auto read = [&](int p, int j) {
             const auto v =
                 p < count && j < cap
@@ -424,13 +444,38 @@ sampling_merge_group_width(SamplingWorkspace workspace, int col, int begin, int 
                 return v;
             }
         };
-        a = max(read(2 * warp, lane), read(2 * warp + 1, Width - 1 - lane));
+        a = max(read(2 * pair, rank), read(2 * pair + 1, Width - 1 - rank));
         if constexpr (Width == 64)
             b = max(read(2 * warp, 32 + lane), read(2 * warp + 1, 31 - lane));
-        sampling_order_run<Width>(a, b);
+        if constexpr (Width >= 32)
+            sampling_order_run<Width>(a, b);
+        else
+            a = collapse(order(a));
+    }
+    Word* scratch;
+    if constexpr (Compact)
+        scratch = storage.compact.words;
+    else
+        scratch = storage.keys;
+    if constexpr (Width >= 32) {
+        sampling_merge_lists<kSamplerPartialsPerGroup / 2, Width>(scratch, a, b);
+    } else {
+        // Four runs of eight or eight runs of sixteen. Each exchange
+        // writes a fresh range so that producers cannot clobber readers.
+        if (warp < Width / 2 && lane < Width) scratch[warp * Width + lane] = a;
+        __syncthreads();
+        if constexpr (Width == 16) {
+            if (warp < 2) {
+                const int off = warp * 64 + 2 * (lane / 16) * 16;
+                const Word v  = collapse(order(max(scratch[off + rank], scratch[off + 31 - rank])));
+                if (lane < 16) scratch[128 + warp * 16 + lane] = v;
+            }
+            __syncthreads();
+            scratch += 128;
+        }
+        if (warp == 0) a = collapse(scratch[lane]);
     }
     if constexpr (Compact) {
-        sampling_merge_lists<kSamplerPartialsPerGroup / 2, Width>(storage.compact.words, a, b);
         const auto expand = [&](unsigned v) {
             // Padding has no score bits. Even ordered minus infinity has nonzero
             // high bits. A negative BF16 score has 16 trailing ones after ordering.
@@ -443,7 +488,6 @@ sampling_merge_group_width(SamplingWorkspace workspace, int col, int begin, int 
         keys[0] = expand(a);
         keys[1] = expand(b);
     } else {
-        sampling_merge_lists<kSamplerPartialsPerGroup / 2, Width>(storage.keys, a, b);
         keys[0] = a;
         keys[1] = b;
     }
@@ -471,7 +515,17 @@ __device__ __forceinline__ void
 sampling_merge_ordinary_group(bool adjusted, SamplingWorkspace workspace, int col, int begin,
                               int count, int cap, SamplingMergeScratch& storage,
                               unsigned long long (&keys)[kSamplerGroupItemsPerThread]) {
-    if (adjusted) {
+    if (cap <= 8) {
+        if (adjusted)
+            sampling_merge_group_width<8>(workspace, col, begin, count, cap, storage, keys);
+        else
+            sampling_merge_group_width<8, true>(workspace, col, begin, count, cap, storage, keys);
+    } else if (cap <= 16) {
+        if (adjusted)
+            sampling_merge_group_width<16>(workspace, col, begin, count, cap, storage, keys);
+        else
+            sampling_merge_group_width<16, true>(workspace, col, begin, count, cap, storage, keys);
+    } else if (adjusted) {
         sampling_merge_group(workspace, col, begin, count, cap, storage, keys);
     } else if (cap <= 32) {
         sampling_merge_group_width<32, true>(workspace, col, begin, count, cap, storage, keys);

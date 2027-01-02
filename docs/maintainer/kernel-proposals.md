@@ -11428,6 +11428,27 @@ The five-percent test applies to the kernel only.
   four targets. These timings exclude the projection, experts
   and possible overlap with other streams.
 
+### Reduce the ordinary sampler last-CTA handoff ordearly
+
+- **Regime.** Ordinary positive-temperature grouping and seeded sampling with support 2 through
+  16, holding wider supports as controls.
+- **Counted law.** The first compact shortlist implementation accelerated both short networks
+  but lost about 1 to 2 percent in wider controls. Issue the immutable position load before the
+  final reduction so the seeded token draw can begin earlier. Preserve counter order, both key
+  layouts and the exact sequential sums.
+- **Prediction.** Expect more than five percent on the primary grid. Check if these changes also
+  remove the wide-control penalty.
+- **Check.** Compare every published key against stock and a sorted CPU rank. Verify token
+  picks, membership and counters. Include uneven tails, arbitrary biases and truncation. Require
+  exact results and a conservative gain of 5% across the primary grid on at least two GPUs.
+  Reject repeatable control regressions above 2% in the aggregate. Report slower cells and
+  controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 4.806 to 4.006 us, 1.200x paired and 1.188x
+  against the faster stock repeat. 1120/1120 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.051x on RTX 5090 at `262144_512_4_0_16`. Other confirmation
+  groups include single 1.020x paired and 0.990x strict (77/160 slower, minimum 0.900x), wide
+  1.008x paired and 0.998x strict (300/640 slower, minimum 0.949x).
+
 ### Stage softmax exponents before the short expert plan
 
 - **Reach.** Qwen3.8 Flash-Next, E512 K10, 48 generic MoE calls
