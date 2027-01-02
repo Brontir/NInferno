@@ -912,29 +912,6 @@ names, grids, blocks and call counts and average two run medians per arm.
   including odd and unaligned inputs, overlap, invalid axes and grids
   exceeding 65,535 positions in either direction.
 
-### Load Inkling 2 attention gate and value stripes beside split statistics
-
-- **Regime.** D128 attention decode, aligned gated split joins, every split count from two through sixteen. The gap map has no isolated row for this attention-side
-  operation. Count the issue and latency terms of the production kernel in
-  src/ops/inkling2/inkling2.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
-- **Law.** A butterfly for the maximum and earlier gate loads gained 4% on the large
-  panels. Keep the two original FP32 accumulations, prefetch every value,
-  combine a pair of BF16 sigmoid reads independently of the column sum
-  and use the known D=128 stride. The 130-float records admit float2
-  reads for both the statistics and the values.
-- **Prediction.** 0.83 to 0.94 of the current time. Use the unchanged invocation time as the unit in each
-  cell. Extra live registers and the graph node floor may erase the saving.
-- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
-  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
-  mean speedup of 1.05x or better in the named band on two GPUs, identical
-  output bits and an independent oracle. Reject any repeatable regression
-  over 3% outside the band. Record outliers and test boundaries.
-- **Result.** Across 2026 target cases, median stage time moved from
-  2.0275 to 1.9107 us. The geometric mean paired speedup was 1.065x.
-  The confirmation ranged from 1.052x to 1.077x per GPU.
-  1416 cases cleared 1.05x, 2 lost and the weakest reached 0.999x.
-  Both arms passed the independent reference and byte checks.
-
 ### E. Narrow-T (17-64) register-MMA load chain: a deeper ring or split loads (#619 step 12)
 - Regime: the register MMA at T 17-64. On four cards the winner is latency-bound at 2-4 warps per
   SMSP, with DRAM at 28-50 % and tensor at 25-63 %.
@@ -10589,6 +10566,29 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
 - **A/B.** The screens use Qwen4 35B-A3B UD-IQ2_XS blk.12. Holdout uses UD-IQ2_XXS blk.28, generated BF16 inputs and top-8 assignments. Run *bash run.sh 86 13 59713* with the native target. Thirteen alternating ABBA/BAAB quartets per cell. Direct T1–64 gives 1.155/1.136/1.122/1.238× on RTX 3090/4070 Ti/4090/5080, 208/208 above 1.05×. The 52 relocated-device cells give 1.306×. B reaches 0.968× of the fastest experimental arm in each cell. U (paired high words plus explicit activations) gives a further 2.0% pooled direct, losing on 5080 and requiring a separate loop. No real router or end-to-end rate is measured.
 - **Cost.** CUDA 13.4.59 adds 35,072/34,176 instruction bytes for direct and relocated SM86/120a, retaining 83/83 existing kernels on each and 81/81 on SM75. No new plan or weight representation.
 - On our boards (decision 414): kept. Served together with decisions 415, 416, 418 and 419.
+
+### Load Inkling 2 attention gate and value stripes beside split statistics
+
+- **Regime.** D128 attention decode, aligned gated split joins, every split count from two through sixteen. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** A butterfly for the maximum and earlier gate loads gained 4% on the large
+  panels. Keep the two original FP32 accumulations, prefetch every value,
+  combine a pair of BF16 sigmoid reads independently of the column sum
+  and use the known D=128 stride. The 130-float records admit float2
+  reads for both the statistics and the values.
+- **Prediction.** 0.83 to 0.94 of the current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 2026 target cases, median stage time moved from
+  2.0275 to 1.9107 us. The geometric mean paired speedup was 1.065x.
+  The confirmation ranged from 1.052x to 1.077x per GPU.
+  1416 cases cleared 1.05x, 2 lost and the weakest reached 0.999x.
+  Both arms passed the independent reference and byte checks.
 
 ### Join the IQ3_S A16 gate index at the gather
 
