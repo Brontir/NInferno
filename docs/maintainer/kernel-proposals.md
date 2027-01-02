@@ -10701,6 +10701,33 @@ remain intact. This does not resolve that independent build issue.
   new eight-block limit. Test the boundaries and the short-call
   fallback on a separate random seed before accepting the change.
 
+### Reuse projected post-processing for short NVFP4 GDN snapshots
+
+- **Regime.** Materialized one-sequence NVFP4 projection,
+  including exact compute at every width and A4 from four tokens.
+  The fixed 1024-thread snapshot convolution launches 32 warps
+  per 32 channels and uses just one or two for at most 16 tokens.
+- **Prediction.** Reuse the existing tiled convolution dispatch
+  or fit the fixed launch to a short history. Target 3× shorter
+  post step through T=16. Check full, clipped and empty masks,
+  state slot alias, snapshot contents, T>16 and singleton calls.
+  Exclude projection and any fused routes.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean of at least 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+
+- **Confirmation.** Reuse the stock projected-conv dispatcher.
+  Up to 32 tokens use at most four of 32 original warps.
+  Keep the original kernel above that. Recheck all masks, width
+  transitions, in-place histories and several fresh intermediate
+  lengths. Report SM120a, the native path, separately.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  3.802x, 352/352 at 1.05x or better, 0 below 1.0x, minimum 1.567x. The weakest cell was RTX 5090 mask2 K=10240, rows=31.
+- **Controls.** Across all widths through 16, 3.925x, 224/224 at 1.05x or better, 0 below 1.0x, minimum 1.649x.
+  Above 32 the ungated screen on native cards yielded 1.381x, 9/12 at 1.05x or better, 1 below 1.0x, minimum 0.579x.
+  The unchanged 33/48/128-token controls gave 0.999x, 0/48 at 1.05x or better, 17 below 1.0x, minimum 0.992x.
+
 ### Recheck short GDN verify after #2147
 
 - **Regime.** FP16 state, no side columns, two to four tokens, at least 128

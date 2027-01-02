@@ -1195,6 +1195,11 @@ int run_nvfp4() {
     failures += run_nvfp4_case(parent, 1, ops::LinearPolicy::A16Only, 2);
     failures += run_nvfp4_case(parent, 3, ops::LinearPolicy::AllowA4, 4);
     failures += run_nvfp4_case(parent, 4, ops::LinearPolicy::AllowA4, 5);
+    // Just below and at the tiled post step, then the last
+    // short width. Alias initial and published history.
+    failures += run_nvfp4_case(parent, 7, ops::LinearPolicy::A16Only, 4);
+    failures += run_nvfp4_case(parent, 8, ops::LinearPolicy::A16Only, 7);
+    failures += run_nvfp4_case(parent, 32, ops::LinearPolicy::AllowA4, 18);
     failures += run_nvfp4_case(parent, 17, ops::LinearPolicy::AllowA4, 0);
     failures += run_nvfp4_case(parent, 1024, ops::LinearPolicy::AllowA4, 1025);
     failures += run_nvfp4_case(parent, 16, ops::LinearPolicy::AllowA8, 3);
