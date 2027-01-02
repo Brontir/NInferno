@@ -1314,6 +1314,8 @@ int main() {
     failures += control_case(2304, 3, 71u);
     failures += control_case(2304, 8, 195u);
     failures += control_case(2304, 9, 196u);
+    failures += control_case(2818, 11, 263u);
+    failures += control_case(3073, 5, 264u);
     for (int t = 1; t <= 8; ++t) {
         failures += conv_prepare_case(t, 24, 8, 16);
         failures += prepare_append_case(t, false);

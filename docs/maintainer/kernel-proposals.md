@@ -963,6 +963,12 @@ Four-block occupancy alone left 213 of 788 slower, concentrated in Ampere memory
 
 Measured against 4f786813b on generated inputs. All / 5.421 / 4.661 / 1.163× / 729/956 / 136 / 0.917× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The first pair path lost about 8% on short calls. With only an occupancy check, 213 of 788 cases lost time, especially on Ampere beyond L2. The confirmation adds the working-set guard and uses fresh seeds. Some Ampere means are still close to parity. This measures a warm cache and excludes the upstream FFN.
 
+### Pair adjacent channels only in the two-row Inkling 2 norm
+
+The screen showed no benefit on the existing short full-width path, nor on triplet replication. Keep those, pair the other even, aligned resident two-row calls. Add a twelve-item bucket for 2816..3072. Predict 6 to 16% by halving load and store instructions without changing the order of sums. Require byte parity, >=5% geometric speedup on at least two generations including non-power widths and short sequences. Report slow rows.
+
+Measured against 81784a18b on generated inputs. All / 2.039 / 1.797 / 1.135× / 772/885 / 15 / 0.928× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). At H=2304 above eight tokens the active subset measured 1.192× across 80 cases, minimum 1.001×. The table includes boundary losses. This is a kernel result, with no estimate of hit frequency.
+
 ### Keep two logical workers per lane in Gemma 4 vision residual normalization
 
 - **Prediction before timing on 0d77e5400.** Keep the eight original
