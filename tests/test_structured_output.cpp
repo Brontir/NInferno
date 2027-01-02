@@ -1942,7 +1942,8 @@ void dictated_end_contract() {
     GrammarVocabulary words = vocabulary();
     words.encode            = [](std::string_view text) { return bytes_of(text); };
     const ConstraintCompiler compiler(words);
-    // The text, as the grammar ends the answer behind `written` and the next round's `sampled`; "-" where it leaves a choice.
+    // The text, as the grammar ends the answer behind `written` and the next round's `sampled`; "-"
+    // where it leaves a choice.
     const auto ending = [&](const OutputConstraintSpec& spec, std::string_view written,
                             std::string_view sampled, std::size_t most = 64) {
         RequestConstraint request(compiler.compile(spec), false);

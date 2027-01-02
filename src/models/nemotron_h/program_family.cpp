@@ -558,8 +558,8 @@ program::PrefillChunkResult NemotronExecution::prefill_text_chunk(
     // rows[0]: the one-row table's row; rows[1]: the sequence's state slot.
     Tensor rows = core.work.alloc(DType::I32, {2});
     const std::array<std::int32_t, 2> rows_host{0, state.state_destination_slot};
-    CUDA_CHECK(cudaMemcpyAsync(rows.data, rows_host.data(), sizeof(rows_host),
-                               cudaMemcpyHostToDevice, s));
+    CUDA_CHECK(
+        cudaMemcpyAsync(rows.data, rows_host.data(), sizeof(rows_host), cudaMemcpyHostToDevice, s));
     const Tensor row_table = state.text_kv.layer_view(0).block_table;
     const Tensor table(row_table.data, DType::I32, {row_table.ne[0], 1});
     const auto layers = bindings(state.text_cache, table, rows.slice(0, 0, 1));

@@ -716,7 +716,8 @@ std::vector<TokenId> RequestConstraint::dictated_end(std::size_t most) noexcept 
         std::uint32_t steps = 0;
         bool ends           = true;
         for (std::string forced = forced_here(); ends && !forced.empty();) {
-            ends = text.size() + forced.size() <= most * kDraftBytes && matcher_.accept_bytes(forced);
+            ends =
+                text.size() + forced.size() <= most * kDraftBytes && matcher_.accept_bytes(forced);
             if (ends) {
                 ++steps;
                 text += forced;
@@ -735,7 +736,9 @@ std::vector<TokenId> RequestConstraint::dictated_end(std::size_t most) noexcept 
             return true;
         };
         if (!text.empty()) {
-            for (const TokenId token : view_.vocabulary->encode(text)) { ends = ends && take(token); }
+            for (const TokenId token : view_.vocabulary->encode(text)) {
+                ends = ends && take(token);
+            }
         }
         const auto& stops = view_.vocabulary->stop_token_ids;
         if (!ends || std::none_of(stops.begin(), stops.end(), take) || out.size() > most) {

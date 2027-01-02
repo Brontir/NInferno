@@ -554,8 +554,8 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
             prep.join_previous = qkv_released;
             prep.positions    = pos;
             if (kv.places != nullptr) { prep.places = *kv.places; }
-            prep.q_out        = work_.alloc(DType::BF16, {d, c_.query_heads, t});
-            prep.cache        = kv.layers[i];
+            prep.q_out = work_.alloc(DType::BF16, {d, c_.query_heads, t});
+            prep.cache = kv.layers[i];
             // The decode graph stays one chain: prefetching the output projection's weights into
             // L2 on a side branch forked here measured 0.4-1.1 % slower (RTX 5090, a 30B NVFP4
             // model), since any fork widens every kernel boundary of the layer and the GEMM gains

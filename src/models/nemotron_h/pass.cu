@@ -130,8 +130,8 @@ void Pass::mamba(DeviceArena& work, const Layer& layer, const Tensor& input, con
     const Tensor xbc = proj.slice(0, inner, convc);
     const Tensor dt  = proj.slice(0, inner + convc, spec.geometry.heads);
     const LinearAttentionStateLayerView pool = state.mamba->layer_view(layer.index);
-    Tensor conv_states = pool.conv;
-    Tensor recurrent   = pool.recurrent;
+    Tensor conv_states                       = pool.conv;
+    Tensor recurrent                         = pool.recurrent;
     Tensor conv_out, input_record, dt_record;
     if (state.records != nullptr) {
         // Verify: the conv writes its output into the records and records its inputs, the scan
@@ -385,8 +385,8 @@ std::size_t MtpPass::workspace_bytes(const Model& target, const MtpWeights& mtp,
     return bytes + op + 4096;
 }
 
-void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden,
-                      const Tensor& pos, const ops::Gemma4KvLayer& kv, std::int32_t batch,
+void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden, const Tensor& pos,
+                      const ops::Gemma4KvLayer& kv, std::int32_t batch,
                       ops::Gemma4AttentionEnvelope envelope, Tensor& out) const {
     const cudaStream_t s = device_.stream;
     const std::int32_t t = ids.ne[0];
