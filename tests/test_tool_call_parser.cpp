@@ -1441,7 +1441,7 @@ int test_written_atem_call() {
                                              "<|start|>assistant",
                                              "</atem:parameter>\n</atem:invoke>",
                                              "</atem:parameter>\n<atem:parameter name=\"note\">"};
-    const auto parameter = [](const std::string& name, const std::string& value) {
+    const auto parameter                  = [](const std::string& name, const std::string& value) {
         return "<atem:parameter name=\"" + name + "\">" + value + "</atem:parameter>\n";
     };
     const std::string head = " to=write<|message|>";
@@ -1481,9 +1481,9 @@ int test_written_atem_call() {
             break;
         }
     }
-    failures += check(calls > 5000 && early > 3000, "too few written ATEM calls: " +
-                                                        std::to_string(early) + " of " +
-                                                        std::to_string(calls));
+    failures +=
+        check(calls > 5000 && early > 3000, "too few written ATEM calls: " + std::to_string(early) +
+                                                " of " + std::to_string(calls));
     const auto sent_of = [&](const std::string& text) {
         fi::ToolCallOutputDecoder decoder(contract, 64);
         std::string sent;

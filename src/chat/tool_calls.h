@@ -242,8 +242,8 @@ private:
 // Reads the first call of a region while the model writes it, and gives out the bytes of its
 // arguments_json that hold however the region ends, provided it ends as a call. Of Qwen XML and
 // ATEM: an argument up to the first tag that might end it, and that tag only where the next
-// parameter follows. Of a syntax that writes the arguments as an object: what WrittenObject reads. What comes
-// after waits for the parser, which reads the region whole.
+// parameter follows. Of a syntax that writes the arguments as an object: what WrittenObject reads.
+// What comes after waits for the parser, which reads the region whole.
 class WrittenToolCall {
 public:
     // `region` is the call region so far; it only grows from one call to the next.
