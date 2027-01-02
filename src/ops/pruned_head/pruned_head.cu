@@ -521,16 +521,20 @@ __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadC
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int quad = lane & 3, group = lane >> 2;
     const int token0 = static_cast<int>(blockIdx.y) * NT * 8;
-    // The copy took two fifths of the whole head's time, and a kept row, which lies alone, takes
-    // half as much again as it does there: past three eighths of the rows nothing is won, and all
-    // of them are quicker than most.
+    // All rows are quicker than most of them, which lie alone.
     const int kept                   = *a.count;
-    const bool wide                  = kept > a.rows / 8 * 3;
-    const bool all                   = kCopy || kept < 0 || wide;
+    const float cost = kLoneRow * static_cast<float>(kept) / static_cast<float>(a.rows);
+    const bool all   = kCopy || kept < 0 || cost > 1.0F;
     [[maybe_unused]] const int count = all ? a.rows : kept;
     if (!kCopy && kept >= 0 && blockIdx.x + blockIdx.y + threadIdx.x == 0) {
-        if (wide) *a.rest = *a.pause;
-        *a.pause = wide ? min(2 * *a.pause + 1, kRestRounds) : 0;
+        const float credit = *a.credit + a.leaves - fminf(cost, 1.0F);
+        if (credit < 0.0F) {
+            *a.rest  = *a.pause;
+            *a.pause = min(2 * *a.pause + 1, kRestRounds);
+        } else if (credit >= kMostCredit) {
+            *a.pause /= 2;
+        }
+        *a.credit = fminf(fmaxf(credit, 0.0F), kMostCredit);
     }
     const auto* x = static_cast<const __nv_bfloat16*>(a.hidden);
     const __nv_bfloat16* col[NT];

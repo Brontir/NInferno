@@ -4,6 +4,7 @@
 #include "core/device_class.h"
 #include "core/weight_walk.h"
 #include "core/weight_view.h"
+#include "ninferno/ops/head_copy_price.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/tensor_checks.h"
@@ -21,9 +22,11 @@
 namespace ninferno::ops {
 namespace {
 
+double clock_hz(const DeviceClass& board) { return board.facts.reference_clock_khz * 1e3; }
+
 // Bytes the memory gives an SM in a clock; 0 where a fact is missing.
 double memory_of_an_sm(const DeviceClass& board) {
-    const double clocks = static_cast<double>(board.sms) * board.facts.reference_clock_khz * 1e3;
+    const double clocks = board.sms * clock_hz(board);
     return clocks > 0 ? board.dram_gbps() * 1e9 / clocks : 0.0;
 }
 
@@ -82,7 +85,7 @@ void fill_head_bound(const Weight& head, const HeadBound& bound, cudaStream_t st
     const auto g = head_copy_geometry(head.n, head.k);
     // The copy is the bound's own: its planes are written here alone.
     auto* bytes = static_cast<std::uint8_t*>(const_cast<void*>(bound.copy.payload));
-    CUDA_CHECK(cudaMemsetAsync(bound.scratch.data, 0, 2 * sizeof(std::int32_t), stream));
+    CUDA_CHECK(cudaMemsetAsync(bound.scratch.data, 0, 3 * sizeof(std::int32_t), stream));
     detail::head_bound_launch(head.qdata, head.n, head.k,
                               {.codes  = bytes,
                                .high   = bytes + g.high_offset,
@@ -132,7 +135,8 @@ void detail::pruned_head_in_order(const Tensor& hidden, const Weight& head, cons
     call.turns   = head_bound_turns(head.n);
     call.rest    = reinterpret_cast<std::int32_t*>(scratch);
     call.pause   = call.rest + 1;
-    call.count   = call.rest + 2;
+    call.credit  = reinterpret_cast<float*>(scratch) + 2;
+    call.count   = call.rest + 3;
     scratch += 256;
     call.norms = reinterpret_cast<float*>(scratch);
     call.bars  = call.norms + kPrunedHeadColumns;
@@ -143,6 +147,8 @@ void detail::pruned_head_in_order(const Tensor& hidden, const Weight& head, cons
     // At least the copy is read, at the end of a round's layers: the companion stops before it.
     WeightWalk::passes(stream, head_copy_geometry(head.n, head.k).bytes, true);
     const DeviceClass& board = device_class();
+    call.leaves = static_cast<float>(head_copy_leaves(head.n, head.k, columns, board.sms,
+                                                      clock_hz(board), board.dram_gbps() * 1e9));
     pruned_head_launch(
         call, order, copy.value_or(head_copy_tile(columns, head.n, head.k, memory_of_an_sm(board))),
         board.sms, stream);

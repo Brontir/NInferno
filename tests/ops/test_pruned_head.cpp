@@ -790,9 +790,15 @@ int rests(const Head& head) {
     }
     (void)round(flat); // no longer than kRestRounds
     for (int i = 0; i < ops::detail::kRestRounds; ++i) { (void)round(flat); }
+    // Each round that gains halves the next rest: 31, 15, 7, 3, 1, none.
     served("after the longest rest");
     (void)round(flat);
-    served("after a rest, one wide round");
+    for (int i = 0; i < ops::detail::kRestRounds / 2; ++i) {
+        failures += verify_exact("a shorter rest", round(peaked), full);
+    }
+    for (int rest = ops::detail::kRestRounds; rest > 0; rest /= 2) { served("after the rest"); }
+    (void)round(flat);
+    served("one wide round after good ones");
     return failures;
 }
 
