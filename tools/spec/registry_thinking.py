@@ -27,10 +27,15 @@ from registry_add import write_registry
 REGISTRY = Path(__file__).resolve().parents[2] / "src/spec/data/drafter_registry.json"
 
 
-def read_runs(path: Path) -> dict[int, list[int]]:
-    """A thinking_rounds.py file by text: tokens decoded, rounds, drafted, accepted."""
-    rows = (json.loads(line) for line in path.read_text().splitlines())
-    return {index: rest for index, *rest in rows if rest[1] > 0}
+def read_runs(paths: str) -> dict[int, list[int]]:
+    """thinking_rounds.py files, a comma between them, by text: tokens decoded, rounds, drafted,
+    accepted, each summed over the files that have the text."""
+    runs: dict[int, list[int]] = {}
+    for path in paths.split(","):
+        for index, *rest in map(json.loads, Path(path).read_text().splitlines()):
+            if rest[1] > 0:
+                runs[index] = [a + b for a, b in zip(runs.get(index, [0] * len(rest)), rest)]
+    return runs
 
 
 def tokens_a_round(rows: list[list[int]]) -> float:
@@ -89,11 +94,11 @@ def update(tune: dict, runs: dict[str, dict[int, list[int]]], chains: list | Non
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("repository", help="the records' repository, or repository@revision")
-    parser.add_argument("runs", nargs="+", metavar="CONFIG=FILE")
+    parser.add_argument("runs", nargs="+", metavar="CONFIG=FILE[,FILE...]")
     parser.add_argument("--chains", type=Path, nargs="+", default=[])
     parser.add_argument("--registry", type=Path, default=REGISTRY)
     args = parser.parse_args()
-    runs = {config: read_runs(Path(path)) for config, path in (r.split("=", 1) for r in args.runs)}
+    runs = {config: read_runs(path) for config, path in (r.split("=", 1) for r in args.runs)}
     chains = summed([json.loads(p.read_text())["chains"]["thinking"] for p in args.chains])
     registry = json.loads(args.registry.read_text(encoding="utf-8"))
     before = json.loads(args.registry.read_text(encoding="utf-8"))

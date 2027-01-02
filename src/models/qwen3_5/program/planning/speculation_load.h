@@ -245,24 +245,21 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
     // more drafter of the tree: an MTP round's chain is any draft the host has; a DFlash round's
     // drafter drafts the deepest depth, and the columns past it, side drafts in the other windows,
     // hold the copies. The second, for copies past kMaximumRowDrafts, is one row's copy alone, and
-    // the only one of a DFlash2 round without side drafts, which verifies its drafter's chain as it
+    // the only one of a DFlash round without side drafts, which verifies its drafter's chain as it
     // is.
-    if (speculative.backend != SpeculativeBackend::DFlash &&
-        speculative.ngram_draft_tokens != SpeculativeOptions::kCopyWindowAuto &&
+    if (speculative.ngram_draft_tokens != SpeculativeOptions::kCopyWindowAuto &&
         speculative.ngram_draft_tokens > depths.back()) {
         // At more rows than this the first pays only where most of them copy at once
         // (copy_window_cost), and its graphs and workspace would cost every start their memory.
         constexpr std::uint32_t kMostCopyRows = 4;
         const std::uint32_t drafts =
             std::min(speculative.ngram_draft_tokens, std::uint32_t{kMaximumRowDrafts});
-        const bool tree = speculative.backend != SpeculativeBackend::DFlash2 ||
-                          speculative.side_draft_tokens != 0;
+        const bool mtp  = speculative.backend == SpeculativeBackend::Mtp;
+        const bool tree = mtp || speculative.side_draft_tokens != 0;
         if (tree && drafts > depths.back()) {
             out.push_back({.drafts    = drafts,
                            .min_batch = 1,
-                           .sides     = speculative.backend == SpeculativeBackend::DFlash2
-                                            ? drafts - depths.back()
-                                            : 0U,
+                           .sides     = mtp ? 0U : drafts - depths.back(),
                            .rows      = (1U << kMostCopyRows) - 1U,
                            .copies    = true});
         }

@@ -22,7 +22,7 @@ struct EngineSupport {
     // A DFlash round drafts its drafter's whole block (DFlashDraftWidth::Block) as well as the
     // anchor and its K drafts only; without it, only the latter.
     bool dflash_block_width = false;
-    // A round behind MTP or DFlash2 gives its verify columns to the likeliest places of its draft
+    // A round gives its verify columns to the likeliest places of its draft
     // tree, side drafts among them (choose_draft_columns; not under --activations exact).
     bool draft_columns = false;
     // The chains of an MTP round stop themselves where its launch has one row

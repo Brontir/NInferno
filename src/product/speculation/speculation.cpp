@@ -455,7 +455,7 @@ SpeculativeOptions with_given_settings(SpeculativeOptions picked, const Speculat
     picked.stop_chains         = given.stop_chains;
     if (drafts_beside_chains(picked.backend)) {
         picked.side_draft_tokens = given.side_draft_tokens;
-        // DFlash2 verifies copies only where it verifies side drafts.
+        // A DFlash round verifies copies only where it verifies side drafts.
         if (picked.backend == SpeculativeBackend::Mtp || given.side_draft_tokens != 0) {
             picked.ngram_draft_tokens = given.ngram_draft_tokens;
             picked.ngram_min_match    = given.ngram_min_match;
@@ -1712,7 +1712,14 @@ namespace {
 
 // The spec mode of a backend whose rounds have side drafts (drafts_beside_chains).
 spec::Mode side_draft_mode(SpeculativeBackend backend) noexcept {
-    return backend == SpeculativeBackend::DFlash2 ? spec::Mode::DFlash2 : spec::Mode::Mtp;
+    switch (backend) {
+    case SpeculativeBackend::DFlash:
+        return spec::Mode::DFlash;
+    case SpeculativeBackend::DFlash2:
+        return spec::Mode::DFlash2;
+    default:
+        return spec::Mode::Mtp;
+    }
 }
 
 } // namespace

@@ -33,11 +33,11 @@ int main() {
     // How many more columns a row takes: the count whose round yields the most tokens for its
     // price, from the chain's own measurements and the share of its breaks that many give back.
     {
-        expect(sp::mended_share(0, 1) == 0 && near(sp::mended_share(0, 5), 0.197670, 1e-5) &&
-                   near(sp::mended_share(2, 5), 0.369669, 1e-5) &&
-                   near(sp::mended_share(10, 5), 0.631880, 1e-5) &&
-                   near(sp::mended_share(8, 7), 0.585848, 1e-5) &&
-                   near(sp::mended_share(14, 1), 0.845653, 1e-5) && sp::mended_share(-1, 5) == 0,
+        expect(sp::mended_share(0, 1) == 0 && near(sp::mended_share(0, 5), 0.235178, 1e-5) &&
+                   near(sp::mended_share(2, 5), 0.429840, 1e-5) &&
+                   near(sp::mended_share(10, 5), 0.703763, 1e-5) &&
+                   near(sp::mended_share(8, 7), 0.658072, 1e-5) &&
+                   near(sp::mended_share(14, 1), 0.897179, 1e-5) && sp::mended_share(-1, 5) == 0,
                "the share of the breaks that columns at the likeliest places give back");
         for (std::int32_t depth = 1; depth <= 14; ++depth) {
             for (std::int32_t sides = 1; sides <= 15 - depth; ++sides) {
@@ -79,7 +79,7 @@ int main() {
         expect(sides_of(p, sp::SpecConfig::parse("mtp:2"), 1) == 0,
                "none where the depth is not priced");
         // Two sections of as many tokens: the hard one holds twice the time and most of the breaks,
-        // so two side drafts save the mix 4.7 % of its rounds, and 3.7 % of the pooled round's.
+        // so two side drafts save the mix 5.3 % of its rounds, and 4.1 % of the pooled round's.
         m.rounds             = 200;
         m.drafted            = 1000;
         m.accepted           = 800;
@@ -90,18 +90,18 @@ int main() {
         hard.drafted         = 2000;
         hard.accepted        = 560;
         p.measurements       = {m, hard};
-        p.side_price         = {{"mtp:5", {{1, {1.2, 1.044}}, {2, {1.2, 1.055}}}}};
+        p.side_price         = {{"mtp:5", {{1, {1.2, 1.05}}, {2, {1.2, 1.062}}}}};
         expect(sides_of(p, mtp5, 1) == 2 && sides_of(p, mtp5, 2) == 0,
                "the breaks weigh by the time their section takes");
         // A published profile keeps its choices' tokens a round and no measurements.
         {
             sp::Profile published;
-            published.side_price = {{"mtp:5", {{1, {1.2, 1.044}}, {2, {1.2, 1.055}}}}};
+            published.side_price = {{"mtp:5", {{1, {1.2, 1.05}}, {2, {1.2, 1.062}}}}};
             expect(sides_of(published, mtp5, 1) == 0, "nothing known of its rounds");
             published.overall.config           = mtp5;
             published.overall.tokens_per_round = 3.4; // the two sections pooled
             expect(sides_of(published, mtp5, 1) == 0,
-                   "the default's rounds: two side drafts save 3.5 % of them for 4.4");
+                   "the default's rounds: two side drafts save 3.9 % of them for 5");
             published.non_thinking                  = published.overall;
             published.non_thinking.tokens_per_round = 2.4;
             expect(sides_of(published, mtp5, 1) == 2, "the answers' own choice goes before it");

@@ -2167,11 +2167,10 @@ int main() {
                 plan::launch_window_batches(alone_shapes, copies.load, 4, 4).back() == batches({1}),
             "one row's copy alone has the last window");
         ninferno::SpeculativeOptions dflash_copies = copies;
-        dflash_copies.backend                    = SpeculativeBackend::DFlash;
-        failures += check(plan::launch_window_shapes(dflash_copies, 4).back().drafts == 3,
-                          "a DFlash engine has no copy window");
-        // A DFlash2 drafter drafts the deepest depth in it, beside its copies; the depths and the
-        // batches of the other windows are what they are without it.
+        // A DFlash or DFlash2 drafter drafts the deepest depth in it, beside its copies; the depths
+        // and the batches of the other windows are what they are without it.
+        dflash_copies.backend      = SpeculativeBackend::DFlash;
+        const auto dflash_shapes   = plan::launch_window_shapes(dflash_copies, 4);
         dflash_copies.backend      = SpeculativeBackend::DFlash2;
         const auto dflash2_shapes  = plan::launch_window_shapes(dflash_copies, 4);
         const auto dflash2_batches = plan::launch_window_batches(dflash2_shapes, copies.load, 4, 4);
@@ -2180,8 +2179,14 @@ int main() {
                 plan::window_chain(dflash2_shapes[2]) == 3 && dflash2_shapes[2].min_batch == 1 &&
                 plan::launch_window_of(dflash2_shapes, 3, 1) == 1U &&
                 dflash2_batches[0] == batches({2, 3, 4}) && dflash2_batches[1] == batches({1}) &&
-                dflash2_batches[2] == batches({1, 2, 3, 4}),
-            "a DFlash2 engine's copy window runs up to four rows beside its depths");
+                dflash2_batches[2] == batches({1, 2, 3, 4}) &&
+                std::equal(dflash_shapes.begin(), dflash_shapes.end(), dflash2_shapes.begin(),
+                           dflash2_shapes.end(),
+                           [](const auto& a, const auto& b) {
+                               return a.drafts == b.drafts && a.sides == b.sides &&
+                                      a.rows == b.rows && a.copies == b.copies;
+                           }),
+            "a DFlash engine's copy window runs up to four rows beside its depths");
         // Without side drafts its rounds choose no columns: one row's copy alone, at any length.
         dflash_copies.side_draft_tokens = 0;
         for (const std::uint32_t copied : {8U, 63U}) {
@@ -2226,8 +2231,9 @@ int main() {
                               std::vector<std::uint32_t>{batches({4}), batches({2, 3}),
                                                          batches({1}), batches({1, 2, 3, 4})},
                           "each window runs its own batches, the copy window up to four rows");
-        // A count asked for goes to every depth and batch, as much of it as fits; a DFlash engine
-        // has none, nor has a depth of 15.
+        // A count asked for goes to every depth and batch, as much of it as fits; a depth
+        // of 15 has none. A DFlash engine's windows are the same, but that its copies stand in the
+        // columns of side drafts.
         ninferno::SpeculativeOptions counted = beside_chains;
         counted.side_draft_tokens            = 12;
         counted.load                         = {{.lanes = 3, .draft_tokens = 2}};
@@ -2243,9 +2249,15 @@ int main() {
                           "--side-drafts off beats what the products chose");
         ninferno::SpeculativeOptions masked = beside_chains;
         masked.backend                      = SpeculativeBackend::DFlash;
-        failures += check(plan::launch_window_shapes(masked, 4).size() == 1 &&
-                              plan::launch_window_shapes(masked, 4)[0].drafts == 5,
-                          "side drafts are MTP's");
+        const auto masked_shapes            = plan::launch_window_shapes(masked, 4);
+        failures += check(std::equal(masked_shapes.begin(), masked_shapes.end(),
+                                     side_shapes.begin(), side_shapes.end(),
+                                     [](const auto& a, const auto& b) {
+                                         return a.drafts == b.drafts && a.rows == b.rows &&
+                                                a.copies == b.copies &&
+                                                a.sides == (b.copies ? 10U : b.sides);
+                                     }),
+                          "a DFlash engine's side drafts are an MTP one's");
 
         // Chains that stop themselves (SpeculativeOptions::sure_chains): one row's launches have a
         // window for every depth to the entry's most, beside the load bound's for more rows; the

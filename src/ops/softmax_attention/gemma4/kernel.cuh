@@ -414,8 +414,8 @@ inline constexpr int kGemma4ChainMinTiles = 64;
 inline constexpr int kGemma4TallChainMinTiles = 32;
 
 // thin_decode.cu compiles the kernel a second time, under a name and a register bound of its own,
-// side_decode.cu the D = 128 decode tiles, with the columns beside the chain, and fp16_prompt.cu
-// the prompt tiles of heads of one warp column, with their products summed in FP16.
+// side_decode.cu the decode tiles of D <= 128, with the columns beside the chain, and
+// fp16_prompt.cu the prompt tiles of heads of one warp column, with their products summed in FP16.
 #if defined(NINFERNO_GEMMA4_THIN_DECODE)
 template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false,
           bool Compact = false>

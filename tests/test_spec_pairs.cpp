@@ -302,8 +302,9 @@ int main() {
                                     1) < 1e-9,
                        "three side drafts a row over the chains' round alone");
             }
-            expect(sp::profile_for_target({&pair}, {}, &gpu).side_price.empty(),
-                   "none of a drafter that drafts a block");
+            const auto block = sp::profile_for_target({&pair}, {}, &gpu);
+            expect(block.side_price.contains(block.overall.config.label()),
+                   "a drafter that drafts a block has its side drafts priced too");
 
             // Where the Engine's rounds choose their columns, a configuration is weighed as the
             // round a server runs: the chains' time and tokens with those of its side drafts, each
@@ -341,8 +342,8 @@ int main() {
                        sp::to_json(sp::profile_for_target({&mtp}, {}, &exact)).dump(),
                    "no side drafts under exact activations");
 
-            // Two drafters of one price a round: the one whose chains hold 2 % more tokens drafts
-            // no columns beside them, and gives way where the other's are counted.
+            // Two drafters of one price a round, both with side drafts (DECISIONS 534): the one
+            // whose chains hold 2 % more tokens leads, whether those are counted or not.
             auto two                            = mtp;
             two.round_facts->drafters["dflash"] = layer;
             std::erase_if(two.tune.measurements, [](const sp::Measurement& m) {
@@ -357,10 +358,11 @@ int main() {
             }
             two.tune.measurements.insert(two.tune.measurements.end(), rival.begin(), rival.end());
             two.tune.drafters.push_back({.name = "dflash", .kind = "dflash"});
-            expect(
-                sp::profile_for_target({&two}, {}, &gpu).overall.config.mode == sp::Mode::DFlash &&
-                    sp::profile_for_target({&two}, qwen, &gpu).overall.config.mode == sp::Mode::Mtp,
-                "the choice between drafters counts the side drafts");
+            expect(sp::profile_for_target({&two}, {}, &gpu).overall.config.mode ==
+                           sp::Mode::DFlash &&
+                       sp::profile_for_target({&two}, qwen, &gpu).overall.config.mode ==
+                           sp::Mode::DFlash,
+                   "the better chains lead with their side drafts too");
 
             // A drafter that is the better one in thinking alone drafts where the chats think (as
             // much as its family's do), the other where they do not (DECISIONS 346).

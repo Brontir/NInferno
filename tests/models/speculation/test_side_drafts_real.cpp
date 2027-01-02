@@ -1,5 +1,5 @@
-// Side drafts (SpeculativeOptions::side_draft_tokens) on a real model with its MTP drafter or a
-// DFlash2 one.
+// Side drafts (SpeculativeOptions::side_draft_tokens) on a real model with its MTP drafter, a
+// DFlash or a DFlash2 one.
 //
 // A round gives a row's verify columns to the likeliest places of its chain and beside it. Where
 // the chain breaks it may go on from a column beside it, whose keys, values and recurrent state
@@ -29,9 +29,11 @@
 // NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT names a Gemma 4, NINFERNO_TEST_GEMMA4_SIDE_DRAFTER its MTP
 // assistant; NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT a Qwen 3.5, 3.6 or 3.8 with its MTP layer;
 // NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT one of them with a DFlash2 drafter in it, or beside
-// it in NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_DRAFTER; NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT a
+// it in NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_DRAFTER; NINFERNO_TEST_QWEN3_5_DFLASH_SIDE_ARTIFACT and
+// _DRAFTER the same with a DFlash one; NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT a
 // Muse Glimmer 1.5, NINFERNO_TEST_DENSE_DFLASH2_SIDE_DRAFTER its DFlash2 drafter (one row's copy
-// alone without side drafts too). A model without its variables is left out, and
+// alone without side drafts too); NINFERNO_TEST_DENSE_DFLASH_SIDE_ARTIFACT and _DRAFTER a gpt-oss
+// and its DFlash one. A model without its variables is left out, and
 // with none the test skips.
 
 #include "ninferno/engine.h"
@@ -72,6 +74,8 @@ struct Subject {
     ninferno::SpeculativeBackend backend = ninferno::SpeculativeBackend::Mtp;
     std::uint32_t depth                  = 5; // the drafts of its chain
     bool copies_alone                    = false; // its rounds verify one without side drafts too
+    // kBugGap under penalties, where a repeating text is decided among its unlikely tokens.
+    double tail_gap = kBugGap;
 
     // The side drafts that fill a verify of sixteen columns.
     [[nodiscard]] std::uint32_t most() const { return 15 - depth; }
@@ -99,6 +103,7 @@ struct Divergence {
     std::vector<TokenId> prefix; // the prompt and the tokens both have
     Pick reference;
     Pick candidate;
+    bool penalized = false;
 };
 
 std::vector<Divergence> divergences;
@@ -119,7 +124,11 @@ void compare_near(const std::vector<TokenId>& prompt, const std::vector<TokenId>
             .token   = token,
             .penalty = penalty * static_cast<double>(std::count(reference.begin(), r, token))};
     };
-    Divergence d{.label = label, .prefix = prompt, .reference = pick(*r), .candidate = pick(*c)};
+    Divergence d{.label     = label,
+                 .prefix    = prompt,
+                 .reference = pick(*r),
+                 .candidate = pick(*c),
+                 .penalized = penalty != 0.0F};
     d.prefix.insert(d.prefix.end(), reference.begin(), r);
     divergences.push_back(std::move(d));
 }
@@ -474,7 +483,8 @@ void score_divergences(const Subject& subject) {
         std::cout << subject.name << ", a divergence, " << d.label << ", after " << d.prefix.size()
                   << " tokens: " << d.reference.token << " (" << reference << ") against "
                   << d.candidate.token << " (" << candidate << ")\n";
-        check(std::abs(reference - candidate) <= kBugGap, d.label + ": a decisive divergence");
+        check(std::abs(reference - candidate) <= (d.penalized ? subject.tail_gap : kBugGap),
+              d.label + ": a decisive divergence");
     }
     divergences.clear();
 }
@@ -593,36 +603,58 @@ int main() {
     std::cout.setf(std::ios::unitbuf); // progress survives an abort
     const char* assistant    = std::getenv("NINFERNO_TEST_GEMMA4_SIDE_DRAFTER");
     const char* dense_drafter = std::getenv("NINFERNO_TEST_DENSE_DFLASH2_SIDE_DRAFTER");
-    const Subject subjects[]  = {
+    const char* dflash_drafter = std::getenv("NINFERNO_TEST_DENSE_DFLASH_SIDE_DRAFTER");
+    const Subject subjects[]   = {
         {.name     = "Gemma 4",
-          .artifact = std::getenv("NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT"),
-          .drafter  = assistant != nullptr ? assistant : "",
-          .user     = "<|turn>user\n",
-          .answer   = "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
-          .turn     = "<turn|>\n<|turn>user\n"},
+           .artifact = std::getenv("NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT"),
+           .drafter  = assistant != nullptr ? assistant : "",
+           .user     = "<|turn>user\n",
+           .answer   = "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+           .turn     = "<turn|>\n<|turn>user\n"},
         {.name     = "Qwen 3.5",
-          .artifact = std::getenv("NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT"),
-          .drafter  = nullptr,
-          .user     = "<|im_start|>user\n",
-          .answer   = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
-          .turn     = "<|im_end|>\n<|im_start|>user\n"},
+           .artifact = std::getenv("NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT"),
+           .drafter  = nullptr,
+           .user     = "<|im_start|>user\n",
+           .answer   = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+           .turn     = "<|im_end|>\n<|im_start|>user\n"},
         {.name     = "Qwen 3.5 with DFlash2",
-          .artifact = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT"),
-          .drafter  = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_DRAFTER"),
-          .user     = "<|im_start|>user\n",
-          .answer   = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
-          .turn     = "<|im_end|>\n<|im_start|>user\n",
-          .backend  = ninferno::SpeculativeBackend::DFlash2,
-          .depth    = 7},
+           .artifact = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT"),
+           .drafter  = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_DRAFTER"),
+           .user     = "<|im_start|>user\n",
+           .answer   = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+           .turn     = "<|im_end|>\n<|im_start|>user\n",
+           .backend  = ninferno::SpeculativeBackend::DFlash2,
+           .depth    = 7},
+        {.name     = "Qwen 3.5 with DFlash",
+           .artifact = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH_SIDE_ARTIFACT"),
+           .drafter  = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH_SIDE_DRAFTER"),
+           .user     = "<|im_start|>user\n",
+           .answer   = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+           .turn     = "<|im_end|>\n<|im_start|>user\n",
+           .backend  = ninferno::SpeculativeBackend::DFlash,
+           .depth    = 7},
         {.name         = "Muse Glimmer with DFlash2",
-          .artifact     = std::getenv("NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT"),
-          .drafter      = dense_drafter != nullptr ? dense_drafter : "",
-          .user         = "<|start|>user<|message|>",
-          .answer       = "<|eot|><|start|>assistant to=user<|message|>",
-          .turn         = "<|eot|><|start|>user<|message|>",
-          .backend      = ninferno::SpeculativeBackend::DFlash2,
-          .depth        = 7,
-          .copies_alone = true},
+           .artifact     = std::getenv("NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT"),
+           .drafter      = dense_drafter != nullptr ? dense_drafter : "",
+           .user         = "<|start|>user<|message|>",
+           .answer       = "<|eot|><|start|>assistant to=user<|message|>",
+           .turn         = "<|eot|><|start|>user<|message|>",
+           .backend      = ninferno::SpeculativeBackend::DFlash2,
+           .depth        = 7,
+           .copies_alone = true},
+        {.name         = "gpt-oss with DFlash",
+           .artifact     = std::getenv("NINFERNO_TEST_DENSE_DFLASH_SIDE_ARTIFACT"),
+           .drafter      = dflash_drafter != nullptr ? dflash_drafter : "",
+           .user         = "<|start|>user<|message|>",
+           .answer       = "<|end|><|start|>assistant<|channel|>final<|message|>",
+           .turn         = "<|end|><|start|>user<|message|>",
+           .backend      = ninferno::SpeculativeBackend::DFlash,
+           .depth        = 3,
+           .copies_alone = true,
+           // Its experts in int8 leave the tail open by far more: one token behind one text had
+           // -8.3 nats in a prompt chunk of 512 and -19.5 in one of 128, where the exact model
+           // has -19.4, and rounds without side drafts were up to 5.4 off plain decoding.
+           .tail_gap = 5.0},
     };
     bool ran = false;
     try {
@@ -638,7 +670,9 @@ int main() {
     if (!ran) {
         std::cout << "SKIP: set NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT and "
                      "NINFERNO_TEST_GEMMA4_SIDE_DRAFTER, NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT, "
-                     "NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT, or "
+                     "NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT, "
+                     "NINFERNO_TEST_QWEN3_5_DFLASH_SIDE_ARTIFACT, "
+                     "NINFERNO_TEST_DENSE_DFLASH_SIDE_ARTIFACT, or "
                      "NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT and "
                      "NINFERNO_TEST_DENSE_DFLASH2_SIDE_DRAFTER\n";
         return 77;
