@@ -4,6 +4,9 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#if defined(__x86_64__) || defined(_M_X64)
+#    include <emmintrin.h>
+#endif
 
 namespace ninferno {
 namespace {
@@ -67,6 +70,45 @@ const std::uint8_t* map_of(QType format) noexcept {
     }
 }
 
+#if defined(__x86_64__) || defined(_M_X64)
+// Inverse maps only. Q4 uses a 4 by 4 transpose of words.
+// IQ3_XXS interleaves four octets, IQ2_S two pairs of octets.
+void restore_fragment(QType format, const std::uint8_t* in, std::uint8_t* out) {
+    auto load = [](const std::uint8_t* x) {
+        return _mm_loadu_si128(reinterpret_cast<const __m128i*>(x));
+    };
+    auto store = [](std::uint8_t* x, __m128i v) {
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(x), v);
+    };
+    if (format == QType::GGML_IQ2_S || format == QType::GGML_IQ3_XXS) {
+        for (int i = 0; i < 2; ++i) {
+            auto a = load(in + 32 * i), b = load(in + 32 * i + 16);
+            if (format == QType::GGML_IQ2_S) {
+                store(out + 16 * i, _mm_unpacklo_epi8(a, b));
+                store(out + 16 * i + 32, _mm_unpackhi_epi8(a, b));
+            } else {
+                auto p = _mm_unpacklo_epi8(a, _mm_srli_si128(a, 8));
+                auto q = _mm_unpacklo_epi8(b, _mm_srli_si128(b, 8));
+                store(out + 32 * i, _mm_unpacklo_epi16(p, q));
+                store(out + 32 * i + 16, _mm_unpackhi_epi16(p, q));
+            }
+        }
+        if (format == QType::GGML_IQ2_S) std::memcpy(out + 64, in + 64, 8);
+        return;
+    }
+    const bool whole = format == QType::GGML_Q4_K;
+    if (whole) store(out, load(in));
+    for (int i = whole ? 16 : 0; i < (whole ? 144 : 64); i += 64) {
+        auto a = load(in + i), b = load(in + i + 16), c = load(in + i + 32), d = load(in + i + 48);
+        auto u = _mm_unpacklo_epi32(a, b), v = _mm_unpackhi_epi32(a, b);
+        auto w = _mm_unpacklo_epi32(c, d), x = _mm_unpackhi_epi32(c, d);
+        store(out + i, _mm_unpacklo_epi64(u, w));
+        store(out + i + 16, _mm_unpackhi_epi64(u, w));
+        store(out + i + 32, _mm_unpacklo_epi64(v, x));
+        store(out + i + 48, _mm_unpackhi_epi64(v, x));
+    }
+}
+#endif
 } // namespace
 
 bool ggml_frag_format(QType format) noexcept { return map_of(format) != nullptr; }
@@ -113,6 +155,13 @@ void ggml_frag_row(QType format, std::uint64_t k, const std::uint8_t* in, std::u
     for (std::uint64_t u = 0; u < units; ++u) {
         const std::uint8_t* src = in + u * unit;
         std::uint8_t* dst       = out + u * unit;
+#if defined(__x86_64__) || defined(_M_X64)
+        if (!to_frag && (format == QType::GGML_Q4_K || format == QType::GGML_Q4_0 ||
+                         format == QType::GGML_IQ2_S || format == QType::GGML_IQ3_XXS)) {
+            restore_fragment(format, src, dst);
+            continue;
+        }
+#endif
         for (std::uint64_t i = 0; i < unit; ++i) {
             if (to_frag) {
                 dst[i] = src[map[i]];
