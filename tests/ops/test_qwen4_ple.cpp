@@ -598,6 +598,40 @@ void run_post(const PostWeights& w, PostDevice& d, const CallInputs& in, int T, 
     if (normalized) { *normalized = from_device_f32(dnorm, std::size_t(kChannels) * N); }
 }
 
+// Four unrelated sequences, including a prompt shorter than one
+// stride. Compare every residual and history lane to serial post calls.
+int post_joint_case() {
+    constexpr int n  = 1 + 8 + 17 + 39;
+    const auto w     = make_post_weights(562u);
+    const auto input = make_inputs(n, 563u);
+    const auto key = to_device_bf16(input.key), value = to_device_bf16(input.value);
+    auto a = to_device_f32(input.res), b = to_device_f32(input.res);
+    const int stride = kHistory * kChannels;
+    std::vector<float> state(4 * stride);
+    fill_uniform(state, 564u, -.5f, .5f);
+    auto base = to_device_f32(state), group = to_device_f32(state);
+    DeviceBuffer scratch(ops::qwen4_ple_post_workspace_bytes(n, kHidden));
+    const Tensor k(key.p, DType::BF16, {kChannels, n}), v(value.p, DType::BF16, {kHidden, n});
+    Tensor x(a.p, DType::FP32, {kHidden, 4, n}), y(b.p, DType::FP32, {kHidden, 4, n});
+    Tensor work(scratch.p, DType::FP32, {static_cast<int>(scratch.bytes / 4)});
+    ops::Qwen4PlePrompt prompts[4]{};
+    int first = 0, i = 0;
+    for (int count : {1, 8, 17, 39}) {
+        const int offset = (3 - i) * stride;
+        prompts[i++]     = {static_cast<float*>(group.p) + offset, count};
+        auto res         = x.slice(2, first, count);
+        const ops::Qwen4PleConvState st{static_cast<float*>(base.p) + offset, stride, nullptr};
+        ops::qwen4_ple_post(k.slice(1, first, count), v.slice(1, first, count), res, res, w.op, st,
+                            {}, count, 1, work, nullptr);
+        first += count;
+    }
+    const ops::Qwen4PleConvState st{static_cast<float*>(group.p), stride, nullptr};
+    ops::qwen4_ple_post(k, v, y, y, w.op, st, {}, n, 1, work, nullptr, prompts);
+    cuda_synchronize();
+    return from_device<float>(a, input.res.size()) != from_device<float>(b, input.res.size()) ||
+           from_device<float>(base, state.size()) != from_device<float>(group, state.size());
+}
+
 std::vector<History> random_history(int B, std::uint32_t seed, bool zero_first) {
     std::vector<History> h(static_cast<std::size_t>(B));
     std::mt19937 rng(seed);
@@ -983,6 +1017,7 @@ int main(int argc, char** argv) {
     }
     failures += gather_case(QType::GGML_IQ4_NL, 8, true, 57u);
     failures += gather_case(QType::Q8_G32_FP16, 8, true, 59u);
+    failures += post_joint_case();
     // plain calls: a sequence start, then decode steps and a verify-width call on one state
     failures += post_chain_case({1, 1, 3, 8}, 1, false, false, 61u);
     failures += post_chain_case({3, 1, 8}, 3, true, true, 67u);

@@ -2233,6 +2233,30 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
     Tensor ws           = work_.alloc(DType::FP32, {static_cast<std::int32_t>((ws_bytes + 3) / 4)});
     Tensor res          = residual.view({h, dimension(config_.qwen4->hc.count), T});
     dump(residual, T, "ple_in", s);
+    if (q4_pieces_.size() >= 4 && q4_pieces_.size() <= 8 && (h == 2048 || h == 2560) &&
+        !call.round.parents && !call.round.normalized) {
+        ops::Qwen4PlePrompt prompts[8]{};
+        int at            = 0;
+        std::size_t count = 0;
+        for (const auto& piece : q4_pieces_) {
+            const int width = piece.end - piece.begin;
+            if (!piece.first || piece.begin != at || width < 1 || width > 127) break;
+            auto* const history = piece.plane + call.state.slot_stride * piece.slot;
+            bool shared         = false;
+            for (std::size_t j = 0; j < count; ++j) shared |= (prompts[j].history == history);
+            if (shared) break;
+            prompts[count++] = {history, width};
+            at               = piece.end;
+        }
+        // A split prompt consumes the preceding piece's state.
+        // Only independent histories can share this grid.
+        if (count == q4_pieces_.size() && at == T) {
+            ops::qwen4_ple_post(key, value, res, res, pp.post, call.state, call.round, T, 1, ws, s,
+                                {prompts, count});
+            dump(residual, T, "ple_res", s);
+            return;
+        }
+    }
     if (q4_pieces_.empty()) {
         ops::qwen4_ple_post(key, value, res, res, pp.post, call.state, call.round,
                             call.rows_per_sequence, call.sequences, ws, s);
