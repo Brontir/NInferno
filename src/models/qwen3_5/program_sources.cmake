@@ -4,6 +4,7 @@ target_sources(ninferno_model_runtime PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/program/storage/draft_context.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/planning/pressure_planner.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/planning/startup.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/program/mask_configs.cu"
   "${CMAKE_CURRENT_LIST_DIR}/program/planning/described_start.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/planning/workspace_plan.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/program.cpp"
