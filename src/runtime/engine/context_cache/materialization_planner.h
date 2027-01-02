@@ -600,7 +600,8 @@ public:
             if (!step.exhausted) { return; }
             if (path.first_scan) {
                 path.first_scan = false;
-                if (!path.parent.logical_ready) {
+                if (!path.parent.logical_ready &&
+                    path.least_loss != std::numeric_limits<std::uint64_t>::max()) {
                     least_loss[path.candidate_index] = path.least_loss;
                     settle();
                 }
