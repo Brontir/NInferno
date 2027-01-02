@@ -646,11 +646,24 @@ sampling_adjusted_tile_keys(const __nv_bfloat16* logits, int vocab, int start,
         }
     }
     if (counts) {
-#pragma unroll 4
-        for (int j = 0; j < prefix.length; ++j) {
-            const int token = prefix.chain[j];
-            added[0] += token == first;
-            added[1] += token == first + kSamplerBlock;
+        if (prefix.length > 0) {
+            // Read the prefix once per warp. Most warps own neither
+            // stripe of any draft token. Keep repeated ids as separate votes.
+            const int lane = threadIdx.x & 31;
+            for (int base = 0; base < prefix.length; base += 32) {
+                const bool valid = base + lane < prefix.length;
+                const int token  = valid ? prefix.chain[base + lane] : -1;
+                const unsigned at =
+                    static_cast<unsigned>(token) - static_cast<unsigned>(first - lane);
+                unsigned matching =
+                    __ballot_sync(0xffffffffu, valid && (at < 32 || at - kSamplerBlock < 32));
+                while (matching) {
+                    const int id = __shfl_sync(0xffffffffu, token, __ffs(matching) - 1);
+                    added[0] += id == first;
+                    added[1] += id == first + kSamplerBlock;
+                    matching &= matching - 1;
+                }
+            }
         }
         added[0] += prefix.own == first;
         added[1] += prefix.own == first + kSamplerBlock;
