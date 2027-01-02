@@ -77,6 +77,12 @@ int main() {
             f.q == QType::Q8_G32_FP16 || f.q == QType::FP8_E4M3FN_ROW_BF16)
             continue;
         errors += gather(f.q, 768, 1);
+        if (f.q == QType::GGML_Q4_K || f.q == QType::GGML_Q5_K) {
+            errors += gather(f.q, 4096, 255);
+            errors += gather(f.q, 4096, 256);
+            errors += gather(f.q, 4352, 257);
+            errors += gather(f.q, 4096, 256, 2);
+        }
         errors += gather(f.q, 768, 342);
     }
     errors += gather(QType::GGML_Q4_K, 5120, 7, 1);
