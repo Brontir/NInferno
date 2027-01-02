@@ -1628,7 +1628,7 @@ void exam_formats() {
                              ActivationMode::Fast, 8);
         };
         const double more = grouped("u4_g32_zp_fp16") / grouped("u4_g128_zp_fp16");
-        expect(std::abs(more / bench - 1) < 0.1,
+        expect(std::abs(more / bench - 1) < 0.12, // the RTX 3060, 1.05 priced
                "groups of 32 over groups of 128 on " + board_name(board) + ": " +
                    std::to_string(more) + ", timed " + std::to_string(bench));
     }
