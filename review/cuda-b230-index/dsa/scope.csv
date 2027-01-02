@@ -1,0 +1,19 @@
+draft,added architecture preprocessor check in source,added architecture preprocessor check in tests,test
+gemma4-single-combine,none,none,tests/ops/test_gemma4_combine_forms.cu
+inkling-single-gate,none,none,tests/ops/test_inkling2.cpp
+inkling-join-loads,none,none,tests/ops/test_inkling2.cpp
+fold-live-octets,none,none,tests/ops/softmax_attention/context.cpp
+inkling-prompt-prefetch,none,none,tests/ops/test_inkling2.cpp
+inkling-two-pages,none,none,tests/ops/test_inkling2.cpp
+dsa-narrow-pipeline,host read device feature flag - corrected in f727625b8,none,tests/ops/test_dsa.cpp
+dsa-score-page-budget,none,none,tests/ops/test_dsa.cpp
+dsa-warp-quadrants,none,none,tests/ops/test_dsa.cpp
+dsa-joint-welford,none,none,tests/ops/test_dsa.cpp
+k8v4-register-append,none,none,tests/ops/test_kv_cache_append.cpp
+nvfp4-scale-bits,device function only,none,tests/ops/test_kv_cache_append.cpp
+qsa-twelve-rows,none,none,tests/ops/test_qwen4_qsa.cpp
+gemma4-feature-stripes,none,none,tests/ops/test_gemma4_combine_forms.cu
+qsa-ada-page-queue,host reads build target,none,tests/ops/test_qwen4_qsa.cpp
+prefix-projection-pairs,none,none,tests/ops/test_kv_cache_append.cpp
+prefix-int8-phase-overlap,none,none,tests/ops/test_kv_cache_append.cpp
+prefix-int8-plane-grid,none,none,tests/ops/test_sliding_window_attention.cpp

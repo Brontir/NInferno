@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 BASE = "db862efbeede8ae8f0748396842a24928414847f"
-EXPECTED_TREE = "7ee532cbdfa544dd197e3f9e8ed70ec8d6c50bb3"
+EXPECTED_TREE = "a6379f0018152f66874d5755b96596a2796361fd"
 
 
 def verify(repo, rows, tmp):

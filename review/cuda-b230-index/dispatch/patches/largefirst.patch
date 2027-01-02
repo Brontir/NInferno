@@ -1,0 +1,39 @@
+--- a/src/ops/kernel/speculative_round.cuh
++++ b/src/ops/kernel/speculative_round.cuh
+@@ -811,12 +811,12 @@
+         keys[0] = sampling_block_max_key(best, sort_storage.keys);
+         keys[1] = 0ull;
+     } else {
+-        if (cap <= 8)
++        if (cap > 8)
++            sampling_merge_group<true>(workspace, col, group_begin, group_partials, cap,
++                                       sort_storage, keys);
++        else
+             speculative_merge_short(workspace, col, group_begin, group_partials, cap, sort_storage,
+                                     keys);
+-        else
+-            sampling_merge_group<true>(workspace, col, group_begin, group_partials, cap,
+-                                       sort_storage, keys);
+         sampling_store_group_topk(keys, cap, workspace, col, partial_blocks + group);
+         __syncthreads();
+ 
+@@ -826,14 +826,13 @@
+             is_last_group  = (done == group_count) ? 1 : 0;
+         }
+         __syncthreads();
+-        if (!is_last_group) { return; }
+-
+-        if (cap <= 8)
++        if (!is_last_group) return;
++        if (cap > 8)
++            sampling_merge_group<true>(workspace, col, partial_blocks, group_count, cap,
++                                       sort_storage, keys);
++        else
+             speculative_merge_short(workspace, col, partial_blocks, group_count, cap, sort_storage,
+                                     keys);
+-        else
+-            sampling_merge_group<true>(workspace, col, partial_blocks, group_count, cap,
+-                                       sort_storage, keys);
+     }
+ #pragma unroll
+     for (int item = 0; item < kSamplerGroupItemsPerThread; ++item) {

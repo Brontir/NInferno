@@ -1,0 +1,30 @@
+--- a/src/ops/kernel/speculative_round.cuh
++++ b/src/ops/kernel/speculative_round.cuh
+@@ -864,14 +864,19 @@
+             return;
+         }
+ 
+-        sampling_normalize_support(cfg, cand_val, cand_idx, prob, &n_support, cap);
+-
+-        // A column draws the token plain decoding draws there. A side column stands at its
+-        // parent's place in the text, not at its storage slot's.
+-        if (tid >= 32) return;
+-        const int place = col <= extent ? col : sides.parent(row, cols, col) + 1;
+-        const int rank  = sampling_draw_rank(cand_idx, prob, n_support, cfg, lengths[row] + place,
+-                                             kSamplePurposeDecode);
++        // A one-candidate stochastic support always draws rank zero.
++        // The skipped random variate has no persistent state.
++        int rank = 0;
++        if (cap > 1) {
++            sampling_normalize_support(cfg, cand_val, cand_idx, prob, &n_support, cap);
++
++            // A column draws the token plain decoding draws there. A side column stands at its
++            // parent's place in the text, not at its storage slot's.
++            if (tid >= 32) return;
++            const int place = col <= extent ? col : sides.parent(row, cols, col) + 1;
++            rank = sampling_draw_rank(cand_idx, prob, n_support, cfg, lengths[row] + place,
++                                      kSamplePurposeDecode);
++        }
+         if (tid == 0) {
+             // This branch consumes no proposal probabilities: its private distribution size holds
+             // the drawn token.
