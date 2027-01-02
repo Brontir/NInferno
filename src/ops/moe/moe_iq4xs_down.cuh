@@ -6,6 +6,7 @@
 namespace ninferno::ops::detail::moe {
 
 struct Iq4XsPacked : generic::GgmlIq4XsDecoder {
+    static constexpr bool kF16 = false; // its tables are BF16's, and Turing does not run it
     // All eight nibbles of a word share one mask and one low/high table
     // selector. Group 0 and group 1 each decode two source bytes (4 codes).
     // For four bytes ab cd ef gh, the last permutation returns pairs

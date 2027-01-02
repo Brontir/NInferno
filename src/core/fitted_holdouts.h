@@ -677,6 +677,12 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kRoundCost, "kRowWork", h_step},
     {kRoundCost, "kExpertRow", h_step},
     {kRoundCost, "kRecurrentRow", h_step},
+    {kRoundCost, "kGemma4SmallBytes",
+     Holdout::none(
+         "32 cells of Gemma 4 26B NVFP4 on an RTX 5090 and an RTX 4090",
+         "it binds on one of the two boards: nothing to leave out. It weighs how deep a round "
+         "drafts for that one file, never a token",
+         "src/spec/round_cost.h at kGemma4SmallBytes; DECISIONS 525")},
     {kHeadCopy, "kHeadCopyOneTile", h_head_copy},
     {kHeadCopy, "kHeadCopyTwoTiles", h_head_copy},
     {kHeadCopy, "kHeadCopyFourTiles", h_head_copy},

@@ -92,6 +92,8 @@ struct LinearGroup {
     bool a16 = false;
     MoePart moe = MoePart::None;
     MixPart mix = MixPart::None;
+    // The gates and ups of its layers, which one kernel multiplies together.
+    bool halves = false;
 
     friend bool operator==(const LinearGroup&, const LinearGroup&) = default;
 };
@@ -209,6 +211,12 @@ inline constexpr double kRecurrentRow = 32;     // r: SM clocks a recurrent colu
 
 // The elements of a recurrent layer's state a column: a head's 128 x 128 over its 128 columns.
 inline constexpr double kStateRow = 128;
+
+// The bytes of NVFP4 experts an SM takes in a reference clock on Gemma 4 26B's kernel for 2 to 16
+// rows, which widens them to FP32 and multiplies without tensor cores (ops/gemma4_moe,
+// kSmallTMax). It is 1.35 TB/s on an RTX 5090, three quarters of what its memory gives, and no less
+// than the memory on an RTX 4090 (DECISIONS 525).
+inline constexpr double kGemma4SmallBytes = 3.3;
 
 // A recurrent layer's control is two matrices of a row a head. Up to this many rows, and not in the
 // exact mode, one kernel takes both with the norm before them and the gates behind

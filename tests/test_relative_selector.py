@@ -76,9 +76,13 @@ class RelativeSelector(unittest.TestCase):
                     inactive["authority"] != evidence["authority"] or
                     not inactive["fit_candidates"] or inactive["relative_inputs"][0] is None):
                 raise AssertionError("stale fit must preserve Evidence and unscored admission")
-            print("Relative model stale. Verified fallback and raw admission. Skipping ranked cases.",
-                  file=sys.stderr)
-            raise unittest.SkipTest("relative fit is stale, Evidence remains active")
+            # A start would say so in its log alone, and every dense call of the architecture would
+            # leave the ranking. Decision 520 nearly shipped that on SM75, its test skipped.
+            raise AssertionError(
+                f"the ranking is off on SM{matched[0]}: the stored fit's feature exporter is not "
+                f"this build's. Race calls of the kernels that moved, then refit, or give "
+                f"kFitIdentities (src/ops/generic/relative_model.inc) this build's "
+                f"fit_feature_sha256 with what the races say")
         if state != "active":
             raise AssertionError(f"unexpected relative fit state {state}")
 

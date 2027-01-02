@@ -146,6 +146,8 @@ std::optional<QType> format_of_facts(std::string_view format) {
         return QType::Q4_G64_FP16;
     } else if (name == "conv:q8") {
         return QType::Q8_G32_FP16;
+    } else if (name == "fp8") { // a checkpoint's, a scale a row or a matrix
+        return QType::FP8_E4M3FN_ROW_BF16;
     }
     return find_format(name);
 }
@@ -209,12 +211,7 @@ CardRates card_rates(const GpuKey& gpu) {
     out.pci_device_id = gpu.pci_device_id;
     out.l2_bytes      = gpu.l2_bytes;
     out.activations   = gpu.activations;
-    // A start under `exact` is priced with the whole head still, though its steps read the copy:
-    // the price has the matrices of 9 to 16 rows 5 to 20 % too dear there (#2721), which the head's
-    // dearness in narrow rounds had made up for. With the copy a start of Gemma 4 26B NVFP4 for
-    // three requests on an RTX 5090 took one draft for four and was 18 % slower (DECISIONS 506).
-    const bool exact = gpu.activations == ActivationMode::Exact;
-    out.whole_heads  = exact ? ModeSet::every() : gpu.whole_heads;
+    out.whole_heads   = gpu.whole_heads;
     return out;
 }
 
@@ -270,7 +267,7 @@ public:
                     ns = 0;
                     break;
                 }
-                ns += double(g.count) * call;
+                ns += double(g.halves ? g.count / 2 : g.count) * call;
             }
             at = ns * 1e-9;
         }
@@ -312,7 +309,8 @@ std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const Car
                std::to_string(g.count) + (g.a16 ? ":a16" : "") + (g.expert ? ":expert" : "") +
                (g.mix == MixPart::None   ? ""
                 : g.mix == MixPart::Down ? ":down"
-                                         : ":up");
+                                         : ":up") +
+               (g.halves ? ":halves" : "");
     }
     const std::lock_guard<std::mutex> lock(asked().mutex);
     auto& at = asked().by_key[key];
@@ -320,10 +318,33 @@ std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const Car
     return at;
 }
 
+// Tells the gates and ups of NVFP4 and of int4 with a zero point for 32 values, which one kernel
+// multiplies: two calls of half the rows gain twice as much from 8 to 16 rows by their price as
+// that kernel takes (DECISIONS 525, 497). They are told by their shape, twice as many as the
+// matrices that turn their product back. The other formats keep the two calls that the constants
+// were fitted with.
+void mark_halves(std::vector<LinearGroup>& groups) {
+    const auto dense = [](const LinearGroup& g) { return !g.head && g.mix == MixPart::None; };
+    const auto count = [&](std::int64_t n, std::int64_t k) {
+        std::int64_t all = 0;
+        for (const LinearGroup& g : groups) {
+            if (dense(g) && g.n == n && g.k == k) { all += g.count; }
+        }
+        return all;
+    };
+    for (LinearGroup& g : groups) {
+        const auto q = format_of_facts(g.format);
+        g.halves     = (q == QType::NVFP4 || q == QType::U4_G32_ZP_FP16) && dense(g) &&
+                   (g.expert || g.n > g.k) && g.count % 2 == 0 &&
+                   count(g.n, g.k) == 2 * count(g.k, g.n);
+    }
+}
+
 // A pass's dense matrices: null where it lists none (facts written before they were listed).
 std::shared_ptr<Matrices> dense_of(const PassFacts& pass, const CardRates& card) {
     auto groups = pass.linears;
     std::erase_if(groups, [](const LinearGroup& g) { return g.expert; });
+    mark_halves(groups);
     return matrices_of(std::move(groups), card, pass.recurrent);
 }
 
@@ -341,6 +362,7 @@ std::shared_ptr<Matrices> experts_of(const PassFacts& pass, std::int64_t size,
                                      const CardRates& card) {
     auto groups = pass.linears;
     std::erase_if(groups, [](const LinearGroup& g) { return !g.expert; });
+    mark_halves(groups);
     for (LinearGroup& g : groups) {
         g.n *= size;
         g.count /= pass.experts;
@@ -482,6 +504,31 @@ struct StepPrices::Impl {
                joint_seconds(chain, router.work + routed.work, shared.seconds, shared.work);
     }
 
+    // Whether the experts run on the kernels of Gemma 4 26B, which are made for these shapes in
+    // NVFP4 (ops/gemma4_moe). They read an expert once for all of its rows in the call.
+    [[nodiscard]] static bool gemma4_experts(const PassFacts& pass) {
+        if (pass.experts != 128 || pass.experts_used != 8) { return false; }
+        bool any = false;
+        for (const LinearGroup& g : pass.linears) {
+            if (!g.expert) { continue; }
+            any = true;
+            // Its gate and up, apart or stored as one matrix.
+            const bool gate_up = (g.n == 704 || g.n == 2 * 704) && g.k == 2816;
+            if (format_of_facts(g.format) != QType::NVFP4 ||
+                !(gate_up || (g.n == 2816 && g.k == 704))) {
+                return false;
+            }
+        }
+        return any;
+    }
+
+    // The rate those kernels read at: from 2 to 16 rows (its kSmallTMax) they widen every value to
+    // FP32 and an SM takes in kGemma4SmallBytes a clock, past that the DRAM's.
+    [[nodiscard]] double gemma4_expert_rate(std::int32_t rows) const {
+        return rows <= 16 ? std::min(card.dram_bytes_per_s, kGemma4SmallBytes * clocks_per_s())
+                          : card.dram_bytes_per_s;
+    }
+
     // The routed experts a call of `rows` rows reads. A call reads and decodes each once a
     // tile of the rows routed to it, so they are priced as one matrix of them all over the rows of
     // the tiles they run; at the DRAM rate of their bytes where that has no price. The matrix is
@@ -492,6 +539,11 @@ struct StepPrices::Impl {
         const double share =
             moe_read_fraction(pass, moe_chain_rows(rows / streams, sides), streams);
         const double read  = std::max(1.0, share * pass.experts);
+        const double bytes = share * pass.expert_bytes * pass.expert_runs;
+        const auto at_rate = [&](double rate) {
+            return Chain{.seconds = bytes / rate, .work = bytes / rate};
+        };
+        if (rows > 1 && gemma4_experts(pass)) { return at_rate(gemma4_expert_rate(rows)); }
         const auto tiles   = moe_expert_tiles(double(rows) * pass.experts_used / read);
         const auto seconds = [&](std::int64_t size) {
             const auto banks = experts_of(pass, size, card);
@@ -509,11 +561,7 @@ struct StepPrices::Impl {
             static_cast<std::int64_t>(std::bit_floor(static_cast<std::uint64_t>(read)));
         const double few  = seconds(below);
         const double more = few > 0 ? seconds(2 * below) : 0;
-        if (more <= 0) {
-            const double bytes =
-                share * pass.expert_bytes * pass.expert_runs / card.dram_bytes_per_s;
-            return {.seconds = bytes, .work = bytes};
-        }
+        if (more <= 0) { return at_rate(card.dram_bytes_per_s); }
         const double all = std::lerp(few, more, read / double(below) - 1);
         return {.seconds = all, .work = std::clamp((more - few) * read / double(below), 0.0, all)};
     }

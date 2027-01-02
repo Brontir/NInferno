@@ -65,6 +65,7 @@ std::array<std::int32_t, 3> plane_bytes_of(WeightCodec codec) {
     for (const FormatFacts& f : kFormatFacts) {
         if (f.codec != codec) continue;
         if (f.whole_block_bytes != 0) return {f.whole_block_bytes, 0, 0};
+        if (const int g = f.u4_zp_group; g != 0) return {128, kRingStageK / g, kRingStageK / g * 2};
         if (f.planes.code == 0) break;
         const std::int32_t blocks = kRingStageK / f.block_values;
         return {f.planes.code * blocks, f.planes.high * blocks, f.planes.scale * blocks};

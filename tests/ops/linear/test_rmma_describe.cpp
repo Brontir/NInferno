@@ -137,10 +137,10 @@ int main() {
                         for (int schedule = 0; schedule < generic::rmma_schedule_count();
                              ++schedule) {
                             for (const std::int32_t tokens : kTokens) {
-                                // Only the FP8 packet latency variant switches at these widths.
+                                // Only the FP8 packets and NVFP4's narrow tiles switch at these.
                                 if ((tokens == 17 || tokens == 24 || tokens == 25 || tokens == 32 ||
                                      tokens == 33) &&
-                                    qtype != QType::FP8_E4M3FN_ROW_F32)
+                                    qtype != QType::FP8_E4M3FN_ROW_F32 && qtype != QType::NVFP4)
                                     continue;
                                 std::optional<generic::KernelResources> host_side, launched;
                                 std::string host_error, launch_error;

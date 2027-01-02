@@ -7,9 +7,15 @@
 // The tree's answers for those matrices (ring_verify_schedule) say which of the two rounds it runs;
 // where it sends them two ways, a round between the two, by the weights on either. Its loss is what
 // that takes over the shorter one. No GPU.
+//
+// Then the int4 weights with zero points (AWQ, GPTQ; DECISIONS 497) on every board of the facts
+// table that has the tile: the widths and the bits a round has it in, and the exact profile, which
+// has it at every width.
 
 #include "core/device_class.h"
+#include "core/machine_facts.h"
 #include "core/weight_walk_shape.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/generic/selector_facts.h"
@@ -60,6 +66,43 @@ double on_the_tile(const Json& row, const DeviceClass& board) {
         if (generic::ring_verify_schedule(problem, tokens, followed)) tile += weights;
     }
     return tile / all;
+}
+
+// The boards of each architecture that were asked; a failure prints its board.
+std::map<int, int> check_int4_zero_points(int& failures) {
+    std::map<int, int> asked;
+    for (const GpuFactsRow& row : gpu_facts_table()) {
+        const DeviceClass board = generic::board_device_class(
+            generic::registry_facts_board(row.name.c_str(), row.pci_device_id));
+        const int arch = board.compute_capability();
+        if (arch != 86 && arch != 89 && arch < 120) continue;
+        ++asked[arch];
+        const ScopedDeviceClass scoped(board);
+        for (const QType qtype : {QType::U4_G32_ZP_FP16, QType::U4_G128_ZP_FP16}) {
+            const auto fail = [&](const std::string& what) {
+                std::fprintf(stderr, "FAIL: %s, int4 with zero points: %s\n", row.name.c_str(),
+                             what.c_str());
+                ++failures;
+            };
+            if (!generic::ring_exact_profile(qtype)) {
+                fail("the exact profile's kernel is not the tile");
+            }
+            const generic::Problem problem{qtype, ops::LinearPolicy::AllowA8, 12288, 4096,
+                                           generic::Epilogue::SwiGlu};
+            for (const int tokens : {1, 8, 9, 16, 17, 24, 32, 33, 48, 64}) {
+                const auto got = generic::ring_verify_band(problem, tokens);
+                // Under 17 tokens none, to 32 in 16 bits, past them in eight.
+                const bool right = tokens < 17    ? !got
+                                   : tokens <= 32 ? got == generic::kRingExact
+                                                  : got && *got != generic::kRingExact;
+                if (!right) {
+                    fail("a round of " + std::to_string(tokens) + " tokens has " +
+                         (got ? "the tile's schedule " + std::to_string(*got) : "no tile"));
+                }
+            }
+        }
+    }
+    return asked;
 }
 
 } // namespace
@@ -115,6 +158,13 @@ int main() {
         if (every.loss / every.rounds > kMean) {
             std::fprintf(stderr, "FAIL: over %.1f %% behind in the mean\n", kMean);
             ++failures;
+        }
+        const std::map<int, int> asked = check_int4_zero_points(failures);
+        for (const int arch : {86, 89, 120}) {
+            const auto of = asked.find(arch);
+            if (of == asked.end())
+                throw std::runtime_error("no board of sm_" + std::to_string(arch));
+            std::printf("int4 with zero points: %d boards of sm_%d\n", of->second, arch);
         }
         return failures == 0 ? 0 : 1;
     } catch (const std::exception& e) {
