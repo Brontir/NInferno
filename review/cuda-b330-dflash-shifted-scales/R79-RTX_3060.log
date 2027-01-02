@@ -1,0 +1,4 @@
+device=NVIDIA GeForce RTX 3060, cc=86, sms=28, seed=302359, samples=3
+device=NVIDIA GeForce RTX 3060, cc=86, sms=28, seed=302359, samples=1
+L90 cudaStreamSynchronize(s): misaligned address
+baseline with one value scale plane shifted by 4 bytes, rc=2

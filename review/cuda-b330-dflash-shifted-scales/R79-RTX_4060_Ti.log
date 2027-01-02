@@ -1,0 +1,4 @@
+device=NVIDIA GeForce RTX 4060 Ti, cc=89, sms=34, seed=302359, samples=3
+device=NVIDIA GeForce RTX 4060 Ti, cc=89, sms=34, seed=302359, samples=1
+L90 cudaStreamSynchronize(s): misaligned address
+baseline with one value scale plane shifted by 4 bytes, rc=2
