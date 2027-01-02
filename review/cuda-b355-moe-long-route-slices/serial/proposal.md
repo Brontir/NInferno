@@ -1,0 +1,17 @@
+### Form long prompt slot maps with register-resident CTA offsets
+
+- **Regime.** Long MoE prompts with 32K–64K assignments.
+  The windowed plan rereads all IDs in each of 32 CTAs. A prior
+  segmented experiment serialized global scratch updates and
+  lost. A separate proposal votes on up to 32768 assignments.
+- **Prediction.** Retain 64 local prefixes per expert in registers,
+  write each tile base once, and let the last CTA absorb a tail.
+  Hold all local assignments, warp ranks and expert ids across
+  the prefix barrier. Reuse disjoint slot_of segments. Compare
+  1024 and 2048 assignments per CTA and include the vote variant
+  as a baseline for its own widths. Target 3x above 48K with
+  broad fan-in and a full expert pool.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean of at least 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
