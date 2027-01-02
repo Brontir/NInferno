@@ -307,11 +307,11 @@ inline constexpr double kRingDirectShare = 0.9;
 }
 
 // The columns to which a 16-bit tile sets back the memory of its sums (ring_sets_back): those of a
-// long call's passes, and on Blackwell those of 40 tokens too. There the quantizer took 0.8 ms more
-// a round of 40 rows to set it (RTX 5090, Gemma 4 12B, 10.4 ms), and the tile takes 0.1. An RTX
-// 4070 Ti SUPER pays 0.2 ms in the tiles for 0.3, and its rounds and those of an RTX 4090 and 3060
-// take the same time either way. Wider ones have no register left for it on sm_120a: four formats'
-// (IQ1_M, IQ2_XS, IQ2_S, IQ3_S) kept up to 16 words of their loop in the frame.
+// long call's passes, and on Blackwell those of 40 tokens too. In a round of 40 rows of Gemma 4 12B
+// the quantizers of an RTX 5090 take 0.8 ms less so and the tiles 0.1 more, of 10.4. On an RTX 4090
+// and a 4070 Ti SUPER the tiles take what the quantizers save, 0.2 to 0.4 ms. Wider ones have no
+// register left for it on sm_120a: four formats' (IQ1_M, IQ2_XS, IQ2_S, IQ3_S) kept up to 16 words
+// of their loop in the frame.
 [[nodiscard]] constexpr int ring_sets_back_columns(int arch = kRingBuildArch) noexcept {
     return arch >= 120 ? 80 : kRingMaxColumns;
 }
