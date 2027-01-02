@@ -194,9 +194,6 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
                      cudaStream_t s, const IndexerWeights* indexer, const ops::DsaIndexCache* index,
                      bool store, std::span<const AttentionPart> parts) {
     const std::int32_t t   = input.ne[1];
-    if (!parts.empty() && indexer != nullptr) {
-        throw std::invalid_argument("nemotron_h attention: an indexer takes no parts");
-    }
     const std::int32_t d   = c.head_dim;
     const std::int32_t qr  = c.query_heads * d;
     const std::int32_t kvr = c.kv_heads * d;
@@ -222,43 +219,62 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
     }
     // NemoChonk's DSA (ninferno/ops/dsa.h): every call writes its indexer keys; a call whose
     // queries may see more than top_k keys selects each query's top_k and attends to them only.
-    Tensor selected, selected_count;
-    if (indexer != nullptr && index != nullptr) {
+    struct Selected {
+        Tensor keys, count; // empty: the queries attend to every key
+    };
+    // Of `n` columns from `first` on, which are `rows` batch rows of `index`.
+    const auto select = [&](std::int32_t first, std::int32_t n, std::int32_t rows,
+                            const ops::DsaIndexCache& index, std::uint32_t visible) {
         const std::int32_t ih = c.indexer_heads, id = c.indexer_dim, top_k = c.indexer_top_k;
-        const auto prepare = [&](Tensor* normed) {
+        const Tensor x       = input.slice(1, first, n);
+        const Tensor at      = pos.slice(0, first, n);
+        const auto prepare   = [&](Tensor* normed) {
             auto key_scope = work.scope();
-            Tensor raw     = work.alloc(DType::BF16, {id, t});
-            project(input, indexer->key, raw);
+            Tensor raw     = work.alloc(DType::BF16, {id, n});
+            project(x, indexer->key, raw);
             if (normed &&
                 ops::try_dsa_prepare_index(
-                    raw, indexer->key_norm, indexer->key_norm_bias, c.indexer_eps, pos, batch,
-                    *index,
-                    {input, indexer->query_input_norm, indexer->query_input_norm_bias, *normed}, s))
+                    raw, indexer->key_norm, indexer->key_norm_bias, c.indexer_eps, at, rows, index,
+                    {x, indexer->query_input_norm, indexer->query_input_norm_bias, *normed}, s))
                 return;
-            ops::dsa_index_keys(raw, indexer->key_norm, indexer->key_norm_bias, c.indexer_eps, pos,
-                                batch, *index, s);
+            ops::dsa_index_keys(raw, indexer->key_norm, indexer->key_norm_bias, c.indexer_eps, at,
+                                rows, index, s);
             if (normed)
-                ops::layer_norm(input, indexer->query_input_norm, indexer->query_input_norm_bias,
+                ops::layer_norm(x, indexer->query_input_norm, indexer->query_input_norm_bias,
                                 c.indexer_eps, *normed, s);
         };
-        const auto max_keys = static_cast<std::int32_t>(envelope.max_visible_keys);
-        if (max_keys > top_k) {
-            selected          = work.alloc(DType::I32, {top_k, t});
-            selected_count    = work.alloc(DType::I32, {t});
-            auto select_scope = work.scope();
-            Tensor normed     = work.alloc(DType::BF16, {input.ne[0], t});
-            prepare(&normed);
-            Tensor query   = work.alloc(DType::BF16, {id * ih, t});
-            Tensor weights = work.alloc(DType::BF16, {ih, t});
-            project(normed, indexer->query, query);
-            project(input, indexer->weights, weights);
-            WorkspaceArena scratch(work.alloc_bytes(ops::dsa_select_workspace_bytes(max_keys, t)));
-            const float scale = 1.0F / std::sqrt(static_cast<float>(id) * static_cast<float>(ih));
-            ops::dsa_select(query.view({id, ih, t}), weights, scale, pos, batch, *index, top_k,
-                            max_keys, scratch, selected, selected_count, s);
-        } else {
+        Selected out;
+        const auto max_keys = static_cast<std::int32_t>(visible);
+        if (max_keys <= top_k) {
             prepare(nullptr);
+            return out;
         }
+        out.keys          = work.alloc(DType::I32, {top_k, n});
+        out.count         = work.alloc(DType::I32, {n});
+        auto select_scope = work.scope();
+        Tensor normed     = work.alloc(DType::BF16, {input.ne[0], n});
+        prepare(&normed);
+        Tensor query   = work.alloc(DType::BF16, {id * ih, n});
+        Tensor weights = work.alloc(DType::BF16, {ih, n});
+        project(normed, indexer->query, query);
+        project(x, indexer->weights, weights);
+        WorkspaceArena scratch(work.alloc_bytes(ops::dsa_select_workspace_bytes(max_keys, n)));
+        const float scale = 1.0F / std::sqrt(static_cast<float>(id) * static_cast<float>(ih));
+        ops::dsa_select(query.view({id, ih, n}), weights, scale, at, rows, index, top_k, max_keys,
+                        scratch, out.keys, out.count, s);
+        return out;
+    };
+    const auto attend_selected = [&](const Tensor& q, const ops::Gemma4KvLayer& cache,
+                                     std::int32_t rows, const Selected& selected, Tensor& out) {
+        auto attention_scope = work.scope();
+        WorkspaceArena scratch(work.alloc_bytes(std::max<std::size_t>(
+            ops::dsa_sparse_attention_workspace_bytes(q.ne[2], c.query_heads), 256)));
+        ops::dsa_sparse_attention(q, cache, rows, selected.keys, selected.count, c.attention_scale,
+                                  scratch, out, s);
+    };
+    Selected selected;
+    if (parts.empty() && indexer != nullptr && index != nullptr) {
+        selected = select(0, t, batch, *index, envelope.max_visible_keys);
     }
     // NoPE, no q/k norm: the prepare only lays the queries out and appends the keys and values.
     prep.qk_norm   = ops::QkNorm::None;
@@ -270,7 +286,12 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
     if (parts.empty()) { ops::dense_qkv_prepare(prep, s); }
     std::int32_t first = 0;
     for (const AttentionPart& part : parts) {
-        const std::int32_t n     = part.columns;
+        const std::int32_t n = part.columns;
+        auto part_scope      = work.scope();
+        Selected own_keys;
+        if (indexer != nullptr && part.index != nullptr) {
+            own_keys = select(first, n, 1, *part.index, part.max_visible_keys);
+        }
         ops::DenseQkvPrepare own = prep;
         own.q_src                = prep.q_src.slice(1, first, n);
         own.k_src                = prep.k_src.slice(1, first, n);
@@ -279,23 +300,23 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
         own.q_out                = prep.q_out.slice(2, first, n);
         own.cache                = part.kv;
         ops::dense_qkv_prepare(own, s);
+        Tensor out = context.slice(2, first, n);
+        first += n;
+        if (own_keys.keys.data != nullptr) {
+            attend_selected(own.q_out, own.cache, 1, own_keys, out);
+            continue;
+        }
         const ops::Gemma4AttentionEnvelope visible{part.max_visible_keys, n};
         auto attention_scope = work.scope();
         WorkspaceArena scratch(work.alloc_bytes(
             std::max<std::size_t>(ops::gemma4_attention_batch_workspace_bytes(
                                       work, 1, d, c.query_heads, c.kv_heads, visible, 0),
                                   256)));
-        Tensor out = context.slice(2, first, n);
         ops::gemma4_attention(own.q_out, own.positions, own.cache, c.attention_scale, visible,
                               scratch, out, s);
-        first += n;
     }
-    if (selected.data != nullptr) {
-        auto attention_scope = work.scope();
-        WorkspaceArena scratch(work.alloc_bytes(std::max<std::size_t>(
-            ops::dsa_sparse_attention_workspace_bytes(t, c.query_heads), 256)));
-        ops::dsa_sparse_attention(prep.q_out, prep.cache, batch, selected, selected_count,
-                                  c.attention_scale, scratch, context, s);
+    if (selected.keys.data != nullptr) {
+        attend_selected(prep.q_out, prep.cache, batch, selected, context);
     } else if (parts.empty()) {
         auto attention_scope = work.scope();
         WorkspaceArena scratch(work.alloc_bytes(
@@ -357,8 +378,7 @@ bool Pass::binds(const Bindings& state, std::int32_t tokens) const {
         }
         columns += pieces;
     }
-    return columns == tokens && state.batch == 1 && state.records == nullptr &&
-           c_.variant != Variant::NemoChonk;
+    return columns == tokens && state.batch == 1 && state.records == nullptr;
 }
 
 Tensor Pass::forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, const Bindings& state,

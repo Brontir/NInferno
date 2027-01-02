@@ -75,9 +75,8 @@ public:
                   .weight_bytes      = model.device_bytes(),
                   .max_positions     = static_cast<std::uint64_t>(c_.max_positions),
                   .copy_rounds       = qwen3_5::detail::family_copy_rounds(StateFamily::NemotronH),
-                  // NemoChonk's layers have states and an indexer of their own, one text a call.
-                  .joined_prefill = models::joins_prefill(state_shape(c_, public_tokens)),
-                  .joint_prompts  = c_.variant != Variant::NemoChonk} {
+                  .joined_prefill    = family_joins_prefill(StateFamily::NemotronH),
+                  .joint_prompts     = true} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
             throw std::invalid_argument("nemotron_h public token domain exceeds the embedding rows");
         }
@@ -606,6 +605,7 @@ program::PrefillChunkResult NemotronExecution::prefill_text_chunk(
     {
         auto scope = core.work.scope();
         const std::array<PromptPart, 1> parts{{{.attention        = layers,
+                                                .index            = index,
                                                 .pieces           = pieces,
                                                 .columns          = t,
                                                 .max_visible_keys = base + len}}};
@@ -675,7 +675,9 @@ void NemotronExecution::prefill_joint(std::span<program::JointPrefillRow> rows) 
             core.state_images.linear().copy_slot(state.state_source_slot,
                                                  state.state_destination_slot, s);
         }
-        parts.push_back({.attention = bindings(cache, tables, call.table_rows.slice(0, at, 1)),
+        const Tensor row = call.table_rows.slice(0, at, 1);
+        parts.push_back({.attention = bindings(cache, tables, row),
+                         .index     = index_bindings(cache, tables, row),
                          .pieces    = mamba_pieces(state, rows[r].tokens),
                          .columns   = static_cast<std::int32_t>(rows[r].tokens),
                          .max_visible_keys = state.text_kv_base + rows[r].tokens});
