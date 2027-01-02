@@ -57,6 +57,9 @@ int main() {
     for (int h : {127, 2048, 2051, 2560, 3072}) {
         for (int t : {1, 8, 33}) failures += pack_case(h, t, 4);
     }
+    for (int h : {1022, 1024, 1030, 2050, 2562, 3074, 4094, 4096, 4098}) {
+        failures += pack_case(h, 7, 4);
+    }
     failures += pack_case(2560, 3, 2);
     failures += pack_case(1536, 8, 3);
     failures += pack_case(2304, 33, 2);

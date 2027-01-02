@@ -11070,6 +11070,12 @@ the rounds and the cache writers have it too.
   Include all geometries, the partial workspace, paged reads,
   multiple launch chunks, valid-token tails and signed zeros.
 
+### Give the four-stream Qwen4 MTP pack two scalar lanes per thread
+
+The screen showed losses on the existing two-copy short grid. Preserve it. Pack two adjacent BF16 channels in the other aligned 1024..4096 even four-stream calls. This preserves the eight scalar sums and the original XOR tree. Sweep both sides of the short crossover, all resident buckets and falls back on odd widths. Expect 10 to 35% on the previous specialized path and 25% or more on the generic path. Require exact BF16 results and at least 5% on two architectures.
+
+Measured against 81784a18b on generated inputs. All / 8.064 / 3.893 / 2.071× / 1533/1555 / 6 / 0.947× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Baseline split. On the existing specialized H=2048/2560 rows up to 256 tokens, 142 changed cells give 1.243× geometric mean. The other 1413 changed cells use the generic four-block pack today and give 2.180×. The first screen lost on short grids that already split the embedding across two CTAs, so this version retains that exact path. Only the MTP pack is timed here. The harness also contains a separate GDN experiment, excluded in its entirety.
+
 ### Split short FP8 queries without changing the existing reduction
 
 - Before testing. Keep schedule, key cuts, query conversion,
