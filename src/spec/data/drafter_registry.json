@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 475,
+  "version": 476,
   "published": "2027-01-02",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -24771,19 +24771,19 @@
             "tokens_per_round": 1.9198868991517437
           },
           {
-            "acceptance": 0.6154923005132991,
-            "accepted": 1319,
+            "acceptance": 0.4937200096790836,
+            "accepted": 108139,
             "config": "dflash:3+head",
-            "drafted": 2143,
+            "drafted": 219029,
             "family": "thinking",
-            "graph_kernels": 602131,
-            "graph_rounds": 721,
-            "prompts": 8,
-            "rounds": 718,
-            "seconds": 4.031282794999999,
-            "tok_s": 506.04239487495454,
-            "tokens": 2040,
-            "tokens_per_round": 2.8370473537604455
+            "graph_kernels": 61362013,
+            "graph_rounds": 73476,
+            "prompts": 192,
+            "rounds": 73170,
+            "seconds": 410.82028149045954,
+            "tok_s": 441.3341019635384,
+            "tokens": 181309,
+            "tokens_per_round": 2.4779144458111246
           },
           {
             "acceptance": 0.6476468138275718,
@@ -24831,19 +24831,19 @@
             "tokens_per_round": 1.9911937377690803
           },
           {
-            "acceptance": 0.46846254927726677,
-            "accepted": 1426,
+            "acceptance": 0.3539867348154575,
+            "accepted": 115868,
             "config": "dflash:5+head",
-            "drafted": 3044,
+            "drafted": 327323,
             "family": "thinking",
-            "graph_kernels": 577928,
-            "graph_rounds": 614,
-            "prompts": 8,
-            "rounds": 613,
-            "seconds": 3.857880807,
-            "tok_s": 528.7877210458358,
-            "tokens": 2040,
-            "tokens_per_round": 3.32626427406199
+            "graph_kernels": 61925032,
+            "graph_rounds": 65790,
+            "prompts": 192,
+            "rounds": 65683,
+            "seconds": 413.37224314222027,
+            "tok_s": 439.1949459885181,
+            "tokens": 181551,
+            "tokens_per_round": 2.7640485361509066
           },
           {
             "acceptance": 0.49607535321821034,
@@ -24891,19 +24891,19 @@
             "tokens_per_round": 2.0659229208924947
           },
           {
-            "acceptance": 0.39037854889589907,
-            "accepted": 1485,
+            "acceptance": 0.27211592713728044,
+            "accepted": 118642,
             "config": "dflash:7+head",
-            "drafted": 3804,
+            "drafted": 435998,
             "family": "thinking",
-            "graph_kernels": 522350,
-            "graph_rounds": 555,
-            "prompts": 8,
-            "rounds": 554,
-            "seconds": 3.815154579,
-            "tok_s": 534.7096579595759,
-            "tokens": 2040,
-            "tokens_per_round": 3.6805054151624548
+            "graph_kernels": 58984064,
+            "graph_rounds": 62671,
+            "prompts": 192,
+            "rounds": 62558,
+            "seconds": 430.8094587600758,
+            "tok_s": 420.6035784857569,
+            "tokens": 181200,
+            "tokens_per_round": 2.896512036829822
           },
           {
             "acceptance": 0.35877018358770185,
@@ -24951,19 +24951,19 @@
             "tokens_per_round": 2.041123370110331
           },
           {
-            "acceptance": 0.2596885813148789,
-            "accepted": 1501,
+            "acceptance": 0.17800719838927131,
+            "accepted": 119885,
             "config": "dflash:11+head",
-            "drafted": 5780,
+            "drafted": 673484,
             "family": "thinking",
-            "graph_kernels": 472308,
-            "graph_rounds": 539,
-            "prompts": 8,
-            "rounds": 536,
-            "seconds": 4.344967868999999,
-            "tok_s": 469.50865035269163,
-            "tokens": 2040,
-            "tokens_per_round": 3.800373134328358
+            "graph_kernels": 54290747,
+            "graph_rounds": 61957,
+            "prompts": 192,
+            "rounds": 61612,
+            "seconds": 499.44432900154465,
+            "tok_s": 363.3978593026305,
+            "tokens": 181497,
+            "tokens_per_round": 2.94580601181588
           }
         ],
         "non_thinking": {
