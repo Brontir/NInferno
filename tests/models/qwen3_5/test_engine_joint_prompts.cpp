@@ -186,7 +186,7 @@ void test_shared_beginning() {
         const auto text = prompt(500 + common, common + 80, {common});
         const std::vector<Ask> asks{{.text = text}, {.text = fork(text, common + 2, 900)}};
         const auto together = burst(engine, 7200 + common, asks);
-        const bool waits    = common >= rt::kJointPromptShared;
+        const bool waits    = common >= ninferno::runtime::kJointPromptShared;
         check(together[1].reused_prompt_tokens == (waits ? common : 0U) &&
                   (engine.model().joint_calls == 0) == waits,
               "beside one with the same " + std::to_string(common) +
