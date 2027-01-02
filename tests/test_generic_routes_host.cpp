@@ -263,12 +263,21 @@ void wide_grids() {
                                   launch.ctas <= sms && launch.ctas * launch.warps >= readers &&
                                   (launch.ctas - 1) * launch.warps < readers,
                               what + ": the second kernel is one wave");
-                        const int groups = gen::wide_collect_groups(g.columns);
-                        check(
-                            g.columns % (16 * launch.groups) == 0 &&
-                                launch.groups ==
-                                    (g.collectors() * groups <= sms * gen::kWideWarps ? groups : 1),
-                            what + ": collectors split whole groups of sixteen when they fit");
+                        const int groups  = gen::wide_collect_groups(g.columns);
+                        const int stripes = g.columns / 16;
+                        const int full    = sms * gen::kWideWarps;
+                        const bool narrow =
+                            stripes > groups && g.collectors() * stripes <= full / 2;
+                        const int want = narrow                            ? stripes
+                                         : g.collectors() * groups <= full ? groups
+                                                                           : 1;
+                        check(g.columns % (16 * launch.groups) == 0 && launch.groups == want,
+                              what + ": each reader gets whole groups of sixteen");
+                        if (narrow) {
+                            check(launch.warps <= gen::kWideWarps / 2 &&
+                                      g.columns / launch.groups == 16,
+                                  what + ": one stripe per warp on light collector grids");
+                        }
                     }
                 }
             }
