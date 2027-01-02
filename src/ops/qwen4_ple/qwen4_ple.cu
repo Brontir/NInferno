@@ -448,7 +448,7 @@ __device__ __forceinline__ void row_gate(const PostArgs& a, int j, int s, float&
     nsc            = gate / sqrtf(gate * gate * (sv * inv_h) + a.eps);
 }
 
-template <bool Reuse, int Chunks = 0>
+template <bool Reuse, int Chunks = 0, bool Single = false>
 __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
     // Not written into `a`: a changed argument goes to every thread's stack whole.
     const int chunks = Chunks ? Chunks : a.chunks;
@@ -492,6 +492,43 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
     }
 
     cg::this_grid().sync();
+
+
+    if constexpr (Single) {
+        // No other block reads these planes for a one-row sequence.
+        // Shift them here, before the next grid barrier or gate recomputation.
+        for (int item = blockIdx.x; item < items1; item += gridDim.x) {
+            const int j = item / blocks, sq = item - j * blocks, c = sq * kPostThreads + tid;
+
+            const int stream  = sq / chunks;
+            const int slot    = a.slots ? a.slots[j] : j;
+            auto* st          = a.state + std::int64_t(slot) * a.slot_stride + c;
+            const auto at     = std::int64_t(j) * a.channels + c;
+            const float input = a.r_in[at];
+            const float v0 =
+                __bfloat162float(a.value[std::int64_t(j) * a.value_ld + c - stream * a.hidden]);
+            const float wn = a.norm_conv[c];
+            const float4 w = reinterpret_cast<const float4*>(a.conv)[c];
+            float prev[kQwen4PleConvHistory];
+#pragma unroll
+            for (int i = 0; i < kQwen4PleConvHistory; ++i)
+                prev[i] = st[std::int64_t(i) * a.channels];
+            if (tid == 0) row_gate<Chunks>(a, j, stream, gate_cache[0], nsc_cache[0]);
+            __syncthreads();
+            const float u = v0 * nsc_cache[0] * wn;
+            float y       = w.w * u;
+            y             = fmaf(w.z, prev[6], y);
+            y             = fmaf(w.y, prev[3], y);
+            y             = fmaf(w.x, prev[0], y);
+            a.r_out[at]   = input + (v0 * gate_cache[0] + y * sigmoid(y));
+#pragma unroll
+            for (int i = 0; i < kQwen4PleConvHistory - 1; ++i)
+                st[std::int64_t(i) * a.channels] = prev[i + 1];
+            st[std::int64_t(kQwen4PleConvHistory - 1) * a.channels] = u;
+            __syncthreads();
+        }
+        return;
+    }
 
     // On long calls, compute each gate once. Each stream owns its x/y/z
     // partials. Recycle the first pair after this stream's reduction. Only
@@ -837,7 +874,10 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     const int items1 = N * a.blocks, items2 = items1;
     // An extra grid barrier only amortizes over several waves of chunks.
     auto kernel = ple_post_kernel<false>;
-    if (items1 >= 4096) {
+    if (T == 1 && a.normalized == nullptr && a.parents == nullptr &&
+        (a.chunks == 8 || a.chunks == 10)) {
+        kernel = a.chunks == 8 ? ple_post_kernel<false, 8, true> : ple_post_kernel<false, 10, true>;
+    } else if (items1 >= 4096) {
         kernel = ple_post_kernel<true>;
     } else if (a.chunks == 8) {
         kernel = ple_post_kernel<false, 8>;
