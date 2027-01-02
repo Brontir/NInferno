@@ -977,20 +977,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
 
 // An active expert publishes either its original entry or one address
 // in the prestaged slot for each nonempty plane. Only totals are needed.
-template <int Threads>
-__global__ __launch_bounds__(Threads) void consume_direct_kernel(StageArgs a) {
-    pdl::trigger_dependents();
-    pdl::wait_for_dependencies();
-    // Publish every page in parallel, even when a bank has
-    // many words per original CTA thread. One owner per expert.
-    static_assert(Threads <= kStageMaxExperts);
-    __shared__ int active[Threads];
-    const int tid = threadIdx.x;
-    active[tid]   = 0;
-    __syncthreads();
-    for (int i = tid; i < a.assignments; i += Threads) atomicExch(&active[a.ids[i]], 1);
-    __syncthreads();
-    const bool used  = tid < a.experts && active[tid] != 0;
+__device__ __forceinline__ void publish_prestaged(const StageArgs& a, bool used) {
+    const int tid    = threadIdx.x;
     const auto* code = used ? a.tables[0][tid] : nullptr;
     const bool miss  = used && !(code >= a.arena_begin && code < a.arena_end);
     const int slot   = miss ? a.prestage_slot_of[tid] : -1;
@@ -1021,6 +1009,56 @@ __global__ __launch_bounds__(Threads) void consume_direct_kernel(StageArgs a) {
             stats[2] += missing;
         }
     }
+}
+
+template <int Threads>
+__global__ __launch_bounds__(Threads) void consume_direct_kernel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    // Publish every page in parallel, even when a bank has
+    // many words per original CTA thread. One owner per expert.
+    static_assert(Threads <= kStageMaxExperts);
+    __shared__ int active[Threads];
+    const int tid = threadIdx.x;
+    active[tid]   = 0;
+    __syncthreads();
+    for (int i = tid; i < a.assignments; i += Threads) atomicExch(&active[a.ids[i]], 1);
+    __syncthreads();
+    const bool used = tid < a.experts && active[tid] != 0;
+    publish_prestaged(a, used);
+}
+
+// A prestaged call never fills its own copy plan. Reserve its header
+// and use 32 byte maps of 512 expert flags in the idle plan body.
+__global__ __launch_bounds__(256) void mark_routes(StageArgs a) {
+    pdl::trigger_dependents();
+    __shared__ int active[512];
+    const int tid     = threadIdx.x;
+    active[tid]       = 0;
+    active[tid + 256] = 0;
+    pdl::wait_for_dependencies();
+    __syncthreads();
+#pragma unroll 4
+    for (int i = blockIdx.x * 256 + tid; i < a.assignments; i += 32 * 256) {
+        atomicExch(&active[a.ids[i]], 1);
+    }
+    __syncthreads();
+    static_assert(16 + 32 * 512 <= kStagePlanBytes);
+    auto* out      = static_cast<std::uint8_t*>(a.plan) + 16 + blockIdx.x * 512;
+    out[tid]       = active[tid];
+    out[tid + 256] = active[tid + 256];
+}
+
+__global__ __launch_bounds__(512) void consume_parallel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int tid    = threadIdx.x;
+    const auto* bins = static_cast<const std::uint8_t*>(a.plan) + 16;
+    int seen         = 0;
+#pragma unroll
+    for (int b = 0; b < 32; ++b) seen |= bins[512 * b + tid];
+    const bool used = seen != 0;
+    publish_prestaged(a, used);
 }
 
 // Wide call consuming a previously prestaged bank. With no staging destination
@@ -1492,6 +1530,15 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream,
     if (independent && args.prestage != nullptr && args.prestage_slot_of != nullptr &&
         args.staging_slots == 0 && args.fetch == nullptr && args.out[0] != nullptr &&
         args.out[1] != nullptr) {
+        // A single CTA would read every ID in this long prompt.
+        if (args.assignments >= 131072 && args.assignments < (1 << 24) && args.experts <= 512 &&
+            (args.experts > kStageThreads || args.stats)) {
+            CUDA_CHECK(
+                pdl::launch({dim3(32), dim3(256), 0, stream}, pdl, false, mark_routes, args));
+            CUDA_CHECK(
+                pdl::launch({dim3(1), dim3(512), 0, stream}, pdl, false, consume_parallel, args));
+            return;
+        }
         static_assert(kStageMaxExperts == 1024);
         const auto consume     = args.experts > 512             ? consume_direct_kernel<1024>
                                  : args.experts > kStageThreads ? consume_direct_kernel<512>
