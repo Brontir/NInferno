@@ -636,13 +636,15 @@ constexpr double kL2Held       = 0.7;    // of the L2, what a call's weight or i
 
 // Whether the law was scored on the call's weights (the engine's own formats, and ggml's blocks
 // where the snapshot has their chain: 560,000 raced calls and the exact experts of a mixture,
-// DECISIONS 317) and on its kernel (sm_70 has other ones). The int4 weights with a zero point for
-// 32 values by twelve matrices at 1 to 32 tokens on five boards: the fastest schedule's price is
-// 0.85 to 1.17 of its time, the median of a board and width, the round law's 1.2 to 2.9 (497).
+// DECISIONS 317) and on its kernel (sm_70 has other ones). NVFP4 by six matrices at 8 to 32 tokens
+// on three boards (525): 102 calls of the register MMA priced 10 % off (rms), by the round law 22
+// %. The int4 weights with a zero point for 32 values by twelve matrices at 1 to 32 tokens on five
+// boards: the fastest schedule's price is 0.85 to 1.17 of its time, the median of a board and
+// width, the round law's 1.2 to 2.9 (497).
 bool queue_scored(const Card& c, QType q, const KernelFacts& r) {
     if (c.cc < 75 || !r.loop || !r.loop->stream || emulated(r)) return false;
     return q == QType::Q4_G64_FP16 || q == QType::Q5_G64_FP16 || q == QType::Q6_G64_FP16 ||
-           q == QType::BF16 || q == QType::U4_G32_ZP_FP16 ||
+           q == QType::BF16 || q == QType::NVFP4 || q == QType::U4_G32_ZP_FP16 ||
            (is_ggml_block(q) && r.loop->stream->chain);
 }
 
@@ -1750,6 +1752,12 @@ std::optional<KernelFacts> launched_rmma_row(const Card& c, const Call& call, co
         detail::generic::rmma_fp8_packet_width(call.tokens)) {
         return rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, true);
     }
+    if (call.kernels == KernelView::Execution && call.qtype == QType::NVFP4 &&
+        detail::generic::rmma_nvfp4_wide_shape(m.A, m.B, m.M, m.N, m.C)) {
+        const int tiles = detail::generic::rmma_nvfp4_tiles(call.tokens);
+        if (actual_tiles) *actual_tiles = tiles;
+        return rmma_row(c, dec, m.A, m.B, m.M, tiles, m.C, ep, false);
+    }
     // The fitted features retain the original decoder. Execution needs
     // the compact kernel's own instruction and shared-memory costs.
     if ((call.qtype == QType::GGML_Q4_K || call.qtype == QType::GGML_Q5_K) &&
@@ -2111,6 +2119,8 @@ const ArchRoutes& arch_routes(const std::string& arch) {
         std::string name = "rmma.m" + std::to_string(m) + ".n" + std::to_string(nn) + ".w" +
                            std::to_string(wm) + "x" + std::to_string(wk);
         if (cl != 1) name += ".c" + std::to_string(cl);
+        // A tile that the launch takes in place of a schedule (rmma_nvfp4_tiles) is no route.
+        if (!detail::generic::parse_route(name)) continue;
         (cl == 1 ? it->second.rmma : it->second.clustered)[d].insert(std::move(name));
     }
     for (const auto& [key, f] : kf::section_rows(arch, "r8")) {

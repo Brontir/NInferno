@@ -28,14 +28,15 @@ namespace ninferno::models::nemotron_h {
 // part stores its own keys and values and attends over them.
 struct AttentionPart {
     ops::Gemma4KvLayer kv;
+    const ops::DsaIndexCache* index = nullptr; // where the attention has an indexer
     std::int32_t columns           = 0;
     std::uint32_t max_visible_keys = 0;
 };
 
-// Consecutive columns of a prompt whose Mamba2 states end in one slot: a later piece goes on from
-// where the one before it ended, and leaves that as it was.
+// Consecutive columns of a prompt whose recurrent states (Mamba2, GDP) end in one slot: a later
+// piece goes on from where the one before it ended, and leaves that as it was.
 struct MambaPiece {
-    LinearAttentionStatePool* pool = nullptr; // one pool layer per Mamba2 layer
+    LinearAttentionStatePool* pool = nullptr; // one pool layer per recurrent layer
     std::int32_t slot              = 0;
     Tensor slots; // I32 [1]: the same
     std::int32_t columns = 0;
@@ -44,7 +45,8 @@ struct MambaPiece {
 // A prompt's columns in a whole forward (Bindings::parts).
 struct PromptPart {
     std::vector<ops::Gemma4KvLayer> attention; // one per attention layer, by its index
-    std::vector<MambaPiece> pieces;            // its columns in order, for the Mamba2 layers
+    std::vector<ops::DsaIndexCache> index;     // NemoChonk: the same of its indexer's keys
+    std::vector<MambaPiece> pieces;            // its columns in order, for the recurrent layers
     std::int32_t columns           = 0;
     std::uint32_t max_visible_keys = 0;
 };

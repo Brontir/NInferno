@@ -164,9 +164,8 @@ int main() {
         for (const auto mode : {ninferno::ActivationMode::Fast, ninferno::ActivationMode::Exact}) {
             sp::GpuKey start;
             start.activations = mode;
-            expect((sp::card_rates(start).whole_heads == sp::ModeSet::every()) ==
-                       (mode == ninferno::ActivationMode::Exact),
-                   "a start under exact is priced with the whole head (#2721)");
+            expect(sp::card_rates(start).whole_heads == sp::ModeSet{},
+                   "a start with the copy is priced with it, under exact too (525)");
         }
         sp::CardRates full = card;
         full.whole_heads.add(sp::Mode::Mtp);
@@ -653,7 +652,8 @@ int main() {
         fp8.id     = "head";
         fp8.layout = "row_scale_v1";
         dir.objects.push_back(fp8);
-        dir.bindings["proposal/head"].parts.push_back({.object = {.index = 0}, .begin = 0, .end = 1});
+        dir.bindings["proposal/head"].parts.push_back(
+            {.object = {.index = 0}, .begin = 0, .end = 1});
         expect(sp::artifact_proposal_rows(dir).of("mtp") == 147456 &&
                    !sp::artifact_proposal_rows(dir).q4,
                "a head with no row views: MTP reads all its rows");
@@ -667,7 +667,8 @@ int main() {
         dir.bindings.clear();
         dir.objects.clear();
         dir.uses.erase({"proposal/head", "mtp/final_hidden"});
-        expect(sp::artifact_proposal_rows(dir).of("mtp") == 0, "a head not bound to MTP: its full head");
+        expect(sp::artifact_proposal_rows(dir).of("mtp") == 0,
+               "a head not bound to MTP: its full head");
         dir.components["text"].proposal.reset();
         expect(sp::artifact_proposal_rows(dir).empty(), "no proposal head: the full head");
     }
@@ -804,6 +805,18 @@ int main() {
                    "a gated attention's queries and gates are one matrix, its keys another");
             expect(held(t, "gguf:IQ4_XS") == Rows{{6, 2}}, "a SwiGLU's two matrices are two");
             expect(held(t, "gguf:IQ3_S") == Rows{{4, 2}}, "a delta net's two rates are two");
+            // A looped core (Inkling 2): a pass runs layer 0 three times, layer 1 once (#2700).
+            art::Directory looped                           = dir;
+            looped.components["text"].config["loop_config"] = {
+                {"core_start", 0}, {"core_end", 1}, {"num_passes", 3}};
+            const auto again = sp::artifact_round_facts(looped, separate);
+            expect(again && again->target.expert_runs == 3 && t.expert_runs == 1 &&
+                       again->target.expert_bytes == t.expert_bytes &&
+                       held(again->target, "gguf:IQ4_XS") == Rows{{6, 6}} &&
+                       held(again->target, "gguf:Q5_K") == Rows{{12, 1}} &&
+                       again->target.bytes > t.bytes && again->head == facts->head &&
+                       again->drafters == facts->drafters,
+                   "a looped layer's matrices count once a run, its experts are stored once");
             expect(held(t, "bf16") == Rows{{4, 1}},
                    "the one row that scores a shared expert is a vector");
             const auto parts = [](const sp::PassFacts& pass, sp::MoePart part) {

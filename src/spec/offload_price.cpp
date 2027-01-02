@@ -62,7 +62,7 @@ double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t strea
     const double beside =
         sides > 0 ? moe_call_spread(routed, moe_chain_rows(rows + sides, sides), streams) - read
                   : 0;
-    return pass.expert_bytes * routed *
+    return pass.expert_bytes * pass.expert_runs * routed *
            (read * offload_miss_share(price.cache_fraction, price.misses, streams, added, misses) +
             beside * offload_miss_share(price.cache_fraction, price.misses, streams, 0,
                                         kOffloadMissSide));
@@ -124,6 +124,73 @@ std::optional<PlainStep> plain_step_of(const Profile& p, const RoundFacts& facts
         out.units = out.seconds / *here;
     }
     return out;
+}
+
+// A published profile keeps its choices and what each gained, not the measurements behind them.
+// Those gains as measurements in plain steps (Profile::in_plain_steps), so that its rounds can be
+// weighed with their misses (#2700). Each kind of text gets its own choice's depth and every
+// shallower one: the round takes what the choice's took times this card's price of the one over
+// the other, and its tokens follow from what a draft of that kind is accepted at. Not a deeper one
+// of the same drafter, which was measured and lost. false, and nothing done, where a plain decode
+// was measured or a choice does not say what it gained.
+bool measure_by_choices(Profile& p) {
+    if (std::ranges::any_of(p.measurements,
+                            [](const auto& m) { return !m.config.enabled() && m.tokens > 0; })) {
+        return false;
+    }
+    const auto known = [](const Choice& c) {
+        return c.config.enabled() && c.plain_tok_s > 0 && c.tok_s > 0 && c.tokens_per_round > 1;
+    };
+    const std::array<const Choice*, 2> kinds = {&p.non_thinking, &p.thinking};
+    if (!std::ranges::all_of(kinds, [&](const Choice* c) { return known(*c); })) { return false; }
+    std::map<std::string, std::pair<SpecConfig, double>> rounds; // by label, in plain steps
+    for (const Choice* const c : kinds) {
+        const double own = c->tokens_per_round / c->speedup();
+        rounds.insert_or_assign(c->config.label(), std::pair{c->config, own});
+        const auto priced = p.round_price_one.find(c->config.label());
+        if (priced == p.round_price_one.end() || priced->second <= 0) { continue; }
+        SpecConfig shallower = c->config;
+        while (--shallower.k > 0) {
+            const auto one = p.round_price_one.find(shallower.label());
+            if (one == p.round_price_one.end()) { continue; }
+            rounds.try_emplace(shallower.label(), shallower, own * one->second / priced->second);
+        }
+    }
+    const auto tokens_of = [](double accepted, int drafts) { // of a round, its drafts a chain
+        double sum = 1, all = 1;
+        for (int i = 0; i < drafts; ++i) { sum += all *= accepted; }
+        return sum;
+    };
+    constexpr double kTokens = 1e6;
+    p.measurements.clear();
+    for (const Choice* const text : kinds) {
+        double low = 0, high = 1; // the part of its drafts accepted after an accepted one
+        for (int i = 0; i < 40; ++i) {
+            const double mid = (low + high) / 2;
+            (tokens_of(mid, text->config.k) < text->tokens_per_round ? low : high) = mid;
+        }
+        const bool thinks = text == &p.thinking;
+        for (const char* const section : {"code", "math", "prose", "thinking"}) {
+            if ((std::string_view(section) == "thinking") != thinks) { continue; }
+            p.measurements.push_back(
+                {.family = section, .tokens = std::llround(kTokens), .seconds = kTokens});
+            for (const auto& [label, round] : rounds) {
+                const auto& [config, steps] = round;
+                if (config.mode == text->config.mode && config.k > text->config.k) { continue; }
+                const double tokens = tokens_of(low, config.k);
+                const double count  = kTokens / tokens;
+                p.measurements.push_back({.config   = config,
+                                          .family   = section,
+                                          .tokens   = std::llround(kTokens),
+                                          .seconds  = count * steps,
+                                          .rounds   = std::llround(count),
+                                          .drafted  = std::llround(count * config.k),
+                                          .accepted = std::llround(count * (tokens - 1))});
+            }
+        }
+    }
+    p.in_plain_steps = true;
+    return true;
 }
 
 // The rate of a start that serves `runs`, under the profile's load bounds, over that of one without
@@ -266,12 +333,14 @@ double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
     const double missed =
         std::min(1.0, std::pow(double(std::max(1, streams)), price.misses.growth) *
                           price.misses.copy_share * std::pow(lacks, price.misses.copy_power));
-    return verify.expert_bytes * routed * further * missed / price.link_bytes_per_s;
+    return verify.expert_bytes * verify.expert_runs * routed * further * missed /
+           price.link_bytes_per_s;
 }
 
 bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& card,
                           const OffloadPrice& price, const SelectOptions& options) {
     if (!offload_priced(facts, price)) { return false; }
+    const bool inferred = measure_by_choices(p);
     // The bounds without the offload cap those with it (Profile::load_cap).
     p.load_asked = 0;
     p.load_cap   = facts_load(p);
@@ -427,9 +496,19 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     served.load_mean  = over_loads.mean;
     served.load_asked = over_loads.asked;
     served.load_tie   = kDepthTie;
+    // Depths that nobody measured on this card: the shallowest close to the best, as the registry's
+    // choices for such cards are taken. Six inferred drafts served 3 % less than five measured.
+    if (inferred) { served.portable_within = SelectOptions{}.portable_within; }
     p.served.reset();
     p.portable.reset();
     select(p, served);
+    if (inferred && p.portable) {
+        p.overall      = p.portable->overall;
+        p.thinking     = p.portable->thinking;
+        p.non_thinking = p.portable->non_thinking;
+        p.served.reset();
+        p.portable.reset();
+    }
     const ServedChoices runs = engine_runs(p);
     p.drafter_start          = 0;
     p.drafter_start_asked    = 0;
@@ -472,10 +551,10 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
 
 std::optional<double> start_rate(Profile p, const RoundFacts& facts, const CardRates& card,
                                  OffloadPrice price, bool drafts, const SelectOptions& options) {
+    measure_by_choices(p);
     const auto own = plain_step_of(p, facts, card);
     if (!own && !p.in_plain_steps) {
-        // A published profile without a plain decode measurement (Inkling 2): what its drafter
-        // gains is not known beside the misses. Both starts as plain decode, by this card's step.
+        // Nothing says what its drafter gains. Both starts as plain decode, by this card's step.
         if (!drafts) { price.cache_fraction = price.plain_fraction; }
         const auto step = StepPrices(facts, card).plain(price.streams);
         if (!step || *step <= 0) { return std::nullopt; }
