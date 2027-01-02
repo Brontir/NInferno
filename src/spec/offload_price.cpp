@@ -128,10 +128,11 @@ std::optional<PlainStep> plain_step_of(const Profile& p, const RoundFacts& facts
 
 // A published profile keeps its choices and what each gained, not the measurements behind them.
 // Those gains as measurements in plain steps (Profile::in_plain_steps), so that its rounds can be
-// weighed with their misses (#2700). Both kinds of text get both choices' depths and every
-// shallower one: its round takes what the choice's took times this card's price of the one over the
-// other, and its tokens follow from what a draft of that kind is accepted at. false, and nothing
-// done, where a plain decode was measured or a choice does not say what it gained.
+// weighed with their misses (#2700). Each kind of text gets its own choice's depth and every
+// shallower one: the round takes what the choice's took times this card's price of the one over
+// the other, and its tokens follow from what a draft of that kind is accepted at. Not a deeper one
+// of the same drafter, which was measured and lost. false, and nothing done, where a plain decode
+// was measured or a choice does not say what it gained.
 bool measure_by_choices(Profile& p) {
     if (std::ranges::any_of(p.measurements,
                             [](const auto& m) { return !m.config.enabled() && m.tokens > 0; })) {
@@ -175,8 +176,9 @@ bool measure_by_choices(Profile& p) {
                 {.family = section, .tokens = std::llround(kTokens), .seconds = kTokens});
             for (const auto& [label, round] : rounds) {
                 const auto& [config, steps] = round;
-                const double tokens         = tokens_of(low, config.k);
-                const double count          = kTokens / tokens;
+                if (config.mode == text->config.mode && config.k > text->config.k) { continue; }
+                const double tokens = tokens_of(low, config.k);
+                const double count  = kTokens / tokens;
                 p.measurements.push_back({.config   = config,
                                           .family   = section,
                                           .tokens   = std::llround(kTokens),

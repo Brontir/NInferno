@@ -494,6 +494,16 @@ int main() {
                 }
                 expect(falls && depths.contains(3) && depths.contains(0) && depths.size() > 2,
                        "fewer experts in the cache, fewer drafts, and none in the end");
+                // Its answers drafted two where three had lost: no start gives them three.
+                Profile two      = said;
+                two.non_thinking = {.config           = SpecConfig::parse("mtp:2"),
+                                    .drafter          = "mtp",
+                                    .tok_s            = 160,
+                                    .plain_tok_s      = 100,
+                                    .tokens_per_round = 2.3};
+                expect(price_expert_offload(two, listed, card, nearly) &&
+                           two.non_thinking.config.k <= 2 && two.overall.config.k <= 2,
+                       "no kind of text drafts deeper than its own published depth");
             }
             const auto plain  = [](const Profile& p) {
                 double s = 0;
