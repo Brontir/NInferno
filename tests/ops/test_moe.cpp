@@ -2583,20 +2583,20 @@ int check_iq3_block(const Case& c, std::uint32_t seed,
 }
 
 // A round of gpt-oss in jobs of 16 slots: MXFP4's step tile takes a job of more than eight in one
-// CTA, and a token's bytes are those of jobs of eight and of the generic tile's four CTAs a job. The
-// plan asks for such jobs from four slots an expert on.
+// CTA, and a token's bytes are those of jobs of eight and of the generic tile's four CTAs a job.
+// The plan asks for such jobs from four slots an expert on.
 int check_sixteens(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label + " sixteens")) return 0;
-    namespace moe         = ops::detail::moe;
-    const auto eights     = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16", c.hidden).value();
-    auto sixteens         = eights;
-    auto generic          = eights;
-    sixteens.job_columns  = 16;
-    generic.job_columns   = 32;
-    const Layer l         = make_layer(c, seed);
-    const auto x          = random_bf16(80U * c.hidden, seed + 21, -1.0, 1.0);
-    const auto residual   = random_bf16(x.size(), seed + 22, -2.0, 2.0);
-    int failures          = 0;
+    namespace moe        = ops::detail::moe;
+    const auto eights    = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16", c.hidden).value();
+    auto sixteens        = eights;
+    auto generic         = eights;
+    sixteens.job_columns = 16;
+    generic.job_columns  = 32;
+    const Layer l        = make_layer(c, seed);
+    const auto x         = random_bf16(80U * c.hidden, seed + 21, -1.0, 1.0);
+    const auto residual  = random_bf16(x.size(), seed + 22, -2.0, 2.0);
+    int failures         = 0;
     for (const int t : {5, 8, 31, 32, 64, 80}) {
         const auto label = c.label + " sixteens T=" + std::to_string(t);
         const Run run    = run_op(c, l, x, 0, t, residual, &sixteens);
@@ -2607,7 +2607,7 @@ int check_sixteens(const Case& c, std::uint32_t seed) {
             ++failures;
         }
         const auto round = moe::select_plan(l.weights, c.config, t, false);
-        const bool step  = build_features().mma_tensor;
+        const bool step  = build_features().mma_bf16_native;
         if (!round.w4a8() && round.job_columns <= 16 &&
             round.job_columns != (step && t >= 32 ? 16 : 8)) {
             std::cerr << label << ": a round's jobs have " << round.job_columns << " slots\n";

@@ -912,15 +912,17 @@ MoePlan with_wide_tiles(MoePlan plan, const MoeWeights& w, double slots) {
     return plan;
 }
 
-// `plan` with jobs of 16 slots for a round's MXFP4 experts on the tiles of eight columns. From 32
-// tokens of a gpt-oss round on, more and more experts have over eight tokens, and the two jobs of
-// one read and decoded its weights twice: the step tile takes such a job in one CTA (64 tokens, 32
-// experts, 4 a token: 857 and 732 us on an RTX 3090, 864 and 733 on a 4070 Ti SUPER; 24 tokens 1 %
-// slower). The sums are the same, so a token's bytes are too.
+// The slots an expert has on average from which a round's MXFP4 experts take jobs of 16.
 constexpr double kSixteenSlots = 4;
 
+// `plan` with jobs of 16 slots for a round's MXFP4 experts on the tiles of eight columns. An expert
+// of more than eight tokens had two jobs, which read and decoded its weights twice: the step tile
+// takes such a job in one CTA. The sums are the same, and so are a token's bytes. gpt-oss-20b, 32
+// and 64 tokens: 688 and 857 -> 672 and 732 us on an RTX 3090, 478 and 533 -> 469 and 477 on a
+// 4090; 24 tokens 0 to 1 % slower. Not without BF16 MMAs, where the products take longest: 32
+// tokens were 3 % slower on an RTX 2080 Ti (DECISIONS 495).
 MoePlan with_sixteens(MoePlan plan, const MoeWeights& w, double slots) {
-    const bool step = build_features().mma_tensor && !plan.w4a8() && !plan.volta_hmma &&
+    const bool step = build_features().mma_bf16_native && !plan.w4a8() && !plan.volta_hmma &&
                       plan.gate_up_r8 < 0 && plan.down_r8 < 0 && plan.job_columns == 8;
     if (step && slots >= kSixteenSlots && w.gate_up.qtype == QType::MXFP4 &&
         w.down.qtype == QType::MXFP4) {
