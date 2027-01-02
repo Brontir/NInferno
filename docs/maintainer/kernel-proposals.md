@@ -7162,6 +7162,28 @@ This retains the selector's existing price for GGML preparation.
   both resident banks and relocated pointers in device memory.
   The measurement covers GateUp alone.
 
+### Overlap the sixteen DSA split reads before their ordered fold
+
+- **Regime.** NemoChonk DSA, 16 splits, D256, multi-head decode and verification. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  dsa/dsa.cu at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Each of eight warps reads the same 16 maxima twice and each denominator once,
+  behind two counted loops. A lane owns two adjacent outputs. Feed the
+  16 statistics to one warp load, prefetch the 16 float pairs and preserve
+  the order of both FP32 sums. Four warps cover the row.
+- **Prediction.** 0.40 to 0.80 of the current combine time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 125 target cases, median stage time moved from
+  3.0640 to 1.7280 us. The geometric mean paired speedup was 1.763x.
+  The second sweep ranged from 1.716x to 1.956x per GPU.
+  125 cases cleared 1.05x, 0 lost and the weakest reached 1.371x.
+  Both arms passed the independent reference and byte checks.
+
 ### Process complete paired slabs on the split-K IQ3_XXS A16 gate
 
 - **Regime.** Qwen4 35B A3B UD-IQ3_XXS, exact mode, grouped A16

@@ -592,6 +592,10 @@ int main(int argc, char** argv) {
     run_case(537, 9, 64, 111U, false, kHq, false, 2);
     run_case(537, 23, 64, 124U, false, kHq, false, 1);
     run_case(537, 7, 64, 110U, false, kHq, false, 3);
+    // One query per sequence with an odd head count. The first call leaves fifteen
+    // partial rows empty. The second crosses the last full 32-key tile.
+    run_case(51, 1, 1, 181U, false, 11);
+    run_case(535, 1, 513, 182U, true, 15);
     run_case(73, 1, 64, 61U, false, 1); // single-head fallback
     run_case(79, 3, 64, 62U, false, 3); // partial head tile
     run_case(57, 2, 17, 63U, true, 7);
