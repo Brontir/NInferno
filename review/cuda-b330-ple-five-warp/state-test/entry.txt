@@ -1,0 +1,9 @@
+int main(){
+ kHidden=2560;kChannels=4*kHidden;kDim=160;
+ int failures=0;
+ for(auto q:{QType::GGML_IQ4_NL,QType::Q8_G32_FP16,QType::BF16,QType::GGML_Q5_1})
+ for(int n:{1,3,7,32,33,65})
+ for(bool host:{false,true})failures+=gather_case(q,n,host,123441u+n);
+ std::cout << "gather mismatches " << failures << std::endl;
+ return failures!=0;
+}
