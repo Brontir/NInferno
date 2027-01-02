@@ -1081,6 +1081,22 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
         if (warp == 0) publish(0, min(extent, columns), 0, extent);
         return;
     }
+    const float* miss_of = copied > 0 ? a.copy_misses + row * (a.cols - 1) : nullptr;
+    const int both       = min(extent, copied);
+    // One lane per place covers the full row (<=15 drafts and <=31 copied tokens).
+    // Only the overlapping prefix can have a first mismatch.
+    int fork      = both;
+    int own_token = 0, copy_token = 0;
+    float miss_chance = 1.0f;
+    if (copied > 0) {
+        own_token             = lane < extent ? a.drafts[first + lane] : 0;
+        copy_token            = lane < copied ? copy[lane] : 0;
+        miss_chance           = lane < copied ? miss_of[lane] : 1.0f;
+        const unsigned differ = __ballot_sync(0xffffffffu, lane < both && own_token != copy_token);
+        if (differ) fork = __ffs(differ) - 1;
+    }
+    const bool forks       = fork < both;
+    const float local_miss = __shfl_sync(0xffffffffu, miss_chance, warp);
     // Warp i prepares the i-th place. Share normalization is independent of every
     // earlier place and identical in the draft and copy trees.
     // The operator admits at most 15 drafts and 16 choices per place.
@@ -1098,17 +1114,21 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
             __ballot_sync(0xffffffffU, lane < ranks && token == a.drafts[first + i]);
         const int rank = own_lanes ? __ffs(own_lanes) - 1 : 0;
         if (lane == 0) own_rank[i] = rank;
-        if (lane == rank) own_share[i] = share;
+        if (lane == rank) {
+            // A matching copy leaves one local transition per
+            // place. Divergent trees read their shares from part.
+            own_share[i] = i < copied ? 1.0f - (1.0f - share) * local_miss : share;
+        }
         if (lane < ranks) {
             part[i][lane]   = share;
             choice[i][lane] = token;
         }
     }
     __syncthreads();
-    // No copy leaves ranks consecutive slots per place. Warp i follows the same
+    // Without a fork, ranks slots per place suffice. Warp i follows the same
     // left-to-right probability products as the serial chain. Each warp has at
     // most 14 prior places. Only side slots consume token_of during selection.
-    if (copied == 0) {
+    if (!forks) {
         if (warp < extent && lane < ranks) {
             const int i    = warp;
             const int rank = own_rank[i];
@@ -1119,28 +1139,13 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
             const float held           = reached * own_share[i];
             const int slot             = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
             chances[0][i * ranks + slot] =
-                lane == rank ? held : fminf(reached * part[i][lane], held);
+                lane == rank ? held : fminf(reached * part[i][lane] * local_miss, held);
             tokens_of[0][i * ranks + slot] = choice[i][lane];
         }
         __syncthreads();
     }
-    if (copied == 0 && warp != 0) return;
-    const float* miss_of = copied > 0 ? a.copy_misses + row * (a.cols - 1) : nullptr;
-    const int both       = min(extent, copied);
-    // One lane per place covers the full row (<=15 drafts and <=31 copied tokens).
-    // Only the overlapping prefix can have a first mismatch.
-    int fork      = both;
-    int own_token = 0, copy_token = 0;
-    float miss_chance = 1.0f;
-    if (copied > 0) {
-        own_token             = lane < extent ? a.drafts[first + lane] : 0;
-        copy_token            = lane < copied ? copy[lane] : 0;
-        miss_chance           = lane < copied ? miss_of[lane] : 1.0f;
-        const unsigned differ = __ballot_sync(0xffffffffu, lane < both && own_token != copy_token);
-        if (differ) fork = __ffs(differ) - 1;
-    }
-    const bool forks = fork < both;
-    const int slots  = copied > 0 ? ranks + 1 : ranks;
+    if (!forks && warp != 0) return;
+    const int slots     = forks ? ranks + 1 : ranks;
     const float inverse = 1.0f / float(slots);
     const bool parallel = forks && blockDim.x > kWarpSize;
 #pragma unroll 1
@@ -1152,7 +1157,7 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
         const int full    = copies ? fork + 1 : extent;
         const int dense   = full * slots;
         float held        = 1.0f; // the chance the chain holds up to the place
-        if (copied > 0) {
+        if (forks) {
 #pragma unroll 1
             for (int i = 0; i < full; ++i) {
                 const float miss    = __shfl_sync(0xffffffffu, miss_chance, i);
@@ -1197,6 +1202,11 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
                     token_of[i * slots + slot] = taken;
                 }
             }
+        }
+        if (places > full) {
+            // The shared prefix already contains every matched
+            // chain product in its first slot.
+            if (!forks && full > 0) held = chance[(full - 1) * slots];
             // The unbranched copy contributes only its chain.
             // Keep the original order of products and tied winners.
 #pragma unroll 1

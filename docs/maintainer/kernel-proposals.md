@@ -3388,6 +3388,31 @@ step measured C1 2.6520 → 2.6525 ms (0.9998×), C4 4.2185 → 4.2025 ms (1.003
   paired and 1.004x strict (722/1376 slower, minimum 0.915x), small 1.001x paired and 0.995x
   strict (216/320 slower, minimum 0.915x).
 
+#### Build unbranched speculative prefixes in parallel for matching copies
+
+- **Regime.** A speculative copy that agrees with all common drafts. Include two, four, eight,
+  twelve, sixteen, twenty-four and thirty-two columns on one to fifteen drafts. Keep all
+  divergent, no-copy and clipping controls.
+- **Counted law.** A matching copy has no fork slot. Its transition factor at place i depends
+  only on the local draft share and the local miss. Generalize the existing no-copy
+  warp-per-place prefix path to use that factor, preserving the left-to-right FP32 products.
+  Retain one scalar per overhanging copy position. Stage transition factors during
+  normalization.
+- **Prediction.** Expect lower matched-copy latency without a width cutoff and without giving up
+  the competing-tree speedup. Evaluate four and eight columns separately against both the
+  original and the first compact implementation.
+- **Check.** Compare every row to the original and to the first proposal. Verify unambiguous
+  rows with the independent FP64 test oracle. Include bounded and empty extents, exact ties and
+  whole-chain bypass. Require exact results and a conservative gain of 5% across the primary
+  grid on at least two GPUs. Reject repeatable control regressions above 2% in the aggregate.
+  Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 7.618 to 5.227 us, 1.457x paired and 1.453x
+  against the faster stock repeat. 2898/3008 primary cells reached 1.05x, 37 were slower. The
+  lowest primary ratio was 0.980x on RTX 3060 at `1_8_4_1_4`. Other confirmation groups
+  include bypass 1.013x paired and 1.002x strict (47/80 slower, minimum 0.956x), other 1.001x
+  paired and 0.996x strict (934/1376 slower, minimum 0.927x), small 1.187x paired and 1.180x
+  strict (66/320 slower, minimum 0.941x).
+
 ### Specialize row transitions inside a Gemma 4 gate warp
 
 S3 streams 352 packets of 32 hidden values per warp. A packet
