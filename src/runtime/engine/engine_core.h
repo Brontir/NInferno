@@ -1733,7 +1733,7 @@ private:
     struct JointPrompts {
         std::uint32_t lanes  = 0;
         std::uint64_t tokens = 0;     // of them all up to where each stops next
-        bool open            = false; // one more may join them: every one is short and can share
+        bool open            = false; // one more may join them: each can share, a lane is free
         bool read            = false; // one was read already, in another's call, and has to say so
         bool copying         = false; // one waits for the copies of a capture
     };
@@ -1742,7 +1742,9 @@ private:
         JointPrompts out;
         if (scheduler_.concurrent_prefill() || max_concurrency_ == 1) { return out; }
         bool shared = false;
+        bool room   = false;
         for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
+            room = room || !slots_[lane];
             if (!scheduler_.owns_prefill_lane(lane) || !slots_[lane] || !slots_[lane]->sequence) {
                 continue;
             }
@@ -1753,7 +1755,7 @@ private:
             out.read    = out.read || instance_.program->joint_prefill_waits(*request.sequence);
             out.copying = out.copying || request.capture_pending;
         }
-        out.open = shared && out.tokens < joint_prompt_limit();
+        out.open = shared && room && out.tokens < joint_prompt_limit();
         return out;
     }
 
