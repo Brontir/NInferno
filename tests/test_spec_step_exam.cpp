@@ -964,7 +964,8 @@ double rms(const std::vector<CopyCell>& cells, const sp::HeadCopyLaw& law) {
 // Downhill from `law`, a constant at a time, by steps that halve where none helps. A constant of
 // nought stays one: the law's form is not refitted.
 sp::HeadCopyLaw fit_copies(const std::vector<CopyCell>& cells, sp::HeadCopyLaw law) {
-    double least = rms(cells, law);
+    constexpr double kLeastGain = 1e-4; // of a percent
+    double least                = rms(cells, law);
     for (double step = 0.1; step > 1e-4;) {
         bool better = false;
         for (double sp::HeadCopyLaw::* of :
@@ -973,7 +974,7 @@ sp::HeadCopyLaw fit_copies(const std::vector<CopyCell>& cells, sp::HeadCopyLaw l
             for (const double by : {1 + step, 1 / (1 + step)}) {
                 sp::HeadCopyLaw trial = law;
                 trial.*of *= by;
-                if (const double off = rms(cells, trial); off < least) {
+                if (const double off = rms(cells, trial); off < least - kLeastGain) {
                     least  = off;
                     law    = trial;
                     better = true;
