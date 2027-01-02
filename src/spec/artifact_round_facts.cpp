@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <initializer_list>
 #include <map>
 #include <set>
@@ -112,6 +113,7 @@ using Slice = std::tuple<std::size_t, std::uint64_t, std::uint64_t>;
 
 struct Sums {
     double bytes = 0, params = 0, expert_bytes = 0, expert_params = 0;
+    double expert_run = 0;             // the experts' parameters, once a run of their layer
     double recurrent = 0;             // PassFacts::recurrent
     std::vector<LinearGroup> linears; // its matrices by shape, the output head marked
     // The matrix of `linears` the slices of a published one went to (published_matrix, its format
@@ -121,10 +123,10 @@ struct Sums {
 
 // Adds the slices `binding` holds that `seen` has not counted; `a16`: read with BF16 activations.
 // `published`: the matrix it is a slice of (published_matrix). The columns of its matrix, 0 where
-// every slice was counted before.
+// every slice was counted before. `runs`: of its layer in a pass (LayerLoop).
 std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, bool head, bool a16,
                   MoePart moe, MixPart mix, const std::string& published, std::set<Slice>& seen,
-                  Sums& sums) {
+                  Sums& sums, std::int32_t runs = 1) {
     std::uint64_t columns = 0;
     for (const auto& part : binding.parts) {
         const TensorObject& t     = dir.tensor(part.object);
@@ -139,9 +141,10 @@ std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, boo
         if (expert) {
             sums.expert_bytes += bytes;
             sums.expert_params += values;
+            sums.expert_run += runs * values;
         } else {
-            sums.bytes += bytes;
-            sums.params += values;
+            sums.bytes += runs * bytes;
+            sums.params += runs * values;
         }
         // Every matrix a linear group (#1526: the joint verify's curve prices the target's dense
         // linears by their shapes, as the registry's facts list them), the head marked; a vector (a
@@ -161,7 +164,7 @@ std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, boo
             sums.linears.push_back(LinearGroup{.format = facts_format(t.format),
                                                .n      = n,
                                                .k      = k,
-                                               .count  = 1,
+                                               .count  = runs,
                                                .head   = head,
                                                .expert = expert,
                                                .a16    = a16,
@@ -211,6 +214,7 @@ PassFacts pass_of(const Sums& s, const Json& config, const Json* fallback = null
     if (s.expert_bytes > 0) {
         p.expert_bytes  = s.expert_bytes;
         p.expert_params = s.expert_params;
+        p.expert_runs   = s.expert_run / s.expert_params;
         p.experts =
             config_int(config, {"num_experts", "num_local_experts", "n_routed_experts"}, fallback);
         p.experts_used =
@@ -219,10 +223,31 @@ PassFacts pass_of(const Sums& s, const Json& config, const Json* fallback = null
             p.bytes += p.expert_bytes;
             p.params += p.expert_params;
             p.expert_bytes = p.expert_params = 0;
+            p.expert_runs                    = 1;
             p.experts = p.experts_used = 0;
         }
     }
     return p;
+}
+
+LayerLoop loop_of(const Json& config) {
+    const auto loop = config.find("loop_config");
+    if (loop == config.end() || !loop->is_object()) { return {}; }
+    return {.first  = loop->value("core_start", std::int64_t{0}),
+            .end    = loop->value("core_end", std::int64_t{0}),
+            .passes = loop->value("num_passes", 1)};
+}
+
+// The layer of a parameter ("text/layers/7/..."), -1 outside them.
+std::int64_t layer_of(std::string_view parameter) {
+    constexpr std::string_view kLayers = "/layers/";
+    const auto at                      = parameter.find(kLayers);
+    std::int64_t layer                 = -1;
+    if (at != std::string_view::npos) {
+        const auto number = parameter.substr(at + kLayers.size());
+        std::from_chars(number.data(), number.data() + number.size(), layer);
+    }
+    return layer;
 }
 
 // Every matrix of `dir`, whose target is of `model_type`, summed by the component whose input it
@@ -232,6 +257,10 @@ void collect(const Directory& dir, std::string_view model_type, std::map<std::st
              Sums& head) {
     std::map<std::string, std::set<Slice>> seen;
     std::set<Slice> head_seen;
+    std::map<std::string, LayerLoop> loops;
+    for (const auto& [name, component] : dir.components) {
+        loops[name] = loop_of(component.config);
+    }
     for (const auto& [key, use] : dir.uses) {
         const auto& parameter = use.parameter;
         const auto binding    = dir.bindings.find(parameter);
@@ -249,7 +278,8 @@ void collect(const Directory& dir, std::string_view model_type, std::map<std::st
         Sums& own          = sums[reader];
         const auto columns = add(dir, binding->second, is_routed_expert(parameter), output_head,
                                  a16, moe_part_of(parameter, model_type), mix_part_of(parameter),
-                                 published_matrix(parameter, model_type), seen[reader], own);
+                                 published_matrix(parameter, model_type), seen[reader], own,
+                                 loops[reader].runs(layer_of(parameter)));
         if (is_recurrent_output(parameter)) { own.recurrent += double(columns); }
     }
 }
@@ -394,6 +424,7 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
             all.params += s.params;
             all.expert_bytes += s.expert_bytes;
             all.expert_params += s.expert_params;
+            all.expert_run += s.expert_run;
             all.recurrent += s.recurrent;
             all.linears.insert(all.linears.end(), s.linears.begin(), s.linears.end());
         }
