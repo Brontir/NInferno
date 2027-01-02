@@ -763,7 +763,7 @@ struct SparseAcceptSuite {
             targets, logits, drafts, ids, q, extents, lengths, anchors, configs, history, {false});
     }
 
-    int sparse_general_mixed_case() {
+    int sparse_general_mixed_case(bool short_adjusted = false) {
         std::vector<std::int32_t> targets(kSparseColumns * kSparseBatch);
         std::vector<std::uint16_t> logits(static_cast<std::size_t>(kSparsePhysicalRows) *
                                               kSparseColumns * kSparseBatch,
@@ -854,6 +854,19 @@ struct SparseAcceptSuite {
         proposal_q[row2_q]     = 0.05f;
         proposal_q[row2_q + 1] = 0.70f;
         proposal_q[row2_q + 2] = 0.25f;
+
+        if (short_adjusted) {
+            // Short adjusted lists combine ties from several warps.
+            // Zero-extent rows still draw one terminal token.
+            for (int row : {3, 4, 6}) {
+                configs[row].top_k            = row == 3 ? 2 : row == 4 ? 5 : 8;
+                configs[row].presence_penalty = 0.25f;
+                for (int rank = 0; rank < 10; ++rank) {
+                    const int id                           = 64 * rank + 31;
+                    logits[sparse_logit_index(row, 0, id)] = f32_to_bf16(13.0f);
+                }
+            }
+        }
 
         // Row 5 is raw greedy inside the general mixed-batch route.
         configs[5].temperature = 0.0f;
@@ -1500,6 +1513,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+    failures += SparseAcceptSuite(7, 8).sparse_general_mixed_case(true);
     std::size_t sparse_peak = 0;
     for (int k = 1; k <= 15; ++k) {
         for (int batch = 1; batch <= 8; ++batch) {
