@@ -3683,6 +3683,66 @@ int check_cache_prestage() {
     return failures;
 }
 
+// Prestaged experts with three tables, missing optional planes, repeated
+// assignments and an uncovered slot. Inactive entries retain their sentinel.
+int check_prestaged_tables() {
+    namespace m     = ops::detail::moe;
+    using Ptr       = const std::uint8_t*;
+    constexpr int e = 129, n = 9 * e;
+    DeviceBuffer bank(16 * e), arena(16), staging(16 * n), plan(m::kStagePlanBytes);
+    DeviceBuffer table(n * sizeof(Ptr)), out(table.bytes), slots(e * sizeof(int)),
+        stats(8 * sizeof(unsigned long long));
+    const std::array<int, 5> routed{0, 31, 128, 31, 97};
+    DeviceBuffer ids(sizeof(routed));
+    std::vector<int> index(e, -1);
+    index[31]  = 5;
+    index[128] = 3;
+    std::vector<Ptr> source(n, nullptr), expected(n, static_cast<Ptr>(bank.p) + 1), got(n);
+    m::StageArgs a{};
+    a.experts          = e;
+    a.plan             = plan.p;
+    a.planes           = 9;
+    a.arena_begin      = static_cast<Ptr>(arena.p);
+    a.arena_end        = a.arena_begin + 16;
+    a.prestage         = static_cast<std::uint8_t*>(staging.p);
+    a.prestage_slot_of = static_cast<int*>(slots.p);
+    a.slot_bytes       = 9 * 16;
+    a.ids              = static_cast<int*>(ids.p);
+    a.assignments      = 5;
+    a.stats            = static_cast<unsigned long long*>(stats.p);
+    for (int q = 0; q < 9; ++q) {
+        a.at[q] = 16 * q;
+        if (q % 3 == 0) {
+            a.tables[q / 3] = static_cast<Ptr*>(table.p) + q * e;
+            a.out[q / 3]    = static_cast<Ptr*>(out.p) + q * e;
+        }
+        for (int i = 0; i < e; ++i)
+            if (q % 3 != 1)
+                source[q * e + i] = i == 0 ? a.arena_begin : static_cast<Ptr>(bank.p) + 16 * i;
+    }
+    table.copy_from_host(source.data(), table.bytes);
+    out.copy_from_host(expected.data(), out.bytes);
+    slots.copy_from_host(index.data(), slots.bytes);
+    ids.copy_from_host(routed.data(), ids.bytes);
+    check(cudaMemset(stats.p, 0, stats.bytes), "clear counters");
+    for (int i : routed)
+        for (int q = 0; q < 9; ++q) {
+            auto p = source[q * e + i];
+            expected[q * e + i] =
+                (index[i] >= 0 && p) ? a.prestage + a.slot_bytes * index[i] + a.at[q] : p;
+        }
+    m::launch_stage(a, 1, false, nullptr);
+    std::array<unsigned long long, 8> counters{};
+    check(cudaMemcpy(got.data(), out.p, out.bytes, cudaMemcpyDeviceToHost), "prestaged tables");
+    check(cudaMemcpy(counters.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost),
+          "prestaged stats");
+    if (got != expected || counters != std::array<unsigned long long, 8>{0, 0, 0, 0, 1, 4, 3, 0}) {
+        std::cerr << "Prestaged tables or counters differ\n";
+        return 1;
+    }
+    return 0;
+}
+
 // Two MoE layers in flight on one GPU at once (#882), as two engines run them: each its own stream
 // and workspace, E = 128 at T = 1 and E = 256 at T = 4 (router grids of 32 and 64 CTAs). The words
 // that a grid's CTAs leave one another (the SIMT router's logits, the tickets of the R8 down
@@ -4507,6 +4567,7 @@ int main(int argc, char** argv) {
         int failures = 0;
         try {
             failures += check_cache_prestage();
+            failures += check_prestaged_tables();
         } catch (const std::exception& e) {
             std::cerr << "cache: " << e.what() << '\n';
             ++failures;
