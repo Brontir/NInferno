@@ -120,7 +120,7 @@ int main() {
     // requested IDs, so a stale bounce read cannot pass by reuse.
     namespace moe         = ops::detail::moe;
     constexpr int experts = 6;
-    DeviceBuffer ids(experts * sizeof(int)), plan(moe::kStagePlanBytes);
+    DeviceBuffer ids(65536 * sizeof(int)), plan(moe::kStagePlanBytes);
     DeviceBuffer empty(6 * experts * sizeof(void*)), out(empty.bytes);
     DeviceBuffer state(2 * sizeof(unsigned)), arena((experts + 2) * routed.slot);
     empty.fill();
@@ -145,7 +145,7 @@ int main() {
     a.fetch_state     = static_cast<unsigned*>(state.p);
     a.fetch_bounce    = fetch.device_bounce();
     unsigned previous = 0;
-    auto stage        = [&](int layer, std::vector<int> which, int sms) {
+    auto stage        = [&](int layer, std::vector<int> which, int sms, bool long_call = false) {
         const auto& l       = layers[static_cast<std::size_t>(layer)];
         a.slot_bytes        = l.slot;
         a.layer             = layer;
@@ -155,15 +155,20 @@ int main() {
             a.chunks[q] = static_cast<std::int64_t>(l.plane_bytes[q] / 16);
             a.chunks_per_expert += a.chunks[q];
         }
-        a.assignments = static_cast<int>(which.size());
-        if (!which.empty()) ids.copy_from_host(which.data(), which.size() * sizeof(int));
+        auto request = which;
+        if (long_call) { request.resize(65536, which.front()); }
+        a.assignments = static_cast<int>(request.size());
+        if (!request.empty()) {
+            CUDA_CHECK(cudaMemcpyAsync(ids.p, request.data(), request.size() * sizeof(int),
+                                              cudaMemcpyHostToDevice, nullptr));
+        }
         arena.fill(0x35);
         const auto before = fetch.experts_read(), bytes = fetch.bytes_read();
         moe::launch_stage(a, sms, false, nullptr);
-        CUDA_CHECK(cudaDeviceSynchronize());
+        CUDA_CHECK(cudaStreamSynchronize(nullptr));
         std::vector<std::uint8_t> got(arena.bytes), want(arena.bytes, 0x35);
         arena.copy_to_host(got.data(), got.size());
-        std::sort(which.begin(), which.end()); // ties use expert ID order
+        std::sort(which.begin() + (long_call ? 1 : 0), which.end());
         for (std::size_t m = 0; m < which.size(); ++m) {
             for (int q = 0; q < 6; ++q) {
                 const auto from =
@@ -223,6 +228,10 @@ int main() {
         check(box->ready[i].seq == 0, "wrap cleared every unused ticket");
     }
     stage(3, {4, 0, 1, 3}, 1);
+    // The first ID dominates each prompt. It must keep slot zero
+    // while all remaining misses tie in ascending expert ID order.
+    stage(3, {5, 0, 3, 2, 4, 1}, 32, true);
+    stage(2, {4, 1, 0}, 3, true);
     std::filesystem::remove(path);
     if (failures == 0) { std::printf("expert fetch: all passed\n"); }
     return failures == 0 ? 0 : 1;

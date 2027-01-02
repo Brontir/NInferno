@@ -408,6 +408,114 @@ __device__ __forceinline__ bool stage_held(const StageArgs& a, bool first) {
     return true;
 }
 
+__device__ __forceinline__ void publish_fetch(const StageArgs& a, StagePlan* plan, int tid) {
+    __syncthreads();
+    if (tid == 0) {
+        auto* box   = static_cast<host_moe::FetchBox*>(a.fetch);
+        const int m = plan->count;
+        if (m > 0) {
+            const int parts = fetch_parts(a.slot_bytes, m);
+            box->layer      = a.layer;
+            box->count      = m;
+            box->parts      = parts;
+            unsigned seq    = a.fetch_state[0] + 1;
+            if (seq == 0) {
+                // Zero means no fetch. Discard old, potentially dormant
+                // ticket stamps before reusing a sequence number.
+                for (int i = 0; i < host_moe::kFetchTickets; ++i) box->ready[i].seq = 0;
+                seq = 1;
+            }
+            __threadfence_system();
+            a.fetch_state[0] = seq;
+            a.fetch_state[1] = seq;
+            box->seq         = seq;
+            __threadfence_system();
+            // Mailboxes with only a done-word responder keep that protocol.
+            plan->parts = parts > 1 && box->progressive ? parts : 1;
+        } else {
+            a.fetch_state[1] = 0;
+        }
+    }
+}
+
+// Preserve the precise file-request order. Keep the compact rows in
+// dead copy-plan storage only until the request kernel reads them.
+__global__ __launch_bounds__(256) void file_routes(StageArgs a) {
+    pdl::trigger_dependents();
+    __shared__ int hist[512];
+    const int tid = threadIdx.x;
+    hist[tid] = hist[tid + 256] = 0;
+    pdl::wait_for_dependencies();
+    __syncthreads();
+#pragma unroll 4
+    for (int i = blockIdx.x * 256 + tid; i < a.assignments; i += 32 * 256)
+        atomicAdd(&hist[a.ids[i]], 1);
+    __syncthreads();
+    static_assert(32 * 512 * sizeof(unsigned short) <= kStagePlanBytes);
+    auto* out      = static_cast<unsigned short*>(a.plan) + blockIdx.x * 512;
+    out[tid]       = static_cast<unsigned short>(hist[tid]);
+    out[tid + 256] = static_cast<unsigned short>(hist[tid + 256]);
+}
+
+__global__ __launch_bounds__(512) void file_requests(StageArgs a) {
+    pdl::trigger_dependents();
+    const int tid = threadIdx.x;
+    pdl::wait_for_dependencies();
+    int count = 0;
+#pragma unroll
+    for (int i = 0; i < 32; i++) count += static_cast<const unsigned short*>(a.plan)[i * 512 + tid];
+    const bool used  = count != 0;
+    const auto* code = used ? a.tables[0][tid] : nullptr;
+    const bool miss  = used && !(code >= a.arena_begin && code < a.arena_end);
+    __shared__ int score[512], queue[512];
+    const int key = miss ? (count << 9) + 511 - tid : 0;
+    score[tid]    = key;
+    // Finish reading every bin before this block overwrites the plan.
+    const int requested = __syncthreads_count(used);
+    const int missing   = __syncthreads_count(miss);
+    auto* plan          = static_cast<StagePlan*>(a.plan);
+    if (!tid) {
+        plan->count = missing;
+        if (a.stats) {
+            auto* s = a.stats + (a.admits ? 0 : 4);
+            ++s[0];
+            s[1] += requested;
+            s[2] += missing;
+        }
+    }
+    if (used) {
+        int slot = 0;
+        if (miss) {
+#pragma unroll 16
+            for (int j = 0; j < a.experts; j++) slot += score[j] > key;
+        }
+        auto* dst = miss ? a.staging + static_cast<std::size_t>(slot) * a.slot_bytes : nullptr;
+        if (miss) {
+            plan->dst[slot] = dst;
+            queue[slot]     = tid;
+        }
+#pragma unroll
+        for (int q = 0; q < kExpertPlanes; q++) {
+            if (q >= a.planes) continue;
+            const int row   = q % 3 * a.experts + tid;
+            const auto* ptr = a.tables[q / 3][row];
+            if (miss) {
+                const auto* src =
+                    a.chunks[q] > 0
+                        ? a.fetch_bounce + static_cast<std::size_t>(slot) * a.slot_bytes + a.at[q]
+                        : nullptr;
+                plan->src[slot][q] = src;
+                ptr                = src ? dst + a.at[q] : nullptr;
+            }
+            a.out[q / 3][row] = ptr;
+        }
+    }
+    // Emit the same requests contiguously to the mapped mailbox.
+    __syncthreads();
+    if (tid < missing) static_cast<host_moe::FetchBox*>(a.fetch)->expert[tid] = queue[tid];
+    publish_fetch(a, plan, tid);
+}
+
 // One CTA: which routed experts are held, copied (into the device cache's slot or a staging
 // slot) or the CPU's; the call's tables, the device cache's tables and state, the CPU's mailbox,
 // and the copy plan.
@@ -892,35 +1000,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         a.out[bank][plane * a.experts + e] = dst;
     }
     // A file-resident layer's fetches, then the sequence word (0: nothing to fetch).
-    if (a.fetch != nullptr) {
-        __syncthreads();
-        if (tid == 0) {
-            auto* box   = static_cast<host_moe::FetchBox*>(a.fetch);
-            const int m = plan->count;
-            if (m > 0) {
-                const int parts = fetch_parts(a.slot_bytes, m);
-                box->layer = a.layer;
-                box->count = m;
-                box->parts      = parts;
-                unsigned seq    = a.fetch_state[0] + 1;
-                if (seq == 0) {
-                    // Zero means no fetch. Discard old, potentially dormant
-                    // ticket stamps before reusing a sequence number.
-                    for (int i = 0; i < host_moe::kFetchTickets; ++i) box->ready[i].seq = 0;
-                    seq = 1;
-                }
-                __threadfence_system();
-                a.fetch_state[0]   = seq;
-                a.fetch_state[1]   = seq;
-                box->seq           = seq;
-                __threadfence_system();
-                // Mailboxes with only a done-word responder keep that protocol.
-                plan->parts = parts > 1 && box->progressive ? parts : 1;
-            } else {
-                a.fetch_state[1] = 0;
-            }
-        }
-    }
+    if (a.fetch != nullptr) { publish_fetch(a, plan, tid); }
     // The CPU's entries and activations, then the sequence word.
     if (!Independent && a.mailbox != nullptr) {
         auto* box = static_cast<host_moe::Mailbox*>(a.mailbox);
@@ -1494,6 +1574,20 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream,
     // pages of 2 MiB there at 23.4 and 21.0.
     constexpr int kCtas = 32;
     const unsigned grid = static_cast<unsigned>(std::min(sms > 0 ? sms : kCtas, kCtas));
+    // No residency changes and every miss is guaranteed a slot.
+    // A block sees at most 32768 IDs here, keeping every local
+    // bin within 16 bits and the full shifted rank within 31 bits.
+    if (args.plan && args.fetch && args.fetch_bounce && args.fetch_state && !args.mailbox &&
+        (!args.cache.slots || !args.admits) && !args.prestage && !args.prestage_slot_of &&
+        args.staging_slots >= args.experts && args.experts > 0 && args.experts <= 512 &&
+        args.assignments >= 65536 && args.assignments <= 1048576 && args.out[0] && args.out[1] &&
+        (args.planes == 6 || (args.planes == 9 && args.out[2]))) {
+        CUDA_CHECK(pdl::launch({dim3(32), dim3(256), 0, stream}, pdl, false, file_routes, args));
+        CUDA_CHECK(pdl::launch({dim3(1), dim3(512), 0, stream}, pdl, false, file_requests, args));
+        CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
+                               stage_fetch_kernel, args));
+        return;
+    }
     if (args.plan == nullptr)
         throw std::invalid_argument("moe: miss staging needs its plan scratch");
     // Independent wide calls can map the full bank to one CTA
