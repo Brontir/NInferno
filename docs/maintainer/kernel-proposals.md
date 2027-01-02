@@ -1946,20 +1946,6 @@ names, grids, blocks and call counts and average two run medians per arm.
   qualified against llama.cpp mainline (`docs/maintainer/inkling2-model.md`). The packed
   projection waits for the A/B above.
 
-### Flatten contiguous FP8 block packing and fold positive maxima in hardware
-
-- **Regime.** FP8 B128 prefill with a single G128 activation pack per call.
-  One warp consumes precisely 128 values. With a dense source and destination,
-  that warp already knows all its addresses. Pitched input keeps row arithmetic.
-- **Prediction.** Direct offsets plus a warp magnitude fold should reduce launch
-  cost by 15–35% before saturating memory bandwidth. Include pitched rows,
-  tails, exceptional inputs and large working sets.
-- **Acceptance.** Byte check every code and scale, guards, zeros and nonfinite
-  inputs versus stock, plus a CPU oracle on finite data. Require a 5%
-  win on two devices, with a second seed and a stock self-race. Include
-  weak cells and avoid changing dispatch on a repeatable regression.
-- **Final comparison.** 1.209x, 268/288 at 1.05x or better, 7 below 1.0x, minimum 0.991x. Weakest RTX 4060 Ti fp8block K=16384, rows=768.
-
 ### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
 - **Process breach, stated first.** The tile was built and timed before this entry existed (codex
   review of #1263). One prediction was written in the session notes before the first A/B (below);
@@ -3992,6 +3978,20 @@ The full steps were 1.001/1.006/1.000× for 1/4/8 streams. The
 eight-stream graph uses the other kernel. This is measured against
 the one-row SIMT kernel from #2080. It does not change the MMA stage
 or the later selection and indexing kernels.
+
+### Flatten contiguous FP8 block packing and fold positive maxima in hardware
+
+- **Regime.** FP8 B128 prefill with a single G128 activation pack per call.
+  One warp consumes precisely 128 values. With a dense source and destination,
+  that warp already knows all its addresses. Pitched input keeps row arithmetic.
+- **Prediction.** Direct offsets plus a warp magnitude fold should reduce launch
+  cost by 15–35% before saturating memory bandwidth. Include pitched rows,
+  tails, exceptional inputs and large working sets.
+- **Acceptance.** Byte check every code and scale, guards, zeros and nonfinite
+  inputs versus stock, plus a CPU oracle on finite data. Require a 5%
+  win on two devices, with a second seed and a stock self-race. Include
+  weak cells and avoid changing dispatch on a repeatable regression.
+- **Final comparison.** 1.209x, 268/288 at 1.05x or better, 7 below 1.0x, minimum 0.991x. Weakest RTX 4060 Ti fp8block K=16384, rows=768.
 
 ### SparseMoE prefill, warp reductions over the complete score plane
 
