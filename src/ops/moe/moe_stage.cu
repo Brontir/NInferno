@@ -535,7 +535,17 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         }
         if (s_cpu_entries > 0) {
             auto* x = reinterpret_cast<std::uint16_t*>(static_cast<char*>(a.mailbox) + a.x_offset);
-            for (int v = tid; v < a.tokens * a.hidden; v += blockDim.x) x[v] = a.x[v];
+            // The mailbox is mapped host memory. Use whole sixteen-byte writes
+            // when both ends are aligned and the call fills the last packet.
+            const int values = a.tokens * a.hidden;
+            if (values % 8 == 0 &&
+                ((reinterpret_cast<std::uintptr_t>(a.x) | reinterpret_cast<std::uintptr_t>(x)) &
+                 15) == 0) {
+                for (int v = tid; v < values / 8; v += blockDim.x)
+                    reinterpret_cast<uint4*>(x)[v] = reinterpret_cast<const uint4*>(a.x)[v];
+            } else {
+                for (int v = tid; v < values; v += blockDim.x) x[v] = a.x[v];
+            }
             __syncthreads();
             if (tid == 0) {
                 __threadfence_system();
