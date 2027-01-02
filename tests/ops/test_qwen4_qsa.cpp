@@ -1213,16 +1213,19 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
 // The score of a one-hot query against a key is proportional to the chosen coordinate.
 // Use this to place the 512th score exactly, including ties across equality chunks.
 // The three-row score buffer forces reuse with a nonzero row offset and a masked last row.
-void selection_chunks(cudaStream_t stream) {
-    constexpr int width = 11, tile = 3, live = width - 1;
+void selection_chunks(cudaStream_t stream, int stripe = 0) {
+    // A broad score plane exercises the four-bank selector. The last
+    // few rows fall back to the original kernel after the tile advance.
+    const int width = stripe ? stripe + 5 : 11, tile = stripe ? stripe : 3, live = width - 1;
     std::vector<float> q(width * 512);
-    for (int i = 0; i < width; ++i) q[i * 512 + i] = 1.0F;
+    for (int i = 0; i < width; ++i) q[i * 512 + std::min(i, 10)] = 1.0F;
     auto query = to_device_f32(q);
     auto valid = to_device_i32({live}), table_row = to_device_i32({0});
     DeviceBuffer tail(128 * 4 * sizeof(std::uint16_t)), tail_pos(sizeof(int));
     // Both sides of the register-tile and streaming capacity boundaries.
     for (int pools :
          {513, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16384, 16385, 33337, 66067}) {
+        if (stripe && pools != 2049 && pools != 4096) continue;
         const int max_keys = 4 * pools + 3;
         const int pages = (pools + 16) / 16, words = (pools + 32) / 32;
         std::vector<int> positions(width), table(pages), order(pools);
@@ -1246,10 +1249,10 @@ void selection_chunks(cudaStream_t stream) {
             };
             for (int j = 0; j < n; ++j) {
                 const int v       = value(j);
-                keys[j * 128 + i] = i >= 7   ? static_cast<std::uint16_t>(0x3800 + v)
-                                    : v == 0 ? 0
-                                    : v == 1 ? 0x3f80
-                                             : 0x4000;
+                keys[j * 128 + std::min(i, 10)] = i >= 7   ? static_cast<std::uint16_t>(0x3800 + v)
+                                                  : v == 0 ? 0
+                                                  : v == 1 ? 0x3f80
+                                                           : 0x4000;
             }
             std::iota(order.begin(), order.end(), 0);
             std::partial_sort(
@@ -1294,6 +1297,7 @@ int main(int argc, char** argv) {
     const std::string only = argc > 1 ? argv[1] : "";
     if (only.empty() || only == "selection_chunks") {
         selection_chunks(stream);
+        selection_chunks(stream, std::max(16, 6 * sms));
         if (!only.empty()) {
             std::cout << "PASS selection_chunks\n";
             cuda_check(cudaStreamDestroy(stream), "stream destroy");

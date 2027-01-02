@@ -750,6 +750,165 @@ __device__ __forceinline__ int fill_equal(unsigned* bits, const unsigned* equal,
 // Scores are finite and >= 0 for visible pools (+0 for none positive), so their bits order them.
 __device__ __forceinline__ unsigned score_key(float s) { return __float_as_uint(s); }
 
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+// A QSA row of at most 4096 pools cannot carry between the two
+// 16-bit counts of a packed histogram word, even after aggregating
+// any subset of its bins. A single thread then resolves the final pair.
+__global__ void __launch_bounds__(256) qsa_striped_mask_kernel(RowsView rows, SelectionView sel) {
+    constexpr int Keys = 16, threads = 256, warps = threads / 32, words = warps * Keys;
+    static_assert(threads * Keys == 4096);
+    // Each voter has one of four replicas, in adjacent banks.
+    // The combined population still fits in either half of a word.
+    constexpr int copies = 4;
+    __shared__ __align__(16) unsigned hist[copies << 10];
+    const auto pair_count = [&](int i) {
+        const auto a = load_vec<uint4>(hist + i * copies);
+        return a.x + a.y + a.z + a.w;
+    };
+    __shared__ int totals[warps], found[3];
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int row = sel.row0 + blockIdx.x, b = blockIdx.y;
+    const int end   = row < live_rows(rows, b) ? rows.positions[b * rows.width] + row + 1 : 0;
+    const int nv    = end / kPool;
+    auto* out       = sel.row_blocks + (std::int64_t(b) * rows.width + row) * sel.words;
+    const auto* src = sel.scores + (std::int64_t(b) * sel.score_rows + blockIdx.x) * sel.pools;
+    if (nv <= kTopPools) {
+        for (int w = tid; w < sel.words; w += threads) {
+            const int n = min(32, max(0, nv + (end % kPool != 0) - 32 * w));
+            out[w]      = n == 32 ? ~0U : (1U << n) - 1;
+        }
+        return;
+    }
+    unsigned keys[Keys];
+#    pragma unroll
+    for (int r = 0; r < Keys; ++r) {
+        int j   = tid + r * threads;
+        keys[r] = j < nv ? score_key(__ldcg(src + j)) : 0;
+    }
+    int rank = kTopPools, eq = 0;
+    unsigned prefix = 0;
+#    pragma unroll
+    for (int pass = 0; pass < 3; ++pass) {
+        constexpr int topbits = 11;
+        // The three digits consume all 31 bits of a nonnegative score.
+        const int shift     = pass == 0 ? 31 - topbits : pass == 1 ? 10 : 0;
+        const int width     = pass == 0 ? topbits : pass == 1 ? 21 - topbits : 10;
+        const unsigned mask = pass == 0 ? 0U : ~0U << (width + shift);
+        const int pairs     = 1 << (width - 1);
+#    pragma unroll
+        for (int i = tid; i < pairs * copies; i += threads) hist[i] = 0;
+        __syncthreads();
+#    pragma unroll
+        for (int r = 0; r < Keys; ++r) {
+            unsigned key = keys[r];
+            if (key != 0 && (key & mask) == prefix) {
+                unsigned index = (key >> shift) & (2 * pairs - 1);
+                atomicAdd(hist + (index >> 1) * copies + (lane & (copies - 1)),
+                          1U << ((index & 1) * 16));
+            }
+        }
+        __syncthreads();
+        const int count = pairs / threads;
+        const int top   = pairs - tid * count;
+        unsigned pair   = 0;
+#    pragma unroll
+        for (int i = 1; i <= 4; ++i)
+            if (i <= count) pair += pair_count(top - i);
+        int local = (pair & 65535) + (pair >> 16);
+        int votes = __reduce_add_sync(0xffffffffU, local);
+        if (!lane) totals[warp] = votes;
+        __syncthreads();
+        int x            = lane < warps ? totals[lane] : 0;
+        const int before = __reduce_add_sync(0xffffffffU, lane < warp ? x : 0);
+        if (pass == 0) {
+            int positive = __reduce_add_sync(0xffffffffU, x);
+            if (positive <= rank) {
+                rank -= positive;
+                prefix = rank ? 0U : 1U;
+                eq     = rank ? nv - positive : 0;
+                break;
+            }
+        }
+        if (before < rank && rank <= before + votes) {
+            int sum = local;
+#    pragma unroll
+            for (int d = 1; d < 32; d *= 2) {
+                int inc = __shfl_up_sync(0xffffffffU, sum, d);
+                if (lane >= d) sum += inc;
+            }
+            int need = rank - before - sum + local;
+            if (need > 0 && need <= local) {
+#    pragma unroll
+                for (int i = 1; i <= 4; ++i) {
+                    if (i > count) break;
+                    unsigned v = pair_count(top - i);
+                    int high = v >> 16, low = v & 65535;
+                    if (need <= high + low) {
+                        found[0] = 2 * (top - i) + (need <= high);
+                        found[1] = need <= high ? need : need - high;
+                        found[2] = need <= high ? high : low;
+                        break;
+                    }
+                    need -= high + low;
+                }
+            }
+        }
+        __syncthreads();
+        prefix |= unsigned(found[0]) << shift;
+        rank = found[1];
+        eq   = found[2];
+        if (eq == rank) break;
+    }
+    // Only complete-pool equality enters the ordered prefix. A partial
+    // final pool may need one more word beyond the complete pool capacity.
+    __shared__ unsigned win[words], ties[words];
+#    pragma unroll
+    for (int r = 0; r < Keys; ++r) {
+        const int j = tid + threads * r, word = warp + warps * r;
+        const unsigned bits = __ballot_sync(
+            0xffffffffU, j < nv && (keys[r] > prefix || (rank == eq && keys[r] == prefix)));
+        const unsigned tied = __ballot_sync(0xffffffffU, j < nv && keys[r] == prefix);
+        if (!lane) {
+            win[word]  = bits;
+            ties[word] = tied;
+        }
+    }
+    __syncthreads();
+    unsigned bits = tid < words ? win[tid] : 0U;
+    unsigned mask = 0;
+    int n = 0, inclusive = 0;
+    if (eq != rank && tid < words) {
+        mask      = ties[tid];
+        n         = __popc(mask);
+        inclusive = n;
+#    pragma unroll
+        for (int d = 1; d < 32; d *= 2) {
+            int x = __shfl_up_sync(0xffffffffU, inclusive, d);
+            if (lane >= d) inclusive += x;
+        }
+        if (lane == 31) totals[warp] = inclusive;
+    }
+    if (eq != rank) {
+        __syncthreads();
+        if (tid < words) {
+            int x      = lane < warp ? totals[lane] : 0;
+            int before = __reduce_add_sync(0xffffffffU, x) + inclusive - n;
+            int keep   = rank - before;
+            if (keep >= n)
+                bits |= mask;
+            else if (keep > 0) {
+                unsigned left = mask;
+                for (int i = 0; i < keep; ++i) left &= left - 1;
+                bits |= mask ^ left;
+            }
+        }
+    }
+    if (end % kPool && tid == nv / 32) bits |= 1U << (nv % 32);
+    if (tid < sel.words) out[tid] = bits;
+}
+
+#endif
+
 // One CTA selects one row. The register capacity bounds the number of keys held by
 // a thread. Larger rows use the streaming path when the capacity is exhausted.
 // Ties are resolved in pool order, even when the equality bitmap needs several chunks.
@@ -1349,6 +1508,14 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
             kernel =
                 s.pools <= kSelectThreads ? qsa_select_kernel<1, true> : qsa_select_kernel<2, true>;
         }
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+        if (s.pools > 2048 && s.pools <= 4096 &&
+            std::int64_t(tile) * batch >= device_class().wave(6)) {
+            qsa_striped_mask_kernel<<<dim3(tile, batch), 256, 0, stream>>>(r, s);
+            CUDA_CHECK(cudaGetLastError());
+            continue;
+        }
+#endif
         kernel<<<dim3(tile, batch), kSelectThreads, shared, stream>>>(r, s);
         CUDA_CHECK(cudaGetLastError());
     }
