@@ -15,6 +15,52 @@
 #include <utility>
 
 namespace ninferno::ops::detail {
+// Two four-value grid indices share an eight-value sign mask.
+// Decode both under the same local scale. Negating the magnitude
+// after the FP32 product also preserves the sign of a zero scale.
+template <WeightCodec Codec>
+__global__ void embed_gather_iq3(const std::int32_t* ids, generic::GemmArgs a, __nv_bfloat16* out) {
+    constexpr bool xxs = Codec == WeightCodec::GgmlIq3Xxs;
+    const int k        = (blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    if (k >= a.k) return;
+    const auto t  = static_cast<std::int64_t>(blockIdx.y);
+    const auto ix = static_cast<std::int64_t>(ids[t]) * a.groups_per_row + k / 256;
+    const int oct = (k % 256) / 8;
+    const float d = generic::half_bits(reinterpret_cast<const unsigned short*>(a.scales)[ix]);
+    const auto* c = a.codes + ix * (xxs ? 64 : 104);
+    unsigned signs, words[2];
+    float mul;
+    if constexpr (xxs) {
+        const auto aux      = reinterpret_cast<const unsigned*>(a.high)[ix * 8 + oct / 4];
+        const unsigned mask = (aux >> (7 * (oct % 4))) & 127u;
+        signs               = mask | ((__popc(mask) & 1u) << 7);
+        mul                 = __fmul_rn(__fmul_rn(d, __fadd_rn(0.5f, float(aux >> 28))), 0.5f);
+        words[0]            = generic::ggml_iq::kIq3xxsGrid[c[oct * 2]];
+        words[1]            = generic::ggml_iq::kIq3xxsGrid[c[oct * 2 + 1]];
+    } else {
+        const int frac      = (a.high[ix * 4 + oct / 8] >> (4 * ((oct / 4) % 2))) & 15;
+        mul                 = __fmul_rn(d, float(2 * frac + 1));
+        const unsigned bits = c[64 + oct / 4] >> (2 * (oct % 4));
+        words[0]            = generic::ggml_iq::kIq3sGrid[c[oct * 2] | ((bits & 1) << 8)];
+        words[1]            = generic::ggml_iq::kIq3sGrid[c[oct * 2 + 1] | ((bits & 2) << 7)];
+        signs               = c[72 + oct];
+    }
+    auto value = [&](int i) {
+        const unsigned mag = (words[i / 4] >> (8 * (i % 4))) & 255u;
+        const float v      = __fmul_rn(mul, float(mag));
+        return ((signs >> i) & 1u) ? -v : v;
+    };
+
+    struct alignas(16) Values {
+        __nv_bfloat162 pairs[4];
+    };
+
+    Values v;
+#pragma unroll
+    for (int i = 0; i < 4; i++) v.pairs[i] = __floats2bfloat162_rn(value(2 * i), value(2 * i + 1));
+    *reinterpret_cast<Values*>(out + t * a.k + k) = v;
+}
+
 namespace {
 
 // A lane decodes a complete IQ2 grid entry. All magnitudes fit
@@ -229,6 +275,15 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
         constexpr auto entry = kFormatFacts[Index].codec;
         // TQ1_0 packs five trits across planes of different lengths.
         // Keep its scalar decoder: pairing regressed on short requests.
+        if constexpr (entry.has_value() &&
+                      (*entry == WeightCodec::GgmlIq3Xxs || *entry == WeightCodec::GgmlIq3S)) {
+            if (codec == *entry && wide && a.k % 8 == 0 && address % 16 == 0) {
+                constexpr int size = 128;
+                const dim3 grid((a.k / 8 + size - 1) / size, tokens);
+                embed_gather_iq3<*entry><<<grid, size, 0, stream>>>(ids, a, out);
+                return true;
+            }
+        }
         if constexpr (entry.has_value() && *entry != WeightCodec::GgmlTq10) {
             if (codec == *entry) {
                 if constexpr (*entry == WeightCodec::GgmlIq2Xxs ||

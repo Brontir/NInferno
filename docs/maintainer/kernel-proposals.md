@@ -1794,6 +1794,28 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
 - Prototype: the forced-J grid on the 4090 and 2080 Ti.
 - Decision: open. These are data rows.
 
+### Decode paired IQ3 codebook entries under one sign byte
+
+- **Regime.** Generic prefill embeddings on 2048 through 6144 features, 262144 or more outputs
+  and an aligned destination. GGML IQ3_XXS and IQ3_S.
+- **Counted law.** The scalar projection decoder expands one 4-value index per lane. Two
+  adjacent indices share one 8-bit sign word and a subscale. Compute sign parity once for
+  IQ3_XXS, unpack both ninth bits together on IQ3_S and apply signs through exact signed integer
+  conversion. Keep both scale operations in FP32.
+- **Prediction.** Expect 8 to 22% less time per full gather on the two IQ3 formats. Compare 64
+  and 128 thread schedules across scattered and repeated id runs.
+- **Check.** Exercise the original packed dispatcher and compare every BF16 output to an
+  independent scalar host unpack. Use the canonical lookup tables, independently parse each sign
+  bit and group scale and check id and guard integrity. Include random, repeated, short and
+  offset controls. Require exact results and a conservative gain of 5% across the primary grid
+  on at least two GPUs. Reject repeatable control regressions above 2% in the aggregate. Report
+  slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 5.344 to 3.612 us, 1.479x paired and 1.461x
+  against the faster stock repeat. 362/400 primary cells reached 1.05x, 23 were slower. The
+  lowest primary ratio was 0.923x on RTX 5090 at `4096_0_64_1_16`. Other confirmation groups
+  include offset 0.999x paired and 0.988x strict (31/40 slower, minimum 0.963x), short 1.000x
+  paired and 0.989x strict (239/320 slower, minimum 0.894x).
+
 ### N. BF16 KV width-1 decode attention without register spills (#856)
 - Regime: `bf16_kv_grouped_mma_kernel`, the GroupedDecode instance (width 1, 16 packed query rows,
   32-key tiles, 2 KV warps), D = 256, every listed head geometry; decode with a BF16 KV cache.

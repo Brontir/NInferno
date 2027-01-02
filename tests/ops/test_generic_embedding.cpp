@@ -87,6 +87,12 @@ int main() {
         errors += gather(q, 2048, 128, 2);
     }
     errors += gather(QType::GGML_Q4_K, 5120, 7, 1);
+    for (QType q : {QType::GGML_IQ3_XXS, QType::GGML_IQ3_S}) {
+        errors += gather(q, 2048, 127);
+        errors += gather(q, 2048, 128);
+        errors += gather(q, 2816, 192);
+        errors += gather(q, 4096, 128, 2);
+    }
     errors += gather(QType::GGML_IQ2_XS, 2048, 128, 2);
     for (QType q : {QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_S}) {
         errors += gather(q, 2048, 127);
