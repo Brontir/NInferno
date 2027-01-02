@@ -7,6 +7,7 @@
 #include "ops/common/math.h"
 #include "ops/kernel/speculative_round.cuh"
 #include "core/device.h"
+#include "core/device_class.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -192,15 +193,26 @@ void speculative_accept_sparse_drafts_launch(
 
 void speculative_select_accepted_hidden_launch(const Tensor& hidden, const Tensor& selectors,
                                                Tensor& out, cudaStream_t stream) {
-    constexpr int kBlock = 256;
-    const int rows       = hidden.ne[0];
-    const int batch      = hidden.ne[2];
-    const dim3 grid(static_cast<unsigned int>(std::max(1, div_up(rows, kBlock))),
-                    static_cast<unsigned int>(batch));
-    speculative_select_accepted_hidden_kernel<<<grid, kBlock, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(hidden.data),
-        static_cast<const std::int32_t*>(selectors.data), static_cast<__nv_bfloat16*>(out.data),
-        rows, hidden.ne[1]);
+    const int rows  = hidden.ne[0];
+    const int batch = hidden.ne[2];
+    const auto run  = [&]<class Element>(int width, int block) {
+        const dim3 grid(div_up(width, block), batch);
+        speculative_select_accepted_hidden_kernel<<<grid, block, 0, stream>>>(
+            static_cast<const Element*>(hidden.data),
+            static_cast<const std::int32_t*>(selectors.data), static_cast<Element*>(out.data),
+            width, hidden.ne[1]);
+    };
+    const auto bases =
+        reinterpret_cast<std::uintptr_t>(hidden.data) | reinterpret_cast<std::uintptr_t>(out.data);
+    // A packet CTA covers 1024 features. Preserve the scalar fan-out
+    // until two waves can overlap the dependent selector reads.
+    constexpr int block = 128;
+    const auto full     = std::int64_t(rows / (8 * block)) * batch;
+    if (rows % 8 == 0 && bases % alignof(uint4) == 0 && full >= device_class().wave(2)) {
+        run.template operator()<uint4>(rows / 8, block);
+    } else {
+        run.template operator()<__nv_bfloat16>(rows, 256);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 

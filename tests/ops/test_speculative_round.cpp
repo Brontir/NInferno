@@ -2,6 +2,7 @@
 #include "ops/op_tester.h"
 #include "core/decode_graph.h"
 #include "core/device.h"
+#include "core/device_class.h"
 #include <string_view>
 
 #include <algorithm>
@@ -1392,8 +1393,7 @@ int select_hidden_case(int rows, int columns, int accepted_value) {
     return failures;
 }
 
-int batched_select_hidden_case(int width, int batch) {
-    constexpr int rows = 5120;
+int batched_select_hidden_case(int width, int batch, int rows = 5120) {
     std::vector<std::uint16_t> hidden(static_cast<std::size_t>(rows) * width * batch);
     for (std::size_t i = 0; i < hidden.size(); ++i) hidden[i] = static_cast<std::uint16_t>(i * 257 + i / rows * 6113);
     std::vector<std::int32_t> selectors(batch);
@@ -1505,6 +1505,11 @@ int transforms_conformance() {
     for (int k : {31, 32, 33, 127, 128}) failures += prepare_verify_case(k, 8);
     for (int width = 2; width <= 16; ++width)
         for (int batch : {1, 8}) failures += batched_select_hidden_case(width, batch);
+    const int boundary = static_cast<int>((device_class().wave(2) + 3) / 4);
+    for (int batch : {std::max(1, boundary - 1), boundary, boundary + 1}) {
+        failures += batched_select_hidden_case(4, batch, 4096);
+        failures += batched_select_hidden_case(4, batch, 4097);
+    }
     failures += select_hidden_case(5120, 6, 0);
     failures += select_hidden_case(5120, 6, 5);
     failures += select_hidden_case(2048, 16, 7);
