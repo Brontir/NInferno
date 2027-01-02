@@ -203,7 +203,7 @@ void complete_round_state_layout(LayoutBuilder& builder, RoundStateLayout& layou
         decode.chain_columns      = i32(batch, "target verify chain columns");
         // What each place might hold: DFlash2's candidates, or the best tokens of a DFlash column.
         const bool selects         = layout.spec.backend == SpeculativeBackend::DFlash2;
-        const std::int32_t choices = selects ? 16 : detail::kDraftStepChoices;
+        const std::int32_t choices = selects ? 16 : std::int32_t{detail::kDraftStepChoices};
         decode.candidate_ids =
             add_tensor(builder, DType::I32, {choices, columns}, "DFlash candidate ids");
         decode.proposal_q =
