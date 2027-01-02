@@ -3831,6 +3831,27 @@ Measured against 81784a18b on generated inputs. All / 3.446 / 3.050 / 1.130× / 
   (top-1 99.135 %, PPL ratio 1.0001). Within the bound: Z's f16 operands add no measurable error.
 - **Decision.** Kept (PR #1277).
 
+### Prepare DFlash2 quantized selector suffixes before choosing a predecessor
+
+- **Regime.** Direct DFlash2 two to four step selector paths in matched Q8 and GGML Q4_0
+  codebooks, from one to eight requests. One-step calls are controls.
+- **Counted law.** The direct selector already batches BF16 successor reads for short walks.
+  With fixed quantization, overlap all successor lookups, decodes and hidden reads before
+  selecting the first rank. Defer only predecessor decoding to the path. Preserve the FP32 dot
+  product and draw order and avoid lattice allocation.
+- **Prediction.** Expect more than twenty percent at three or four steps. Check occupancy and
+  register pressure on small and full batches.
+- **Check.** Compare all ids and all sixteen probabilities per column bitwise with direct
+  selection. Independently decode the books on CPU for greedy transitions and probability
+  normalization. Cover soft capping, bias, noise, ties, different batch sizes and output guards.
+  Require exact results and a conservative gain of 5% across the primary grid on at least two
+  GPUs. Reject repeatable control regressions above 2% in the aggregate. Report slower cells and
+  controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 7.447 to 5.817 us, 1.280x paired and 1.276x
+  against the faster stock repeat. 1344/1344 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.150x on RTX 5070 Ti at `3_0_3_3_0`. Other confirmation groups
+  include short 1.000x paired and 0.995x strict (313/448 slower, minimum 0.963x).
+
 ### AA. R8's pre-quantized activation laid group-major (#1248, PR #1348): built before its entry
 - **Regime.** R8 (the W4A8 / k-quant dp4a decode kernel) at verify widths T 2-8, where it reads
   the quantizer's pre-quantized codes and scales from global memory. Profile of q6k add 4096 x
