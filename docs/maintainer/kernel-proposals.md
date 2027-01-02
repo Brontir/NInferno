@@ -12164,6 +12164,28 @@ Inkling weights across job widths combined, 92/108 ≥1.05×, 0 below parity, mi
 Revisit if served prompts lose speed or future compiler versions
 increase the spills.
 
+### Fold the Inkling 2 single-split sigmoid into the context write
+
+- **Regime.** D128 Inkling 2 Mini attention with one split and a contiguous BF16 gate. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** In the one-split case each warp already has the normalized output
+  and knows where to read its own gate. Keep the BF16 conversion and
+  fuse only the subsequent multiply. Eliminate the separate read, write
+  and full-grid launch, including its dependent trigger.
+- **Prediction.** 0.70 to 0.94 on short contexts. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 900 target cases, median stage time moved from
+  17.1080 to 16.0853 us. The geometric mean paired speedup was 1.070x.
+  The confirmation ranged from 1.058x to 1.085x per GPU.
+  521 cases cleared 1.05x, 58 lost and the weakest reached 0.990x.
+  Both arms passed the independent reference and byte checks.
+
 ### Apply the Inkling 2 sigmoid gate in the split attention join
 
 - **Regime and cost.** With D128 and multiple key splits, a lane
