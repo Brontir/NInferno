@@ -46,9 +46,17 @@ void launch_short(const Tensor& x, const Tensor& weight, const Tensor& state_in,
     const auto* w       = static_cast<const __nv_bfloat16*>(weight.data);
     const auto* initial = static_cast<const __nv_bfloat16*>(state_in.data);
     auto* final_state   = static_cast<__nv_bfloat16*>(state_out.data);
+    // A one-column split still releases the recurrence, but has no other time
+    // stripe to share its three history rows with.
+    if (T == 1 && C >= 2048) {
+        constexpr int threads = 128;
+        causal_conv1d_short_kernel<1><<<grid_for(C, threads, "one-token"), threads, 0, stream>>>(
+            src, w, initial, final_state, out, C, release);
+        return;
+    }
     if (T == 2 && C >= 2048) {
         constexpr int threads = 64;
-        causal_conv1d_two_kernel<<<grid_for(C, threads, "two-token"), threads, 0, stream>>>(
+        causal_conv1d_short_kernel<2><<<grid_for(C, threads, "two-token"), threads, 0, stream>>>(
             src, w, initial, final_state, out, C, release);
         return;
     }
