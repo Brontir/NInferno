@@ -2945,11 +2945,15 @@ private:
         request_admission_check();
     }
 
-    // Lets the Program copy to Host what the next request would wait for. The copy ends on its
-    // own: nobody waits for it here, also not when the worker goes to sleep.
+    // Lets the Program copy to Host what the next requests would wait for: as many as are served
+    // now, each of which makes room for another. The copies end on their own: nobody waits for them
+    // here, also not when the worker goes to sleep.
     void copy_ahead() {
-        if constexpr (requires { instance_.program->copy_checkpoint_ahead(); }) {
-            instance_.program->copy_checkpoint_ahead();
+        if constexpr (requires { instance_.program->copy_checkpoints_ahead(1U); }) {
+            const auto served = static_cast<std::uint32_t>(
+                std::count_if(slots_.begin(), slots_.begin() + max_concurrency_,
+                              [](const auto& slot) { return slot != nullptr; }));
+            instance_.program->copy_checkpoints_ahead(std::max(served, 1U));
         }
     }
 

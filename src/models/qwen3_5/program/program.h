@@ -1086,10 +1086,10 @@ public:
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
 
-    // Copies the checkpoint that moves to Host next before a request waits for it
+    // Copies the checkpoints that move to Host for the next `requests` before these wait for them
     // (storage/state_store.h, CopyAhead). To be called at every worker boundary, also when there is
-    // nothing else to do: a call starts a copy, and a later one finds its end.
-    void copy_checkpoint_ahead();
+    // nothing else to do: a call starts copies, and a later one finds their end.
+    void copy_checkpoints_ahead(std::uint32_t requests);
     // Adds those copies to `out`'s StateImage transfers.
     void report_copies_ahead(RuntimeStats& out) const noexcept;
 
