@@ -1,0 +1,121 @@
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=1, WarpsD=4, Codec=ninferno::ops::detail::qsa::Fp8Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=1, D=4, Codec=ninferno::ops::detail::qsa::Fp8Codec]" at line 782
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=2, WarpsD=2, Codec=ninferno::ops::detail::qsa::Fp8Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=2, D=2, Codec=ninferno::ops::detail::qsa::Fp8Codec]" at line 783
+
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=4, WarpsD=2, Codec=ninferno::ops::detail::qsa::Fp8Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=4, D=2, Codec=ninferno::ops::detail::qsa::Fp8Codec]" at line 784
+
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=1, WarpsD=4, Codec=ninferno::ops::detail::qsa::Bf16Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=1, D=4, Codec=ninferno::ops::detail::qsa::Bf16Codec]" at line 782
+
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=2, WarpsD=2, Codec=ninferno::ops::detail::qsa::Bf16Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=2, D=2, Codec=ninferno::ops::detail::qsa::Bf16Codec]" at line 783
+
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=4, WarpsD=2, Codec=ninferno::ops::detail::qsa::Bf16Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=4, D=2, Codec=ninferno::ops::detail::qsa::Bf16Codec]" at line 784
+
+bench.cu(19): warning #177-D: variable "ninferno::ops::detail::qsa::kPrefillGroup" was declared but never referenced
+  constexpr int kPrefillGroup = 8;
+                ^
+
+bench.cu(25): warning #177-D: variable "ninferno::ops::detail::qsa::kInvariantSplits" was declared but never referenced
+  constexpr int kInvariantSplits = 16;
+                ^
+
+bench.cu(26): warning #177-D: variable "ninferno::ops::detail::qsa::kInvariantRows" was declared but never referenced
+  constexpr int kInvariantRows = 64;
+                ^
+
+bench.cu(42): warning #177-D: variable "ninferno::ops::detail::qsa::kMaxThreads" was declared but never referenced
+  constexpr int kMaxThreads = 256;
+                ^
+
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=1, WarpsD=4, Codec=ninferno::ops::detail::qsa::Fp8Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=1, D=4, Codec=ninferno::ops::detail::qsa::Fp8Codec]" at line 782
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=2, WarpsD=2, Codec=ninferno::ops::detail::qsa::Fp8Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=2, D=2, Codec=ninferno::ops::detail::qsa::Fp8Codec]" at line 783
+
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=4, WarpsD=2, Codec=ninferno::ops::detail::qsa::Fp8Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=4, D=2, Codec=ninferno::ops::detail::qsa::Fp8Codec]" at line 784
+
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=1, WarpsD=4, Codec=ninferno::ops::detail::qsa::Bf16Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=1, D=4, Codec=ninferno::ops::detail::qsa::Bf16Codec]" at line 782
+
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=2, WarpsD=2, Codec=ninferno::ops::detail::qsa::Bf16Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=2, D=2, Codec=ninferno::ops::detail::qsa::Bf16Codec]" at line 783
+
+bench.cu(339): warning #128-D: loop is not reachable
+          for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::qsa::qsa_sparse_kernel<Group,RowGroups,WarpsD,Codec,Pair,Listed>(const __nv_bfloat16 *, Codec, ninferno::ops::detail::qsa::RowsView, ninferno::ops::detail::qsa::UnionView, int, ninferno::ops::detail::qsa::Partials, float, const __nv_bfloat16 *, __nv_bfloat16 *) [with Group=8, RowGroups=4, WarpsD=2, Codec=ninferno::ops::detail::qsa::Bf16Codec, Pair=false, Listed=true]" at line 740
+            instantiation of "void go<G,D,Codec>(int, int, int, int, Codec, const std::vector<int, std::allocator<int>> &) [with G=4, D=2, Codec=ninferno::ops::detail::qsa::Bf16Codec]" at line 784
+
+bench.cu(19): warning #177-D: variable "ninferno::ops::detail::qsa::kPrefillGroup" was declared but never referenced
+  constexpr int kPrefillGroup = 8;
+                ^
+
+bench.cu(25): warning #177-D: variable "ninferno::ops::detail::qsa::kInvariantSplits" was declared but never referenced
+  constexpr int kInvariantSplits = 16;
+                ^
+
+bench.cu(26): warning #177-D: variable "ninferno::ops::detail::qsa::kInvariantRows" was declared but never referenced
+  constexpr int kInvariantRows = 64;
+                ^
+
+bench.cu(42): warning #177-D: variable "ninferno::ops::detail::qsa::kMaxThreads" was declared but never referenced
+  constexpr int kMaxThreads = 256;
+                ^
+
+GPU=NVIDIA GeForce RTX 5090 SM=170 runtime=12080 seed=7771 rounds=5

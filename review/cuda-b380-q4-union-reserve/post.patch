@@ -1,0 +1,179 @@
+--- a/src/ops/qwen4_qsa/sparse_attention.cu
++++ b/src/ops/qwen4_qsa/sparse_attention.cu
+@@ -232,7 +232,60 @@
+            tile_stages<Codec>() * static_cast<int>(sizeof(typename Codec::Shared));
+ }
+ 
+-template <int Group, int RowGroups, int WarpsD, class Codec, bool Pair = false>
++// The non-invariant 16-head call has one group of at most eight rows.
++// At most 129 splits have work: two rows give ceil(2 * 513 / 8),
++// and 3..8 rows take at least four tiles per split.
++constexpr int kUnionLimit = (2 * (kTopPools + 1) + kTileBlocks - 1) / kTileBlocks;
++
++__device__ __forceinline__ float* union_list(Partials p, int stride) {
++    static_assert(3 * (kTopPools + 1) <= 16 * kHeadDim);
++    return p.acc + kUnionLimit * stride * 16 * kHeadDim;
++}
++
++__global__ void __launch_bounds__(1024)
++    qsa_union_list(RowsView rows, UnionView u, Partials p, const std::int32_t* tables,
++                   int table_stride) {
++    constexpr int threads = 1024;
++    const int tid = threadIdx.x, live = live_rows(rows, 0);
++    const int words = live ? ((rows.positions[0] + live) / kPool + 32) / 32 : 0;
++    const int per   = (words + threads - 1) / threads;
++    const int first = tid * per, last = min(words, first + per);
++    const auto load = [&](int i, int w) { return __ldg(u.row_blocks + i * u.words + w); };
++    __shared__ int totals[threads / 32];
++    int own = 0;
++    for (int w = first; w < last; ++w) {
++        unsigned x = 0;
++        for (int i = 0; i < live; ++i) x |= load(i, w);
++        own += __popc(x);
++    }
++    int total = 0;
++    int pos   = block_exclusive_scan<threads>(own, totals, total);
++    if (!tid) u.count[0] = total;
++    if (!own) return;
++    const auto* table = tables + std::int64_t(rows.table_rows[0]) * table_stride;
++    auto* out         = union_list(p, rows.width);
++    for (int w = first; w < last; ++w) {
++        unsigned bits[8], x = 0;
++#pragma unroll
++        for (int i = 0; i < 8; i++) {
++            bits[i] = i < live ? load(i, w) : 0;
++            x |= bits[i];
++        }
++        while (x) {
++            const int bit = __ffs(x) - 1, j = w * 32 + bit;
++            unsigned mask = 0;
++#pragma unroll
++            for (int i = 0; i < 8; ++i) mask |= ((bits[i] >> bit) & 1U) << i;
++            out[3 * pos]     = __int_as_float(j);
++            out[3 * pos + 1] = __int_as_float(__ldg(table + j / kPagePools));
++            out[3 * pos + 2] = __uint_as_float(mask);
++            ++pos;
++            x &= x - 1;
++        }
++    }
++}
++
++template <int Group, int RowGroups, int WarpsD, class Codec, bool Pair = false, bool Listed = false>
+ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
+     qsa_sparse_kernel(const __nv_bfloat16* __restrict__ q, Codec codec, RowsView rows,
+                       UnionView uni, int split_cap, Partials partials, float scale_log2,
+@@ -283,10 +336,12 @@
+         return u;
+     };
+     int own = 0;
+-    for (int w = w0; w < w1; ++w) own += __popc(union_word(w));
++    if constexpr (!Listed)
++        for (int w = w0; w < w1; ++w) own += __popc(union_word(w));
+     int count            = 0;
+-    const int own_offset = block_exclusive_scan<Threads>(own, warp_totals, count);
+-    if (!Pair && kvh == 0 && split == 0 && tid == 0) uni.count[z] = count;
++    const int own_offset = Listed ? 0 : block_exclusive_scan<Threads>(own, warp_totals, count);
++    if constexpr (Listed) count = uni.count[z];
++    if (!Listed && !Pair && kvh == 0 && split == 0 && tid == 0) uni.count[z] = count;
+     const auto range =
+         Pair ? SplitRange{1, 0, min(kPairTiles, (count + kTileBlocks - 1) / kTileBlocks)}
+              : split_range(count, live, split_cap, split);
+@@ -306,6 +361,21 @@
+         return Pair ? tile * kTileBlocks : (tile - range.begin) % (2 * kMetaTiles) * kTileBlocks;
+     };
+     const auto stage_metadata = [&](int from) {
++        if constexpr (Listed) {
++            static_assert(Group == 8 && !Pair);
++            const int begin  = from * kTileBlocks;
++            const int limit  = min(count, range.end * kTileBlocks);
++            const auto* base = union_list(partials, stride);
++            // Each listed split has at most four tiles (min_tiles).
++            for (int i = tid; i < (range.end - from) * kTileBlocks; i += Threads) {
++                const int at = begin + i;
++                block_m[i]   = at < limit ? __float_as_int(base[3 * at]) : -1;
++                page_m[i]    = at < limit ? __float_as_int(base[3 * at + 1]) : 0;
++                mask_m[i]    = at < limit ? __float_as_uint(base[3 * at + 2]) : 0;
++            }
++            __syncthreads();
++            return;
++        }
+         for (int e = tid; e < kChunkTiles * kTileBlocks; e += Threads) {
+             block_m[meta_at(from) + e] = -1;
+             mask_m[meta_at(from) + e]  = 0U;
+@@ -791,13 +861,36 @@
+ 
+ template <int Group, class Codec>
+ void launch_sparse(const __nv_bfloat16* qp, Codec codec, RowsView rows, UnionView uni,
+-                   int split_cap, int groups, Partials partials, float scale_log2,
++                   int split_cap, int groups, int max_keys, Partials partials, float scale_log2,
+                    const __nv_bfloat16* gate, __nv_bfloat16* direct, cudaStream_t stream) {
+     const int stride = row_tile_stride(rows.width, rows.group);
+     const dim3 grid(kKvHeads, split_cap, groups);
+     const auto launch = [&]<int RowGroups, int WarpsD>() {
+         constexpr int bytes = sparse_shared_bytes<Codec>();
+         static_assert(bytes <= 99 * 1024);
++#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 120
++        if constexpr (Group == 8 && RowGroups <= 4) {
++            if (max_keys >= 131072 && max_keys <= 524288 && rows.width <= 8 && rows.batch == 1 &&
++                groups == 1 && rows.first_group == 0 && stride == rows.width &&
++                split_cap > kUnionLimit) {
++                static constexpr auto listed =
++                    qsa_sparse_kernel<Group, RowGroups, WarpsD, Codec, false, true>;
++                if constexpr (bytes > 48 * 1024) {
++                    static ::ninferno::PerDevice<bool> status;
++                    ::ninferno::allow_dynamic_smem(status, listed, bytes);
++                }
++                qsa_union_list<<<1, 1024, 0, stream>>>(rows, uni, partials, codec.tables,
++                                                       codec.table_stride);
++                CUDA_CHECK(cudaGetLastError());
++                const int splits = rows.width == 1 ? kUnionLimit / 2 + 1 : kUnionLimit;
++                listed<<<dim3(kKvHeads, splits), RowGroups * WarpsD * 32, bytes, stream>>>(
++                    qp, codec, rows, uni, split_cap, partials, scale_log2, gate, direct);
++                return;
++            }
++        }
++#else
++        (void)max_keys;
++#endif
+         static constexpr auto kernel = qsa_sparse_kernel<Group, RowGroups, WarpsD, Codec>;
+         if constexpr (bytes > 48 * 1024) {
+             static ::ninferno::PerDevice<bool> status;
+@@ -914,11 +1007,11 @@
+         for (r.first_group = 0; r.first_group < all_groups; r.first_group += groups) {
+             const int count = std::min(groups, all_groups - r.first_group);
+             if (heads / kKvHeads == 8)
+-                launch_sparse<8>(qp, codec, r, uni, split_cap, count, partials, scale_log2, gate,
+-                                         direct_out, execution.stream);
++                launch_sparse<8>(qp, codec, r, uni, split_cap, count, max_keys, partials,
++                                         scale_log2, gate, direct_out, execution.stream);
+             else
+-                launch_sparse<12>(qp, codec, r, uni, split_cap, count, partials, scale_log2, gate,
+-                                          direct_out, execution.stream);
++                launch_sparse<12>(qp, codec, r, uni, split_cap, count, max_keys, partials,
++                                          scale_log2, gate, direct_out, execution.stream);
+             if (direct) continue;
+             const dim3 grid =
+                 invariant ? dim3(kQueryHeads, count) : dim3(kQueryHeads, width, batch);
+--- a/tests/ops/test_qwen4_qsa.cpp
++++ b/tests/ops/test_qwen4_qsa.cpp
+@@ -1907,6 +1907,20 @@
+             h.seed     = ties ? 4301 : 4302;
+             cases.push_back(h);
+         }
++        // Long, single-sequence sparse unions. Check both codecs and
++        // both ends of a live group, including an inactive tail.
++        for (auto storage : {KvCacheStorage::BFloat16, KvCacheStorage::Fp8E4M3Row256}) {
++            Case h;
++            h.storage      = storage;
++            const bool fp8 = storage == KvCacheStorage::Fp8E4M3Row256;
++            h.name         = fp8 ? "union_fp8_131073" : "union_bf16_131072";
++            h.width        = fp8 ? 8 : 1;
++            h.valid        = {fp8 ? 7 : 1};
++            h.contexts     = {fp8 ? 131073 : 131072};
++            h.gate         = true;
++            h.seed         = fp8 ? 5321 : 5322;
++            cases.push_back(h);
++        }
+         // Under the invariant route profile: decode, verify and more rows than one launch takes,
+         // with inert rows.
+         for (const int heads : {16, 24})
