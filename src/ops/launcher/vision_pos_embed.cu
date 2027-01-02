@@ -72,14 +72,20 @@ void vision_pos_embed_add_bias_launch(const Tensor& table, const Tensor& indices
         vision_pos_embed_add_launch(table, indices, weights, x, stream);
         return;
     }
-    constexpr int block = 128;
-    const int pairs     = x.ne[0] / 2;
-    const dim3 grid(div_up(pairs, block), std::min(x.ne[1], 65535));
-    vision_pos_embed_add_bias_kernel<<<grid, block, 0, stream>>>(
-        static_cast<const __nv_bfloat162*>(table.data),
-        static_cast<const std::int32_t*>(indices.data), static_cast<const float*>(weights.data),
-        static_cast<const __nv_bfloat162*>(bias.data), static_cast<__nv_bfloat162*>(x.data), pairs,
-        x.ne[1]);
+    const auto launch = [&]<int Pairs, int Block>() {
+        using Pack       = Bf16PairPack<Pairs>;
+        const int groups = x.ne[0] / (2 * Pairs);
+        const dim3 grid(div_up(groups, Block), std::min(x.ne[1], 65535));
+        vision_pos_embed_add_bias_kernel<<<grid, Block, 0, stream>>>(
+            static_cast<const Pack*>(table.data), static_cast<const std::int32_t*>(indices.data),
+            static_cast<const float*>(weights.data), static_cast<const Pack*>(bias.data),
+            static_cast<Pack*>(x.data), groups, x.ne[1]);
+    };
+    // Share each corner lookup across adjacent features once the grid is large enough.
+    if (x.ne[0] >= 512 && x.ne[0] % 8 == 0 && x.ne[1] >= 256 && addresses % 16 == 0)
+        launch.template operator()<2, 128>();
+    else
+        launch.template operator()<1, 128>();
     CUDA_CHECK(cudaGetLastError());
 }
 
