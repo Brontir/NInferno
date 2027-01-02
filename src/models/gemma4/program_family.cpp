@@ -298,7 +298,7 @@ public:
                           static_cast<std::int32_t>(gemma4::kMaximumMtpDraftTokens) &&
                       spec::engine_support("gemma4_text").dflash_depth == 0 &&
                       !spec::engine_support("gemma4_text").proposal_head &&
-                      spec::engine_support("gemma4_text").prunes_head);
+                      spec::engine_support("gemma4_text").prunes.verify);
         if (options.speculative.backend !=
             (drafter_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None)) {
             throw std::invalid_argument(

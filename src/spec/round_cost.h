@@ -43,6 +43,7 @@
 // (DECISIONS 193).
 
 #include "core/format_facts.h"
+#include "ninferno/ops/pruned_head_rule.h"
 #include "ninferno/types.h"
 #include "spec/config.h"
 #include "spec/moe_spread.h"
@@ -142,9 +143,9 @@ struct RoundFacts {
     // The target's output head alone (its pass holds it too), which a drafter without one reads
     // (facts_beside). Known of facts read off a file; the registry's records do not write it.
     std::optional<PassFacts> head;
-    // The target's engine leaves out of a verify the head's rows that cannot win
-    // (EngineSupport::prunes_head). Of the engine and not of the weights: not written with them.
-    bool prunes_head = false;
+    // The calls of the target's engine that leave out the head's rows that cannot win
+    // (EngineSupport::prunes). Of the engine and not of the weights: not written with them.
+    ops::HeadPhases prunes{};
 
     friend bool operator==(const RoundFacts&, const RoundFacts&) = default;
 };

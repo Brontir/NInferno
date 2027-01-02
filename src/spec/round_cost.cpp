@@ -355,9 +355,6 @@ struct StepPrices::Impl {
     CardRates card;
     double node = 0; // an empty graph node on the card's architecture, seconds; 0: unknown
     std::shared_ptr<Matrices> target;
-    // The target with the copy of its head that a verify of few rows reads (ops::head_prunes) in
-    // the head's place; null where its engine keeps none.
-    std::shared_ptr<Matrices> pruned;
     std::map<std::string, std::shared_ptr<Matrices>> drafters; // by mode
     // The output head a mode's drafter reads, over the rows asked.
     mutable std::map<std::pair<std::string, std::uint64_t>, std::shared_ptr<Matrices>> heads;
@@ -368,27 +365,33 @@ struct StepPrices::Impl {
                               LaunchKind::GraphNode)
                    .value_or(0);
         target = dense_of(facts.target, card);
-        if (facts.prunes_head) { pruned = dense_of(with_head_copy(facts.target), card); }
         for (const auto& [mode, d] : facts.drafters) {
             drafters.emplace(mode, dense_of(d.pass, card));
         }
     }
 
-    // `pass` with the copy its engine keeps of its output head (ops::kHeadCopyFormat) in the head's
-    // place; no matrices where it can keep none.
-    [[nodiscard]] PassFacts with_head_copy(PassFacts pass) const {
+    // The matrices of `pass` as a call of `phase` over `rows` rows reads them: where its engine
+    // leaves rows of the output head out (ops::head_read), the head's copy in the head's place.
+    // `whole`: with the head itself.
+    [[nodiscard]] std::shared_ptr<Matrices> as_read(const PassFacts& pass,
+                                                    const std::shared_ptr<Matrices>& whole,
+                                                    ops::HeadPhase phase, std::int32_t rows) const {
+        if (!facts.prunes.has(phase)) { return whole; }
         const bool native =
             device_features_for(card.compute_capability / 10, card.compute_capability % 10)
                 .mma_bf16_native;
-        bool any = false;
-        for (LinearGroup& g : pass.linears) {
+        PassFacts read = pass;
+        bool any       = false;
+        for (LinearGroup& g : read.linears) {
             const auto format = g.head ? format_of_facts(g.format) : std::nullopt;
-            if (!format || !ops::head_prunes(*format, g.n, g.k, 1, native)) { continue; }
+            if (!format ||
+                !ops::head_read(facts.prunes, phase, *format, g.n, g.k, rows, native).bound) {
+                continue;
+            }
             g.format = format_facts(ops::kHeadCopyFormat).name;
             any      = true;
         }
-        if (!any) { pass.linears.clear(); }
-        return pass;
+        return any ? dense_of(read, card) : whole;
     }
 
     // Adds `times` passes over `rows` rows, `rows / streams` of each request; false where its
@@ -499,11 +502,14 @@ struct StepPrices::Impl {
         return pass.experts > 0 ? pass.expert_params * pass.experts_used / pass.experts : 0.0;
     }
 
+    // The output head a drafter of `mode` scores `scored` rows with, over the rows it may pick.
     [[nodiscard]] std::shared_ptr<Matrices> head_of(const std::string& mode, const PassFacts& head,
-                                                    const ProposalRows& rows) const {
-        auto& at = heads[{mode + (rows.q4 ? "q4" : ""), rows.of(mode)}];
-        if (!at) { at = dense_of(head_over_rows(head, rows.of(mode), rows.q4), card); }
-        return at;
+                                                    const ProposalRows& rows,
+                                                    std::int32_t scored) const {
+        const PassFacts picked = head_over_rows(head, rows.of(mode), rows.q4);
+        auto& at               = heads[{mode + (rows.q4 ? "q4" : ""), rows.of(mode)}];
+        if (!at) { at = dense_of(picked, card); }
+        return as_read(picked, at, ops::HeadPhase::Drafter, scored);
     }
 };
 
@@ -533,9 +539,10 @@ std::optional<StepTerms> StepPrices::terms(const SpecConfig& config, const Propo
         std::int64_t(streams) * (drafts ? std::int64_t(config.k) + 1 + sides : 1);
     if (rows > kMostPricedRows) { return std::nullopt; }
     StepTerms step;
-    const bool prunes = drafts && impl_->pruned && rows <= ops::kPrunedHeadColumns;
-    if (!impl_->add(step, target, prunes ? impl_->pruned : impl_->target, std::int32_t(rows),
-                    streams, 1, sides)) {
+    const auto matrices = impl_->as_read(
+        target, impl_->target, drafts ? ops::HeadPhase::Verify : ops::HeadPhase::PlainStep,
+        std::int32_t(rows));
+    if (!impl_->add(step, target, matrices, std::int32_t(rows), streams, 1, sides)) {
         return std::nullopt;
     }
     step.states = impl_->states(streams, drafts);
@@ -556,9 +563,9 @@ std::optional<StepTerms> StepPrices::terms(const SpecConfig& config, const Propo
         return std::nullopt;
     }
     if (drafter.head) {
-        const auto read = impl_->head_of(mode, *drafter.head, head_rows);
-        const auto one  = read ? read->over(drafter.per_draft ? each * streams : config.k * streams)
-                               : std::nullopt;
+        const std::int32_t scored = drafter.per_draft ? each * streams : config.k * streams;
+        const auto read           = impl_->head_of(mode, *drafter.head, head_rows, scored);
+        const auto one            = read ? read->over(scored) : std::nullopt;
         if (!one) { return std::nullopt; }
         step.matrices += passes * *one;
         step.launches += passes * impl_->node;

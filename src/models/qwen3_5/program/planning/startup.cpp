@@ -235,9 +235,9 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
                       spec::engine_support("qwen3_5_moe_text").mtp_depth ==
                           kMaximumMtpDraftTokens);
         // This family's verify reads its output head by models::VerifyHead, Qwen4's with it.
-        static_assert(spec::engine_support("qwen3_5_text").prunes_head &&
-                      spec::engine_support("qwen3_5_moe_text").prunes_head &&
-                      spec::engine_support("qwen4_moe_text").prunes_head);
+        static_assert(spec::engine_support("qwen3_5_text").prunes.verify &&
+                      spec::engine_support("qwen3_5_moe_text").prunes.verify &&
+                      spec::engine_support("qwen4_moe_text").prunes.verify);
         if (!depths_within(maximum_mtp_draft_tokens)) {
             throw std::invalid_argument("MTP draft window must be in [1," +
                                         std::to_string(maximum_mtp_draft_tokens) +

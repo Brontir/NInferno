@@ -1703,9 +1703,9 @@ std::shared_ptr<const spec::RoundFacts> round_facts_of(spec::PassFacts layers, s
         return p.experts > 0 && p.experts_used > 0 && p.experts_used <= p.experts;
     };
     if (!routed(layers) || !routed(mtp)) { return nullptr; }
-    auto out         = std::make_shared<spec::RoundFacts>();
-    out->target      = std::move(layers);
-    out->prunes_head = spec::engine_support(g.model_type).prunes_head;
+    auto out    = std::make_shared<spec::RoundFacts>();
+    out->target = std::move(layers);
+    out->prunes = spec::engine_support(g.model_type).prunes;
     out->target.bytes += head.bytes;
     out->target.params += head.params;
     out->target.linears.insert(out->target.linears.end(), head.linears.begin(), head.linears.end());

@@ -20,6 +20,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -713,9 +714,25 @@ int heard(const Head& head) {
     return 1;
 }
 
+// What the price of a round counts for a call (ops::head_read) is what the op keeps and reads.
+int rule() {
+    int failures = 0;
+    for (const auto& [rows, k] : {std::pair{248320, 4096}, std::pair{262144, 2816}}) {
+        const auto kept = ops::head_bound_bytes(rows, k);
+        const auto read = ops::head_read({.verify = true}, ops::HeadPhase::Verify, QType::BF16,
+                                         rows, k, ops::kPrunedHeadColumns, true);
+        if (read.bound && read.bytes == kept.copy + kept.errors) { continue; }
+        std::cout << "pruned_head: a call over " << rows << " x " << k << " reads "
+                  << kept.copy + kept.errors << " bytes, the rule says " << read.bytes << "\n";
+        ++failures;
+    }
+    return failures;
+}
+
 } // namespace
 
 int main() {
+    if (const int failures = rule(); failures != 0) { return 1; }
     if (cuda_unavailable()) { return 0; }
     if (!ops::head_bound_supports(QType::BF16, kRows, kWidth)) {
         std::cout << "pruned_head: no BF16 tensor cores here\n";

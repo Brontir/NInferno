@@ -7,6 +7,7 @@
 // choices from there. The Engine families check their own limits against this table
 // (static_assert beside their constants), so it cannot drift from them.
 
+#include "ninferno/ops/pruned_head_rule.h"
 #include "spec/config.h"
 
 #include <cstdint>
@@ -28,9 +29,9 @@ struct EngineSupport {
     // The chains of an MTP round stop themselves where its launch has one row
     // (SpeculativeOptions::sure_chains).
     bool stops_chains = false;
-    // A round's verify leaves out the rows of a BF16 output head that cannot win
+    // The calls that leave out the rows of a BF16 output head that cannot win
     // (ninferno/ops/pruned_head_rule.h, models::VerifyHead).
-    bool prunes_head = false;
+    ops::HeadPhases prunes{};
 
     // Prompt lookup runs in no Engine family.
     [[nodiscard]] constexpr bool runs(const SpecConfig& c) const noexcept {
@@ -63,10 +64,13 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
                 .proposal_head = true,
                 .draft_columns = true,
                 .stops_chains  = true,
-                .prunes_head   = true};
+                .prunes        = {.verify = true}};
     }
     if (model_type == "gemma4_text") {
-        return {.mtp_depth = 15, .draft_columns = true, .stops_chains = true, .prunes_head = true};
+        return {.mtp_depth     = 15,
+                .draft_columns = true,
+                .stops_chains  = true,
+                .prunes        = {.verify = true}};
     }
     // Qwen4 runs in the Qwen 3.5 family's Program (its MTP block, a DFlash2 drafter reading the
     // row the layer after a tapped one reads); its MTP layer drafts through the ranked proposal
@@ -77,7 +81,7 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
                 .dflash2       = true,
                 .proposal_head = true,
                 .stops_chains  = true,
-                .prunes_head   = true};
+                .prunes        = {.verify = true}};
     }
     // Mistral 5 (nemochonk) runs in the Nemotron-H Program with its MTP head in the artifact.
     if (model_type == "nemotron_h" || model_type == "nemochonk") { return {.mtp_depth = 7}; }
@@ -137,7 +141,7 @@ static_assert(
                 own.dflash2 != family.dflash2 || own.proposal_head != family.proposal_head ||
                 own.dflash_block_width != family.dflash_block_width ||
                 own.draft_columns != family.draft_columns ||
-                own.stops_chains != family.stops_chains || own.prunes_head != family.prunes_head) {
+                own.stops_chains != family.stops_chains || own.prunes != family.prunes) {
                 return false;
             }
         }
