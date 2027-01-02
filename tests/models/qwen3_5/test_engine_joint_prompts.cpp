@@ -182,7 +182,7 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
 // read beside it where little would be saved (kJointPromptShared).
 void test_shared_beginning() {
     for (const std::uint32_t common : {512U, 128U}) {
-        ninferno::EngineOptions options           = options_with(ninferno::SpeculativeBackend::None);
+        ninferno::EngineOptions options = options_with(ninferno::SpeculativeBackend::None);
         options.context_cache.max_shared_prefixes = 4;
         Served engine(options);
         auto text = prompt(500 + common, common + 80);
