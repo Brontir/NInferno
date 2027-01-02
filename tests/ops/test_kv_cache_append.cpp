@@ -896,11 +896,10 @@ int run_projected_layers(int d) {
     return failures + cache.verify_guards("mixed projected layers");
 }
 
-int run_projected_prefix(int d, bool cyclic) {
+int run_projected_prefix(int d, bool cyclic, bool bias) {
     constexpr int width = 5, batch = 2, padded = kDFlash2Window + 8;
     const int h            = kKVHeads * d;
     const int stride       = 3 * h;
-    const bool bias        = d == 64;
     const int pitch        = cyclic ? padded : kPhysicalPages;
     const std::size_t size = std::size_t(h) * pitch * (cyclic ? batch : kPage);
     const std::vector<std::int32_t> selectors{1, 0}, counts{5, 2}, pages{2, 0, 1, 4, 5, 3};
@@ -2080,8 +2079,11 @@ int main(int argc, char** argv) {
     failures += run_case(16, 16, 120, false, {2, 5, 0});
     for (int d : {64, 128}) {
         failures += run_projected_layers(d);
-        failures += run_projected_prefix(d, true);
-        failures += run_projected_prefix(d, false);
+        // Every pair width with both optional bias states.
+        for (bool bias : {false, true}) {
+            failures += run_projected_prefix(d, true, bias);
+            failures += run_projected_prefix(d, false, bias);
+        }
     }
     failures += run_projected_draft_ring(kDFlash2Window);
     failures += run_projected_draft_ring(kDFlashWindow);

@@ -213,6 +213,27 @@ __device__ __forceinline__ void append_projected_prefix(const Params& p) {
     }
     const auto dst = row * D + lane * E;
 
+    // validate_projected checks the base and stride alignment of
+    // both projections. Bias and gain vectors only need BF16 alignment.
+    __nv_bfloat162 keys_in[E / 2], values_in[E / 2];
+#pragma unroll
+    for (int j = 0; j < E; j += 2) {
+        keys_in[j / 2]   = load_vec<__nv_bfloat162>(p.key + t * p.k_stride + f + j);
+        values_in[j / 2] = load_vec<__nv_bfloat162>(p.value + t * p.v_stride + f + j);
+    }
+    // The value projection does not depend on the phase or RMS.
+#pragma unroll
+    for (int j = 0; j < E; j += 2) {
+        auto v = values_in[j / 2];
+        if (p.v_bias) {
+            const auto pair = __bfloat1622float2(v);
+            v               = __floats2bfloat162_rn(pair.x + __bfloat162float(p.v_bias[f + j]),
+                                                    pair.y + __bfloat162float(p.v_bias[f + j + 1]));
+        }
+        // A separate preparation rounds V to BF16 before the saturating cache conversion.
+        *reinterpret_cast<std::uint32_t*>(p.cache_v + dst + j) =
+            bf16x2_bits_to_f16x2_bits(load_vec<std::uint32_t>(&v));
+    }
     __shared__ float cosines[D / 2], sines[D / 2];
     if (threadIdx.x < D / 2) {
         float s, c;
@@ -225,7 +246,7 @@ __device__ __forceinline__ void append_projected_prefix(const Params& p) {
     float sum = 0.f;
 #pragma unroll
     for (int j = 0; j < E; ++j) {
-        x[j] = __bfloat162float(p.key[t * p.k_stride + f + j]);
+        x[j] = __bfloat162float((j & 1) ? keys_in[j / 2].y : keys_in[j / 2].x);
         if (p.k_bias) x[j] += __bfloat162float(p.k_bias[f + j]);
         sum += x[j] * x[j];
     }
@@ -243,15 +264,6 @@ __device__ __forceinline__ void append_projected_prefix(const Params& p) {
     for (int j = 0; j < E; j += 2) {
         *reinterpret_cast<__nv_bfloat162*>(p.cache_k + dst + j) =
             __floats2bfloat162_rn(x[j], x[j + 1]);
-        auto v = load_vec<__nv_bfloat162>(p.value + t * p.v_stride + f + j);
-        if (p.v_bias) {
-            const auto pair = __bfloat1622float2(v);
-            v               = __floats2bfloat162_rn(pair.x + __bfloat162float(p.v_bias[f + j]),
-                                                    pair.y + __bfloat162float(p.v_bias[f + j + 1]));
-        }
-        // A separate preparation rounds V to BF16 before the saturating cache conversion.
-        *reinterpret_cast<std::uint32_t*>(p.cache_v + dst + j) =
-            bf16x2_bits_to_f16x2_bits(load_vec<std::uint32_t>(&v));
     }
 }
 
