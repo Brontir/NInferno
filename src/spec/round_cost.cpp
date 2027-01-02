@@ -330,8 +330,9 @@ void mark_halves(std::vector<LinearGroup>& groups) {
         return all;
     };
     for (LinearGroup& g : groups) {
-        g.halves = format_of_facts(g.format) == QType::NVFP4 && dense(g) && g.n > g.k &&
-                   g.count % 2 == 0 && count(g.n, g.k) == 2 * count(g.k, g.n);
+        g.halves = format_of_facts(g.format) == QType::NVFP4 && dense(g) &&
+                   (g.expert || g.n > g.k) && g.count % 2 == 0 &&
+                   count(g.n, g.k) == 2 * count(g.k, g.n);
     }
 }
 
@@ -357,6 +358,7 @@ std::shared_ptr<Matrices> experts_of(const PassFacts& pass, std::int64_t size,
                                      const CardRates& card) {
     auto groups = pass.linears;
     std::erase_if(groups, [](const LinearGroup& g) { return !g.expert; });
+    mark_halves(groups);
     for (LinearGroup& g : groups) {
         g.n *= size;
         g.count /= pass.experts;
@@ -498,6 +500,23 @@ struct StepPrices::Impl {
                joint_seconds(chain, router.work + routed.work, shared.seconds, shared.work);
     }
 
+    // Whether the experts run on the grouped kernels of Gemma 4 26B, which are made for these
+    // shapes in NVFP4 and for calls past its decode rounds (ops/gemma4_moe: kSmallTMax,
+    // kJobColumns). They read an expert once for all of its rows in the call.
+    [[nodiscard]] static bool grouped_experts(const PassFacts& pass, std::int32_t rows) {
+        if (rows <= 16 || pass.experts != 128 || pass.experts_used != 8) { return false; }
+        bool any = false;
+        for (const LinearGroup& g : pass.linears) {
+            if (!g.expert) { continue; }
+            any = true;
+            if (format_of_facts(g.format) != QType::NVFP4 || std::min(g.n, g.k) != 704 ||
+                std::max(g.n, g.k) != 2816) {
+                return false;
+            }
+        }
+        return any;
+    }
+
     // The routed experts a call of `rows` rows reads. A call reads and decodes each once a
     // tile of the rows routed to it, so they are priced as one matrix of them all over the rows of
     // the tiles they run; at the DRAM rate of their bytes where that has no price. The matrix is
@@ -508,6 +527,8 @@ struct StepPrices::Impl {
         const double share =
             moe_read_fraction(pass, moe_chain_rows(rows / streams, sides), streams);
         const double read  = std::max(1.0, share * pass.experts);
+        const double bytes = share * pass.expert_bytes * pass.expert_runs / card.dram_bytes_per_s;
+        if (grouped_experts(pass, rows)) { return {.seconds = bytes, .work = bytes}; }
         const auto tiles   = moe_expert_tiles(double(rows) * pass.experts_used / read);
         const auto seconds = [&](std::int64_t size) {
             const auto banks = experts_of(pass, size, card);
@@ -525,11 +546,7 @@ struct StepPrices::Impl {
             static_cast<std::int64_t>(std::bit_floor(static_cast<std::uint64_t>(read)));
         const double few  = seconds(below);
         const double more = few > 0 ? seconds(2 * below) : 0;
-        if (more <= 0) {
-            const double bytes =
-                share * pass.expert_bytes * pass.expert_runs / card.dram_bytes_per_s;
-            return {.seconds = bytes, .work = bytes};
-        }
+        if (more <= 0) { return {.seconds = bytes, .work = bytes}; }
         const double all = std::lerp(few, more, read / double(below) - 1);
         return {.seconds = all, .work = std::clamp((more - few) * read / double(below), 0.0, all)};
     }

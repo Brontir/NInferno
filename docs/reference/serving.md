@@ -122,7 +122,7 @@ Refusals come before any weight is downloaded. Each says what to do instead:
   state count is `max(8, 2 * private continuations)` (an endpoint
   and an edit point for each conversation).
   Beyond the tier the server pins one state's size more for each request it serves at once
-  (`--max-concurrency`), 0.5 GiB for eight requests of Qwen3.5 9B with its DFlash drafter: room for
+  (`--max-concurrency`), two at least, 0.5 GiB for eight requests of Qwen3.5 9B with its DFlash drafter: room for
   copies of the states that move there next, so that no request waits for them. They come after the
   tier and never make it smaller. Where the host cannot spare them under the same limit, the server
   makes do with fewer, or none, and starts all the same.
@@ -2212,7 +2212,7 @@ not take at startup.
 |---|---|---:|
 | `--no-prefix-reuse` | disable compatible-prefix caching | prefix reuse on |
 | `--device-state-slots N` | extra Device checkpoint StateImages beyond the active-lane guarantee | up to `2 * max-concurrency` |
-| `--host-state-slots N` | pinned Host StateImage capacity; one more image is pinned for the copy that runs ahead of the next request, where the host can spare it | `max(8, 2 * private continuations)`, scaled with Host KV to what the host can pin when neither is given |
+| `--host-state-slots N` | pinned Host StateImage capacity; an image for each of `--max-concurrency`, two at least, is pinned beyond it for the copies that run ahead of the next requests, where the host can spare them | `max(8, 2 * private continuations)`, scaled with Host KV to what the host can pin when neither is given |
 | `--host-kv-mib N` | shared pinned Host Main/Backend KV byte capacity in MiB | `8192`, scaled likewise |
 | `--max-private-continuations N` | private continuation descriptor capacity | `max(2 * max-concurrency, max-concurrency + 8)` |
 | `--max-shared-prefixes N` | Engine-wide shared stable-prefix descriptor capacity | `max(max-concurrency, 7, cached Device states + Host state slots)`, the latter at most 256: every StateImage a cached prefix can hold (the requested counts, before the Host fit), so the count never binds before memory does |

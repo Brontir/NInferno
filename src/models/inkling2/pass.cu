@@ -69,12 +69,27 @@ std::size_t Pass::work_bytes(const Model& model, std::int32_t columns) {
     return per_column * columns + moe + (std::size_t(64) << 20);
 }
 
+bool Pass::binds(const Bindings& bound, std::int32_t tokens) const {
+    const auto slots = [&](std::size_t count) { return count == static_cast<std::size_t>(slots_); };
+    if (bound.parts.empty()) {
+        return bound.batch >= 1 && tokens % bound.batch == 0 && slots(bound.kv.size()) &&
+               slots(bound.conv.size());
+    }
+    std::int64_t columns = 0;
+    for (const PromptPart& part : bound.parts) {
+        if (part.pieces.empty() || !slots(part.kv.size())) { return false; }
+        for (const ConvPiece& piece : part.pieces) {
+            if (piece.columns < 1 || !slots(piece.conv.size())) { return false; }
+            columns += piece.columns;
+        }
+    }
+    return columns == tokens && bound.batch == 1 && bound.stored.data == nullptr;
+}
+
 Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& positions,
                      const Bindings& bound, cudaStream_t s, const speculation::FeatureTap* tap) {
     const std::int32_t n = tokens.ne[0], B = bound.batch;
-    if (n < 1 || B < 1 || n % B != 0 || positions.ne[0] != n ||
-        bound.kv.size() != static_cast<std::size_t>(slots_) ||
-        bound.conv.size() != static_cast<std::size_t>(slots_)) {
+    if (n < 1 || positions.ne[0] != n || !binds(bound, n)) {
         throw std::invalid_argument(
             "inkling2: a call takes T * B columns and a binding a visit slot");
     }
@@ -82,7 +97,32 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                            tap->sink.ne[1] != n)) {
         throw std::invalid_argument("inkling2: a tap names every visit and the final norm");
     }
-    const std::int32_t T = n / B;
+
+    // What keeps a state runs a span of columns at a time: the whole call of B rows, or one prompt
+    // of several. Its convolutions run by piece.
+    struct Piece {
+        std::span<const ops::Inkling2ConvState> conv;
+        std::int32_t slot, first, columns; // columns of the call
+    };
+
+    struct Span {
+        std::span<const ops::Gemma4KvLayer> kv;
+        std::vector<Piece> pieces;
+        std::int32_t first, columns, row_tokens; // T of its B rows
+    };
+
+    std::vector<Span> spans;
+    if (bound.parts.empty()) { spans.push_back({bound.kv, {{bound.conv, 0, 0, n}}, 0, n, n / B}); }
+    for (std::int32_t at = 0; const PromptPart& part : bound.parts) {
+        Span span{part.kv, {}, at, 0, 0};
+        for (const ConvPiece& piece : part.pieces) {
+            span.pieces.push_back({piece.conv, piece.slot, at, piece.columns});
+            at += piece.columns;
+        }
+        span.columns = span.row_tokens = at - span.first;
+        spans.push_back(std::move(span));
+    }
+    const bool whole = spans.size() == 1 && spans.front().pieces.size() == 1;
     const auto H = c_.hidden_size, D = c_.head_dim, Hq = c_.query_heads, Hkv = c_.kv_heads,
                Dr = c_.rel_width;
     const auto KV = D * Hkv;
@@ -142,12 +182,54 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         ops::rmsnorm(x, w, c_.rms_norm_eps, false, out, s);
         return out;
     };
-    // The slot's convolution state from channel `offset` on, for this call.
-    const auto conv_at = [&](std::int32_t slot, std::int32_t offset) {
-        ops::Inkling2ConvState st = bound.conv[static_cast<std::size_t>(slot)].from(offset);
-        st.positions              = static_cast<const std::int32_t*>(positions.data);
+    // The slot's convolution state from channel `offset` on, for a piece of this call.
+    const auto conv_at = [&](const Piece& piece, std::int32_t slot, std::int32_t offset) {
+        ops::Inkling2ConvState st = piece.conv[static_cast<std::size_t>(slot)].from(offset);
+        st.positions              = static_cast<const std::int32_t*>(positions.data) + piece.first;
         st.stored                 = static_cast<const std::int32_t*>(bound.stored.data);
         return st;
+    };
+    // run(piece) over a span's pieces. A later one's ring first takes the `channels` from `offset`
+    // on of the ring that the one before it has just left.
+    const auto by_piece = [&](const Span& span, std::int32_t slot, std::int32_t offset,
+                              std::int32_t channels, const auto& run) {
+        const Piece* before = nullptr;
+        for (const Piece& piece : span.pieces) {
+            if (before != nullptr) {
+                const auto from = conv_at(*before, slot, offset), to = conv_at(piece, slot, offset);
+                const auto ring = [](const ops::Inkling2ConvState& st, std::int32_t at) {
+                    return static_cast<__nv_bfloat16*>(st.data) + st.slot_stride * at;
+                };
+                check(cudaMemcpy2DAsync(ring(to, piece.slot), std::size_t(to.stride) * 2,
+                                        ring(from, before->slot), std::size_t(from.stride) * 2,
+                                        std::size_t(channels) * 2, std::size_t(to.rows),
+                                        cudaMemcpyDeviceToDevice, s),
+                      "convolution history");
+            }
+            run(piece);
+            before = &piece;
+        }
+    };
+    // `rows` values a column of `t`, from column `first` on: [rows, T, B].
+    const auto columns_of = [&](const Tensor& t, std::int32_t rows, std::int32_t first,
+                                std::int32_t T) {
+        const std::int32_t batch = bound.parts.empty() ? B : 1;
+        return Tensor(static_cast<__nv_bfloat16*>(t.data) + std::size_t(first) * rows, DType::BF16,
+                      {rows, T, batch});
+    };
+    // A static convolution of x [H, n] with its residual, span by span.
+    const auto filter = [&](const Tensor& x, const Tensor& weight, std::int32_t slot,
+                            std::int32_t offset, const Tensor& to, const Tensor* residual) {
+        for (const Span& span : spans) {
+            by_piece(span, slot, offset, H, [&](const Piece& piece) {
+                const std::int32_t T = whole ? span.row_tokens : piece.columns;
+                const Tensor in      = columns_of(x, H, piece.first, T);
+                Tensor out           = columns_of(to, H, piece.first, T), skip;
+                if (residual != nullptr) { skip = columns_of(*residual, H, piece.first, T); }
+                ops::inkling2_conv(in, weight, Tensor(), 1, conv_at(piece, slot, offset), out, s,
+                                   residual != nullptr ? &skip : nullptr);
+            });
+        }
     };
     const auto give = [&](std::size_t place, const Tensor& x) {
         const std::int32_t slot = tap != nullptr ? tap->slots[place] : -1;
@@ -309,61 +391,76 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         see("node_15", k);
         see("node_30", q);
         see("node_65", sink);
-        Tensor q3(q.data, DType::BF16, {D, Hq, n}), k3(k.data, DType::BF16, {D, Hkv, n});
-        Tensor v3(vv.data, DType::BF16, {D, Hkv, n}), r3(r.data, DType::BF16, {Dr, Hq, n});
-        const ops::Gemma4KvLayer& kv = bound.kv[static_cast<std::size_t>(v.slot)];
-        // Only the observer sees the prepared K/V columns in the frame.
-        // Keep the short call's in-place prepare and the filter fusion.
-        const bool append =
-            !observe && D == 128 && Dr == 16 && Hkv >= 2 && Hkv <= 16 && kv.k.dtype == DType::BF16;
-        const ops::Inkling2PrepareParams prep{
-            c_.qk_clip,         c_.rel_clip, c_.rms_norm_eps,        c_.log_scale_alpha,
-            c_.log_scale_floor, full,        append ? &kv : nullptr, T};
-        const auto ks = conv_at(v.slot, 0), vs = conv_at(v.slot, KV);
-        if (!ops::try_inkling2_conv_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
-                                            positions, prep, T, L.key_conv, L.value_conv, ks, vs,
-                                            s)) {
-            Tensor ktaps, vtaps;
-            if (full) {
-                ktaps = tmp(Hkv * c_.conv_taps), vtaps = tmp(Hkv * c_.conv_taps);
-                project(hk, L.key_taps, ktaps, work, s);
-                project(hv, L.value_taps, vtaps, work, s);
+        const bool stores =
+            !observe && D == 128 && Dr == 16 && Hkv >= 2 && Hkv <= 16; // the prepare may
+        Tensor context = tmp(Hq * D), ktaps, vtaps;
+        for (const Span& span : spans) {
+            const std::int32_t m = span.columns, T = span.row_tokens, batch = m / T;
+            // The span's columns of t, [width, heads, m].
+            const auto of = [&](const Tensor& t, std::int32_t width, std::int32_t heads) {
+                return Tensor(static_cast<__nv_bfloat16*>(t.data) +
+                                  std::size_t(span.first) * width * heads,
+                              DType::BF16, {width, heads, m});
+            };
+            Tensor q3 = of(q, D, Hq), k3 = of(k, D, Hkv), v3 = of(vv, D, Hkv), r3 = of(r, Dr, Hq);
+            const Tensor at              = positions.slice(0, span.first, m);
+            const ops::Gemma4KvLayer& kv = span.kv[static_cast<std::size_t>(v.slot)];
+            // Only the observer sees the prepared K/V columns in the frame.
+            // Keep the short call's in-place prepare and the filter fusion.
+            const bool append = stores && kv.k.dtype == DType::BF16;
+            const ops::Inkling2PrepareParams prep{
+                c_.qk_clip,         c_.rel_clip, c_.rms_norm_eps,        c_.log_scale_alpha,
+                c_.log_scale_floor, full,        append ? &kv : nullptr, T};
+            const Piece& all = span.pieces.front();
+            if (span.pieces.size() > 1 ||
+                !ops::try_inkling2_conv_prepare(
+                    q3, k3, v3, r3, L.query_clip, L.relative_clip, at, prep, T, L.key_conv,
+                    L.value_conv, conv_at(all, v.slot, 0), conv_at(all, v.slot, KV), s)) {
+                if (full && ktaps.data == nullptr) {
+                    ktaps = tmp(Hkv * c_.conv_taps), vtaps = tmp(Hkv * c_.conv_taps);
+                    project(hk, L.key_taps, ktaps, work, s);
+                    project(hv, L.value_taps, vtaps, work, s);
+                }
+                by_piece(span, v.slot, 0, 2 * KV, [&](const Piece& piece) {
+                    const std::int32_t rows = whole ? T : piece.columns;
+                    const auto taps         = [&](const Tensor& t) {
+                        return full ? columns_of(t, Hkv * c_.conv_taps, piece.first, rows)
+                                            : Tensor();
+                    };
+                    Tensor k_rows = columns_of(k, KV, piece.first, rows),
+                           v_rows = columns_of(vv, KV, piece.first, rows);
+                    ops::inkling2_conv_pair(k_rows, L.key_conv, taps(ktaps),
+                                            conv_at(piece, v.slot, 0), v_rows, L.value_conv,
+                                            taps(vtaps), conv_at(piece, v.slot, KV), Hkv, s);
+                });
+                if (append && m > 128) {
+                    ops::inkling2_prepare_to_cache(q3, k3, v3, r3, L.query_clip, L.relative_clip,
+                                                   at, prep, s);
+                } else {
+                    ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
+                                                    at, prep, s);
+                }
             }
-            {
-                Tensor k_rows = k.view({KV, T, B}), v_rows = vv.view({KV, T, B});
-                const Tensor kt = full ? ktaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
-                const Tensor vt = full ? vtaps.view({Hkv * c_.conv_taps, T, B}) : Tensor();
-                ops::inkling2_conv_pair(k_rows, L.key_conv, kt, ks, v_rows, L.value_conv, vt, vs,
-                                        Hkv, s);
-            }
-            if (append && n > 128) {
-                ops::inkling2_prepare_to_cache(q3, k3, v3, r3, L.query_clip, L.relative_clip,
-                                               positions, prep, s);
-            } else {
-                ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
-                                                positions, prep, s);
-            }
+            const Tensor rows_pos = at.view({T, batch});
+            if (!append)
+                ops::gemma4_kv_append(k3.view({D, Hkv, T, batch}), v3.view({D, Hkv, T, batch}),
+                                      rows_pos, kv, s);
+            Tensor out                = of(context, D, Hq).view({D, Hq, T, batch});
+            auto attention_scope      = work.scope();
+            const std::size_t scratch = ops::inkling2_attention_scratch_bytes(Hq, Hkv, m);
+            const Tensor part =
+                scratch == 0 ? Tensor{}
+                             : work.alloc(DType::FP32, {static_cast<std::int32_t>(scratch / 4)});
+            const Tensor own_gate = of(gate, D, Hq).view({D, Hq, T, batch});
+            ops::inkling2_attention(q3.view({D, Hq, T, batch}), r3.view({Dr, Hq, T, batch}),
+                                    of(sink, Hq, 1).view({Hq, T, batch}), L.relative_bias, kv,
+                                    rows_pos, c_.extent(v.layer), part, out, s,
+                                    observe ? Tensor{} : own_gate);
         }
         see("Qcur-0", q);
         see("Kcur-0", k);
         see("Vcur-0", vv);
         see("Rcur-0", r);
-        const Tensor rows_pos = positions.view({T, B});
-        if (!append)
-            ops::gemma4_kv_append(k.view({D, Hkv, T, B}), vv.view({D, Hkv, T, B}), rows_pos, kv, s);
-        Tensor context = tmp(Hq * D);
-        Tensor c4      = context.view({D, Hq, T, B});
-        {
-            auto scope                = work.scope();
-            const std::size_t scratch = ops::inkling2_attention_scratch_bytes(Hq, Hkv, n);
-            const Tensor part =
-                scratch == 0 ? Tensor{}
-                             : work.alloc(DType::FP32, {static_cast<std::int32_t>(scratch / 4)});
-            ops::inkling2_attention(q.view({D, Hq, T, B}), r.view({Dr, Hq, T, B}),
-                                    sink.view({Hq, T, B}), L.relative_bias, kv, rows_pos,
-                                    c_.extent(v.layer), part, c4, s,
-                                    observe ? Tensor{} : gate.view({D, Hq, T, B}));
-        }
         if (observe) {
             see("kqv_out-0", context);
             ops::sigmoid_mul(gate, context, s);
@@ -374,14 +471,8 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         see("node_84", attn);
         const bool start = v.layer % c_.block_size == 0;
         Tensor x         = start ? attn : P(kX);
-        {
-            Tensor a_rows   = attn.view({H, T, B});
-            Tensor residual = cur.view({H, T, B});
-            const bool add  = !start && !observe;
-            Tensor to       = add ? x.view({H, T, B}) : a_rows;
-            ops::inkling2_conv(a_rows, L.output_conv, Tensor(), 1, conv_at(v.slot, 2 * KV), to, s,
-                               add ? &residual : nullptr);
-        }
+        const bool add   = !start && !observe;
+        filter(attn, L.output_conv, v.slot, 2 * KV, add ? x : attn, add ? &cur : nullptr);
         see("ffn_inp-0", attn);
 
         // A block starts a new stream. Outside a block boundary the filter
@@ -426,16 +517,17 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
             auto moe_scope = work.scope();
             WorkspaceArena scratch(work.alloc_bytes(
                 std::max<std::size_t>(ops::moe_workspace_bytes(L.moe, L.moe_config, n, n), 256)));
-            Tensor residual = x.view({H, T, B}), to = out.view({H, T, B});
-            const auto state = conv_at(v.slot, 2 * KV + H);
-            if (observe) {
+            if (observe || !whole) {
                 ops::moe(fn, L.moe, L.moe_config, ops::MoeEpilogue::Store, y, scratch, s);
                 see("ffn_moe_out-0", y);
-                Tensor y_rows = y.view({H, T, B});
-                ops::inkling2_conv(y_rows, L.ffn_conv, Tensor(), 1, state, to, s, &residual);
+                filter(y, L.ffn_conv, v.slot, 2 * KV + H, out, &x);
             } else {
-                ops::inkling2_moe_conv(fn, L.moe, L.moe_config, y, scratch, L.ffn_conv, state,
-                                       residual, to, s);
+                const Span& all = spans.front();
+                const auto rows = all.row_tokens;
+                Tensor residual = columns_of(x, H, 0, rows), to = columns_of(out, H, 0, rows);
+                ops::inkling2_moe_conv(fn, L.moe, L.moe_config, y, scratch, L.ffn_conv,
+                                       conv_at(all.pieces.front(), v.slot, 2 * KV + H), residual,
+                                       to, s);
             }
         }
         cur = out;
