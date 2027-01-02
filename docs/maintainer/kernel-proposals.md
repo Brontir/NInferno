@@ -115,6 +115,25 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and slot permutations, byte equality throughout. The R8
   fused epilogue keeps its previous code.
 
+### Filter and append four Inkling KV rows from immutable projections
+
+- **Regime.** Inkling 2 one-piece prompts at D128/Dr16 with at least 129 tokens per sequence, BF16 append and groups of four Q heads. Sliding and dynamic full attention both use the filter. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Reread three raw samples per head and group to run time tiles independently. Keep four rounded rows in shared memory and run the original channel stripes before the cache write. Supply Q and relative rows with the existing query-only launch by stopping it before K. A folded time tile needs no new graph node or workspace.
+- **Prediction.** 0.33 to 0.9 of the two prior launches. Compare with the stronger pending packed-query dispatch where it applies. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 784 target cases, median stage time moved from
+  33.9627 to 19.3577 us. The geometric mean paired speedup was 1.816x.
+  The confirmation ranged from 1.321x to 2.472x per GPU.
+  744 cases cleared 1.05x, 0 lost and the weakest reached 1.014x.
+  Both arms passed the independent reference and byte checks.
+
 ### Double-buffer unsaturated 64-row Inkling 2 prompt CTAs
 
 - **Regime.** D128/G3 prompt calls where at most one four-warp CTA is needed per SM and two tile buffers fit. The gap map has no isolated row for this attention-side
