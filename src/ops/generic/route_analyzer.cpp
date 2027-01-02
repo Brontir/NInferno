@@ -637,7 +637,8 @@ constexpr double kL2Held       = 0.7;    // of the L2, what a call's weight or i
 // Whether the law was scored on the call's weights (the engine's own formats, and ggml's blocks
 // where the snapshot has their chain: 560,000 raced calls and the exact experts of a mixture,
 // DECISIONS 317) and on its kernel (sm_70 has other ones). NVFP4 by six matrices at 8 to 32 tokens
-// on three boards (525): 102 calls of the register MMA priced 10 % off (rms), by the round law 22 %.
+// on three boards (525): 102 calls of the register MMA priced 10 % off (rms), by the round law 22
+// %.
 bool queue_scored(const Card& c, QType q, const KernelFacts& r) {
     if (c.cc < 75 || !r.loop || !r.loop->stream || emulated(r)) return false;
     return q == QType::Q4_G64_FP16 || q == QType::Q5_G64_FP16 || q == QType::Q6_G64_FP16 ||
