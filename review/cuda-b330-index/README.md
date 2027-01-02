@@ -2,6 +2,18 @@
 
 50 performance drafts and one separate correctness fix, [#2935](https://github.com/Brontir/NInferno/pull/2935). All changes target master. [Machine-readable results](summary.csv) · [Base and head of each patch](series.tsv) · [Complete metrics](metrics.json)
 
+## Check the totals
+
+From a checkout of this evidence commit, run the following command at the repository root with Python 3.10 or newer. It reads the sibling directories in this tree without a GPU, network access or third-party packages.
+
+~~~bash
+python review/cuda-b330-index/recount.py
+~~~
+
+[The script](recount.py) recalculates the paired ratios, strict ratios where applicable, counts above threshold, losses and minima. It uses the two timing orders per sample from results.csv and the attention confirmation files. For the other kits it uses the per-case observations in cells.csv, including the independent control times when available. It checks all 50 results against metrics.json and permits rounding to three decimal places. It does not rerun correctness tests or GPU timings. Use the individual kits in the table for replay.
+
+I also compiled all 30 CUDA units together from the final master overlay for [SM75](sm75.json) and [SM86](sm86.json). Each JSON file lists the source paths and nvcc exit codes. The local flags used C++20, O3, relaxed constexpr, NDEBUG, NINFERNO_BUILD_ARCH set to the target, NINFERNO_BUILD_ARCH_SPECIFIC, NINFERNO_WITHOUT_NVFP4 and no relocatable device code. These checks complement the incremental SM120a build.
+
 ## Where to start
 
 - Review [#2935](https://github.com/Brontir/NInferno/pull/2935) first. The failing DFlash scale offset was reproduced on five GPUs and checked again with 120 displaced and 40 aligned cases. No timing of a broken path is counted. Test together with [#2933](https://github.com/Brontir/NInferno/pull/2933) and [#2940](https://github.com/Brontir/NInferno/pull/2940).
