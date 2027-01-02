@@ -316,6 +316,21 @@ __global__ void wide_init_kernel(const __nv_bfloat16* __restrict__ e, int h, int
     }
 }
 
+// Replicate a whole token across up to four streams without
+// a 64-bit division per element. A partial last block stays in its row.
+
+__global__ void wide_init_row(const __nv_bfloat16* __restrict__ e, int h, int s,
+                              float* __restrict__ x) {
+    const auto t = static_cast<std::size_t>(blockIdx.y);
+    const auto i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= static_cast<unsigned>(h)) return;
+    const auto start = t * h * s + i;
+    const float v    = __bfloat162float(e[t * h + i]);
+#pragma unroll
+    for (int k = 0; k < 4; ++k)
+        if (k < s) x[start + static_cast<std::size_t>(k) * h] = v;
+}
+
 // x += y (BF16, FP32 sum).
 __global__ void add_kernel(__nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ y,
                            std::size_t n) {
@@ -523,6 +538,12 @@ void wide_step(Tensor& streams, const WidePort* port, const Tensor* u, float max
 void wide_init(const Tensor& embedded, Tensor& streams, cudaStream_t s) {
     const int h = static_cast<int>(embedded.ne[0]);
     const int t = static_cast<int>(embedded.ne[1]);
+    if (t <= 65535 && streams.ne[1] <= 4) {
+        const dim3 grid(1 + (h - 1) / kThreads, t);
+        wide_init_row<<<grid, kThreads, 0, s>>>(cbf(embedded), h, static_cast<int>(streams.ne[1]),
+                                                static_cast<float*>(streams.data));
+        return;
+    }
     wide_init_kernel<<<grid_for(std::size_t(h) * t), kThreads, 0, s>>>(
         cbf(embedded), h, static_cast<int>(streams.ne[1]), t, static_cast<float*>(streams.data));
 }
