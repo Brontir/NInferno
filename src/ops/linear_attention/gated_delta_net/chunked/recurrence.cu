@@ -236,11 +236,16 @@ __device__ __forceinline__ void store_output(const Arguments& args, float (&acc)
     }
 }
 
-template <int DV, class StateT, bool Private>
+template <int DV, class StateT, bool Private, class Inputs = Arguments>
 __global__
 __launch_bounds__(kThreads<DV, Private>, (DV >= 32 ? 2 : 4)) void chunk_recurrence_kernel(
-    Arguments args, const QkChunk* __restrict__ qk_workspace,
+    const __grid_constant__ Inputs inputs, const QkChunk* __restrict__ qk_workspace,
     const ControlChunk* __restrict__ control_workspace) {
+    const auto& args = chunk_input(inputs);
+    if constexpr (std::is_same_v<Inputs, PromptRows>) {
+        qk_workspace += blockIdx.y * args.qk_heads;
+        control_workspace += blockIdx.y * args.value_heads;
+    }
     static_assert(!Private || DV >= 32);
     const auto* state_in = static_cast<const StateT*>(args.state_in);
     auto* state_out      = static_cast<StateT*>(args.state_out);
@@ -584,6 +589,26 @@ void launch_recurrence(const Arguments& args, const QkChunk* qk, const ControlCh
     default:
         return launch<8>(args, qk, control, execution.stream);
     }
+}
+
+void advance_prompts(const PromptRows& batch, int count, const QkChunk* qk,
+                     const ControlChunk* control, cudaStream_t stream) {
+    // Match the single-row full-block path. Keep its arithmetic and state conversion.
+    const auto run = [&]<class StateT>() {
+        constexpr int bytes = sizeof(RecurrenceShared<32, false>);
+        CUDA_CHECK(cudaFuncSetAttribute(chunk_recurrence_kernel<32, StateT, false, PromptRows>,
+                                        cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
+        const dim3 grid(batch.rows[0].value_heads * (kStateDim / 32), count);
+        chunk_recurrence_kernel<32, StateT, false, PromptRows>
+            <<<grid, kThreads<32, false>, bytes, stream>>>(batch, qk, control);
+        CUDA_CHECK(cudaGetLastError());
+    };
+    if (batch.rows[0].state_dtype == DType::BF16)
+        run.template operator()<__nv_bfloat16>();
+    else if (batch.rows[0].state_dtype == DType::FP16)
+        run.template operator()<__half>();
+    else
+        run.template operator()<float>();
 }
 
 } // namespace ninferno::ops::detail::gated_delta_net::chunked
