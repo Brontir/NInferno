@@ -106,6 +106,12 @@ int main() {
         errors += gather(q, 2816, 192);
         errors += gather(q, 4096, 128, 4);
     }
+    for (QType q : {QType::NVFP4, QType::MXFP4}) {
+        errors += gather(q, 4096, 255);
+        errors += gather(q, 4096, 256);
+        errors += gather(q, 2816, 513);
+        errors += gather(q, 4096, 256, 2);
+    }
     errors += gather(QType::Q3_G64_FP16, 130, 23);
     for (QType q : {QType::GGML_Q2_K, QType::GGML_Q3_K}) {
         errors += gather(q, 2048, 511);
