@@ -42,6 +42,11 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
         tables[e]               = base;
         tables[3 * experts + e] = base + 32;
         count[e]                = (7 * e + 2) % 5;
+        // Mix distinct and equal priorities around the saturated
+        // bucket. The full copy order still comes from the CPU sort.
+        if (cached && !pre && experts >= 512) {
+            count[e] = e < 12 ? 126 + (e % 4) : (7 * e + 2) % 17;
+        }
         ids.insert(ids.end(), count[e], e);
     }
     DeviceBuffer input = to_device(ids), table = to_device(tables);
