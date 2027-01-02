@@ -1325,6 +1325,14 @@ int main() {
         failures += run_case(fixture, tokens, true, g4::Route::PrefillA4, g4::A4Input::PerExpert,
                              false, true);
     }
+    // Per-expert encoding feeds both A4 row tiles. Exercise
+    // partial route tiles at different lengths with the same divisors.
+    for (const int tokens : {31, 65, 193}) {
+        for (const bool narrow : {false, true}) {
+            failures += run_case(fixture, tokens, true, g4::Route::PrefillA4,
+                                 g4::A4Input::PerExpert, false, narrow);
+        }
+    }
     failures += check_prefill_token_invariance(fixture, ops::Gemma4MoeActivations::Recorded);
     failures += check_prefill_token_invariance(fixture, ops::Gemma4MoeActivations::A16Only);
     // The invariant route profile: the A16 prefill route at every width, against the oracle at
