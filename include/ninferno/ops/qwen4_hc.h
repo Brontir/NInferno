@@ -162,4 +162,8 @@ void qwen4_hc_combine_bf16(const Tensor& residual, const Tensor& block_out, cons
 void qwen4_hc_group_rmsnorm(const Tensor& residual, const Tensor& weight, float eps, Tensor& out,
                             cudaStream_t stream);
 
+// Materialize just the carried BF16 residual of an unobserved four-stream
+// half-precision Combine head. Same rounding as the int8 form plus widening.
+void qwen4_hc_finish_carry(const Qwen4HcEntryInputs& entry, Tensor& carried, cudaStream_t stream);
+
 } // namespace ninferno::ops
