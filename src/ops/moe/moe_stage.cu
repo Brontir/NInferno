@@ -686,6 +686,33 @@ __global__ __launch_bounds__(kStageThreads) void lend_kernel(StageArgs a, int fi
     }
 }
 
+// Load each owner once. On return an empty slot still needs a source,
+// although none of the table entries will name the copy.
+template <bool Back>
+__global__ __launch_bounds__(kStageThreads) void lend_slots(StageArgs a, int first, int count) {
+    auto* plan = static_cast<StagePlan*>(a.plan);
+    if (Back && threadIdx.x == 0) plan->count = count;
+    for (int i = threadIdx.x; i < count; i += blockDim.x) {
+        const int slot = first + i;
+        const int e    = a.cache.expert_of[slot];
+        auto* const at = a.cache.slot_base + static_cast<std::size_t>(slot) * a.slot_bytes;
+        if constexpr (Back)
+            plan->dst[i] = at;
+        else if (e < 0)
+            continue;
+#pragma unroll
+        for (int q = 0; q < kExpertPlanes; ++q) {
+            if (q >= a.planes) continue;
+            const auto* src = a.chunks[q] > 0 ? bank_plane(a, q, e >= 0 ? e : 0) : nullptr;
+            if constexpr (Back) plan->src[i][q] = src;
+            if (e >= 0) {
+                auto* table                    = const_cast<const std::uint8_t**>(a.tables[q / 3]);
+                table[(q % 3) * a.experts + e] = Back && src ? at + a.at[q] : src;
+            }
+        }
+    }
+}
+
 // The file-backed path only. Up to eight groups share the original
 // grid's 128 KiB of in-flight reads. Each consumes a fixed stripe of
 // the completion queue. No CTA waits for work from another CTA.
@@ -839,7 +866,12 @@ void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream) {
 }
 
 void launch_lend(const StageArgs& args, int first, int count, cudaStream_t stream) {
-    lend_kernel<<<1, kStageThreads, 0, stream>>>(args, first, count, false);
+    // Two full slot warps amortize the serial plane loop.
+    if (count >= 2 * 32) {
+        lend_slots<false><<<1, kStageThreads, 0, stream>>>(args, first, count);
+    } else {
+        lend_kernel<<<1, kStageThreads, 0, stream>>>(args, first, count, false);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -847,7 +879,12 @@ void launch_take_back(const StageArgs& args, int first, int count, int ctas, cud
     if (args.plan == nullptr) {
         throw std::invalid_argument("moe: slots come back by a copy plan");
     }
-    lend_kernel<<<1, kStageThreads, 0, stream>>>(args, first, count, true);
+    // Two full slot warps amortize the serial plane loop.
+    if (count >= 2 * 32) {
+        lend_slots<true><<<1, kStageThreads, 0, stream>>>(args, first, count);
+    } else {
+        lend_kernel<<<1, kStageThreads, 0, stream>>>(args, first, count, true);
+    }
     CUDA_CHECK(cudaGetLastError());
     stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());

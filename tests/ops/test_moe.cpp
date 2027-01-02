@@ -2623,6 +2623,76 @@ int check_sixteens(const Case& c, std::uint32_t seed) {
 
 // Each bank's refusal per stage (#311), from facts of the format alone: no weights are read, so
 // the banks are descriptions at an aligned stand-in address.
+// An offset window straddles the change from plane lanes to slot lanes.
+// Each live plane is one chunk. Empty slots have no table entry on return.
+int check_borrowed_slots() {
+    namespace m     = ops::detail::moe;
+    using Byte      = std::uint8_t;
+    using Ptr       = const Byte*;
+    constexpr int n = 268, planes = 9, stride = planes * 16;
+    DeviceBuffer bank(n * stride), arena(n * stride), owners(n * sizeof(int)),
+        tables(n * planes * sizeof(Ptr)), plan(ops::kMoeStagePlanBytes);
+    const DeviceContext dev;
+    const auto s = dev.stream;
+    m::StageArgs a{};
+    a.experts         = n;
+    a.planes          = planes;
+    a.slot_bytes      = stride;
+    a.cache.slot_base = static_cast<Byte*>(arena.p);
+    a.cache.slots     = n;
+    a.cache.expert_of = static_cast<int*>(owners.p);
+    a.plan            = plan.p;
+    std::vector<int> owner(n);
+    std::vector<Byte> source(bank.bytes);
+    std::iota(source.begin(), source.end(), Byte{0});
+    for (int i = 0; i < n; ++i) owner[i] = i % 5 == 0 ? -1 : n - 1 - i;
+    check(cudaMemcpyAsync(bank.p, source.data(), bank.bytes, cudaMemcpyHostToDevice, s),
+          "cache bank");
+    check(cudaMemcpyAsync(owners.p, owner.data(), owners.bytes, cudaMemcpyHostToDevice, s),
+          "cache owners");
+    for (int q = 0; q < planes; ++q) {
+        if (q % 3 == 0) a.tables[q / 3] = static_cast<Ptr*>(tables.p) + q * n;
+        if (q % 3 == 1) continue;
+        a.cache.bank[q]  = static_cast<Byte*>(bank.p) + 16 * q;
+        a.cache.plane[q] = stride;
+        a.at[q]          = 16 * q;
+        a.chunks[q]      = 1;
+        ++a.chunks_per_expert;
+    }
+    constexpr int first = 4;
+    for (int count : {63, 64, 65, 257}) {
+        check(cudaMemsetAsync(tables.p, 0, tables.bytes, s), "clear cache table");
+        check(cudaMemsetAsync(arena.p, 0xcc, arena.bytes, s), "clear cache slots");
+        m::launch_lend(a, first, count, s);
+        std::vector<Ptr> lent(n * planes), restored(n * planes);
+        std::vector<Byte> bytes(arena.bytes), want(arena.bytes, 0xcc);
+        check(cudaMemcpyAsync(lent.data(), tables.p, tables.bytes, cudaMemcpyDeviceToHost, s),
+              "lent slots");
+        m::launch_take_back(a, first, count, 3, s);
+        check(cudaMemcpyAsync(restored.data(), tables.p, tables.bytes, cudaMemcpyDeviceToHost, s),
+              "returned slots");
+        check(cudaMemcpyAsync(bytes.data(), arena.p, arena.bytes, cudaMemcpyDeviceToHost, s),
+              "restored payload");
+        check(cudaStreamSynchronize(s), "check cache");
+        std::vector<Ptr> expected_lent(n * planes), expected_restored(n * planes);
+        for (int i = first; i < first + count; ++i)
+            for (int q = 0; q < planes; ++q) {
+                if (q % 3 == 1) continue;
+                const int e = owner[i], to = i * stride + 16 * q;
+                std::copy_n(source.data() + std::max(e, 0) * stride + 16 * q, 16, want.data() + to);
+                if (e < 0) continue;
+                expected_lent[q * n + e]     = a.cache.bank[q] + e * stride;
+                expected_restored[q * n + e] = a.cache.slot_base + to;
+            }
+        if (lent != expected_lent || restored != expected_restored || bytes != want) {
+            std::cerr << "borrowed expert window of " << count
+                      << " slots changed the wrong bytes\n";
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Expert relocation (MoeWeights::gate_up_experts / down_experts: the expert offload's tables).
 // Every expert is copied to a shuffled place, odd ones into mapped pinned host memory, and the
 // banks are zeroed; the call's bytes equal the banks' at each width, under the plan the op picks
@@ -3482,6 +3552,7 @@ int check_cache_prestage() {
     c.shared_gate    = false;
     c.epilogue       = ops::MoeEpilogue::Store;
     if (filtered_out(c.label)) { return 0; }
+    if (check_borrowed_slots() != 0) return 1;
     constexpr std::int32_t kWide = 128; // 16 assignments an expert: a prompt's call
     const auto x = random_bf16(static_cast<std::size_t>(kWide) * c.hidden, 71, -1.0, 1.0);
     std::vector<Layer> layers;
