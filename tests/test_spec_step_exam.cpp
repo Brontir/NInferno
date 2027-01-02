@@ -23,8 +23,8 @@
 //     "open" in steady.json). They are priced and printed every run and judged by none of the
 //     above; once their source would hold its limits of time and choice with them the exam fails,
 //     until they stand among its own cells;
-//   - the constants themselves: a refit gains less than kRefitGain on these cells, and the small
-//     kernels beside the matrices take what profiles of a step show
+//   - the constants themselves: a refit gains less than kRefitGain on these cells or its choices
+//     lose more, and the small kernels beside the matrices take what profiles of a step show
 //     (tests/fixtures/round_cost/beside.json, tools/bench/step_kernels.py).
 //   --fit prints that fit, each board's error at the fit without it, and every cell's error; run it
 //   on a new kernel's cells and carry the constants over. --cells prints the cells and what a law
@@ -36,6 +36,7 @@
 #include "core/machine_facts.h"
 #include "ninferno/ops/head_copy_price.h"
 #include "spec/analyzer_price.h"
+#include "spec/engine_support.h"
 #include "spec/offload_price.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
@@ -228,11 +229,23 @@ std::uint32_t board_of(const nlohmann::json& row) {
     return std::uint32_t(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
 }
 
+// The modes in which a row's server multiplied its whole output head: it had no memory for the
+// bound, or its build none for plain steps ("whole_head": "plain" and drafters' modes).
+sp::ModeSet whole_heads_of(const nlohmann::json& row) {
+    sp::ModeSet out;
+    for (const auto& name : row.value("whole_head", std::vector<std::string>{})) {
+        out.add(name == "plain" ? sp::Mode::None : sp::SpecConfig::parse(name + ":1").mode);
+    }
+    return out;
+}
+
 std::optional<sp::StepTerms>
 terms_of(const Model& file, std::uint32_t board, const std::string& label, std::int32_t streams,
-         ninferno::ActivationMode activations = ninferno::kDefaultActivationMode) {
+         ninferno::ActivationMode activations = ninferno::kDefaultActivationMode,
+         sp::ModeSet whole_heads              = {}) {
     auto card        = sp::card_rates_of_board(board);
     card.activations = activations;
+    card.whole_heads = whole_heads;
     const sp::StepPrices prices(file.facts, card);
     if (label == "plain") { return prices.terms({}, {}, streams); }
     const auto config = sp::SpecConfig::parse(label);
@@ -313,7 +326,7 @@ std::vector<Cell> cells() {
                          .open       = row.value("open", std::string()),
                          .file       = file},
                         terms_of(*file, board_of(row), label, std::stoi(streams),
-                                 activations_of(activations)));
+                                 activations_of(activations), whole_heads_of(row)));
                 }
             }
         }
@@ -500,6 +513,7 @@ sp::Profile at_times(const sp::MeasuredPair& record, const std::map<std::string,
 struct Loss {
     double loss = 0;
     std::string what;
+    std::string choice{}; // whose: source, board, model and count of requests (ranking)
 };
 
 // What the law's choices lose at the counts of requests that were timed.
@@ -595,9 +609,32 @@ Ranking ranking(const std::vector<const Cell*>& cells,
             return label == "plain" || measured.contains(label);
         };
         (is_measured(chosen) && is_measured(fastest) ? out.of_measured : out.of_derived)
-            .push_back({100 * (1 - rate_of_chosen / fastest_rate), what});
+            .push_back(
+                {100 * (1 - rate_of_chosen / fastest_rate), what,
+                 source + " " + board_name(board) + " " + model + " x" + std::to_string(streams)});
     }
     return out;
+}
+
+// What choices lose on the mean by two prices, over those that both let judge, percent.
+std::pair<double, double> mean_losses(const Ranking& one, const Ranking& other) {
+    std::map<std::string, double> of_one;
+    for (const auto* losses : {&one.of_measured, &one.of_derived}) {
+        for (const auto& l : *losses) { of_one[l.choice] = l.loss; }
+    }
+    double first = 0, second = 0;
+    int both = 0;
+    for (const auto* losses : {&other.of_measured, &other.of_derived}) {
+        for (const auto& l : *losses) {
+            const auto at = of_one.find(l.choice);
+            if (at == of_one.end()) { continue; }
+            first += at->second;
+            second += l.loss;
+            ++both;
+        }
+    }
+    const double n = std::max(both, 1);
+    return {first / n, second / n};
 }
 
 sp::GpuKey key_of(std::uint32_t board) {
@@ -650,7 +687,8 @@ Starts starts() {
             }
         }
         const auto board = board_of(row);
-        const auto gpu   = key_of(board);
+        auto gpu         = key_of(board);
+        gpu.whole_heads  = whole_heads_of(row);
         sp::SelectOptions options;
         options.facts         = std::make_shared<sp::RoundFacts>(file->facts);
         options.proposal_rows = file->rows;
@@ -1635,8 +1673,23 @@ int main(int argc, char** argv) {
         std::printf("%zu cells: %.2f %% off within a group and %.2f %% in its level at the shipped "
                     "constants, %.2f and %.2f at a refit\n",
                     fitted.size(), shipped.within, shipped.level, refit.within, refit.level);
-        expect(shipped.within - refit.within < kRefitGain &&
-                   shipped.level - refit.level < 3 * kRefitGain,
+        // The price is there to choose by, so a refit has to lose less there too. On 2.1.2027 one
+        // gained 0.10 within a group, lost 0.17 in the level, moved 129 of 616 starts, and its
+        // choices lost more: 0.19 % for 0.16 % under a steady load, 0.25 % for 0.14 % in the
+        // tunes (DECISIONS 506).
+        std::vector<const Cell*> judged;
+        for (const auto& c : all) {
+            if (c.open.empty()) { judged.push_back(&c); }
+        }
+        const auto [lose, would_lose] =
+            mean_losses(ranking(judged, [](const Cell& c) { return priced(c, kShipped); }),
+                        ranking(judged, [&](const Cell& c) { return priced(c, best); }));
+        std::printf("the choices lose %.3f %% on the mean at the shipped constants, %.3f at a "
+                    "refit\n",
+                    lose, would_lose);
+        const bool closer = shipped.within - refit.within >= kRefitGain ||
+                            shipped.level - refit.level >= 3 * kRefitGain;
+        expect(!closer || would_lose >= lose,
                "the constants of spec/round_cost.h are not these cells' fit (--fit prints it)");
         std::map<std::uint32_t, std::vector<const Cell*>> boards;
         for (const auto* c : fitted) { boards[c->board].push_back(c); }

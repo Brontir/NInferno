@@ -375,6 +375,14 @@ class RelativeSelector(unittest.TestCase):
                                           tokens=24, epilogue="swiglu")])
         self.assertNotIn("ggml_mmq", self.ranked(partial))
 
+    def test_small_zero_point_groups_are_ranked_as_the_raced_ones(self):
+        raced, *small = self.query([projection(self.pci, relative=True, shortlist_candidates=True,
+                                               format=f) for f in ("u4zp", "u4zp64", "u4zp32")])
+        for answer in small:
+            self.assertEqual(answer["fit_tokens"], raced["fit_tokens"])
+            self.assertEqual(answer["relative_abstain"], raced["relative_abstain"])
+            self.assertEqual(bool(self.ranked(answer)), bool(self.ranked(raced)))
+
     def test_fallback_keeps_the_evidence_walk(self):
         # Each abstention names its one reason, and the answer is Evidence's to the field, but for
         # the duel's menu: that route alone, for a shape's own kernel to be timed against.

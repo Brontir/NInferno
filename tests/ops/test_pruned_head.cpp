@@ -21,6 +21,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace ninferno;
@@ -839,6 +840,22 @@ int heard(const Head& head) {
     return 1;
 }
 
+// What the price of a round counts for a call (ops::head_call) is what the op keeps and reads.
+int rule() {
+    int failures = 0;
+    for (const auto& [rows, k] :
+         {std::pair{248320, 4096}, std::pair{262144, 2816}, std::pair{201088, 2880}}) {
+        const auto kept = ops::head_bound_bytes(rows, k);
+        const auto read = ops::head_call(ops::HeadPhase::Verify, QType::BF16, rows, k,
+                                         ops::kPrunedHeadColumns, true);
+        if (read.bound && read.bytes == kept.copy + kept.errors) { continue; }
+        std::cout << "pruned_head: a call over " << rows << " x " << k << " reads "
+                  << kept.copy + kept.errors << " bytes, the rule says " << read.bytes << "\n";
+        ++failures;
+    }
+    return failures;
+}
+
 int every_case() {
     const Head head(normal_values(static_cast<std::size_t>(kRows) * kWidth, 1, 0.02F));
     int failures = 0;
@@ -868,7 +885,7 @@ int every_case() {
 } // namespace
 
 int main() {
-    if (form_rule() != 0) { return 1; }
+    if (rule() + form_rule() != 0) { return 1; }
     if (cuda_unavailable()) { return 0; }
     if (!ops::head_bound_supports(QType::BF16, kRows, kWidth)) {
         std::cout << "pruned_head: no BF16 tensor cores here\n";

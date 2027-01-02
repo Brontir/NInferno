@@ -53,6 +53,9 @@ inline constexpr HeadCopyLaw kHeadCopyFourTiles{4.580, 40, 0.1504, 0.002077, 0.1
     return tiles == 1 ? kHeadCopyOneTile : tiles == 2 ? kHeadCopyTwoTiles : kHeadCopyFourTiles;
 }
 
+// A row kept lies alone among others and takes this many times its share of the whole head's time.
+inline constexpr float kLoneHeadRow = 1.5F;
+
 // The share of a whole BF16 head's time that is left once the copy is read and the bars are taken:
 // what the kept rows may cost. 0.57 where a fact of the board is missing.
 [[nodiscard]] inline double head_copy_leaves(double rows, double k, std::int32_t columns,

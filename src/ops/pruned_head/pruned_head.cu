@@ -16,6 +16,7 @@
 #include "ops/pruned_head/pruned_head_launch.h"
 
 #include "core/device.h"
+#include "ninferno/ops/head_copy_price.h"
 #include "ops/common/math.h"
 #include "ops/common/warp.cuh"
 #include "ops/generic/generic_gemm.cuh"
@@ -182,7 +183,7 @@ __device__ __forceinline__ bool needs_every_row(const SamplingConfig& cfg) {
 // Publish the count nonetheless, so that credit and rest evolve as before.
 __device__ __forceinline__ bool forced_head(const PrunedHeadCall& a) {
     return a.reading.configs && needs_every_row(a.reading.configs[0]) &&
-           kLoneRow * static_cast<float>(a.reading.token_domain) / static_cast<float>(a.rows) >
+           kLoneHeadRow * static_cast<float>(a.reading.token_domain) / static_cast<float>(a.rows) >
                1.0F;
 }
 
@@ -538,7 +539,7 @@ __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadC
     const int token0 = static_cast<int>(blockIdx.y) * NT * 8;
     // All rows are quicker than most of them, which lie alone.
     const int kept                   = *a.count;
-    const float cost = kLoneRow * static_cast<float>(kept) / static_cast<float>(a.rows);
+    const float cost = kLoneHeadRow * static_cast<float>(kept) / static_cast<float>(a.rows);
     const bool all   = kCopy || kept < 0 || cost > 1.0F;
     [[maybe_unused]] const int count = all ? a.rows : kept;
     if (!kCopy && kept >= 0 && blockIdx.x + blockIdx.y + threadIdx.x == 0) {
