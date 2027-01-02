@@ -720,6 +720,25 @@ __device__ inline void sampling_stage_mask_words(const SamplingConfig& c, int co
     __syncthreads();
 }
 
+// A partial CTA owns exactly four aligned mask vectors. Fold an
+// emptiness check into the same barrier that publishes the words.
+// Padding bits may force the full path, never a false empty tile.
+__device__ __forceinline__ bool sampling_stage_tile_mask(const SamplingConfig& c, int column,
+                                                         int tile, std::uint32_t* stage) {
+    static_assert(kSamplerPartialTileItems == 512);
+    unsigned any = 0;
+    if (threadIdx.x < 4) {
+        const int group = tile * 4 + threadIdx.x;
+        const auto* row = c.token_mask + static_cast<std::int64_t>(column) * c.token_mask_words;
+        const auto x    = group < (c.token_mask_words >> 2)
+                              ? __ldcv(reinterpret_cast<const uint4*>(row) + group)
+                              : make_uint4(0u, 0u, 0u, 0u);
+        reinterpret_cast<uint4*>(stage)[threadIdx.x] = x;
+        any                                          = x.x | x.y | x.z | x.w;
+    }
+    return __syncthreads_or(any != 0);
+}
+
 __device__ __forceinline__ float sampling_staged_logit(float raw, int v, const SamplingConfig& c,
                                                        const std::uint32_t* stage, int stage_first,
                                                        const SamplingRoundPrefix& prefix = {}) {

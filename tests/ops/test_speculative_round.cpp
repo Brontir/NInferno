@@ -1228,7 +1228,7 @@ private:
 };
 
 int masked_accept_case(int physical_rows, int token_domain, float temperature,
-                       bool all_drafts_valid) {
+                       bool all_drafts_valid, bool sparse = false) {
     constexpr int k       = 3;
     constexpr int columns = k + 1;
     const int words       = ((((token_domain + 31) / 32) + 7) & ~7);
@@ -1251,7 +1251,13 @@ int masked_accept_case(int physical_rows, int token_domain, float temperature,
     MappedMaskWords release(1);
     for (int column = 0; column < columns; ++column) {
         std::uint32_t* row = masks.host() + static_cast<std::size_t>(column) * words;
-        for (int token = 0; token < token_domain; ++token) { row[token >> 5] |= 1u << (token & 31); }
+        if (sparse) {
+            constexpr int allowed[] = {6, 7, 11, 13};
+            row[0]                  = 1u << allowed[column];
+        } else {
+            for (int token = 0; token < token_domain; ++token)
+                row[token >> 5] |= 1u << (token & 31);
+        }
     }
     const auto disallow = [&](int column, int token) {
         masks.host()[static_cast<std::size_t>(column) * words + (token >> 5)] &=
@@ -1264,7 +1270,7 @@ int masked_accept_case(int physical_rows, int token_domain, float temperature,
 
     ops::SamplingConfig config{};
     config.temperature        = temperature;
-    config.top_k              = 1;
+    config.top_k              = sparse ? 33 : 1;
     config.seed               = 0x5eed;
     config.token_mask         = masks.device();
     config.token_mask_release = release.device();
@@ -1583,6 +1589,10 @@ int main(int argc, char** argv) {
         for (float temperature : {0.0f, 1.0f}) {
             for (bool all_valid : {false, true}) {
                 failures += masked_accept_case(physical_rows, token_domain, temperature, all_valid);
+                // Only one allowed id in the first tile. The final tile
+                // has one real token and 511 padding positions.
+                if (token_domain > 64)
+                    failures += masked_accept_case(131584, 131073, temperature, all_valid, true);
             }
         }
     }

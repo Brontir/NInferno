@@ -134,6 +134,29 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   prompts. Keep the existing observer boundary and short path.
   This times preparation and append only.
 
+### Emit empty constrained sampling tiles without a sort
+
+- **Regime.** Constrained BF16 sampling during decode and speculative verification, 131072
+  through 262144 logits, 512 candidates per tile, SM75 through SM120. Sparse masks admitting at
+  most 64 scattered ids per column or a single contiguous interval of up to 1024 ids.
+- **Counted law.** One CTA still reads 1024 bytes of BF16 scores plus any bias or counts on
+  every fully banned tile. With 64 scattered ids and 256 or more tiles at least 75% of tiles
+  admit nothing. The 16 words are already staged. Vote on the four vectors in the publishing
+  barrier and emit the first ids at minus infinity when empty.
+- **Prediction.** Expect 15 to 45% off the full partial kernel at support 5 to 64, less on
+  singletons. Compare uniform allowed, half-dense and unmasked rows separately.
+- **Check.** Compare every stored tile rank with stock and a separate host partial sort. Include
+  last tiles with padding, released device-resident masks, bias and no-mask controls. Validate
+  counters and support-one storage for both samplers. Require exact results and a conservative
+  gain of 5% across the primary grid on at least two GPUs. Reject repeatable control regressions
+  above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 3 GPUs gave 47.264 to 14.354 us, 3.293x paired and 3.286x
+  against the faster stock repeat. 1077/1080 primary cells reached 1.05x, 3 were slower. The
+  lowest primary ratio was 0.993x on RTX 5070 Ti at `131072_0_1_1_64`. Other confirmation
+  groups include full 0.999x paired and 0.997x strict (411/540 slower, minimum 0.965x), plain
+  0.999x paired and 0.996x strict (346/540 slower, minimum 0.973x), singleton 1.260x paired
+  and 1.253x strict (173/576 slower, minimum 0.945x).
+
 ### Let the Inkling 2 prompt warps walk bias, scores and values without meeting
 
 Before measuring at 67c01e161 (#2493 and #2510). A CTA on a wide
