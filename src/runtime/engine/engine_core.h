@@ -1197,7 +1197,8 @@ private:
 
             const std::uint32_t lane = *selected;
             const auto request       = slots_[lane];
-            // An answer with a dictated end: the sequence still stands where its last round left it.
+            // An answer with a dictated end: the sequence still stands where its last round left
+            // it.
             const bool dictated = request->dictated != 0;
             if (!request->is_model_finished() || request->capture_pending || !request->sequence ||
                 !request->lane || request->lane->value != lane ||
@@ -1601,8 +1602,8 @@ private:
         PublishedOutput published;
         OutputDecision decision;
         if (!read_output(*request, [&] {
-                decision = request->output.preview_model(tokens, request->budget->remaining(),
-                                                         request->budget->limit_reason());
+                decision  = request->output.preview_model(tokens, request->budget->remaining(),
+                                                          request->budget->limit_reason());
                 published = request->output.commit_preview();
             })) {
             request->model_state = EngineRequestState::DecodeReady; // it ends at the next boundary
