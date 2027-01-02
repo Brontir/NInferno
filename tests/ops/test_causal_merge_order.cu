@@ -662,6 +662,27 @@ int main() {
             causal_case<true, true, false, false>(c, b);
         }
     }
+    // A dense inverse-rotation grid takes the register path below
+    // five splits. Include a short live window and one empty row.
+    for (int cap : {1, 3, 4, 5}) {
+        for (bool aligned : {false, true}) {
+            const Case c{"rotation register",
+                         cap,
+                         cap,
+                         12,
+                         3,
+                         false,
+                         aligned,
+                         aligned ? aligned_positions(cap, 12, 3) : window_positions(cap, 12, 3),
+                         {0, 7, 12}};
+            Buffers b;
+            if (!fill(c, ++seed, b)) return 1;
+            if (aligned)
+                causal_case<true, true, true, true>(c, b);
+            else
+                causal_case<true, true, true, false>(c, b);
+        }
+    }
     for (int capacity : {7, 8, 9, 10, 12, 14, 15, 16, 17}) {
         for (int splits : {1, capacity}) {
             const Case c{"one statistics warp",          splits, capacity, 3, 2, true, false,

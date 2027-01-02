@@ -10966,6 +10966,28 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   types was 0.961×. Changing the shared reservation alone explains
   little. These measurements cover the recurrence only.
 
+### Keep short inverse attention folds in the rotating warp
+
+- **Regime.** K8V4 and NVFP4 D256 inverse row merge up to four split slots, with at least three query rows per SM. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  common/causal_merge.cuh at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The single warp can keep all eight columns per lane through the
+  Hadamard transform. At least three such CTAs per SM are needed to
+  mask the longer individual load dependency. An initial sweep under
+  one row per SM lost up to 9%. Keep that grid on the staged CTA.
+- **Prediction.** 0.60 to 0.85 of the old stage time on filled grids. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 4642 target cases, median stage time moved from
+  5.2480 to 2.6880 us. The geometric mean paired speedup was 1.975x.
+  The confirmation ranged from 1.517x to 2.391x per GPU.
+  4567 cases cleared 1.05x, 10 lost and the weakest reached 0.760x.
+  Both arms passed the independent reference and byte checks.
+
 ### Combine the short static K/V filter and Inkling 2 attention preparation
 
 - **Regime and cost.** For T1–7 at D128 and relative width 16, avoid
