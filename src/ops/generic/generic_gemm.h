@@ -1006,7 +1006,8 @@ struct BuildManifest {
 
 // The bytes a Volta prefill call of up to max_tokens tokens decodes its weight into for CUTLASS's
 // sm_70 GEMM (0 on a GPU with tensor mma.sync, below the CUTLASS threshold, or for a format
-// without a tiled codec). A caller that sizes its own workspace for an owned shape takes the max
+// without a tiled codec); where every such call runs the HMMA kernel, which decodes none, the bytes
+// of its staged activation. A caller that sizes its own workspace for an owned shape takes the max
 // with it, or the call falls back to the tiled kernel. `rows`: the output rows (SwiGLU's gate rows,
 // decoded with the up rows).
 [[nodiscard]] std::size_t volta_prefill_workspace_bytes(QType qtype, std::int32_t rows,

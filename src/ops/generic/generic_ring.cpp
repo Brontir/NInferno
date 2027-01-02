@@ -203,7 +203,7 @@ std::size_t ring_signal_bytes() {
                 for (const int k : {2 * kRingStageK, kRingAnyK}) {
                     RingLaunch full{.codec = ring_codec(c.codec)};
                     full.tile = ring_schedule_tile(full.codec, schedule, columns, k);
-                    if (!ring_direct(full.codec, full.tile)) continue;
+                    if (!ring_sets_back(full.tile, ring_direct(full.codec, full.tile))) continue;
                     full.grid.ctas =
                         ring_most_ctas(full.codec, {c.group, c.decode}, full.tile, board);
                     most = std::max(most, ring_planes(full, 0).parts);

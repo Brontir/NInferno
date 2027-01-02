@@ -12245,6 +12245,37 @@ dipped to 0.992× there. The timings cover just the operation.
   one to eight chunks. Its worst synthetic full pair measured 0.990×.
   CUDA 13.4.59 matched all 80 other entry points on three targets.
 
+### Experts of few tokens on the FP16 tile
+
+- **Seen.** In a prompt of 20 to 400 tokens an expert has 1 to 12. The FP16 tile multiplied 32 columns
+  for them, and its look-ahead of one run does not cover a read of memory. These calls are 46 % of a
+  prompt of 219 tokens of Qwen3.6 35B UD-IQ3_XXS (RTX 4070 Ti SUPER).
+- **Idea.** #2604 computes the groups of eight columns in use and keeps the sums in registers, for
+  NVFP4 Downs. Every format and stage has the same waste. While a run is multiplied, the same run of
+  the next superblock can be on its way, one read between two products.
+- **Prediction.** A third off these calls, 8 % off such a prompt.
+- **Measured.** A gate and up + Down of 135 tokens 23 to 37 % shorter in one and two bits, 2 to 20 %
+  in three to five (RTX 3060, 3090, 4060 Ti, 4070 Ti SUPER). Such prompts +3 to +18 %. NVFP4 lost up to
+  6 % of a prompt on an RTX 4090 and stays as it was on RTX 40. A list of jobs cut at 16 slots won
+  under 200 tokens and lost over 300, where a busy expert has more: each job looks at its own count.
+  Asking for a whole superblock at once lost in NVFP4, Q5_K and IQ3, and won in IQ2_S, IQ2_XS and, on
+  RTX 50, in the gates of IQ3_S. Several CTAs an SM were up to 31 % slower: L1 cannot hold their lines.
+- **Decision.** 478.
+
+### MXFP4 experts of nine to sixteen tokens in a round
+
+- **Seen.** A drafted round of gpt-oss-20b with eight chats has 64 tokens, eight for each of the 32
+  experts. The step tile took 69 % of it on an RTX 3090. An expert of more than eight tokens had two
+  jobs, and each read and decoded the weights.
+- **Count.** 45 jobs become 32, 29 % fewer bytes and about 19 % fewer instructions.
+- **Prediction.** 857 us a call to 640 or 690.
+- **Measured.** 732 us: a job of 16 slots, each job by its own count. The counters then showed 16 warps an
+  SM that waited for loads, at 68 % of the memory's speed. Asking for the next step ahead gave nothing.
+  By instruction, more than half of the waits were for the four exponents of a step, read one after the
+  other where K is no multiple of 128. Two reads of 16 bits instead, and no check between the groups of
+  two tiles: 640 us, and 6 to 9 % at every width from one token on.
+- **Decision.** Kept on RTX 30 and 40: 495.
+
 ### Half-row bands and full K steps for grouped Inkling controllers
 
 - **Count.** Three rank-64 Down projections at input width 4608

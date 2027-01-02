@@ -33,6 +33,7 @@
 #include "ninferno/ops/segmented_projection.h"
 #include "ops/direct_bf16_weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_table.h"
@@ -185,12 +186,17 @@ struct Layer {
     std::int32_t widest = kWide;
 };
 
-// A whole column tile of ggml's matrix kernel or of the ring's; of the other routes any call.
+// A whole column tile of ggml's matrix kernel or of the ring's, or on Volta the widest call of the
+// HMMA kernel; of the other routes any call.
 std::int32_t reference_tokens(const generic::Problem& problem, const Weight& weight,
                               std::int32_t tokens) {
     const generic::Route route = generic::select_route(problem, weight, tokens, true);
     if (route.family == generic::Family::RingMma) {
         return generic::ring_columns(route.schedule, tokens);
+    }
+    if (!device_class().features.mma_tensor && route.family == generic::Family::RegisterMma &&
+        generic::select_route(problem, weight, kWide, true).family == generic::Family::TiledMma) {
+        return generic::kVoltaHmmaMaxTokens;
     }
     if (route.family != generic::Family::GgmlMmq) return kWide;
     return generic::mmq_column_width(device_class(), problem, tokens);

@@ -94,7 +94,8 @@ void check_issue_1407(void* payload) {
     plain.shared_gate_up  = Weight{};
     plain.shared_down     = Weight{};
     const ops::ScopedPrefillRoutes prefill(true);
-    for (const std::int32_t t : {tokens, 512, 1024}) {
+    // From the widths of a prompt's call that the HMMA kernel leaves to the tiled route on.
+    for (const std::int32_t t : {generic::kVoltaHmmaMaxTokens + 1, 512, 1024}) {
         const auto own = [&](const Weight& m) {
             return generic::workspace_capacity_bytes(
                 {m.qtype, LinearPolicy::A16Only, m.n, m.k, generic::Epilogue::Store}, &m, t, t);

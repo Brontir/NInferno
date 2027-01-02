@@ -987,8 +987,12 @@ int check_single_subtile_down(const Case& c, std::uint32_t seed) {
 int check_invariance(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label)) return 0;
     const Layer l = make_layer(c, seed);
-    const std::int32_t apart =
-        l.has_shared ? test::ring_prefill_tokens(l.weights.shared_down, c.shared_policy) : 0;
+    std::int32_t apart =
+        l.has_shared ? test::narrow_prefill_tokens(l.weights.shared_down, c.shared_policy) : 0;
+    if (l.has_shared && !device_class().features.mma_tensor) { // Volta: by the format of each
+        apart =
+            std::max(apart, test::narrow_prefill_tokens(l.weights.shared_gate_up, c.shared_policy));
+    }
     const std::int32_t wide = 300;
     const auto x        = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 31, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 32, -2.0, 2.0);
@@ -998,8 +1002,8 @@ int check_invariance(const Case& c, std::uint32_t seed) {
     ops::detail::moe::set_staged_router(true);
     int failures = 0;
     const std::pair<std::int32_t, std::int32_t> windows[] = {
-        {0, 1},  {0, 2},  {0, 4},  {0, 8},  {0, 9},     {5, 3},    {31, 7},  {40, 16}, {299, 1},
-        {0, 17}, {0, 64}, {0, 65}, {5, 17}, {100, 200}, {283, 17}, {1, 299}, {17, 130}};
+        {0, 1},  {0, 2},  {0, 4},  {0, 8},  {0, 9},     {5, 3},    {31, 7},  {40, 16},  {299, 1},
+        {0, 17}, {0, 64}, {0, 65}, {5, 17}, {100, 200}, {283, 17}, {1, 299}, {17, 130}, {60, 36}};
     int compared = 0;
     for (const auto [offset, t] : windows) {
         if (t <= apart) continue;
@@ -2557,7 +2561,7 @@ int check_router_route(int H) {
     return failures;
 }
 
-// Keep the gate and down schedules and K order. Two sub-tiles per
+// Keep the gate and down schedules and K order. Four sub-tiles per
 // job force the generic decoder at otherwise identical geometry.
 int check_iq3_block(const Case& c, std::uint32_t seed,
                     const char* schedules = "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16") {
@@ -2565,7 +2569,7 @@ int check_iq3_block(const Case& c, std::uint32_t seed,
     namespace moe   = ops::detail::moe;
     const auto plan = moe::parse_plan(schedules, c.hidden).value();
     auto control    = plan;
-    control.job_columns *= 2;
+    control.job_columns *= 4;
     const Layer l = make_layer(c, seed);
     const auto x  = random_bf16(32U * c.hidden, seed + 21, -1.0, 1.0);
     int failures  = 0;
@@ -2575,7 +2579,42 @@ int check_iq3_block(const Case& c, std::uint32_t seed,
         const auto label = c.label + " full block T=" + std::to_string(t);
         failures += compare_run(c, l, x, {}, 0, t, run, a8_stages(c, plan), label);
         if (ref.out != run.out) {
-            std::cerr << label << ": bytes differ from the two-subtile A16 plan\n";
+            std::cerr << label << ": bytes differ from the four-subtile A16 plan\n";
+            ++failures;
+        }
+    }
+    return failures;
+}
+
+// A round of gpt-oss in jobs of 16 slots: MXFP4's step tile takes a job of more than eight in one
+// CTA, and a token's bytes are those of jobs of eight and of the generic tile's four CTAs a job.
+// The plan asks for such jobs from four slots an expert on.
+int check_sixteens(const Case& c, std::uint32_t seed) {
+    if (filtered_out(c.label + " sixteens")) return 0;
+    namespace moe        = ops::detail::moe;
+    const auto eights    = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16", c.hidden).value();
+    auto sixteens        = eights;
+    auto generic         = eights;
+    sixteens.job_columns = 16;
+    generic.job_columns  = 32;
+    const Layer l        = make_layer(c, seed);
+    const auto x         = random_bf16(80U * c.hidden, seed + 21, -1.0, 1.0);
+    const auto residual  = random_bf16(x.size(), seed + 22, -2.0, 2.0);
+    int failures         = 0;
+    for (const int t : {5, 8, 31, 32, 64, 80}) {
+        const auto label = c.label + " sixteens T=" + std::to_string(t);
+        const Run run    = run_op(c, l, x, 0, t, residual, &sixteens);
+        failures += compare_run(c, l, x, residual, 0, t, run, a8_stages(c, sixteens), label);
+        if (run.out != run_op(c, l, x, 0, t, residual, &eights).out ||
+            run.out != run_op(c, l, x, 0, t, residual, &generic).out) {
+            std::cerr << label << ": bytes differ from jobs of 8 or 32 slots\n";
+            ++failures;
+        }
+        const auto round = moe::select_plan(l.weights, c.config, t, false);
+        const bool step  = build_features().mma_bf16_native && !build_features().mma_mxf4nvf4;
+        if (!round.w4a8() && round.job_columns <= 16 &&
+            round.job_columns != (step && t >= 32 ? 16 : 8)) {
+            std::cerr << label << ": a round's jobs have " << round.job_columns << " slots\n";
             ++failures;
         }
     }
@@ -4023,10 +4062,9 @@ int check_fp16() {
     const auto& d    = device_class();
     const bool older = d.major == 8 && (d.minor == 6 || d.minor == 9);
     // Of four bits and more RTX 50 takes the published int4 alone, and RTX 30 and 40 the others.
-    const auto takes = [&](Q q, bool down) {
+    const auto takes = [&](Q q) {
         if (q == Q::NVFP4 || q == Q::GGML_Q4_K || q == Q::GGML_Q5_K) return older;
         if (u4_zp_group(q) != 0) return d.major == 12;
-        if (q == Q::GGML_IQ3_S && !down) return older;
         return older || d.major == 12;
     };
     Case base;
@@ -4046,12 +4084,12 @@ int check_fp16() {
         const ops::ScopedPrefillRoutes profile(true);
         const Layer l   = make_layer(c, seed);
         const auto plan = ops::detail::moe::select_plan(l.weights, c.config, 130, true);
-        if (plan.fp16_gate_up != takes(c.gate_up, false) ||
-            plan.fp16_down != (down && takes(c.down, true))) {
+        if (plan.fp16_gate_up != takes(c.gate_up) || plan.fp16_down != (down && takes(c.down))) {
             std::cerr << c.label << ": took " << ops::detail::moe::plan_name(plan) << '\n';
             ++failures;
         }
-        failures += check_case(c, seed, {1, 17, 90, 130, 400});
+        // At 17 and 30 tokens most jobs have at most 8 and 16 slots, which narrow_tile takes.
+        failures += check_case(c, seed, {1, 17, 30, 90, 130, 400});
         failures += check_invariance(c, seed);
         // The expert offload does not move the published int4 banks (moe_expert_plane_bytes).
         if (u4_zp_group(c.gate_up) == 0 && u4_zp_group(c.down) == 0) {
@@ -4466,6 +4504,10 @@ int main(int argc, char** argv) {
             failures += check_q20_short(512, 640, true);
             failures += check_q20_short(512, 768, false);
             failures += check_q20_short(2560, 640, true);
+            failures += check_sixteens(oss_like(), 86U);
+            Case half_down  = oss_like(); // five steps of Down for its four warps
+            half_down.inter = 640;
+            failures += check_sixteens(half_down, 87U);
             failures += check_nvfp4_down_shift(448, 2, false);
             failures += check_expert_filter();
             failures += check_nvfp4_down_shift(512, 2, true);
