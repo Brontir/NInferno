@@ -62,10 +62,12 @@ __device__ __forceinline__ void step_tile(const GemmArgs& a, int job, int count,
 #pragma unroll
     for (int n = 0; n < Eights; ++n) {
         const int slot = group + 8 * n;
-        if (slot >= count) break;
-        // The first projection gathers its slots' tokens; Down reads the slots.
-        const int src = S == Stage::Down ? col0 + slot : a.packed_token[col0 + slot];
-        xcol[n] = static_cast<const __nv_bfloat16*>(a.x) + static_cast<std::int64_t>(src) * a.ldx;
+        if (slot < count) {
+            // The first projection gathers its slots' tokens; Down reads the slots.
+            const int src = S == Stage::Down ? col0 + slot : a.packed_token[col0 + slot];
+            xcol[n] =
+                static_cast<const __nv_bfloat16*>(a.x) + static_cast<std::int64_t>(src) * a.ldx;
+        }
     }
     if constexpr (generic::TableOf<Decoder>::value) {
         Decoder::stage();
@@ -124,11 +126,13 @@ __device__ __forceinline__ void step_tile(const GemmArgs& a, int job, int count,
     // One warp per pair of live columns. The lane now selects a row and
     // column, so read the original MMA lane and element for that cell.
     __syncthreads();
-    const int row       = lane & 15;
-    const int first_row = row0 + row * a.row_step;
-    const auto store    = [&](int c) {
+    const int row    = lane & 15;
+    const auto store = [&](int c) {
         if (c >= count) return;
-        const int src = 4 * (row & 7) + (c >> 1) % 4, e = 4 * (c >> 3) + (row >> 3) * 2 + (c & 1);
+        // Of one eight the live columns are the first four warps'.
+        const int src       = 4 * (row & 7) + (Eights == 1 ? warp : (c >> 1) % 4);
+        const int e         = (Eights == 1 ? 0 : 4 * (c >> 3)) + (row >> 3) * 2 + (c & 1);
+        const int first_row = row0 + row * a.row_step;
         // Set s's sum of this cell, with its row's scale and bias: the generic split-K sequence,
         // including the first partial.
         const auto sum = [&](int s) {
@@ -143,11 +147,11 @@ __device__ __forceinline__ void step_tile(const GemmArgs& a, int job, int count,
                 scale = Decoder::row_scale(a.w, r);
             return v * scale + moe_bias(a, moe_bias_row<Relocated>(a, expert, r));
         };
-        auto* cell = static_cast<__nv_bfloat16*>(a.out_bf16) +
-                     static_cast<std::int64_t>(col0 + c) * a.ldo + local + row;
         // The Gate half rounds its activation to BF16. The Up half multiplies
         // the stored value. Keep that intermediate and the original row order.
         if constexpr (S == Stage::Half) {
+            auto* cell = static_cast<__nv_bfloat16*>(a.out_bf16) +
+                         static_cast<std::int64_t>(col0 + c) * a.ldo + local + row;
             *cell = moe_half(a, sum(0), cell);
             return;
         }
@@ -158,7 +162,9 @@ __device__ __forceinline__ void step_tile(const GemmArgs& a, int job, int count,
             y = moe_up_activation(a, sum(0));
         else
             y = sum(0);
-        *cell = __float2bfloat16_rn(y);
+        static_cast<__nv_bfloat16*>(
+            a.out_bf16)[static_cast<std::int64_t>(col0 + c) * a.ldo + local + row] =
+            __float2bfloat16_rn(y);
     };
     store(2 * warp + (lane >> 4));
     if constexpr (8 * Eights > 2 * W) store(2 * (warp + W) + (lane >> 4));
