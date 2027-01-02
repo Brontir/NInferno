@@ -496,14 +496,14 @@ int main() {
             failures += run_case(fixture, "mixed padded block", 16, 8, counts, slots, positions,
                                  0x7A1U, true);
         }
-        for (int width : {17, 81, 85, 86, 97, 128, 129, 256, 257, 2048}) {
+        for (int width : {17, 33, 64, 65, 80, 81, 85, 86, 96, 97, 128, 129, 256, 257, 513, 2048}) {
             fixture.reset_cache();
             std::vector<int> positions(width);
             for (int i = 0; i < width; ++i) positions[i] = 262140 + i;
             failures += run_case(fixture, "prefill W=" + std::to_string(width), width, 1, {width},
                                  {7}, positions, 0x702U);
         }
-        for (int count : {0, 1, 96, 128, 257}) {
+        for (int count : {0, 1, 39, 71, 96, 128, 233, 257, 645}) {
             fixture.reset_cache();
             std::vector<int> positions(2048, -1);
             for (int i = 0; i < count; ++i) positions[i] = 262140 + i;
