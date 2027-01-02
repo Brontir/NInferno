@@ -421,8 +421,16 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "5070 Ti, -8 to +3 on the 4060 Ti. The int8 tile's against the int8 pick's: -64 to +1. A "
      "matrix of 1024 rows is 2 to 15 % slower at 5 to 8 tokens: by its work"},
     {Rule::RingVerify, Basis::Measured, FormatSet{Q::U4_G32_ZP_FP16, Q::U4_G128_ZP_FP16}, 9,
-     "ga102:82sm, ad102:128sm", "RTX 3090, RTX 4090", Evidence::TwoCards,
-     "route-tune --measure-only", "2027-01-02", "TO WRITE"},
+     "ga106:28sm, ga102:82sm, ad104:60sm, ad102:128sm, gb203:70sm",
+     "RTX 3060, RTX 3090, RTX 4070 Ti, RTX 4090, RTX 5070 Ti", Evidence::TwoCards,
+     "route-tune of every int8 route and the tile, twelve matrices of 1024x4096 to 12288x4096 "
+     "SwiGLU (Qwen3.5 4B and 9B, Qwen3 8B), groups of 32 and of 128, T 9 / 12 / 16 / 24 / 32",
+     "2027-01-02",
+     "the int8 tile against the fastest other route where its work is enough. Of 16 M weights and "
+     "more, at 9 to 16 tokens RTX 3060 -26 to -3 %, RTX 3090 -27 to +10, RTX 5070 Ti -26 to +2, at "
+     "24 and 32 -42 to -8. Fewer weights: -16 to +17 and -34 to -1. RTX 40 from 17 tokens on "
+     "(kRingU4ZpTokens). The 16-bit tile is only in calls whose policy has 16 bits: exact keeps "
+     "the register MMA (ring_exact_profile, DECISIONS 497)"},
     {Rule::RingVerify, Basis::Measured, FormatSet{Q::NVFP4}, 9, "ad102:128sm, gb202:170sm",
      "RTX 4090, RTX 5090", Evidence::TwoCards,
      "route-tune of every route for the matrices of Muse Glimmer 1.5 30B (RTX 5090) and Gemma 4 "
