@@ -183,9 +183,9 @@ FrontierLaunches frontier_launches(const GraphRules& rules, const CapturedRound&
         }
         if (model.family == StateFamily::NemotronH) {
             const auto further = [&](std::uint32_t visible, std::uint32_t columns) {
-                return selects(visible) ? ops::dsa_select_launches(static_cast<int>(visible),
-                                                                   static_cast<int>(columns),
-                                                                   rules.multiprocessors) -
+                return selects(visible) ? ops::dsa_select_launches(
+                                              static_cast<int>(visible), static_cast<int>(columns),
+                                              rules.multiprocessors, rules.compute_capability) -
                                               ops::dsa_select_launches(1, 1, 1)
                                         : 0;
             };

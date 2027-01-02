@@ -7,6 +7,7 @@
 #include "ops/common/math.h"
 #include "ops/kernel/speculative_round.cuh"
 #include "core/device.h"
+#include "core/decode_graph.h"
 #include "core/device_class.h"
 
 #include <algorithm>
@@ -16,14 +17,17 @@ namespace ninferno::ops::detail {
 
 namespace {
 
+bool by_column_grid(int batch, int cols, int groups) {
+    return static_cast<std::int64_t>(batch) * cols * groups >= 256;
+}
+
 // A pair of descending lists needs one warp. On a busy grid, launch exactly
 // those warps. Schedule each column across requests before moving to later
 // columns: short chains can put a long unused tail behind the active prefix.
 template <bool Sparse, class... Args>
 void launch_speculative_groups(int batch, int cols, int groups, cudaStream_t stream, Args... args) {
     constexpr int kMergeThreads = (kSamplerPartialsPerGroup / 2) * kWarpSize;
-    const auto blocks           = static_cast<std::int64_t>(batch) * cols * groups;
-    if (blocks >= 256) {
+    if (by_column_grid(batch, cols, groups)) {
         const dim3 grid(groups, batch, cols);
         speculative_sampling_group_finalize_kernel<Sparse, true>
             <<<grid, kMergeThreads, 0, stream>>>(args...);
@@ -132,6 +136,9 @@ void speculative_accept_greedy_drafts_launch(const Tensor& target_tokens, const 
         static_cast<const std::int32_t*>(current_extents.data), configs, token_domain,
         physical_rows, cols, drafts.ne[0], scratch, layout.bytes, sides);
     CUDA_CHECK(cudaGetLastError());
+    const auto first = static_cast<std::int64_t>(partial_blocks) * cols * batch >= 8192
+                           ? DecodeGraphDefinition::last_kernel(stream)
+                           : nullptr;
     launch_speculative_groups<false>(
         batch, cols, groups, stream, static_cast<const std::int32_t*>(target_tokens.data),
         static_cast<const std::int32_t*>(drafts.data), nullptr, nullptr,
@@ -141,6 +148,13 @@ void speculative_accept_greedy_drafts_launch(const Tensor& target_tokens, const 
         static_cast<std::int32_t*>(licensed_counts.data), static_cast<std::int32_t*>(accepted.data),
         configs, token_domain, cols, partial_blocks, groups, scratch, layout.bytes, sides);
     CUDA_CHECK(cudaGetLastError());
+    // Group zero and column zero already own every unadjusted greedy
+    // transition. The finalizer maps the request axis by grid density.
+    if (first) {
+        const bool by_column = by_column_grid(batch, cols, groups);
+        DecodeGraphDefinition::mark_pair(stream, first,
+                                         by_column ? dim3(1, batch, 1) : dim3(1, 1, batch), batch);
+    }
 }
 
 void speculative_accept_sparse_drafts_launch(

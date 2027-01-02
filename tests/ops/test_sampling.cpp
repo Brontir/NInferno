@@ -5,6 +5,7 @@
 // distribution oracle built from the BF16 values represented at the public
 // input.  The test never reproduces the device RNG algorithm or uses another
 // production path as a golden.
+#include "core/device.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/types.h"
 #include "ops/op_tester.h"
@@ -793,6 +794,49 @@ int real_shape_distribution_contract() {
            verify_distribution("sample real token-domain B=8", result.tokens, oracle);
 }
 
+int forced_counts_contract() {
+    constexpr int stride = 257, rows = 8, domain = 23;
+    std::vector<std::int32_t> ids(rows * stride);
+    std::vector<std::int32_t> expected(domain * rows);
+    for (int i = 0; i < rows * stride; ++i) ids[i] = (i * 7 + i / stride) % domain;
+    expected[domain * 5] = ops::kPromptTokenSeen + 9;
+    auto tokens          = to_device(ids);
+    auto counts          = to_device(expected);
+    Tensor x(tokens.p, DType::I32, {stride, rows});
+    Tensor y(counts.p, DType::I32, {domain, rows});
+    cudaStream_t stream{};
+    cuda_check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "forced counts stream");
+    int failures = 0;
+    for (int n : {0, 1, 3, 8}) {
+        ops::TokenCountRows use;
+        for (int i = 0; i < n; ++i) {
+            const int slot           = 7 - i;
+            const int row            = (i * 5 + 1) % rows;
+            use.entries[use.count++] = {row, slot};
+            for (int j = 0; j < stride; ++j) ++expected[domain * slot + ids[stride * row + j]];
+        }
+        ops::increment_token_counts(x, y, use, stream);
+        cuda_synchronize(stream);
+        failures += verify_exact("forced lane counts",
+                                 from_device<std::int32_t>(counts.p, expected.size()), expected);
+    }
+    for (int i = 0; i < 4; ++i) {
+        ops::TokenCountRows bad;
+        bad.count      = 2;
+        bad.entries[0] = {2, 1};
+        bad.entries[1] = {i == 0 ? 2 : i == 1 ? -1 : 3, i == 2 ? 1 : i == 3 ? rows : 3};
+        try {
+            ops::increment_token_counts(x, y, bad, stream);
+            ++failures;
+        } catch (const std::invalid_argument&) {}
+    }
+    cuda_synchronize(stream);
+    cuda_check(cudaStreamDestroy(stream), "forced counts destroy");
+    failures +=
+        verify_exact("forced count inputs", from_device<std::int32_t>(tokens.p, ids.size()), ids);
+    return failures;
+}
+
 int rng_key_contract() {
     std::vector<float> column = {0.0f, 0.0f};
     round_to_bf16(column);
@@ -894,6 +938,61 @@ int workspace_route_boundary_contract() {
     failures +=
         verify_exact("sample workspace route boundary", result.tokens, std::vector<int>(batch, 0));
     return failures;
+}
+
+int joint_prefill_contract() {
+    constexpr int batch = 8, domain = 4097, pitch = 4104;
+    std::vector<float> logits(pitch * batch, 0.0F);
+    for (int row = 0; row < batch; ++row) {
+        logits[pitch * row + domain - 1 - row] = 8.0F;
+        logits[pitch * row + domain]           = 64.0F;
+    }
+    std::vector<ops::SamplingConfig> configs(batch);
+    for (int i = 0; i < batch; ++i) {
+        configs[i].logprobs = i % 3 - 1;
+        if (i % 2) {
+            configs[i].temperature = 0.75F;
+            configs[i].top_k       = 1;
+        }
+    }
+    auto cf           = to_device(configs);
+    const auto* table = static_cast<const ops::SamplingConfig*>(cf.p);
+    auto values       = to_device_bf16(logits);
+    auto pos          = to_device(std::vector<int>(batch, 19));
+    Tensor x(values.p, DType::BF16, {pitch, batch});
+    Tensor positions(pos.p, DType::I32, {batch});
+    DeviceContext device;
+    int errors = 0;
+    for (int lanes : {1, 3, batch}) {
+        WorkspaceArena work(ops::sampling_workspace_capacity_bytes(domain, 1, lanes) + 255);
+        for (bool gaps : {false, true}) {
+            std::vector<const ops::SamplingConfig*> ptrs;
+            std::vector<ops::TokenLogprobs> init(batch);
+            for (int i = 0; i < batch; ++i) {
+                ptrs.push_back(table + (gaps ? (i + 5) % batch : i));
+                init[i].count = -9;
+            }
+            auto rec   = to_device(init);
+            auto drawn = to_device(std::vector<int>(batch, -1));
+            Tensor y(drawn.p, DType::I32, {batch});
+            cuda_synchronize();
+            ops::sample_prefill_rows(x, y, domain, ptrs.data(), positions,
+                                     static_cast<ops::TokenLogprobs*>(rec.p), work, device.stream);
+            cuda_synchronize(device.stream);
+            const auto records = from_device<ops::TokenLogprobs>(rec, batch);
+            const auto ids     = from_device<int>(drawn, batch);
+            if (work.used() != 0) ++errors;
+            for (int i = 0; i < batch; ++i) {
+                const int want   = configs[gaps ? (i + 5) % batch : i].logprobs;
+                const auto& item = records[i];
+                if (ids[i] != domain - 1 - i || item.count != (want < 0 ? -9 : want)) ++errors;
+                if (want == 1 && (item.ids[0] != ids[i] || item.values[0] != item.sampled))
+                    ++errors;
+            }
+        }
+    }
+    if (errors) std::cerr << "joint prefill sampling failed: " << errors << '\n';
+    return errors;
 }
 
 int increment_counts_contract() {
@@ -1584,6 +1683,7 @@ int main() {
     failures += filtered_distribution_contract();
     failures += support_boundary_contract();
     failures += tied_shortlist_contract();
+    failures += forced_counts_contract();
     failures += capped_distribution_contract();
     failures += many_lanes_distribution_contract();
     failures += uneven_groups_contract(32769);
@@ -1599,6 +1699,7 @@ int main() {
     failures += last_greedy_partial_contract();
     failures += last_single_partial_contract();
     failures += workspace_route_boundary_contract();
+    failures += joint_prefill_contract();
     failures += increment_counts_contract();
     // Twelve striped loads end at id 12287. Check both sides of
     // the boundary, a padded tail and equal scores within a warp,
@@ -1633,6 +1734,10 @@ int main() {
     for (const int step : {1024, 1, 32}) {
         failures += token_logprobs_contract(32771, 32769, false, 20, 20, step);
     }
+    // All five leaders share one stripe. Exercise a non-divisible
+    // vocabulary and both sides of the short-list limit.
+    for (int k : {2, 3, 4, 5, 6})
+        failures += token_logprobs_contract(131080, 131073, false, 5, k, 1024);
     failures += token_logprobs_contract(260, 200);
     failures += token_logprobs_contract(8, 3); // fewer tokens than asked
     failures += masked_greedy_contract(248320, 248077);

@@ -26,7 +26,8 @@ using Byte          = std::uint8_t;
 using Entry         = const Byte*;
 constexpr int kSlot = 64;
 
-void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
+void check(DeviceContext& device, int experts, bool pre, bool cached = false,
+           bool with_jobs = false) {
     const int slots = experts / 3;
     std::vector<Byte> source(kSlot * experts);
     for (std::size_t i = 0; i < source.size(); ++i) { source[i] = (i * 13 + i / kSlot) & 255; }
@@ -48,6 +49,14 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
             count[e] = e < 12 ? 126 + (e % 4) : (7 * e + 2) % 17;
         }
         ids.insert(ids.end(), count[e], e);
+    }
+    if (with_jobs) {
+        const auto pattern = ids;
+        while (ids.size() < 32768 || ids.size() <= 64U * experts) {
+            ids.insert(ids.end(), pattern.begin(), pattern.end());
+        }
+        std::fill(count.begin(), count.end(), 0);
+        for (int id : ids) ++count[id];
     }
     DeviceBuffer input = to_device(ids), table = to_device(tables);
     DeviceBuffer output(6 * experts * sizeof(Entry)), map(experts * sizeof(int));
@@ -88,6 +97,25 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
     }
     if (pre) {
         moe::launch_prestage(a, static_cast<int*>(map.p), 4, device.stream);
+    } else if (with_jobs) {
+        // Publish the job list on the same stream as a real untiled call.
+        const int n = a.assignments;
+        DeviceBuffer scratch_jobs((5 * n + 1) * sizeof(int));
+        auto* p = static_cast<int*>(scratch_jobs.p);
+        moe::PlanArgs jobs;
+        jobs.ids          = a.ids;
+        jobs.experts      = experts;
+        jobs.top_k        = 1;
+        jobs.assignments  = n;
+        jobs.packed_token = p;
+        jobs.slot_of      = p + n;
+        jobs.job_expert   = p + 2 * n;
+        jobs.job_begin    = p + 3 * n;
+        jobs.job_count    = p + 4 * n;
+        jobs.job_total    = p + 5 * n;
+        moe::launch_plan(jobs, device.stream);
+        moe::launch_stage(a, 4, false, device.stream, &jobs);
+        device.synchronize();
     } else {
         moe::launch_stage(a, 4, false, device.stream);
     }
@@ -124,7 +152,11 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
         // A wide successor consumes this partially populated bank. No regular
         // staging space is available. Uncovered experts must stay in place.
         std::vector<int> wide;
-        for (int i = 0; i < 6; ++i) wide.insert(wide.end(), ids.begin(), ids.end());
+        // Long, incomplete routes must leave inactive entries untouched.
+        const bool prompt = experts == 128 || experts == 512;
+        do {
+            wide.insert(wide.end(), ids.begin(), ids.end());
+        } while (wide.size() < (prompt ? 131073u : 6 * ids.size()));
         DeviceBuffer routes = to_device_i32(wide), stats(8 * sizeof(unsigned long long));
         stats.fill();
         a.ids              = static_cast<int*>(routes.p);
@@ -238,6 +270,57 @@ void check_mailbox(DeviceContext& device, int tokens, int top_k, bool skew = fal
 
 // A real mapped mailbox, including the no-work path and the first tail
 // after a complete grid. Keep guard values after the actual BF16 output.
+// Count a long prompt with a short last stripe. A late vote sets
+// the top priority. The runners-up stay tied by expert ID.
+void check_prompt_tiles(DeviceContext& device) {
+    constexpr int experts = 512, slots = 4;
+    std::vector<int> ids;
+    for (int t = 0; t < 16384; ++t)
+        for (int e = experts - 1; e >= experts - 8; --e) ids.push_back(e);
+    ids.push_back(experts - 1);
+    auto routes = to_device_i32(ids);
+    std::vector<Byte> source(experts * kSlot);
+    for (int i = 0; i < experts * kSlot; ++i) source[i] = static_cast<Byte>(i / kSlot + i);
+    auto bank  = to_device(source);
+    auto start = static_cast<Entry>(bank.p);
+    std::vector<Entry> tables(6 * experts);
+    for (int e = 0; e < experts; ++e) {
+        tables[e]               = start + e * kSlot;
+        tables[e + 3 * experts] = tables[e] + 32;
+    }
+    auto table = to_device(tables);
+    DeviceBuffer scratch(moe::kStagePlanBytes), staging(slots * kSlot),
+        out(tables.size() * sizeof(Entry));
+    staging.fill(0xcc);
+    moe::StageArgs a;
+    a.ids           = static_cast<int*>(routes.p);
+    a.assignments   = static_cast<int>(ids.size());
+    a.experts       = experts;
+    a.staging       = static_cast<Byte*>(staging.p);
+    a.arena_begin   = a.staging;
+    a.arena_end     = a.staging + slots * kSlot;
+    a.staging_slots = slots;
+    a.slot_bytes    = kSlot;
+    a.plan          = scratch.p;
+    a.at[3]         = 32;
+    a.chunks[0] = a.chunks[3] = 1;
+    a.chunks_per_expert       = 2;
+    for (int b = 0; b < 2; ++b) {
+        a.tables[b] = static_cast<const Entry*>(table.p) + b * 3 * experts;
+        a.out[b]    = static_cast<Entry*>(out.p) + b * 3 * experts;
+    }
+    moe::launch_stage(a, 4, false, device.stream);
+    device.synchronize();
+    std::vector<Byte> expected(slots * kSlot, 0xcc);
+    for (int slot = 0; slot < slots; ++slot) {
+        const int e = slot ? experts - 9 + slot : experts - 1;
+        for (int offset : {0, 32})
+            std::copy_n(source.begin() + e * kSlot + offset, 16,
+                        expected.begin() + slot * kSlot + offset);
+    }
+    if (from_device<Byte>(staging, expected.size()) != expected)
+        throw std::runtime_error("incorrect prompt-tile staging order");
+}
 void check_response(DeviceContext& device, int count) {
     using Box = ops::host_moe::Mailbox;
     PinnedHostBuffer box(sizeof(Box) + count * sizeof(float));
@@ -440,9 +523,14 @@ int main() {
         // Publish the partially prestaged bank after a real copy.
         // Include both sides of the larger one-owner CTA boundary.
         for (int e : {257, 511, 512, 513, 1023, 1024}) check(device, e, true, true);
+        for (int e : {128, 256, 511, 512}) {
+            check(device, e, false, false, true);
+            check(device, e, false, true, true);
+        }
         check_heat(device);
         for (int slots : {127, 255, 256, 257, 319, 511, 513, 896}) { check_heat(device, slots); }
         check_mailbox(device, 1, 8);
+        check_prompt_tiles(device);
         check_mailbox(device, 5, 8);
         check_mailbox(device, 16, 8);
         check_mailbox(device, 13, 8, true);

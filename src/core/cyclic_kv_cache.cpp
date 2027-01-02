@@ -1,6 +1,7 @@
 #include "core/cyclic_kv_cache.h"
 
 #include "core/device.h"
+#include "core/cyclic_kv_copy.h"
 
 #include <algorithm>
 #include <array>
@@ -123,6 +124,11 @@ void CyclicKVCache::copy_slot_from(const CyclicKVCache& source, std::int32_t sou
     }
     if (&source == this && source_slot == destination_slot) { return; }
     const std::vector<Box> boxes = live_boxes(frontier);
+    if (frontier && *frontier <= 64 && head_dim_ <= 256 &&
+        detail::try_copy_cyclic_prefix(k_, v_, source.k_, source.v_, source_slot, destination_slot,
+                                       boxes, stream)) {
+        return;
+    }
     for (const auto& [to, from] : {std::pair(&k_, &source.k_), std::pair(&v_, &source.v_)}) {
         for (std::size_t layer = 0; layer < to->size(); ++layer) {
             copy_boxes((*to)[layer].slice(3, destination_slot, 1).data,

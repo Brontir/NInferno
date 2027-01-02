@@ -1,7 +1,10 @@
 #include "models/qwen3_5/state/state_image.h"
 
+#include "models/qwen3_5/state/ring_period.h"
+
 #include "core/checked.h"
 #include "core/device.h"
+#include "models/qwen3_5/state/ring_pages.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
@@ -342,6 +345,47 @@ std::vector<RingPart> ring_parts(const KvRingSpec& spec,
         }
     }
     return out;
+}
+
+// The page lists of two distinct slots are disjoint. Both name the same physical pool.
+bool batch_ring_pages(const std::vector<RingPart>& parts, const std::vector<RowCopy>& copies,
+                      bool clear, unsigned char value, cudaStream_t stream) {
+    constexpr auto page = static_cast<std::size_t>(kPagedKVPageSize);
+    static_assert(page == 64);
+    if (copies.size() < 4 || (parts.size() != 4 && parts.size() != 2)) return false;
+    const auto& base = parts.front().rows;
+    if (base.row > 512 || base.row == 0 || base.heads == 0 || base.layers > 65535 / base.heads)
+        return false;
+    const auto rows      = static_cast<unsigned>(base.layers * base.heads);
+    const auto row_bytes = 2 * (base.row + (parts.size() == 4 ? 4 : 0));
+    // Keep long, bandwidth-limited runs on the runtime's pitched transfer path.
+    const std::size_t max_rows = 1048576 / (rows * row_bytes);
+    RingTiles t{};
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const auto& part = parts[i];
+        const auto& a    = part.rows;
+        if (part.plane != i || part.layer != 0 || a.heads != base.heads ||
+            a.layers != base.layers || a.row != (i < 2 ? base.row : 4) || a.rows % page != 0 ||
+            (a.layers > 1 && a.stride != a.head_bytes() * a.heads) ||
+            reinterpret_cast<std::uintptr_t>(a.data) % 16 != 0)
+            return false;
+        t.plane[i] = reinterpret_cast<unsigned char*>(a.data);
+        t.head[i]  = a.head_bytes();
+    }
+    unsigned n = 0;
+    for (const auto& copy : copies) {
+        if (copy.count > max_rows || copy.count % page || copy.from % page || copy.to % page)
+            return false;
+        for (std::size_t j = 0; j < copy.count; j += page) {
+            if (n >= 96) return false;
+            t.pages[n++] = {(copy.to + j) / page, (copy.from + j) / page};
+        }
+    }
+    if (!n) return false;
+    t.code  = static_cast<unsigned>(base.row * page / 16);
+    t.scale = parts.size() == 4 ? static_cast<unsigned>(4 * page / 16) : 0;
+    submit_ring_pages(t, rows, n, clear, value, stream);
+    return true;
 }
 
 // One copy for whole heads that lie side by side in both, else one of a box for each run: a slot's
@@ -858,6 +902,14 @@ void StateImageDevicePool::write_table(std::int32_t slot) const {
     const RingGroup& ring                = *paged_rings();
     const std::vector<std::int32_t>& own = *pages_of(slot);
     if (own.empty()) { return; }
+    const bool loan = wide_.slot == slot;
+    auto* out       = static_cast<int*>(ring.table.data) +
+                static_cast<std::size_t>(slot) * ring.spec.table_blocks;
+    if (write_periodic_table(
+            own.data(), static_cast<unsigned>(own.size()), loan ? wide_.pages.data() : nullptr,
+            loan ? static_cast<unsigned>(wide_.pages.size()) : 0U, loan ? wide_.first_block : 0U,
+            loan ? wide_.last_place : -1, ring.spec.table_blocks, out, table_stream_))
+        return;
     std::vector<std::int32_t> row(ring.spec.table_blocks);
     for (std::size_t block = 0; block < row.size(); ++block) {
         row[block] = own[block % own.size()];
@@ -999,6 +1051,7 @@ void StateImageDevicePool::copy_rings(std::int32_t source, std::int32_t destinat
         const std::vector<RowCopy> copies = row_copies(pages_of(destination), pages_of(source),
                                                        live_rows(ring.spec, frontier, held));
         const std::vector<RingPart> to   = ring_parts(ring.spec, ring.parts(), destination);
+        if (ring.spec.paged() && batch_ring_pages(to, copies, false, 0, stream)) { continue; }
         const std::vector<RingPart> from = ring_parts(ring.spec, ring.parts(), source);
         for (std::size_t i = 0; i < to.size(); ++i) {
             copy_ring_rows(to[i].rows, from[i].rows, copies, cudaMemcpyDeviceToDevice, stream);
@@ -1030,7 +1083,9 @@ void StateImageDevicePool::fill_slot(std::int32_t slot, unsigned char value, cud
     for (const RingGroup& ring : rings_) {
         const std::vector<RowCopy> held = row_copies(
             pages_of(slot), pages_of(slot), {RowRun{.first = 0, .count = held_rows(ring, slot)}});
-        for (const RingPart& part : ring_parts(ring.spec, ring.parts(), slot)) {
+        const auto parts = ring_parts(ring.spec, ring.parts(), slot);
+        if (ring.spec.paged() && batch_ring_pages(parts, held, true, value, stream)) { continue; }
+        for (const RingPart& part : parts) {
             for (const RowCopy& rows : held) {
                 cudaPitchedPtr box = part.rows.box();
                 box.ptr            = part.rows.data + rows.to * part.rows.row;

@@ -5,6 +5,7 @@
 #include "core/device_class.h"
 #include "models/nemotron_h/pass.h"
 #include "models/qwen3_5/program/context.h"
+#include "models/qwen3_5/program/mtp_prompt.h"
 #include "models/qwen3_5/program/prefill_text_call.h"
 #include "models/qwen3_5/program/graph_execution.h"
 #include "models/qwen3_5/program/ordinary_decode.h"
@@ -702,41 +703,44 @@ void NemotronExecution::prefill_joint(std::span<program::JointPrefillRow> rows) 
     qwen3_5::OrdinaryDecodeState& out = *core.io.ordinary;
     auto scope                        = core.work.scope();
     Tensor row0                       = core.work.alloc(DType::I32, {1});
-    ops::set_i32_scalar(row0, 0, s);
+    if (rows.size() > kMaximumConcurrency) throw std::logic_error("too many joint MTP rows");
+    // Bindings only record the pointer. The assembly launch below sets row zero before use.
+    program::ShiftedPrompt shifted{};
+    std::int32_t columns = 0;
     std::vector<AttentionPart> heads;
-    std::vector<std::int32_t> next, ends; // the tokens one on; the last columns of the prompts
+    std::vector<std::int32_t> ends;
     bool propose = false;
     for (program::JointPrefillRow& row : rows) {
         heads.push_back({.kv               = sequence_mtp_binding(row.state, row0),
                          .columns          = static_cast<std::int32_t>(row.tokens),
                          .max_visible_keys = row.state.text_kv_base + row.tokens});
-        const auto from = row.ids.begin() + row.state.text_kv_base + 1;
-        next.insert(next.end(), from, from + row.tokens - (row.finalizes() ? 1 : 0));
+        columns += static_cast<std::int32_t>(row.tokens);
+        shifted.ends[heads.size() - 1] = {
+            columns - 1, row.finalizes() ? static_cast<int>(ends.size()) : -1,
+            row.finalizes() ? 0 : row.ids[row.state.text_kv_base + row.tokens]};
         if (row.finalizes()) {
-            ends.push_back(static_cast<std::int32_t>(next.size()));
-            next.push_back(0); // the drawn one, below
+            ends.push_back(columns - 1);
             propose = propose || row.state.mtp_proposal_extent != 0;
         }
     }
     Tensor ids = core.work.alloc(DType::I32, {t});
-    CUDA_CHECK(cudaMemcpyAsync(ids.data, next.data(), ids.bytes(), cudaMemcpyHostToDevice, s));
+    program::assemble_mtp_prompt(shifted, static_cast<int>(rows.size()), t,
+                                 static_cast<const int*>(call.ids.data),
+                                 static_cast<const int*>(out.sampled_tokens.data),
+                                 static_cast<int*>(ids.data), static_cast<int*>(row0.data), s);
     const auto taken = static_cast<std::int32_t>(ends.size());
-    for (std::int32_t i = 0; i < taken; ++i) {
-        CUDA_CHECK(cudaMemcpyAsync(ids.slice(0, ends[i], 1).data,
-                                   out.sampled_tokens.slice(0, i, 1).data, sizeof(TokenId),
-                                   cudaMemcpyDeviceToDevice, s));
-    }
     Tensor u = core.work.alloc(DType::BF16, {c_.hidden_size, t});
     mtp_pass_->forward(core.work, ids, hidden, call.positions, {}, 1, envelope, u, heads);
     if (taken == 0 || !propose) { return; }
     // The first draft of each prompt that ends here, a drafter's step as in a round.
     const ops::ScopedPrefillRoutes speed_routes(false);
     Tensor last = core.work.alloc(DType::BF16, {c_.hidden_size, taken});
+    program::PromptColumns landing{};
     for (std::int32_t i = 0; i < taken; ++i) {
         const Tensor from = u.slice(1, ends[i], 1);
-        CUDA_CHECK(cudaMemcpyAsync(last.slice(1, i, 1).data, from.data, from.bytes(),
-                                   cudaMemcpyDeviceToDevice, s));
+        landing.columns[i] = {from.data, last.slice(1, i, 1).data};
     }
+    program::submit_prompt_columns(landing, taken, u.slice(1, 0, 1).bytes(), s);
     Tensor logits = out.logits.slice(1, 0, taken);
     Tensor drafts = out.step_tokens.slice(0, 0, taken);
     mtp_pass_->propose(core.work, last, logits, drafts, traits_.public_tokens,

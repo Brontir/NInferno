@@ -314,6 +314,45 @@ int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed, bool in
     return failures;
 }
 
+int capture_conv_case(int a, int b, int rows) {
+    constexpr int first = 43, c = 2304;
+    const int tokens = first + a + b, n = c * tokens;
+    const auto values = bf16_values(n, 819u, -1.f, 1.f);
+    auto x = to_device_bf16(values), residual = to_device_bf16(bf16_values(n, 820u, -1.f, 1.f));
+    std::vector<float> gains(4 * c);
+    fill_uniform(gains, 821u, -0.5f, 0.5f);
+    auto w = to_device_f32(gains);
+    Tensor input(x.p, DType::BF16, {c, tokens}), r(residual.p, DType::BF16, {c, tokens}),
+        weight(w.p, DType::FP32, {4, c});
+    DeviceBuffer result(2 * n), baseline(2 * n);
+    Tensor y(result.p, DType::BF16, {c, tokens}), z(baseline.p, DType::BF16, {c, tokens});
+    const auto pos = conv_positions({61}, tokens);
+    ConvRings sa(c, rows, 3, 822u), sb(c, rows, 3, 822u);
+    ops::Inkling2Capture cuts[3]{};
+    int offset = 0, i = 0;
+    for (int width : {first, a, b}) {
+        if (!width) break;
+        auto st = sa.state(pos).from(i * c * rows);
+        st.positions += offset;
+        cuts[i] = {st, width};
+        if (i > 0)
+            std::copy_n(sa.values.begin() + (i - 1) * c * rows, c * rows,
+                        sa.values.begin() + i * c * rows);
+        sa.advance(i, 61 + offset, width, width, values.data() + c * offset);
+        offset += width;
+        ++i;
+    }
+    // Full-span arithmetic is independent of the stops.
+    auto all = sb.state(pos);
+    ops::inkling2_conv(input, weight, {}, 1, all, z, nullptr, &r);
+    const std::span<const ops::Inkling2Capture> pieces(cuts, static_cast<std::size_t>(i));
+    if (ops::try_inkling2_capture_conv(input, weight, r, pieces, input, nullptr)) return 1;
+    if (!ops::try_inkling2_capture_conv(input, weight, r, pieces, y, nullptr)) return 1;
+    cuda_synchronize();
+    return int(from_device<std::uint16_t>(result, n) != from_device<std::uint16_t>(baseline, n)) +
+           sa.verify("inkling2 retained histories");
+}
+
 int conv_add_case(int tokens, bool in_place, int rows) {
     constexpr int channels = 2304;
     const int count        = tokens * channels;
@@ -339,6 +378,34 @@ int conv_add_case(int tokens, bool in_place, int rows) {
     for (int i = 0; i < count; ++i) expected[i] = f32_to_bf16(skip[i] + bf16_to_f32(expected[i]));
     return (expected != from_device<std::uint16_t>(out.data, count)) +
            sb.verify("inkling2_conv add state");
+}
+
+// A partial final time tile and a wrapping ring. Follow with
+// a single step so the last history records are consumed.
+int conv_strip_case() {
+    constexpr int channels = 2304;
+    std::vector<float> weight(4 * channels);
+    fill_uniform(weight, 137u, -0.8f, 0.8f);
+    const auto weights = to_device_f32(weight);
+    const Tensor tw(weights.p, DType::FP32, {4, channels});
+    ConvRings rings(channels, 8, 1, 138u);
+    int base = 5, errors = 0;
+    for (int count : {517, 1}) {
+        const auto x  = bf16_values(std::size_t(channels) * count, 139u + count, -2.f, 2.f);
+        const auto dx = to_device_bf16(x), pos = conv_positions({base}, count);
+        DeviceBuffer output(x.size() * 2);
+        Tensor tx(dx.p, DType::BF16, {channels, count}),
+            out(output.p, DType::BF16, {channels, count});
+        ops::inkling2_conv(tx, tw, {}, 1, rings.state(pos), out, nullptr);
+        cuda_synchronize();
+        const auto ref = conv_expected(rings, 0, base, count, 1, weight, x.data(), nullptr);
+        rings.advance(0, base, count, count, x.data());
+        errors += verify_pointwise("inkling2_conv strip", from_device_bf16(output, ref.size()), ref,
+                                   kBf16Out);
+        errors += rings.verify("inkling2_conv strip history");
+        base += count;
+    }
+    return errors;
 }
 
 int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
@@ -375,6 +442,57 @@ int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
            from_device<std::uint16_t>(v, n) != from_device<std::uint16_t>(vr, n) ||
            from_device<std::uint16_t>(sa.device, sa.values.size()) !=
                from_device<std::uint16_t>(sb.device, sb.values.size());
+}
+
+// Four unequal packed segments. Verify both histories and all
+// filtered columns against independent in-place calls.
+int joint_kv_case(bool dynamic, int longest) {
+    const int widths[]     = {longest, longest - 1, longest / 2, 8};
+    constexpr int channels = 1024, heads = 8;
+    const int total = longest + longest - 1 + longest / 2 + 8, n = total * channels;
+    auto input = bf16_values(2 * n, 840u, -1.f, 1.f);
+    auto a = to_device_bf16(input), b = to_device_bf16(input);
+    auto taps = to_device_bf16(bf16_values(8 * heads * total, 841u, -.5f, .5f));
+    std::vector<float> gains(8 * channels);
+    fill_uniform(gains, 842u, -.5f, .5f);
+    auto weights = to_device_f32(gains);
+    ConvRings left(2 * channels, 16, 4, 843u), right(2 * channels, 16, 4, 843u);
+    auto slots = to_device_i32({2, 0, 3, 1});
+    auto pos   = conv_positions({127, 0, 19, 53}, longest);
+    auto plane = [&](const DeviceBuffer& buf, int c, int i) {
+        return Tensor(static_cast<std::uint16_t*>(buf.p) + i * c * total, DType::BF16, {c, total});
+    };
+    Tensor kw(weights.p, DType::FP32, {4, channels});
+    Tensor vw(static_cast<float*>(weights.p) + 4 * channels, DType::FP32, {4, channels});
+    auto ka = plane(a, channels, 0), va = plane(a, channels, 1), kb = plane(b, channels, 0),
+         vb = plane(b, channels, 1);
+    auto kt = dynamic ? plane(taps, 4 * heads, 0) : Tensor{},
+         vt = dynamic ? plane(taps, 4 * heads, 1) : Tensor{};
+    ops::Inkling2KvPrompt rows[4]{};
+    int offset = 0;
+    for (int i = 0; i < 4; i++) {
+        auto history = [&](const ConvRings& rings) {
+            auto st = rings.state(pos, &slots);
+            st.slots += i;
+            st.positions += i * longest;
+            return st;
+        };
+        rows[i]  = {history(right), widths[i]};
+        auto cut = [&](const Tensor& t) {
+            return t.data ? t.slice(1, offset, widths[i]) : Tensor{};
+        };
+        auto k = cut(ka), v = cut(va);
+        auto st = history(left);
+        ops::inkling2_conv_pair(k, kw, cut(kt), st, v, vw, cut(vt), st.from(channels), heads,
+                                nullptr);
+        offset += widths[i];
+    }
+    if (ops::try_inkling2_joint_kv(kb, kw, kt, vb, vw, vt, {rows, 3}, nullptr)) return 1;
+    if (!ops::try_inkling2_joint_kv(kb, kw, kt, vb, vw, vt, rows, nullptr)) return 1;
+    cuda_synchronize();
+    return from_device<std::uint16_t>(a, 2 * n) != from_device<std::uint16_t>(b, 2 * n) ||
+           from_device<std::uint16_t>(left.device, left.values.size()) !=
+               from_device<std::uint16_t>(right.device, right.values.size());
 }
 
 // Compare the combined visit with the two operators checked separately
@@ -550,6 +668,41 @@ int conv_prepare_case(int tokens, int hq, int hkv, int rows) {
     if (!run(a, sa, false) || !run(b, sb, true)) return 1;
     cuda_synchronize();
     return from_device<std::uint16_t>(a, size) != from_device<std::uint16_t>(b, size) ||
+           from_device<std::uint16_t>(sa.device, sa.values.size()) !=
+               from_device<std::uint16_t>(sb.device, sb.values.size());
+}
+
+// Only stored inputs may replace history. Both filtered planes
+// must still be produced even for a sequence storing no columns.
+int conv_prefix_case(int tokens) {
+    constexpr int channels = 256, heads = 2, batch = 3;
+    const int n = tokens * channels * batch;
+    auto input  = bf16_values(2 * n, 153u, -1.f, 1.f);
+    auto a = to_device_bf16(input), b = to_device_bf16(input);
+    auto taps = to_device_bf16(bf16_values(8 * heads * tokens * batch, 154u, -.5f, .5f));
+    std::vector<float> gains(8 * channels);
+    fill_uniform(gains, 155u, -.5f, .5f);
+    auto weights      = to_device_f32(gains);
+    const int history = ops::inkling2_conv_rows(tokens);
+    ConvRings sa(2 * channels, history, batch, 157u), sb(2 * channels, history, batch, 157u);
+    auto slots = to_device_i32({2, 0, 1}), positions = conv_positions({0, 5, 40}, tokens),
+         stored = to_device_i32({tokens, tokens / 2, 0});
+    auto plane  = [&](const DeviceBuffer& buf, int c, int i) {
+        return Tensor(static_cast<std::uint16_t*>(buf.p) + i * c * tokens * batch, DType::BF16,
+                       {c, tokens, batch});
+    };
+    const auto ref   = sa.state(positions, &slots, &stored),
+               joint = sb.state(positions, &slots, &stored);
+    Tensor kw(weights.p, DType::FP32, {4, channels});
+    Tensor vw(static_cast<float*>(weights.p) + 4 * channels, DType::FP32, {4, channels});
+    const auto kt = plane(taps, 4 * heads, 0), vt = plane(taps, 4 * heads, 1);
+    auto ka = plane(a, channels, 0), va = plane(a, channels, 1), kb = plane(b, channels, 0),
+         vb = plane(b, channels, 1);
+    ops::inkling2_conv(ka, kw, kt, heads, ref, ka, nullptr);
+    ops::inkling2_conv(va, vw, vt, heads, ref.from(channels), va, nullptr);
+    ops::inkling2_conv_pair(kb, kw, kt, joint, vb, vw, vt, joint.from(channels), heads, nullptr);
+    cuda_synchronize();
+    return from_device<std::uint16_t>(a, 2 * n) != from_device<std::uint16_t>(b, 2 * n) ||
            from_device<std::uint16_t>(sa.device, sa.values.size()) !=
                from_device<std::uint16_t>(sb.device, sb.values.size());
 }
@@ -1306,9 +1459,16 @@ int main() {
     failures += depth_mix_case(2304, 2, 1, 2, 603U);
     failures += depth_mix_case(2304, 3, 3, 4, 604U);
     failures += depth_mix_case(2560, 7, 4, 4, 605U);
+    // Include a padded state count and a long grid on the 3/4-query paths.
+    failures += depth_mix_case(2304, 769, 3, 3, 191U);
+    failures += depth_mix_case(2304, 773, 2, 4, 192U);
     failures += depth_mix_case(2304, 385, 3, 1, 92u);
     failures += depth_mix_case(3072, 385, 8, 1, 93u);
     for (int t = 1; t <= 9; ++t) failures += controller_down_case(4608, 64, t);
+    for (int rows : {4, 8, 16, 32}) {
+        failures += capture_conv_case(1, 2, rows);
+        failures += capture_conv_case(13, 0, rows);
+    }
     failures += controller_down_case(4576, 64, 4);
     failures += controller_down_case(4640, 64, 3);
     failures += controller_down_case(4608, 48, 2);
@@ -1355,6 +1515,10 @@ int main() {
     // still contribute all query weights before the output guard.
     failures += depth_mix_case(264, 3, 12, 4, 35u);
     failures += depth_mix_case(8, 1, 5, 3, 36u);
+    for (int longest : {32, 33, 90, 128}) {
+        failures += joint_kv_case(false, longest);
+        failures += joint_kv_case(true, longest);
+    }
     failures += conv_case(1024, 8, false, 41u);
     failures += conv_case(1024, 8, true, 51u);
     failures += conv_case(2304, 1, false, 61u);
@@ -1381,11 +1545,16 @@ int main() {
         failures += conv_pair_case(t, true);
         failures += conv_pair_case(t, false);
     }
+    for (int t : {3, 4, 9, 15, 16, 24, 32, 33}) {
+        failures += conv_prefix_case(t);
+        failures += conv_pair_case(t, true, 256);
+    }
     for (int t : {16, 17, 31, 32, 33, 65, 257}) {
         failures += conv_pair_case(t, true, 512);
         failures += conv_pair_case(t, false, 512);
     }
     failures += conv_pair_case(33, true, 520);
+    failures += conv_strip_case();
     for (bool common : {false, true}) {
         for (const int t : {1, 4, 7, 8, 9}) failures += message_pairs_case(2304, t, common);
         // Long resident message rows and both neighboring widths.

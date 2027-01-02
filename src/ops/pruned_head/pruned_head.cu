@@ -187,6 +187,32 @@ __device__ __forceinline__ bool forced_head(const PrunedHeadCall& a) {
                1.0F;
 }
 
+// Preserve the strict scalar >0 comparison, including for nonfinite
+// values. Read complete aligned vectors in flight and visit the two
+// short scalar ends separately when the bias table is displaced.
+__device__ __noinline__ bool bar_positive_bias(const float* bias, int rows) {
+    constexpr int stripes = 8;
+    const int tid         = threadIdx.x;
+    const int prefix  = min(rows, (4 - int((reinterpret_cast<std::uintptr_t>(bias) >> 2) & 3)) & 3);
+    const int vectors = (rows - prefix) / 4;
+    const auto* data  = reinterpret_cast<const float4*>(bias + prefix);
+    float peak        = 0.0F;
+    for (int base = 0; base < vectors; base += stripes * kBarThreads) {
+#pragma unroll
+        for (int i = 0; i < stripes; ++i) {
+            const int index = base + tid + i * kBarThreads;
+            if (index < vectors) {
+                const float4 v = data[index];
+                peak           = fmaxf(peak, fmaxf(fmaxf(v.x, v.y), fmaxf(v.z, v.w)));
+            }
+        }
+    }
+    const int tail = prefix + 4 * vectors + tid;
+    if (tid < prefix) peak = fmaxf(peak, bias[tid]);
+    if (tail < rows) peak = fmaxf(peak, bias[tail]);
+    return peak > 0.0f;
+}
+
 // One CTA a column: of each thread's rows the best few by the copy, of these the best `cap`, and
 // the least of those rows' products with the head. Any rows give a bar; the nearer they are to the
 // column's `cap` best, the higher it is. A lane that reports log probabilities or has a token
@@ -224,8 +250,8 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     __syncthreads();
     if (needs_every_row(cfg)) { unsafe = 1; }
     if (cfg.logit_bias != nullptr) {
-        for (int token = tid; token < a.reading.token_domain; token += kBarThreads)
-            if (cfg.logit_bias[token] > 0.0F) unsafe = 1;
+        const bool positive = bar_positive_bias(cfg.logit_bias, a.reading.token_domain);
+        if (positive) unsafe = 1;
     }
 
     const int* turns     = a.best + static_cast<std::int64_t>(column) * a.turns;

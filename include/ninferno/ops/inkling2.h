@@ -118,6 +118,13 @@ struct Inkling2ConvState {
     return rows;
 }
 
+// The block-start output can borrow the idle residual plane to
+// parallelize over time. Bound both BF16 planes together to 16 MiB.
+[[nodiscard]] constexpr bool inkling2_conv_tiles(int channels, int tokens, int batch) noexcept {
+    return batch == 1 && tokens >= 512 && channels >= 1024 && channels % 32 == 0 &&
+           std::int64_t(tokens) * channels <= 4 * 1024 * 1024;
+}
+
 void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, std::int32_t heads,
                    const Inkling2ConvState& state, Tensor& out, cudaStream_t stream,
                    const Tensor* residual = nullptr);
@@ -134,6 +141,25 @@ void inkling2_moe_conv(const Tensor& x, const MoeWeights& weights, const MoeConf
                        const Inkling2ConvState& state, const Tensor& residual, Tensor& out,
                        cudaStream_t stream);
 
+/// A complete prompt split by one or two cache captures. Each state
+/// names one distinct, preselected ring (data already addresses its
+/// selected slot, no slots or stored pointers). Positions follow each
+/// other through all pieces. Piece 0 reads its original state and each
+/// next piece starts with the entire preceding result, including rows
+/// that neither piece updates.
+struct Inkling2Capture {
+    Inkling2ConvState state;
+    std::int32_t columns;
+};
+
+/// One static residual convolution on disjoint BF16 [C,T] planes,
+/// producing the same history at every cut as serial inkling2_conv
+/// calls. On refusal neither output nor any history is written.
+[[nodiscard]] bool try_inkling2_capture_conv(const Tensor& x, const Tensor& weight,
+                                             const Tensor& residual,
+                                             std::span<const Inkling2Capture> cuts, Tensor& out,
+                                             cudaStream_t stream);
+
 // Two in-place convolutions with the same shape and tap mode. The K and V
 // planes, including their histories, must be disjoint.
 void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key_taps,
@@ -141,6 +167,23 @@ void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key
                         const Tensor& value_weight, const Tensor& value_taps,
                         const Inkling2ConvState& value_state, std::int32_t heads,
                         cudaStream_t stream);
+
+/// A single-piece prompt. state covers 2048 consecutive channels
+/// per history row, keys first. The position and slot pointers are
+/// already those of the prompt. Histories of all prompts are disjoint.
+struct Inkling2KvPrompt {
+    Inkling2ConvState state;
+    std::int32_t columns;
+};
+
+/// The paired convolutions of consecutive prompt segments on packed
+/// BF16 [1024,sum(columns)] projections, eight heads, no padding.
+/// Returns false without writing any output for unsupported groups.
+[[nodiscard]] bool try_inkling2_joint_kv(Tensor& key, const Tensor& key_weight,
+                                         const Tensor& key_taps, Tensor& value,
+                                         const Tensor& value_weight, const Tensor& value_taps,
+                                         std::span<const Inkling2KvPrompt> prompts,
+                                         cudaStream_t stream);
 
 /**
  * Op: loop controller update (graph::control), the elementwise half after the low-rank pair.

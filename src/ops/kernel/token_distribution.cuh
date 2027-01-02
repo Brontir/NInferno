@@ -3,14 +3,15 @@
 // Implements: include/ninferno/ops/token_distribution.h
 // Match: contiguous BF16 [physical_rows,C], I32 / FP32 [K,C].
 // Algorithm assumptions: one 256-thread CTA per column. The log-sum-exp is target_logprobs'
-// single online pass. logprob_topk then narrows a threshold below the column's maximum until at
-// most kTokenTopkCandidates rows reach it (counting passes, bisection over the BF16 values),
-// collects those rows in shared memory and sorts them (bitonic, value descending, row ascending).
+// ordered online pass. On large grids bound a shortlist by the K-th largest
+// stripe winner. On smaller grids or list overflow, bisect the score interval
+// and sort the retained rows by score descending, then row ascending.
 
 #include "ninferno/ops/token_distribution.h"
 #include "ops/common/warp.cuh"
 
 #include <cuda_bf16.h>
+#include <cub/block/block_radix_sort.cuh>
 #include <math_constants.h>
 
 #include <climits>
@@ -62,6 +63,56 @@ __device__ __forceinline__ void token_column_lse(const __nv_bfloat16* column,
     lse = maximum + logf(block_sum<BlockSize>(local_sum, scratch));
 }
 
+template <int BlockSize>
+__device__ __forceinline__ int score_stripe_lse(const __nv_bfloat16* column,
+                                                std::int32_t valid_rows, float* scratch,
+                                                float& maximum, float& lse) {
+    float local_max = -CUDART_INF_F;
+    float local_sum = 0.0f;
+    int first       = static_cast<int>(threadIdx.x);
+    // Keep the original recurrence, including the multiply's rounding.
+    // The winning id is only consumed by the shortlist, never by gather.
+    constexpr unsigned width = 8;
+    unsigned row             = threadIdx.x;
+    for (; row + (width - 1) * BlockSize < static_cast<unsigned>(valid_rows);
+         row += width * BlockSize) {
+        float vals[width], prior[width];
+#pragma unroll
+        for (unsigned j = 0; j < width; ++j) {
+            vals[j]   = __bfloat162float(column[row + j * BlockSize]);
+            prior[j]  = local_max;
+            local_max = fmaxf(local_max, vals[j]);
+        }
+#pragma unroll
+        for (unsigned j = 0; j < width; ++j) {
+            const float p    = expf(-fabsf(vals[j] - prior[j]));
+            const bool rises = vals[j] > prior[j];
+            if (rises) {
+                local_sum = __fmul_rn(local_sum, p);
+                first     = static_cast<int>(row + j * BlockSize);
+            }
+            local_sum += rises ? 1.0f : p;
+        }
+    }
+    for (; row < static_cast<unsigned>(valid_rows); row += BlockSize) {
+        const float value = __bfloat162float(column[row]);
+        if (value > local_max) {
+            first = static_cast<int>(row);
+            local_sum *= expf(local_max - value);
+        }
+        local_max = fmaxf(local_max, value);
+        local_sum += expf(value - local_max);
+    }
+    // The kernel's scratch, not target_logprobs_block_max's function-local shared memory: a
+    // function's static __shared__ puts an -rdc -lineinfo object's shared variables in one
+    // .nv_debug.shared section, and nvlink charged these kernels with another object's 48 KiB
+    // (sm_89 beside fp8_attn_input_a8.cu: "uses too much shared data").
+    maximum = token_block_max<BlockSize>(local_max, scratch);
+    local_sum *= expf(local_max - maximum);
+    lse = maximum + logf(block_sum<BlockSize>(local_sum, scratch));
+    return first;
+}
+
 // A BF16 value's bits as a key whose unsigned order is the values' order (NaN aside; -0 just
 // below +0).
 __device__ __forceinline__ unsigned bf16_order_key(__nv_bfloat16 value) {
@@ -69,7 +120,7 @@ __device__ __forceinline__ unsigned bf16_order_key(__nv_bfloat16 value) {
     return (bits & 0x8000U) != 0 ? (~bits & 0xffffU) : (bits | 0x8000U);
 }
 
-template <int BlockSize>
+template <int BlockSize, bool Compact = false>
 __launch_bounds__(BlockSize) __global__
     void logprob_topk_kernel(const __nv_bfloat16* logits, std::int32_t valid_rows,
                              std::int32_t physical_rows, std::int32_t k, std::int32_t* ids,
@@ -85,7 +136,109 @@ __launch_bounds__(BlockSize) __global__
     const __nv_bfloat16* values = logits + column * physical_rows;
 
     float maximum = 0.0f, lse = 0.0f;
-    token_column_lse<BlockSize>(values, valid_rows, scratch, maximum, lse);
+    if constexpr (Compact) {
+        static_assert(BlockSize == 256 && kTokenTopkMax <= BlockSize);
+        // Keep only ids between selection passes. Every comparison uses
+        // the represented BF16 value and breaks ties by absolute row.
+        using Key  = unsigned long long;
+        using Sort = cub::BlockRadixSort<Key, BlockSize, 8>;
+
+        union Work {
+            struct Lists {
+                int ids[8 * BlockSize];
+                Key ranks[BlockSize];
+            } list;
+
+            typename Sort::TempStorage radix;
+        };
+
+        __shared__ Work work;
+        auto& live_ids = work.list.ids;
+        auto& runs     = work.list.ranks;
+        const auto key = [&](int i) {
+            const auto v         = values[i];
+            const unsigned score = __bfloat162float(v) == 0.0F ? 32768u : bf16_order_key(v);
+            return (static_cast<Key>(score) << 32) | ~static_cast<unsigned>(i);
+        };
+        const int first = score_stripe_lse<BlockSize>(values, valid_rows, scratch, maximum, lse);
+        Key leader      = key(first);
+#pragma unroll
+        for (int width = 2; width <= BlockSize; width *= 2) {
+#pragma unroll
+            for (int d = width / 2; d; d /= 2) {
+                Key other;
+                if (d < 32) {
+                    other = __shfl_xor_sync(0xffffffffu, leader, d);
+                } else {
+                    runs[tid] = leader;
+                    __syncthreads();
+                    other = runs[tid ^ d];
+                    __syncthreads();
+                }
+                leader =
+                    bool(tid & width) == bool(tid & d) ? max(leader, other) : min(leader, other);
+            }
+        }
+        // The K-th stripe champion cannot exceed the true K-th order
+        // statistic. Ignore lower scores and the rest of the same tie.
+        if (tid == k - 1) runs[0] = leader;
+        if (tid == 0) s_count = 0;
+        __syncthreads();
+        const int bound    = static_cast<int>(~runs[0]);
+        const float window = maximum - kTokenTopkWindow;
+        const float low    = __bfloat162float(values[bound]);
+#pragma unroll 8
+        for (unsigned row = tid; row < static_cast<unsigned>(valid_rows); row += BlockSize) {
+            const float v = __bfloat162float(values[row]);
+            if (v >= window && (v > low || (v == low && row <= static_cast<unsigned>(bound)))) {
+                const int ix = atomicAdd(&s_count, 1);
+                if (ix < 8 * BlockSize) live_ids[ix] = static_cast<int>(row);
+            }
+        }
+        __syncthreads();
+        const int live = s_count;
+        if (live <= 8 * BlockSize) {
+            if (live > BlockSize) {
+                Key keys[8];
+#pragma unroll
+                for (int j = 0; j < 8; ++j) {
+                    const int ix = j * BlockSize + tid;
+                    keys[j]      = ix < live ? key(live_ids[ix]) : 0ull;
+                }
+                // All reads from the list must finish before the radix
+                // exchange reuses this space.
+                __syncthreads();
+                Sort(work.radix).SortDescendingBlockedToStriped(keys, 0, 48);
+                if (tid < k) {
+                    const int id               = static_cast<int>(~keys[0]);
+                    ids[column * k + tid]      = id;
+                    logprobs[column * k + tid] = __bfloat162float(values[id]) - lse;
+                }
+            } else {
+                const auto mine = tid < live ? key(live_ids[tid]) : 0ull;
+                __syncthreads();
+                runs[tid] = mine;
+                __syncthreads();
+                if (tid < live) {
+                    int idx = 0;
+#pragma unroll 8
+                    for (int i = 0; i < live; ++i) idx += runs[i] > mine;
+                    if (idx < k) {
+                        const int id               = live_ids[tid];
+                        ids[column * k + idx]      = id;
+                        logprobs[column * k + idx] = __bfloat162float(values[id]) - lse;
+                    }
+                } else if (tid < k) {
+                    ids[column * k + tid]      = -1;
+                    logprobs[column * k + tid] = -CUDART_INF_F;
+                }
+            }
+            return;
+        }
+        __syncthreads();
+    } else {
+        token_column_lse<BlockSize>(values, valid_rows, scratch, maximum, lse);
+    }
 
     // Rows at or above maximum - delta.
     const auto count_at = [&](float delta) {

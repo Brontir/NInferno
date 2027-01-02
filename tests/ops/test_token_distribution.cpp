@@ -276,6 +276,32 @@ int main() {
     failures += run_case("topk 5 leaders over 5000 rows tied near zero K=8", 5003, 5003, 6, 8,
                          make_near_zero_ties(5003, 6), false);
     failures += run_case("topk one valid row", 13, 1, 7, 4, make_random(13, 1, 7, 3.0f));
+    {
+        constexpr int valid = 65537, pitch = 65544, columns = 128;
+        Logits wide(static_cast<std::size_t>(pitch) * columns, f32_to_bf16(-60.0F));
+        for (int c = 0; c < columns; ++c) {
+            auto* p = wide.data() + static_cast<std::size_t>(pitch) * c;
+            // Padded rows would otherwise win the column.
+            for (int i = valid; i < pitch; ++i) p[i] = f32_to_bf16(99.0F);
+            if (c % 4 == 0) {
+                // Small shortlist, both zero signs and a strict window boundary.
+                for (int i = 0; i < 15; ++i) p[i] = f32_to_bf16(i % 2 ? -0.0F : 0.0F);
+                p[valid - 1] = f32_to_bf16(-30.0F);
+                p[valid - 2] = f32_to_bf16(-30.125F);
+            } else if (c % 4 == 1) {
+                // Every stripe ties. The earliest ids have to survive.
+                for (int i = 0; i < valid; ++i) p[i] = f32_to_bf16(i % 2 ? 0.0F : -0.0F);
+            } else {
+                // 257 survivors fit the radix merge. 2049 require fallback.
+                const int stripes = c % 4 == 2 ? 1 : 8;
+                for (int i = 0; i < valid; ++i) {
+                    if (i % 256 < stripes) p[i] = f32_to_bf16(1.0F);
+                }
+                for (int i = 0; i < 32; ++i) p[256 * i] = f32_to_bf16(19.0F - i * 0.25F);
+            }
+        }
+        failures += run_case("topk stripe bounds and overflow", pitch, valid, columns, 32, wide);
+    }
     failures += run_validation_cases();
     std::cout << (failures ? "FAIL" : "OK") << " token_distribution\n";
     return failures ? 1 : 0;

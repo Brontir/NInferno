@@ -55,6 +55,28 @@ struct Bindings {
     std::span<const PromptPart> parts;
 };
 
+// Stream planes live for one forward. Block entries outlive the visiting
+// layer, so place a boundary's residual directly in its retained plane.
+// The previous core pass is read throughout the next one. Its boundaries
+// and last residual alternate between two disjoint sets of planes.
+struct StreamPlanes {
+    enum Id : std::int32_t { kCur0, kCur1, kX, kAttn, kPass0, kPass1, kHidden, kBlocks };
+
+    static std::int32_t output(const Config& c, Visit v, std::int32_t current) {
+        const auto next = v.layer + 1;
+        if (next % c.block_size == 0) {
+            if (c.looped() && next == c.core_end) return v.pass % 2 ? kPass1 : kPass0;
+            if (next < c.layers) {
+                if (v.pass % 2)
+                    return kBlocks + c.layers / c.block_size +
+                           (next - c.core_start) / c.block_size - 1;
+                return kBlocks + next / c.block_size;
+            }
+        }
+        return current == kCur0 ? kCur1 : kCur0;
+    }
+};
+
 class Pass {
 public:
     explicit Pass(const Model& model);

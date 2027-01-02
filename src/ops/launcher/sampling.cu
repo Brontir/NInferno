@@ -17,8 +17,48 @@ __global__ void increment_token_counts_kernel(const std::int32_t* token_ids, std
     if (index < count) { atomicAdd(&token_counts[token_ids[index]], 1); }
 }
 
+__global__ void increment_token_rows_kernel(const int* ids, int stride, int* counts, int domain,
+                                            TokenCountRows active) {
+    const auto at    = active.entries[blockIdx.y];
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < static_cast<unsigned>(stride)) {
+        const int id = ids[static_cast<std::int64_t>(at.row) * stride + i];
+        atomicAdd(counts + static_cast<std::int64_t>(at.lane) * domain + id, 1);
+    }
+}
+
+void increment_token_rows_launch(const Tensor& token_ids, Tensor& token_counts,
+                                 const TokenCountRows& active, cudaStream_t stream) {
+    const int stride = token_ids.ne[0];
+    const int block  = stride <= 32 ? 32 : 256;
+    const dim3 grid(1 + (stride - 1) / block, active.count);
+    increment_token_rows_kernel<<<grid, block, 0, stream>>>(
+        static_cast<const int*>(token_ids.data), stride, static_cast<int*>(token_counts.data),
+        token_counts.ne[0], active);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 std::size_t sampling_workspace_exact_bytes(std::int32_t token_domain, std::int32_t columns) {
     return make_sampling_workspace_layout(token_domain, columns).bytes;
+}
+
+void token_logprob_lists_launch(const Tensor& logits, const Tensor& sampled, int domain, int wanted,
+                                TokenLogprobs* out, cudaStream_t stream) {
+    const int columns = logits.ne[1];
+    const auto* x     = static_cast<const __nv_bfloat16*>(logits.data);
+    const auto* ids   = static_cast<const int*>(sampled.data);
+    auto launch       = [&]<int K, int Groups>() {
+        logprob_lists<K, Groups><<<dim3(Groups, columns), kLogprobBlock / Groups, 0, stream>>>(
+            x, logits.ne[0], domain, out);
+        CUDA_CHECK(cudaGetLastError());
+        logprob_finish_lists<K, Groups>
+            <<<columns, 32, 0, stream>>>(x, logits.ne[0], domain, ids, wanted, out);
+        CUDA_CHECK(cudaGetLastError());
+    };
+    if (wanted == 2)
+        launch.template operator()<2, 8>();
+    else
+        launch.template operator()<5, 4>();
 }
 
 void sample_batch_launch(const Tensor& logits, Tensor& out, std::int32_t token_domain,

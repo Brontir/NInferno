@@ -69,6 +69,11 @@ ninferno_add_test(ninferno_qwen3_5_runtime_mechanisms_test LABELS host
 
 # What the pressure planner gives up for a request that lacks room, against the best plan there is:
 # the pressure-resume scenario and random small caches, every target tried. No GPU, no files.
+ninferno_add_test(ninferno_mtp_final_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mtp_final.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_mtp_final_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_pressure_plan_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_pressure_plan.cpp"
   LIBRARIES ninferno_engine ninferno_core)
@@ -78,6 +83,11 @@ ninferno_add_test(ninferno_qwen3_5_pressure_plan_test LABELS host
 # 9B and 35B-A3B geometries on substituted RTX 5090, 4070 Ti, 4060 Ti and 2080 Ti boards; and
 # --plan's dry run over the same model as an artifact's directory sizes the start's capacity
 # (#615 W2). No GPU, no files.
+ninferno_add_test(ninferno_joint_inputs_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_joint_inputs.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_joint_inputs_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_workspace_inputs_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_workspace_inputs.cpp"
   LIBRARIES ninferno_product_plan ninferno_engine ninferno_model_runtime ninferno_core
@@ -91,6 +101,11 @@ set_tests_properties(ninferno_qwen3_5_workspace_inputs_test PROPERTIES
 
 # The MTP layer's packed Q/K/gate/V parent (the unregistered-split check reads the device): fused Op forms, and a BF16 MoE parent
 # (nvidia / RedHatAI NVFP4 35B-A3B releases) sized for the generic linear instead of refused.
+ninferno_add_test(ninferno_ple_inputs_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_ple_inputs.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_ple_inputs_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_mtp_projection_plan_test LABELS gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mtp_projection_plan.cpp"
   LIBRARIES ninferno_engine ninferno_core ninferno::json)
@@ -98,12 +113,22 @@ ninferno_add_test(ninferno_qwen3_5_mtp_projection_plan_test LABELS gpu
 # A MoE layer both paths read, by the width of the call: a prompt and the wide rounds give
 # SparseMoe's bytes, the narrow rounds the generic Op's, on one set of random NVFP4 banks. GPU,
 # sm_120a build (skipped elsewhere).
+ninferno_add_test(ninferno_mask_configs_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mask_configs.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_mask_configs_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_moe_by_width_test LABELS gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_by_width.cpp"
   LIBRARIES ninferno_engine ninferno_ops ninferno_core)
 set_tests_properties(ninferno_qwen3_5_moe_by_width_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # Decode round pacing (host only): steps and waits on quiet, lagging and fixed hosts.
+ninferno_add_test(ninferno_mtp_prompt_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mtp_prompt.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_mtp_prompt_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_round_pacing_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_round_pacing.cpp")
 
@@ -140,6 +165,11 @@ set_tests_properties(
   ninferno_qwen3_5_left_folds_real_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+ninferno_add_test(ninferno_retain_prefill_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_retain_prefill.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_retain_prefill_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_state_image_test LABELS gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_state_image.cpp"
   LIBRARIES ninferno_engine ninferno_core)
@@ -148,9 +178,19 @@ set_tests_properties(
   ninferno_qwen3_5_state_image_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+ninferno_add_test(ninferno_sparse_bias_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_sparse_bias.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_sparse_bias_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_state_image_layout_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_state_image_layout.cpp"
   LIBRARIES ninferno_engine ninferno_core)
+
+ninferno_add_test(ninferno_penalty_counts_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_penalty_counts.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_penalty_counts_test PROPERTIES SKIP_RETURN_CODE 77)
 
 ninferno_add_test(ninferno_qwen3_5_context_store_test LABELS gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_context_store.cpp"
@@ -170,6 +210,11 @@ ninferno_add_test(ninferno_qwen3_5_engine_ahead_test LABELS gpu
 set_tests_properties(
   ninferno_qwen3_5_engine_ahead_test
   PROPERTIES SKIP_RETURN_CODE 77)
+
+ninferno_add_test(ninferno_prompt_columns_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_prompt_columns.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_prompt_columns_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # Prompts of several requests read in one call: who is read with whom, the answers, and a request
 # that is dropped while its result waits. The same engine, no artifact.

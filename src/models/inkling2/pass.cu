@@ -35,11 +35,6 @@ void project(const Tensor& x, const Projection& p, Tensor& out, DeviceArena& wor
     ops::linear(x, p.weight, out, p.policy, work, s);
 }
 
-// The persistent stream planes: two for the stream (each visit writes the one the stream is not
-// in), the residual input, the attention output, the loop's prelude and its last pass's output,
-// the final hidden, then the blocks and the loop's bank.
-enum Plane : std::int32_t { kCur0, kCur1, kX, kAttn, kPrelude, kBankOut, kHidden, kBlocks };
-
 } // namespace
 
 Pass::Pass(const Model& model)
@@ -127,8 +122,10 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                Dr = c_.rel_width;
     const auto KV = D * Hkv;
     const auto& W = model_.weights();
+    using S             = StreamPlanes;
+    constexpr int kAttn = S::kAttn, kX = S::kX;
     // The call's stream planes, in `work` for the call (the caller's scope frees them).
-    const Tensor planes = work.alloc(DType::BF16, {H, n * (kBlocks + max_blocks_ + max_bank_)});
+    const Tensor planes = work.alloc(DType::BF16, {H, n * (S::kBlocks + max_blocks_ + max_bank_)});
     const auto P        = [&](std::int32_t index) {
         return Tensor(static_cast<__nv_bfloat16*>(planes.data) + std::size_t(index) * H * n,
                              DType::BF16, {H, n});
@@ -221,6 +218,28 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     const auto filter = [&](const Tensor& x, const Tensor& weight, std::int32_t slot,
                             std::int32_t offset, const Tensor& to, const Tensor* residual) {
         for (const Span& span : spans) {
+            if (residual && span.pieces.size() >= 2 && span.pieces.size() <= 3) {
+                ops::Inkling2Capture cuts[3]{};
+                int count = 0;
+                for (const Piece& piece : span.pieces) {
+                    auto state = conv_at(piece, slot, offset);
+                    if (!state.data || piece.slot < 0) {
+                        count = 0;
+                        break;
+                    }
+                    // The host and the device slot select the same ring.
+                    state.data =
+                        static_cast<__nv_bfloat16*>(state.data) + state.slot_stride * piece.slot;
+                    state.slots   = nullptr;
+                    cuts[count++] = {state, piece.columns};
+                }
+                Tensor result = columns_of(to, H, span.first, span.columns);
+                if (ops::try_inkling2_capture_conv(
+                        columns_of(x, H, span.first, span.columns), weight,
+                        columns_of(*residual, H, span.first, span.columns),
+                        {cuts, static_cast<std::size_t>(count)}, result, s))
+                    continue;
+            }
             by_piece(span, slot, offset, H, [&](const Piece& piece) {
                 const std::int32_t T = whole ? span.row_tokens : piece.columns;
                 const Tensor in      = columns_of(x, H, piece.first, T);
@@ -249,7 +268,8 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     };
 
     // Token embeddings, normalized by tok_norm.
-    std::int32_t stream = kCur0;
+    // The first visit opens a block, including with no loop prelude.
+    std::int32_t stream = S::kBlocks;
     Tensor cur          = P(stream);
     {
         auto scope = work.scope();
@@ -270,18 +290,15 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         const bool core = c_.looped() && v.layer >= c_.core_start && v.layer < c_.core_end;
         if (core && v.layer == c_.core_start) { // a pass starts: every pass starts from the prelude
             if (++pass == 0) {
-                prelude        = copy(cur, P(kPrelude));
+                prelude        = cur;
                 prelude_blocks = blocks;
             } else {
-                // The bank: the previous pass's blocks after the prelude's and the block the
-                // pass opened with (the prelude itself), copied out of the block planes this pass
-                // reuses.
-                bank.clear();
-                for (std::size_t i = prelude_blocks.size() + 1; i < blocks.size(); ++i) {
-                    bank.push_back(copy(blocks[i], P(kBlocks + max_blocks_ +
-                                                     static_cast<std::int32_t>(bank.size()))));
-                }
-                bank_out = copy(cur, P(kBankOut));
+                // The opening block already holds prelude. Only the
+                // subsequent blocks are keys in the previous pass's bank.
+                bank.assign(blocks.begin() + static_cast<std::ptrdiff_t>(prelude_blocks.size() + 1),
+                            blocks.end());
+                bank_out = cur;
+                stream   = S::kBlocks + c_.core_start / c_.block_size;
                 cur      = prelude;
                 blocks   = prelude_blocks;
             }
@@ -394,6 +411,25 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         const bool stores =
             !observe && D == 128 && Dr == 16 && Hkv >= 2 && Hkv <= 16; // the prepare may
         Tensor context = tmp(Hq * D), ktaps, vtaps;
+        bool joint_kv  = false;
+        if (Hkv == 8 && D == 128 && spans.size() >= 4 && spans.size() <= 8) {
+            ops::Inkling2KvPrompt rows[8]{};
+            std::size_t count = 0;
+            for (const auto& span : spans) {
+                if (span.pieces.size() != 1 || span.columns < 8 || span.columns > 128) break;
+                rows[count++] = {conv_at(span.pieces.front(), v.slot, 0), span.columns};
+            }
+            if (count == spans.size()) {
+                if (full) {
+                    ktaps = tmp(Hkv * c_.conv_taps);
+                    vtaps = tmp(Hkv * c_.conv_taps);
+                    project(hk, L.key_taps, ktaps, work, s);
+                    project(hv, L.value_taps, vtaps, work, s);
+                }
+                joint_kv = ops::try_inkling2_joint_kv(k, L.key_conv, ktaps, vv, L.value_conv, vtaps,
+                                                      {rows, count}, s);
+            }
+        }
         for (const Span& span : spans) {
             const std::int32_t m = span.columns, T = span.row_tokens, batch = m / T;
             // The span's columns of t, [width, heads, m].
@@ -412,10 +448,13 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                 c_.qk_clip,         c_.rel_clip, c_.rms_norm_eps,        c_.log_scale_alpha,
                 c_.log_scale_floor, full,        append ? &kv : nullptr, T};
             const Piece& all = span.pieces.front();
-            if (span.pieces.size() > 1 ||
-                !ops::try_inkling2_conv_prepare(
-                    q3, k3, v3, r3, L.query_clip, L.relative_clip, at, prep, T, L.key_conv,
-                    L.value_conv, conv_at(all, v.slot, 0), conv_at(all, v.slot, KV), s)) {
+            if (joint_kv) {
+                ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip, at,
+                                                prep, s);
+            } else if (span.pieces.size() > 1 ||
+                       !ops::try_inkling2_conv_prepare(
+                           q3, k3, v3, r3, L.query_clip, L.relative_clip, at, prep, T, L.key_conv,
+                           L.value_conv, conv_at(all, v.slot, 0), conv_at(all, v.slot, KV), s)) {
                 if (full && ktaps.data == nullptr) {
                     ktaps = tmp(Hkv * c_.conv_taps), vtaps = tmp(Hkv * c_.conv_taps);
                     project(hk, L.key_taps, ktaps, work, s);
@@ -481,15 +520,20 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         project(context, L.output, attn, work, s);
         see("node_84", attn);
         const bool start = v.layer % c_.block_size == 0;
-        Tensor x         = start ? attn : P(kX);
+        // A new block never reads the old kX. Keep attn immutable
+        // so every time strip can fetch its preceding three samples.
+        const bool split =
+            start && !observe && whole &&
+            ops::inkling2_conv_tiles(H, spans.front().row_tokens, n / spans.front().row_tokens);
+        Tensor x         = start && !split ? attn : P(kX);
         const bool add   = !start && !observe;
-        filter(attn, L.output_conv, v.slot, 2 * KV, add ? x : attn, add ? &cur : nullptr);
+        filter(attn, L.output_conv, v.slot, 2 * KV, add || split ? x : attn, add ? &cur : nullptr);
         see("ffn_inp-0", attn);
 
         // A block starts a new stream. Outside a block boundary the filter
         // writes the rounded sum directly, unless an observer needs the branch.
         if (start) {
-            blocks.push_back(copy(cur, P(kBlocks + static_cast<std::int32_t>(blocks.size()))));
+            blocks.push_back(cur);
         } else if (observe) {
             copy(cur, x);
             ops::residual_add(attn, x, s);
@@ -522,7 +566,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         see("node_108", fn);
         Tensor y = tmp(H);
         // The next plane never aliases the current residual.
-        stream     = cur.data == P(kCur0).data ? kCur1 : kCur0;
+        stream     = S::output(c_, v, stream);
         Tensor out = P(stream);
         {
             auto moe_scope = work.scope();
@@ -552,7 +596,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     // Output: the depth mix of the blocks and the stream, then the final norm, every column.
     auto scope    = work.scope();
     Tensor mixed  = tmp(H);
-    Tensor hidden = P(kHidden);
+    Tensor hidden = P(S::kHidden);
     mix(request(blocks, cur, W.output_query, std::span<Tensor>(&mixed, 1)));
     ops::rmsnorm(mixed, W.final_norm, c_.rms_norm_eps, false, hidden, s);
     give(visits_.size(), hidden);

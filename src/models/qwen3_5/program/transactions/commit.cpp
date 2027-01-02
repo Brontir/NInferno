@@ -294,15 +294,17 @@ runtime::ExecutionTiming ProgramImpl::append_forced_tokens(
                                                 "forced-token batch exceeds int32")});
         CUDA_CHECK(cudaMemcpyAsync(forced_ids.data, row_major_tokens.data(), forced_ids.bytes(),
                                    cudaMemcpyHostToDevice, device.stream));
+        static_assert(kMaximumConcurrency <= ops::TokenCountRows::kCapacity);
+        ops::TokenCountRows active;
         for (std::size_t row = 0; row < members.size(); ++row) {
-            const std::uint32_t lane = lanes[row];
-            if (requests[lane].sampling_host.token_counts == nullptr) { continue; }
-            Tensor ids    = forced_ids.slice(0, static_cast<std::int32_t>(row * row_stride),
-                                             static_cast<std::int32_t>(row_stride));
-            Tensor counts = token_counts.slice(1, static_cast<std::int32_t>(lane), 1)
-                                .view({model.traits().public_tokens});
-            ops::increment_token_counts(ids, counts, device.stream);
+            const auto lane = lanes[row];
+            if (requests[lane].sampling_host.token_counts != nullptr)
+                active.entries[active.count++] = {static_cast<std::int32_t>(row),
+                                                  static_cast<std::int32_t>(lane)};
         }
+        const Tensor ids = forced_ids.view(
+            {static_cast<std::int32_t>(row_stride), static_cast<std::int32_t>(members.size())});
+        ops::increment_token_counts(ids, token_counts, active, device.stream);
         work.reset();
     }
 

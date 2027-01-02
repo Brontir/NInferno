@@ -214,6 +214,78 @@ __global__ void depth_mix_token_kernel(MixParams p, int chunks) {
     }
 }
 
+// Whole-token mix. Keep the 256-channel sum boundaries and the
+// eight-warp addition order, even when distributing over more warps.
+template <int Live, int Q>
+__global__ void depth_resident_kernel(const __grid_constant__ MixParams p) {
+    constexpr int Threads = 384, H = 2304, Rows = H / Threads, Fields = Live * (1 + Q);
+    static_assert(H % Threads == 0);
+    constexpr int Pitch = Fields | 1;
+    __shared__ float field[H / 32][Pitch], factor[Q][Live];
+    const int tid = threadIdx.x, lane = tid % 32;
+    const auto offset = std::int64_t(blockIdx.x) * H;
+    float x[Rows][Live];
+#pragma unroll
+    for (int i = 0; i < Rows; i++) {
+        const int col = tid + i * Threads;
+        float q[Q];
+#pragma unroll
+        for (int j = 0; j < Q; j++) q[j] = p.query[col + j * H];
+#pragma unroll
+        for (int st = 0; st < Live; st++) {
+            const float a  = st < p.count ? bf(p.states[st], offset + col) : 0.f;
+            x[i][st]       = a;
+            const float sq = warp_sum(a * a);
+            if (lane == 0) field[col / 32][st] = sq;
+#pragma unroll
+            for (int j = 0; j < Q; j++) {
+                const float dot = warp_sum(a * q[j]);
+                if (lane == 0) field[col / 32][st + (j + 1) * Live] = dot;
+            }
+        }
+    }
+    __syncthreads();
+    if (tid < 9 * Fields) {
+        const int c = tid / Fields, which = tid % Fields;
+        float sum = 0.f;
+#pragma unroll
+        for (int w = 0; w < 8; w++) sum += field[c * 8 + w][which];
+        field[c * 8][which] = sum;
+    }
+    __syncthreads();
+    if (tid < 32 * Q) {
+        const int q = tid / 32;
+        float sq = 0.f, dot = 0.f;
+        if (lane < p.count) {
+#pragma unroll
+            for (int c = 0; c < 9; c++) {
+                sq += field[c * 8][lane];
+                dot += field[c * 8][(q + 1) * Live + lane];
+            }
+        }
+        const float inv   = rsqrtf(sq / p.hidden + 1.e-6f);
+        const float score = lane < p.count ? dot * inv * rsqrtf(float(p.hidden)) : -INFINITY;
+        const float top   = warp_max(score);
+        const float e     = lane < p.count ? expf(score - top) : 0.f;
+        float z           = 0.f;
+#pragma unroll
+        for (int j = 0; j < Live; j++) z += __shfl_sync(0xffffffffU, e, j);
+        if (lane < Live) factor[q][lane] = lane < p.count ? e / z * inv : 0.f;
+    }
+    __syncthreads();
+#pragma unroll
+    for (int q = 0; q < Q; q++) {
+#pragma unroll
+        for (int row = 0; row < Rows; row++) {
+            float y = 0.f;
+#pragma unroll
+            for (int j = 0; j < Live; j++) { y += factor[q][j] * x[row][j]; }
+            y                                      = __fadd_rn(y, 0.f);
+            p.out[q][offset + row * Threads + tid] = __float2bfloat16(y);
+        }
+    }
+}
+
 // Two kernels, a block a chunk of kMixThreads channels a token (9 blocks a token at H 2304, where
 // one block a token took 9.8 us a call on the RTX 4090: its loop over H waited on the loads one
 // after another). The first gathers every sum the weights need over its chunk (each state's sum of
@@ -739,6 +811,32 @@ __global__ void conv_strip_kernel(ConvPlane key, ConvPlane value, int channels, 
         __syncthreads();
     }
     if (r < 3) ring.write(tokens - 3 + r, c, carry);
+}
+
+// Every sample reads its four causal inputs before any sample
+// can overwrite a raw value or a wrapped history entry.
+__global__ void conv_parallel_kernel(ConvPlane key, ConvPlane value, int channels, int tokens,
+                                     int heads, float scale) {
+    const auto p = blockIdx.z == 0 ? key : value;
+    const int b = blockIdx.y, c = blockIdx.x * 32 + threadIdx.x % 32;
+    const int t    = threadIdx.x / 32;
+    const int head = c / (channels / heads);
+    const ConvRing ring(p.state, b, tokens);
+    const auto token = std::int64_t(b) * tokens + t;
+    const auto q     = (token * heads + head) * 4;
+    float tap[4], raw[4], w[4];
+#pragma unroll
+    for (int j = 0; j < 4; j++) {
+        tap[j] = bf(p.taps, q + j);
+        w[j]   = p.weight[4 * c + j];
+        raw[j] = t >= 3 - j ? bf(p.data, (token + j - 3) * channels + c) : ring.read(t + j - 3, c);
+    }
+    __syncthreads();
+    const float u0 = raw[0], u1 = raw[1], u2 = raw[2], x = raw[3];
+    float y = x + w[0] * u0 + w[1] * u1 + w[2] * u2 + w[3] * x;
+    y += tap[0] * x + tap[1] * u2 + tap[2] * u1 + tap[3] * u0;
+    p.data[token * channels + c] = __float2bfloat16(y * scale);
+    if (ring.whole ? t < ring.stored : t >= tokens - 3) ring.write(t, c, x);
 }
 
 template <int Step, bool Dynamic>
@@ -1876,6 +1974,18 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
     const dim3 grid((hidden + kMixThreads - 1) / kMixThreads, tokens);
     float* part     = static_cast<float*>(scratch.data);
     constexpr int S = kInkling2MaxMixStates, Q = kInkling2MaxMixQueries;
+    // Keep at least one full wave of 384-thread CTAs. Narrow rows
+    // retain the chunk parallelism, including the paired output gather.
+    if (hidden == 2304 && (p.queries == 3 || p.queries == 4) && p.count >= 2 && p.count <= 4 &&
+        tokens >= 4 * device_sms()) {
+        const auto kernel =
+            p.count <= 2
+                ? (p.queries == 3 ? depth_resident_kernel<2, 3> : depth_resident_kernel<2, 4>)
+                : (p.queries == 3 ? depth_resident_kernel<4, 3> : depth_resident_kernel<4, 4>);
+        kernel<<<tokens, 384, 0, stream>>>(p);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     // A wide grid can replace cross-block partials with a shared score
     // table. Narrow batches still use the parallelism of multiple chunks.
     if (p.queries == 1 && p.count <= 8 && hidden >= 1024 && hidden <= 3072 &&
@@ -1969,7 +2079,9 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
     const int channels = x.ne[0], tokens = x.ne[1], batch = x.ne[2];
     const bool dynamic = taps.data != nullptr;
     const float scale  = 1.0F / std::sqrt(4.0F * (dynamic ? 2.0F : 1.0F) + 1.0F);
-    const int threads  = conv_threads(dynamic, tokens);
+    const bool tiles_over_time =
+        !dynamic && !residual && inkling2_conv_tiles(channels, tokens, batch) && !overlaps(x, out);
+    const int threads  = tiles_over_time ? 128 : conv_threads(dynamic, tokens);
     const auto launch  = [&](auto kernel, int tiles = 1) {
         kernel<<<dim3((channels + threads - 1) / threads, batch, tiles), threads, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(x.data), static_cast<const float*>(weight.data),
@@ -1977,7 +2089,12 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
             state, static_cast<__nv_bfloat16*>(out.data), channels, tokens, scale,
             residual ? static_cast<const __nv_bfloat16*>(residual->data) : nullptr);
     };
-    if (residual) {
+    if (tiles_over_time) {
+        // Three overlapping source samples per strip. The first strip
+        // alone owns a wrapping ring, as for the residual specialization.
+        constexpr int tile = 16;
+        launch(conv_kernel<tile, false, false, true>, (tokens + tile - 1) / tile);
+    } else if (residual) {
         constexpr int tile = 4;
         if (tokens >= 8 && tokens <= tile * 65535 && !overlaps(x, out)) {
             launch(conv_kernel<tile, false, true, true>, (tokens + tile - 1) / tile);
@@ -2074,6 +2191,15 @@ void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key
         CUDA_CHECK(cudaGetLastError());
         return;
     }
+    // At most one CTA per 32 channels of each plane, and limit
+    // the total to 32 warps per SM across both planes.
+    if (dynamic && tokens >= 4 && tokens <= 32 && channels % 32 == 0 &&
+        std::int64_t(channels) * batch <= 512LL * device_sms() / tokens) {
+        conv_parallel_kernel<<<dim3(channels / 32, batch, 2), 32 * tokens, 0, stream>>>(
+            k, v, channels, tokens, heads, scale);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const int threads = conv_threads(dynamic, tokens);
     const dim3 grid((channels + threads - 1) / threads, batch, 2);
     const auto launch = [&](auto kernel) {
@@ -2084,6 +2210,103 @@ void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key
     else
         launch_static_conv(tokens, [&]<int N>() { launch(conv_pair_kernel<N, false>); });
     CUDA_CHECK(cudaGetLastError());
+}
+
+namespace {
+struct JointConvRow {
+    Inkling2ConvState state;
+    int first, columns;
+};
+
+struct JointConvArgs {
+    JointConvRow row[8];
+};
+
+template <int Step, bool Dynamic>
+__global__ void joint_kv_kernel(ConvPlane key, ConvPlane value, float scale,
+                                const __grid_constant__ JointConvArgs rows) {
+    const auto& row = rows.row[blockIdx.y];
+    const auto p    = blockIdx.z ? value : key;
+    const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, c = blockIdx.x * 32 + lane;
+    const int n = row.columns;
+    const ConvRing ring(row.state, 0, n);
+    const int h     = blockIdx.z * 1024 + c;
+    const int first = row.first;
+    const float w0 = p.weight[4 * c], w1 = p.weight[4 * c + 1], w2 = p.weight[4 * c + 2],
+                w3 = p.weight[4 * c + 3];
+    const int base = warp * Step;
+    float x[Step + 3];
+    // Load every local strip including the three-column halo. A
+    // short prompt can have idle warps but all meet at the barrier.
+#pragma unroll
+    for (int i = 0; i < Step + 3; i++) {
+        const int t = base + i - 3;
+        x[i]        = t < 0 ? ring.read(t, h) : t < n ? bf(p.data, (first + t) * 1024 + c) : 0.f;
+    }
+    __syncthreads();
+#pragma unroll
+    for (int i = 0; i < Step; i++) {
+        const int t = base + i;
+        if (t >= n) break;
+        const int col  = first + t;
+        const float u0 = x[i], u1 = x[i + 1], u2 = x[i + 2], xt = x[i + 3];
+        float y = xt + w0 * u0 + w1 * u1 + w2 * u2 + w3 * xt;
+        if constexpr (Dynamic) {
+            const int a = 4 * (col * 8 + c / 128);
+            y += bf(p.taps, a) * xt + bf(p.taps, a + 1) * u2 + bf(p.taps, a + 2) * u1 +
+                 bf(p.taps, a + 3) * u0;
+        }
+        p.data[col * 1024 + c] = __float2bfloat16(y * scale);
+        if (ring.whole || t >= n - 3) ring.write(t, h, xt);
+    }
+}
+} // namespace
+
+bool try_inkling2_joint_kv(Tensor& key, const Tensor& key_weight, const Tensor& key_taps,
+                           Tensor& value, const Tensor& value_weight, const Tensor& value_taps,
+                           std::span<const Inkling2KvPrompt> prompts, cudaStream_t stream) {
+    const bool dynamic = key_taps.data != nullptr;
+    if (prompts.size() < 4 || prompts.size() > 8 || key.ne[0] != 1024 || value.ne[0] != 1024 ||
+        key.ne[2] != 1 || value.ne[2] != 1 || key.ne[3] != 1 || value.ne[3] != 1 ||
+        dynamic != (value_taps.data != nullptr) || overlaps(key, value))
+        return false;
+    JointConvArgs args{};
+    int i = 0, total = 0, widest = 0;
+    for (const auto& prompt : prompts) {
+        const int n    = prompt.columns;
+        const auto& st = prompt.state;
+        if (n < 8 || n > 128 || st.stride < 2048 || !st.data || !st.positions || st.stored ||
+            st.rows < 4 || (st.rows & (st.rows - 1)) != 0)
+            return false;
+        args.row[i++] = {st, total, n};
+        total += n;
+        widest = std::max(widest, n);
+    }
+    if (2 * total < i * widest || key.ne[1] != total || value.ne[1] != total) return false;
+    const auto plane = [&](Tensor& x, const Tensor& w, const Tensor& taps, int offset) {
+        check_conv(x, w, taps, 8, args.row[0].state.from(offset), x, nullptr);
+        return ConvPlane{static_cast<__nv_bfloat16*>(x.data),
+                         static_cast<const float*>(w.data),
+                         static_cast<const __nv_bfloat16*>(taps.data),
+                         {}};
+    };
+    const ConvPlane k = plane(key, key_weight, key_taps, 0),
+                    v = plane(value, value_weight, value_taps, 1024);
+    const float scale = 1.f / std::sqrt(dynamic ? 9.f : 5.f);
+    const dim3 grid(32, i, 2);
+    const auto launch = [&]<int Step>() {
+        const int threads = ((widest + Step - 1) / Step) * 32;
+        if (dynamic)
+            joint_kv_kernel<Step, true><<<grid, threads, 0, stream>>>(k, v, scale, args);
+        else
+            joint_kv_kernel<Step, false><<<grid, threads, 0, stream>>>(k, v, scale, args);
+    };
+    if (widest <= 32)
+        launch.template operator()<4>();
+    else
+        launch.template operator()<8>();
+    CUDA_CHECK(cudaGetLastError());
+    return true;
 }
 
 void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& gain,
@@ -2115,6 +2338,96 @@ void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& ga
             n);
     }
     CUDA_CHECK(cudaGetLastError());
+}
+
+namespace {
+struct CaptureGrid {
+    Inkling2ConvState initial;
+    __nv_bfloat16* ring[2];
+    std::int64_t stride[2];
+    int end[3];
+    int tokens;
+};
+
+// The first tile both reads and commits the initial ring. Later
+// tiles read only the source projection, even across a checkpoint.
+// Each extra CTA owns one physical ring row for both later stops.
+template <int Step>
+__global__ void capture_conv_kernel(const __nv_bfloat16* x, const float* w,
+                                    const __nv_bfloat16* skip, __nv_bfloat16* out, int channels,
+                                    float scale, const __grid_constant__ CaptureGrid p) {
+    const int tiles = (p.tokens + Step - 1) / Step;
+    if (int(blockIdx.z) < tiles) {
+        // The first piece and the full span both wrap. Only tile
+        // zero can write history. Keep its tail at the first cut.
+        const int stop = blockIdx.z ? p.tokens : p.end[0];
+        apply_conv<Step, false, true, true>(x, w, nullptr, 1, p.initial, out, channels, stop, scale,
+                                            skip);
+        return;
+    }
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= channels) return;
+    const int r = blockIdx.z - tiles, mask = p.initial.rows - 1, origin = p.initial.positions[0];
+    const auto lag   = [&](int end) { return ((origin - r) + (end - 1)) & mask; };
+    const auto input = [&](int t) {
+        return __float2bfloat16(bf(x, std::int64_t(t) * channels + c));
+    };
+    // Rows changed concurrently by tile zero come from x. Do not
+    // touch their ring cells, even when forwarding them unchanged.
+    const int tail = lag(p.end[0]);
+    __nv_bfloat16 value;
+    if (tail < 3)
+        value = input(p.end[0] - 1 - tail);
+    else
+        value = static_cast<const __nv_bfloat16*>(p.initial.data)[r * p.initial.stride + c];
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        if (!p.ring[j]) break;
+        const int end = p.end[j + 1], length = end - p.end[j];
+        const int row = lag(end);
+        if (row < (length + 3 <= p.initial.rows ? length : 3)) value = input(end - 1 - row);
+        p.ring[j][r * p.stride[j] + c] = value;
+    }
+}
+
+} // namespace
+
+bool try_inkling2_capture_conv(const Tensor& x, const Tensor& weight, const Tensor& residual,
+                               std::span<const Inkling2Capture> cuts, Tensor& out,
+                               cudaStream_t stream) {
+    constexpr int step = 8, threads = 128;
+    const int tokens = x.ne[1], channels = x.ne[0];
+    if (cuts.size() < 2 || cuts.size() > 3 || channels != 2304 || tokens < 1 || tokens > 2048 ||
+        x.ne[2] != 1 || overlaps(x, out) || overlaps(residual, out))
+        return false;
+    CaptureGrid grid{};
+    grid.tokens    = tokens;
+    grid.initial   = cuts.front().state;
+    const int rows = grid.initial.rows;
+    if (rows > 32 || cuts.front().columns < rows || cuts.front().columns < step) return false;
+    int seen = 0, i = 0;
+    for (const auto& part : cuts) {
+        const auto& st = part.state;
+        if (st.slots || st.stored || st.rows != rows || part.columns <= 0 ||
+            part.columns > tokens - seen)
+            return false;
+        check_conv(x, weight, {}, 1, st, out, &residual);
+        seen += part.columns;
+        grid.end[i] = seen;
+        if (i > 0) {
+            grid.ring[i - 1]   = static_cast<__nv_bfloat16*>(st.data);
+            grid.stride[i - 1] = st.stride;
+        }
+        ++i;
+    }
+    if (seen != tokens) return false;
+    const dim3 blocks((channels - 1) / threads + 1, 1, (tokens + step - 1) / step + rows);
+    capture_conv_kernel<step><<<blocks, threads, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(x.data), static_cast<const float*>(weight.data),
+        static_cast<const __nv_bfloat16*>(residual.data), static_cast<__nv_bfloat16*>(out.data),
+        channels, 1.0F / std::sqrt(5.0F), grid);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
 }
 
 void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStream_t stream) {

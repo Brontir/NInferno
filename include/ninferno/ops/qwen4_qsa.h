@@ -70,6 +70,8 @@ struct Qwen4QsaIndexNorms {
     float rope_theta = 0.0F;
 };
 
+struct Qwen4QsaSelection;
+
 /**
  * Op: indexer queries and the pools the call completes.
  *
@@ -90,11 +92,14 @@ struct Qwen4QsaIndexNorms {
  * slots of the completed pools are the only cache bytes written; their pages must be
  * materialized. CUDA Graph capturable for fixed W, B and tensor views; one launch.
  *
- * index_q and query both empty: the pools alone, for rows no attention of this call asks for.
+ * index_q and query both empty: retain the pools without preparing queries. In this case
+ * all may specify an output selection with at most kQwen4QsaTopPools complete pools.
+ * Every visible block is selected: also write its row_blocks, as in index_select.
  */
 void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
                              const Qwen4QsaIndexNorms& norms, const Qwen4QsaRows& rows,
-                             const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream);
+                             const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream,
+                             const Qwen4QsaSelection* all = nullptr);
 
 /**
  * The selection of a call, caller-owned device buffers sized by max_keys, the largest r + 1 of a
@@ -114,6 +119,14 @@ struct Qwen4QsaSelection {
     Tensor row_blocks;
     std::int32_t max_keys = 0;
 };
+
+/// Retain the completed pools of two to eight joint text prompts.
+/// index_k is their packed BF16 [128, sum(width)] projection. Each
+/// descriptor denotes a distinct sequence with all rows live, one
+/// rotary axis, widths 1..2051 and disjoint writable cache rows.
+void qwen4_qsa_joint_pools(const Tensor& index_k, const Qwen4QsaIndexNorms& norms,
+                           std::span<const Qwen4QsaRows> prompts, const Qwen4QsaIndexCache& cache,
+                           cudaStream_t stream);
 
 /// The rows a selection's scores hold at a time (#1577): all W while their scores take at most
 /// kQwen4QsaScoreBudgetBytes, else as many as fit, a multiple of 16 (at least 16). A prefill

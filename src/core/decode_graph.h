@@ -44,6 +44,13 @@ public:
     // drafts on an RTX 5090, 12.26 ms a round with one trial for both, 12.19 with one for each.
     // Nothing outside a capture or without a `walk`.
     static void seam(cudaStream_t stream);
+    // Two consecutive kernel submissions can have a host-known reduced
+    // form. Record the first, then the second and its reduced grid. Only
+    // a direct capture in the same graph part participates.
+    [[nodiscard]] static cudaGraphNode_t last_kernel(cudaStream_t stream);
+    static void mark_pair(cudaStream_t stream, cudaGraphNode_t first, dim3 grid,
+                          std::uint32_t rows);
+
     // Within a body: gives the kernel launched last on `stream` the device's greatest priority, so
     // its CTAs go ahead of the pending ones of a grid that runs beside it. For a short kernel that
     // may become ready just after a long one of another branch: behind it, it waits until every CTA
@@ -83,9 +90,11 @@ private:
         std::shared_ptr<const WeightWalk::Plan> plan;
     };
 
+    struct Pair;
     struct Part {
         cudaGraph_t graph = nullptr;
         Companion companion;
+        std::shared_ptr<Pair> pair; // if present, owns graph
     };
 
     struct Capture;
@@ -123,7 +132,10 @@ public:
     // RTX 2080 Ti and a Quadro GV100 (driver 580.178). graph_uploads_unlaunched() counts such
     // uploads.
     void upload(cudaStream_t stream);
-    void launch(cudaStream_t stream);
+    // When the caller proves that all these rows need only the second
+    // stage, omit the first and let the second process just the live grid.
+    [[nodiscard]] std::uint32_t pair_rows() const noexcept;
+    void launch(cudaStream_t stream, bool reduce_pair = false);
 
     // Whether the installed definition has parts (DecodeGraphDefinition::part) and no launch yet:
     // its conditions should let the first one run them all. A launch that skips a part it has not
@@ -139,6 +151,10 @@ private:
     struct Part {
         cudaGraphExec_t exec = nullptr;
         DecodeGraphDefinition::Companion companion; // the installed definition's
+        std::shared_ptr<DecodeGraphDefinition::Pair> source;
+        bool original               = false;
+        std::optional<bool> reduced = false;
+        void select(bool compact);
     };
 
     // Why CUDA rejects a definition for these graphs; nothing where it is installed.

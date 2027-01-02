@@ -145,6 +145,14 @@ struct TokenLogprobs {
     float values[kMaximumTopLogprobs]{};
 };
 
+// Joint prefill only. configs[b] on the host points to that row's device
+// config. Consecutive slots in the same table can run together. As in sample(),
+// rows are independent, including their writable token counts. The arena only
+// needs capacity for one row, larger runs use the available slack.
+void sample_prefill_rows(const Tensor& logits, Tensor& drawn, std::int32_t token_domain,
+                         const SamplingConfig* const* configs, const Tensor& positions,
+                         TokenLogprobs* records, WorkspaceArena& workspace, cudaStream_t stream);
+
 /**
  * For each row b of `logits` (contiguous BF16 [physical_rows,B]) with configs[b].logprobs >= 0,
  * writes out[b]: the log probability of sampled[b] (contiguous I32 [B]) and of the
@@ -183,5 +191,24 @@ void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t to
 // Adds every id in the contiguous non-empty I32 token_ids vector to the contiguous I32
 // [token_domain] committed count array. IDs must be in [0,token_domain).
 void increment_token_counts(const Tensor& token_ids, Tensor& token_counts, cudaStream_t stream);
+
+// A joint append uploads all forced ids together. Only selected rows
+// have token counts to update. Row and lane are separate orderings.
+struct TokenCountRows {
+    static constexpr int kCapacity = 8;
+
+    struct Entry {
+        std::int32_t row, lane;
+    };
+
+    Entry entries[kCapacity]{};
+    int count = 0;
+};
+
+// token_ids is I32 [stride,rows], token_counts is I32 [domain,lanes].
+// Each listed pair adds its row's ids to that lane. All ids must be
+// in [0,domain) and the entries must name distinct rows and lanes.
+void increment_token_counts(const Tensor& token_ids, Tensor& token_counts,
+                            const TokenCountRows& active, cudaStream_t stream);
 
 } // namespace ninferno::ops

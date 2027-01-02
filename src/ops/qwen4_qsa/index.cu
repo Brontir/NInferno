@@ -170,20 +170,81 @@ __device__ __forceinline__ void normalize_index(float (&v)[4], const float* norm
     for (int j = 0; j < 4; ++j) v[j] = v[j] * scale * weight[j];
 }
 
+struct JointPoolRow {
+    RowsView rows;
+    int first;
+};
+
+struct JointPoolArgs {
+    JointPoolRow row[8];
+};
+
+__device__ __forceinline__ void qsa_write_pool(const __nv_bfloat16* index_k, const float* k_norm,
+                                               float eps, const RopeFrequencies& freq,
+                                               RowsView rows, CacheView cache, int b, int live,
+                                               int block) {
+    const int width = rows.width, lane = threadIdx.x & 31, axis = rows.axes == 3 ? lane % 3 : 0;
+    const int first     = rows.positions[b * width];
+    const int pool      = first / kPool + block;
+    const int head_rank = pool * kPool;
+    if (head_rank + kPool - 1 >= first + live) return;
+    const int table_row = rows.table_rows[b];
+    float sum[4]        = {};
+#pragma unroll
+    for (int m = 0; m < kPool; ++m) {
+        const int rank = head_rank + m;
+        const __nv_bfloat16* key =
+            rank < first
+                ? cache.tail_keys + (static_cast<std::int64_t>(table_row) * kPool + m) * kDim
+                : index_k + (static_cast<std::int64_t>(b) * width + (rank - first)) * kDim;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) sum[j] += __bfloat162float(key[j * 32 + lane]);
+    }
+    const int position = head_rank < first ? cache.tail_positions[table_row * rows.axes + axis]
+                                           : rope_position(rows, head_rank - first, b, axis);
+    float s, c;
+    qsa_phase(position, freq, lane, s, c);
+    auto* out = cache.pooled + pooled_row(table_of(cache, table_row), pool);
+#pragma unroll
+    for (float& x : sum) x *= 1.0F / kPool;
+    normalize_index(sum, k_norm, eps, lane);
+    out[lane] = __float2bfloat16_rn(sum[0] * c - sum[1] * s);
+    // Keep the original contraction: round the high product before the add.
+    out[32 + lane] = __float2bfloat16_rn(fmaf(sum[0], s, __fmul_rn(sum[1], c)));
+    out[64 + lane] = __float2bfloat16_rn(sum[2]);
+    out[96 + lane] = __float2bfloat16_rn(sum[3]);
+}
+
+template <int Warps>
+__global__ void qsa_joint_pools_kernel(const __nv_bfloat16* index_k, const float* k_norm, float eps,
+                                       RopeFrequencies freq, CacheView cache,
+                                       const __grid_constant__ JointPoolArgs args) {
+    const auto& row = args.row[blockIdx.y];
+    const int pool  = blockIdx.x * Warps + threadIdx.x / 32;
+    if (pool > (row.rows.width - 1) / kPool) return;
+    qsa_write_pool(index_k + row.first * kDim, k_norm, eps, freq, row.rows, cache, 0,
+                   row.rows.width, pool);
+}
+
 constexpr int kPrepareThreads = 32 * kHeads;
 static_assert(kDim == 128 && kQwen4QsaRotaryDim == 64);
+
+struct AllPoolsCache : CacheView {
+    SelectionView selection;
+};
 
 // The grid starts with ceil(width / kPool) pool items. Even with kPool - 1
 // retained keys, no call can complete more pools. The queries follow.
 // One warp per head. Warp zero shares the phase with the other heads.
 // Pool-only calls launch a single warp per block and skip the query items.
+// If given a selection too, each warp writes one row of the mask.
 // Group packs the pool prefix of a large joint grid into four warps per CTA.
-template <bool Group = false>
+template <bool Group = false, class View = CacheView>
 __global__ void __launch_bounds__(kPrepareThreads)
     qsa_prepare_warp_kernel(const __nv_bfloat16* __restrict__ index_q,
                             const __nv_bfloat16* __restrict__ index_k,
                             const float* __restrict__ q_norm, const float* __restrict__ k_norm,
-                            float eps, RopeFrequencies freq, RowsView rows, CacheView cache,
+                            float eps, RopeFrequencies freq, RowsView rows, View cache,
                             float* __restrict__ query) {
     const int width = rows.width, b = blockIdx.y, live = live_rows(rows, b);
     const int block = static_cast<int>(blockIdx.x);
@@ -191,7 +252,19 @@ __global__ void __launch_bounds__(kPrepareThreads)
     const int h = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int axis = rows.axes == 3 ? lane % 3 : 0;
     const int groups = Group ? 1 + (pools - 1) / 4 : pools;
-    if (block >= groups) {
+    if constexpr (requires { cache.selection; }) {
+        // Four independent row masks per pool block. Warp zero still
+        // produces the pooled key below, in the original order.
+        static_assert(!Group && kPool == kHeads);
+        const auto sel = cache.selection;
+        const int item = block * kPool + h;
+        if (item < width && lane < sel.words) {
+            const int blocks     = item < live ? (rows.positions[b * width] + item) / kPool + 1 : 0;
+            const int n          = min(32, max(0, blocks - 32 * lane));
+            const auto word      = (std::int64_t(b) * width + item) * sel.words + lane;
+            sel.row_blocks[word] = n == 32 ? 0xffffffffU : (1U << n) - 1U;
+        }
+    } else if (block >= groups) {
         const int item    = block - groups;
         const auto row    = static_cast<std::int64_t>(b) * width + item;
         const auto offset = (row * kHeads + h) * kDim;
@@ -222,35 +295,7 @@ __global__ void __launch_bounds__(kPrepareThreads)
     // A warp can read all four keys of a completed pool directly in
     // rank order. Its first ranks may still belong to the previous call.
     if (Group ? block * 4 + h >= pools : h != 0) return;
-    const int first     = rows.positions[b * width];
-    const int pool      = first / kPool + (Group ? block * 4 + h : block);
-    const int head_rank = pool * kPool;
-    if (head_rank + kPool - 1 >= first + live) return;
-    const int table_row = rows.table_rows[b];
-    float sum[4]        = {};
-#pragma unroll
-    for (int m = 0; m < kPool; ++m) {
-        const int rank = head_rank + m;
-        const __nv_bfloat16* key =
-            rank < first
-                ? cache.tail_keys + (static_cast<std::int64_t>(table_row) * kPool + m) * kDim
-                : index_k + (static_cast<std::int64_t>(b) * width + (rank - first)) * kDim;
-#pragma unroll
-        for (int j = 0; j < 4; ++j) sum[j] += __bfloat162float(key[j * 32 + lane]);
-    }
-    const int position = head_rank < first ? cache.tail_positions[table_row * rows.axes + axis]
-                                           : rope_position(rows, head_rank - first, b, axis);
-    float s, c;
-    qsa_phase(position, freq, lane, s, c);
-    auto* out = cache.pooled + pooled_row(table_of(cache, table_row), pool);
-#pragma unroll
-    for (float& x : sum) x *= 1.0F / kPool;
-    normalize_index(sum, k_norm, eps, lane);
-    out[lane] = __float2bfloat16_rn(sum[0] * c - sum[1] * s);
-    // Keep the original contraction: round the high product before the add.
-    out[32 + lane] = __float2bfloat16_rn(fmaf(sum[0], s, __fmul_rn(sum[1], c)));
-    out[64 + lane] = __float2bfloat16_rn(sum[2]);
-    out[96 + lane] = __float2bfloat16_rn(sum[3]);
+    qsa_write_pool(index_k, k_norm, eps, freq, rows, cache, b, live, Group ? block * 4 + h : block);
 }
 
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
@@ -1373,6 +1418,39 @@ CacheView cache_view(const Qwen4QsaIndexCache& cache, int axes, const char* op) 
 
 using namespace detail::qsa;
 
+void qwen4_qsa_joint_pools(const Tensor& index_k, const Qwen4QsaIndexNorms& norms,
+                           std::span<const Qwen4QsaRows> prompts, const Qwen4QsaIndexCache& cache,
+                           cudaStream_t stream) {
+    constexpr const char* op = "qwen4_qsa_joint_pools";
+    if (prompts.size() < 2 || prompts.size() > 8 || index_k.dtype != DType::BF16 ||
+        norms.k_norm.dtype != DType::FP32 || !(norms.eps > 0.f) || !(norms.rope_theta > 0.f))
+        throw std::invalid_argument(std::string(op) + ": invalid group or operands");
+    int first = 0, widest = 0, i = 0;
+    JointPoolArgs args{};
+    for (const auto& prompt : prompts) {
+        const int n = prompt.positions.ne[0];
+        if (n < 1 || n > 2051 || prompt.valid_columns.data || prompt.rope_positions.ne[2] != 1)
+            throw std::invalid_argument(std::string(op) + ": expected one dense text sequence");
+        args.row[i++] = {rows_view(prompt, n, 1, op), first};
+        widest        = std::max(widest, n);
+        first += n;
+    }
+    require_shape(index_k, kDim, first, 1, 1, op, "index k");
+    require_shape(norms.k_norm, kDim, 1, 1, 1, op, "k norm");
+    require_contiguous_nonnull(index_k, op, "index k");
+    require_contiguous_nonnull(norms.k_norm, op, "k norm");
+    const auto c = cache_view(cache, 1, op);
+    RopeFrequencies freq{};
+    for (int j = 0; j < kQwen4QsaRotaryDim / 2; ++j)
+        freq.inverse[j] =
+            std::pow(static_cast<double>(norms.rope_theta), -2.0 * j / kQwen4QsaRotaryDim);
+    const dim3 grid(1 + (widest - 1) / kPool, i);
+    qsa_joint_pools_kernel<1><<<grid, 32, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(index_k.data),
+        static_cast<const float*>(norms.k_norm.data), norms.eps, freq, c, args);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 std::int32_t qwen4_qsa_score_rows(std::int32_t max_keys, std::int32_t width, std::int32_t batch) {
     if (width < 1 || batch < 1) throw std::invalid_argument("qwen4 QSA: invalid selection shape");
     const auto e          = selection_extent(max_keys);
@@ -1412,7 +1490,8 @@ Qwen4QsaSelection qwen4_qsa_allocate_selection(WorkspaceArena& arena, std::int32
 
 void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
                              const Qwen4QsaIndexNorms& norms, const Qwen4QsaRows& rows,
-                             const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream) {
+                             const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream,
+                             const Qwen4QsaSelection* all) {
     constexpr const char* op = "qwen4_qsa_index_prepare";
     const int width = index_k.ne[1], batch = index_k.ne[2];
     const bool queries = query.data != nullptr || index_q.data != nullptr;
@@ -1441,6 +1520,21 @@ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
     // block. Above half the device thread budget retain the original
     // balanced grid. Pool-only launches can always use one warp.
     const int pools = 1 + (width - 1) / kPool;
+    if (all) {
+        const auto sel = selection_view(*all, width, batch, op);
+        if (queries || sel.pools > kTopPools || all->row_blocks.dtype != DType::I32)
+            throw std::invalid_argument(std::string(op) +
+                                        ": all-pool mask requires empty queries, I32 blocks and at "
+                                        "most 512 complete pools");
+        require_contiguous_nonnull(all->row_blocks, op, "row blocks");
+        const AllPoolsCache both{c, sel};
+        qsa_prepare_warp_kernel<false, AllPoolsCache>
+            <<<dim3(pools, batch), kPrepareThreads, 0, stream>>>(
+                nullptr, static_cast<const __nv_bfloat16*>(index_k.data), nullptr,
+                static_cast<const float*>(norms.k_norm.data), norms.eps, freq, r, both, nullptr);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const auto fits = [&] {
         const auto& device = device_class();
         const auto blocks  = (static_cast<std::int64_t>(width) + pools) * batch;
