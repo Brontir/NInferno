@@ -792,6 +792,7 @@ bool price_offload(SpeculationSubject& subject, const spec::OffloadPrice& price,
                    const spec::GpuKey& gpu) {
     const spec::RoundFacts* const facts = offload_facts(subject);
     if (facts == nullptr) { return false; }
+    subject.served_modes   = std::make_shared<SpeculationSubject::ServedModes>();
     spec::Profile& profile = subject.resolved->profile;
     spec::SelectOptions options;
     options.portable_within = 0;
@@ -806,6 +807,7 @@ bool price_offload(SpeculationSubject& subject, const spec::OffloadPrice& price,
 
 SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) {
     if (!subject.resolved) { return subject; }
+    subject.served_modes = std::make_shared<SpeculationSubject::ServedModes>();
     // A drafter the profile does not draft with: its own resolution (other_kinds).
     if (!spec::drafting_modes(subject.resolved->profile).contains(mode)) {
         auto& others   = subject.resolved->other_kinds;

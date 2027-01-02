@@ -573,6 +573,34 @@ void attach_drafter(runtime::PlanModelFacts& m, const SpeculationSubject* subjec
     }
 }
 
+namespace {
+
+// What `subject` serves where it drafts in `mode`, without the ask's own settings; nullopt where
+// it does not draft in it (SpeculationSubject::served_modes).
+std::optional<SpeculativeOptions> served_in_mode(const SpeculationSubject& subject, spec::Mode mode,
+                                                 const SpeculationAsk& ask) {
+    const std::optional<bool> per_request = ask.automatic && ask.per_request_from_profile
+                                                ? std::nullopt
+                                                : std::optional(ask.per_request);
+    for (const auto& known : *subject.served_modes) {
+        if (known.mode == mode && known.thinking == ask.thinking &&
+            known.per_request == per_request) {
+            return known.engine;
+        }
+    }
+    std::optional<SpeculativeOptions> engine;
+    const SpeculationSubject one = subject_of_mode(subject, mode);
+    if (one.resolved && spec::drafting_modes(one.resolved->profile).contains(mode)) {
+        if (auto served = served_speculation(one, ask.thinking, per_request_of(ask, &one))) {
+            engine = std::move(served->engine);
+        }
+    }
+    subject.served_modes->push_back({mode, ask.thinking, per_request, engine});
+    return engine;
+}
+
+} // namespace
+
 std::optional<SpeculationSubject>
 subject_by_memory(const SpeculationSubject& subject, const runtime::PlanModelFacts& model,
                   const runtime::PlanDeviceFacts& device, const EngineOptions& options,
@@ -590,13 +618,9 @@ subject_by_memory(const SpeculationSubject& subject, const runtime::PlanModelFac
          {spec::Mode::None, spec::Mode::Mtp, spec::Mode::DFlash, spec::Mode::DFlash2}) {
         SpeculativeOptions speculative;
         if (mode != spec::Mode::None) {
-            const SpeculationSubject one = subject_of_mode(subject, mode);
-            if (!one.resolved || !spec::drafting_modes(one.resolved->profile).contains(mode)) {
-                continue;
-            }
-            const auto served = served_speculation(one, ask.thinking, per_request_of(ask, &one));
+            const auto served = served_in_mode(subject, mode, ask);
             if (!served) { continue; }
-            speculative = with_given_settings(served->engine, ask.given);
+            speculative = with_given_settings(*served, ask.given);
         }
         EngineOptions planned             = options;
         planned.speculative               = speculative;

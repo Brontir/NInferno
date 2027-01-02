@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -111,6 +112,19 @@ struct SpeculationSubject {
     using KeyChange = std::function<void(spec::GpuKey&)>;
     using AtKey     = std::function<SpeculationSubject(const KeyChange& change)>;
     AtKey at_key;
+
+    // What it serves in one mode, as subject_by_memory asked before (nullopt: it does not draft in
+    // it). A plan asks a hundred times, and each answer weighs thousands of measurements. Copies
+    // share it; what changes `resolved` (subject_of_mode, price_offload) begins its own.
+    struct ServedMode {
+        spec::Mode mode;
+        bool thinking;
+        std::optional<bool> per_request; // nullopt: as its profile says
+        std::optional<SpeculativeOptions> engine;
+    };
+
+    using ServedModes                         = std::vector<ServedMode>;
+    std::shared_ptr<ServedModes> served_modes = std::make_shared<ServedModes>();
 };
 
 // An `at_key` over the subjects that `make` resolves, `gpu` the key of the one it belongs to. It
