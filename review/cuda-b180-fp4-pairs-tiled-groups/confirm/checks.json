@@ -1,0 +1,17 @@
+{
+  "RTX_5060_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5060 Ti sm120 sms 36",
+    "check": "PASS two NVFP4 scale tile layouts. Strides, live codes and zero scales, guards, poison, CPU."
+  },
+  "RTX_5070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5070 Ti sm120 sms 70",
+    "check": "PASS two NVFP4 scale tile layouts. Strides, live codes and zero scales, guards, poison, CPU."
+  },
+  "RTX_5090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5090 sm120 sms 170",
+    "check": "PASS two NVFP4 scale tile layouts. Strides, live codes and zero scales, guards, poison, CPU."
+  }
+}
