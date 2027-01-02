@@ -2958,7 +2958,7 @@ void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x
         throw std::logic_error("Qwen4's PLE state does not take a joint prefill call");
     }
     const int len   = x.ne[1];
-    const int ngram = parameters_.qwen4->ple_hash.ngram;
+    const int ngram  = parameters_.qwen4->ple_hash.ngram;
     const auto count = static_cast<std::int32_t>(rows.size());
     Tensor context   = work_.alloc(DType::I32, {ngram * len});
     Tensor slot_ids  = work_.alloc(DType::I32, {count});
