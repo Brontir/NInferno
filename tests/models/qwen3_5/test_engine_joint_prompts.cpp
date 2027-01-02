@@ -183,7 +183,12 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
 void test_shared_beginning() {
     for (const std::uint32_t common : {500U, 100U}) {
         Served engine(options_with(ninferno::SpeculativeBackend::None));
-        const auto text = prompt(500 + common, common + 80, {common});
+        auto text = prompt(500 + common, common + 80);
+        text.context_cache.opportunities.push_back(
+            {.kind        = ninferno::PromptCacheMarkerKind::SharedStablePrefix,
+             .evidence    = ninferno::SharedCandidateEvidence::ExplicitBoundary,
+             .frontier    = common,
+             .input_order = 0});
         const std::vector<Ask> asks{{.text = text}, {.text = fork(text, common + 2, 900)}};
         const auto together = burst(engine, 7200 + common, asks);
         const bool waits    = common >= ninferno::runtime::kJointPromptShared;
