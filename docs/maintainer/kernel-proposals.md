@@ -7426,6 +7426,29 @@ relocated banks, split K or the price model.
   groups include singleton 0.995x paired and 0.979x strict (318/400 slower, minimum 0.913x),
   wide 0.994x paired and 0.986x strict (1055/1520 slower, minimum 0.926x).
 
+### Widen E2M1 group input gathers at full vector occupancy microbrev
+
+- **Regime.** Native NVFP4 and MXFP4 E2M1 input embeddings with at least 1024 complete
+  128-thread blocks of eight output values. Smaller grids and views without packet alignment
+  stay on the ordinary launcher.
+- **Counted law.** The first implementation reduced time on NVFP4 but many MXFP4 shapes near the
+  previous cut-over lost time. Use 128 lanes and evaluate exact paired code widening plus
+  separate exponent multiplication. Compare full packets, a more conservative threshold and the
+  existing lane count.
+- **Prediction.** Expect 8 to 25% less time per full prefill gather. Check both formats and
+  retained small cases across architectures.
+- **Check.** Compare every BF16 output against an independent CPU decoder including signed
+  zeros. Check scattered ids, repeated ids, offset outputs, threshold edges and guards. Include
+  NVFP4 scale permutations and separate stacked divisors where applicable. Require exact results
+  and a conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
+  control regressions above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 10.456 to 5.825 us, 1.796x paired and 1.774x
+  against the faster stock repeat. 885/960 primary cells reached 1.05x, 21 were slower. The
+  lowest primary ratio was 0.911x on RTX 5090 at `3072_1_342_1_16`. Other confirmation groups
+  include offset 1.001x paired and 0.988x strict (109/140 slower, minimum 0.928x), short
+  1.000x paired and 0.989x strict (470/620 slower, minimum 0.888x), transition 1.000x paired
+  and 0.986x strict (446/560 slower, minimum 0.882x).
+
 ### AY. A short MoE's eight-way combine with one BF16 pair per lane
 - **Regime.** Generic MoE, separate combine with eight experts, H=2048–5120 and
   T=1–16 on SM70 to SM120a, including the A16 path. Baseline 2206ee76a,
