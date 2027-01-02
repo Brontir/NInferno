@@ -12262,6 +12262,20 @@ dipped to 0.992× there. The timings cover just the operation.
   RTX 50, in the gates of IQ3_S. Several CTAs an SM were up to 31 % slower: L1 cannot hold their lines.
 - **Decision.** 478.
 
+### MXFP4 experts of nine to sixteen tokens in a round
+
+- **Seen.** A drafted round of gpt-oss-20b with eight chats has 64 tokens, eight for each of the 32
+  experts. The step tile took 69 % of it on an RTX 3090. An expert of more than eight tokens had two
+  jobs, and each read and decoded the weights.
+- **Count.** 45 jobs become 32, 29 % fewer bytes and about 19 % fewer instructions.
+- **Prediction.** 857 us a call to 640 or 690.
+- **Measured.** 732 us: a job of 16 slots, each job by its own count. The counters then showed 16 warps an
+  SM that waited for loads, at 68 % of the memory's speed. Asking for the next step ahead gave nothing.
+  By instruction, more than half of the waits were for the four exponents of a step, read one after the
+  other where K is no multiple of 128. Two reads of 16 bits instead, and no check between the groups of
+  two tiles: 640 us, and 6 to 9 % at every width from one token on.
+- **Decision.** Kept on RTX 30 and 40: 495.
+
 ### Half-row bands and full K steps for grouped Inkling controllers
 
 - **Count.** Three rank-64 Down projections at input width 4608
