@@ -1393,6 +1393,24 @@ std::filesystem::path without_dflash2() {
     return path;
 }
 
+// A start that took one drafter plans with its subject alone, for another output head or other
+// activations too.
+void test_a_mode_outlives_its_key() {
+    using ninferno::spec::Mode;
+    const auto whole = qwen27b_on("RTX 4090");
+    check(ninferno::spec::drafting_modes(whole.resolved->profile) != std::set<Mode>{Mode::Mtp},
+          "the profile drafts with another drafter too");
+    const auto mtp = pr::subject_of_mode(whole, Mode::Mtp);
+    for (const auto& other :
+         {pr::subject_of_heads(mtp, ninferno::spec::ModeSet::every()),
+          pr::subject_at(mtp, ninferno::ActivationMode::Exact),
+          pr::subject_at(pr::subject_of_heads(mtp, ninferno::spec::ModeSet::every()),
+                         ninferno::ActivationMode::Exact)}) {
+        check(ninferno::spec::drafting_modes(other.resolved->profile) == std::set<Mode>{Mode::Mtp},
+              "the chosen drafter's subject at another key drafts with it alone");
+    }
+}
+
 // A plan that does not find the token ranking the drafters' short output head is made by says so,
 // and that they then read the full one; one that finds it says neither.
 void test_a_missing_ranking_is_said() {
@@ -1469,6 +1487,7 @@ int main() {
     test_drafting_file_is_read();
     test_a_file_is_judged_by_its_start();
     test_a_missing_ranking_is_said();
+    test_a_mode_outlives_its_key();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

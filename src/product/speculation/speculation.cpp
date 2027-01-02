@@ -809,6 +809,14 @@ bool price_offload(SpeculationSubject& subject, const spec::OffloadPrice& price,
 SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) {
     if (!subject.resolved) { return subject; }
     subject.served_modes = std::make_shared<SpeculationSubject::ServedModes>();
+    // Resolved for another key it is still this mode's: a start's plan asks its chosen drafter's
+    // subject for the output head that the memory leaves it (subject_by_memory).
+    if (subject.at_key) {
+        subject.at_key = [at_key = std::move(subject.at_key),
+                          mode](const SpeculationSubject::KeyChange& change) {
+            return subject_of_mode(at_key(change), mode);
+        };
+    }
     // A drafter the profile does not draft with: its own resolution (other_kinds).
     if (!spec::drafting_modes(subject.resolved->profile).contains(mode)) {
         auto& others   = subject.resolved->other_kinds;
