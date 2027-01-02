@@ -705,7 +705,9 @@ int check_shared_gate() {
 
     int cases = 0, compact = 0;
     std::mt19937 rng(79211u);
-    for (const int k : {992, 1024, 1536, 1984, 2048, 2080, 3072, 4096, 4128}) {
+    // Include partial turns on each side of the diagonal gate's last K step.
+    for (const int k :
+         {992, 1024, 1056, 1536, 1984, 2048, 2080, 2304, 2816, 3072, 4064, 4096, 4128}) {
         for (const bool exact : {true, false}) {
             auto w      = make_matrix(QType::BF16, 1, k, rng());
             auto dyadic = [&] { return to_bf16((static_cast<int>(rng() % 33) - 16) / 32.0); };

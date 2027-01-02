@@ -64,11 +64,93 @@ __global__ __launch_bounds__(kWarps * 32) void single_row_kernel(generic::GemmAr
     if (quad * 2 + 1 < tokens) store_output<Epilogue::Store>(a, 0, start + quad * 2 + 1, sum.y);
 }
 
-#ifndef NINFERNO_WITHOUT_NVFP4
 constexpr int kRanks     = 8;
 constexpr int kRankWarps = 8;
 constexpr int kRankWidth = kRanks * kRankWarps * kStep;
 
+#if NINFERNO_BUILD_ARCH >= 75
+// Fit several K splits into one warp. A row is one split's weight,
+// and Pitch columns are that split's activations. Of the cross-products,
+// retain just the diagonal blocks. Keep both of the original reductions.
+template <int Pitch, int Ranks, int Turns>
+__global__ void diagonal_gate(generic::GemmArgs a) {
+    constexpr int parallel = 8 / Pitch;
+    constexpr int splits   = Ranks == 1 ? kWarps : kRankWarps;
+    static_assert(splits % parallel == 0 && Ranks * Pitch <= 32);
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+    const int group = lane / 4, quad = lane % 4;
+    const int weight     = warp * parallel + group;
+    const int token      = group % Pitch;
+    const int activation = warp * parallel + group / Pitch;
+    const int steps      = a.k / kStep;
+    const int rank       = warp / (splits / parallel);
+    const int base       = steps * rank / Ranks - rank * splits;
+    const int end        = steps * (rank + 1) / Ranks;
+    const auto* x        = static_cast<const __nv_bfloat16*>(a.x);
+    __shared__ float partial[Ranks * splits][Pitch];
+    pdl::wait_for_dependencies();
+    if (a.pdl_prefetch && threadIdx.x == 0) pdl::trigger_dependents();
+    float c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+#    pragma unroll
+    for (int t = 0; t < Turns; ++t) {
+#    if NINFERNO_SM75_MMA
+        // The FP16 emulation converts every operand. Skip a wholly
+        // empty turn with a uniform test before those conversions.
+        if (base + warp * parallel + t * splits >= end) break;
+#    endif
+        const int sw = base + weight + t * splits, sx = base + activation + t * splits;
+        const int col      = quad * Bf16Decoder::kRun;
+        const bool present = group < parallel && sw < end;
+        const uint4 w      = present ? Bf16Decoder::load(a, a.row_begin, sw * kStep + col).words
+                                     : make_uint4(0, 0, 0, 0);
+        const uint4 v =
+            token < a.tokens && sx < end
+                ? load_vec<uint4>(x + static_cast<std::int64_t>(token) * a.ldx + sx * kStep + col)
+                : make_uint4(0, 0, 0, 0);
+        // All lanes issue both instructions, even in an incomplete turn.
+        // Never add a zero term to an inactive split's previous accumulator.
+        const float prev0 = c0, prev1 = c1;
+        mma_bf16(c0, c1, c2, c3, w.x, 0, w.y, 0, v.x, v.y);
+        mma_bf16(c0, c1, c2, c3, w.z, 0, w.w, 0, v.z, v.w);
+        if (!present) {
+            c0 = prev0;
+            c1 = prev1;
+        }
+    }
+    const int first = quad * 2 - group * Pitch;
+    if (first >= 0 && first < Pitch) partial[weight][first] = c0;
+    if (first + 1 >= 0 && first + 1 < Pitch) partial[weight][first + 1] = c1;
+    __syncthreads();
+    if (warp) return;
+    const int out = lane % Pitch;
+    if constexpr (Ranks == 1) {
+        if (lane >= a.tokens) return;
+    }
+    const int row = (lane / Pitch) % Ranks;
+    float sum     = partial[row * splits][out];
+#    pragma unroll
+    for (int w = 1; w < splits; ++w) sum += partial[row * splits + w][out];
+    const float mine = sum;
+#    pragma unroll
+    for (int r = 1; r < Ranks; ++r) sum += __shfl_sync(0xffffffffU, mine, r * Pitch + out);
+    if (lane < a.tokens) store_output<Epilogue::Store>(a, 0, out, sum);
+}
+
+template <int Ranks, int Turns>
+bool launch_diagonal(const generic::GemmArgs& a, cudaStream_t stream) {
+    constexpr int splits = Ranks == 1 ? kWarps : kRankWarps;
+    static_assert(Ranks * splits * 4 / 8 <= 32);
+    const int pitch   = a.tokens == 1 ? 1 : a.tokens == 2 ? 2 : 4;
+    const auto kernel = pitch == 1   ? diagonal_gate<1, Ranks, Turns>
+                        : pitch == 2 ? diagonal_gate<2, Ranks, Turns>
+                                     : diagonal_gate<4, Ranks, Turns>;
+    const dim3 threads(32 * Ranks * splits * pitch / 8);
+    CUDA_CHECK(pdl::launch({dim3(1), threads, 0, stream}, a.pdl_prefetch != 0, false, kernel, a));
+    return true;
+}
+#endif
+
+#ifndef NINFERNO_WITHOUT_NVFP4
 // A rank produces one row of eight scalars. The first warp of rank zero
 // pulls all eight rows concurrently, one quad per source rank. The two
 // ordered folds are the schedule's original warp and cluster sums.
@@ -164,11 +246,18 @@ bool try_single_row_bf16(int schedule, const generic::GemmArgs& a, cudaStream_t 
     if (s.warps_m != 1 || s.m_tiles != 1 || s.n_tiles != 1) return false;
 #ifndef NINFERNO_WITHOUT_NVFP4
     if (s.warps_k == kRankWarps && s.cluster == kRanks && generic::current_features().clusters) {
+        if (a.tokens <= 4) {
+            if (a.k <= kRankWidth) return launch_diagonal<kRanks, 1>(a, stream);
+            return launch_diagonal<kRanks, 2>(a, stream);
+        }
         launch_cluster_gate(a, stream);
         return true;
     }
 #endif
     if (s.warps_k != kWarps || s.cluster != 1) return false;
+#if NINFERNO_BUILD_ARCH >= 75
+    if (a.tokens <= 4) return launch_diagonal<1, kTurns>(a, stream);
+#endif
     const dim3 grid(1, (a.tokens + 7) / 8);
     CUDA_CHECK(pdl::launch({grid, dim3(32 * kWarps), 0, stream}, a.pdl_prefetch != 0, false,
                            single_row_kernel, a));
