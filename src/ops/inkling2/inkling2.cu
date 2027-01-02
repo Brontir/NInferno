@@ -685,6 +685,32 @@ __global__ void conv_strip_kernel(ConvPlane key, ConvPlane value, int channels, 
     if (r < 3) ring.write(tokens - 3 + r, c, carry);
 }
 
+// Every sample reads its four causal inputs before any sample
+// can overwrite a raw value or a wrapped history entry.
+__global__ void conv_parallel_kernel(ConvPlane key, ConvPlane value, int channels, int tokens,
+                                     int heads, float scale) {
+    const auto p = blockIdx.z == 0 ? key : value;
+    const int b = blockIdx.y, c = blockIdx.x * 32 + threadIdx.x % 32;
+    const int t    = threadIdx.x / 32;
+    const int head = c / (channels / heads);
+    const ConvRing ring(p.state, b, tokens);
+    const auto token = std::int64_t(b) * tokens + t;
+    const auto q     = (token * heads + head) * 4;
+    float tap[4], raw[4], w[4];
+#pragma unroll
+    for (int j = 0; j < 4; j++) {
+        tap[j] = bf(p.taps, q + j);
+        w[j]   = p.weight[4 * c + j];
+        raw[j] = t >= 3 - j ? bf(p.data, (token + j - 3) * channels + c) : ring.read(t + j - 3, c);
+    }
+    __syncthreads();
+    const float u0 = raw[0], u1 = raw[1], u2 = raw[2], x = raw[3];
+    float y = x + w[0] * u0 + w[1] * u1 + w[2] * u2 + w[3] * x;
+    y += tap[0] * x + tap[1] * u2 + tap[2] * u1 + tap[3] * u0;
+    p.data[token * channels + c] = __float2bfloat16(y * scale);
+    if (ring.whole ? t < ring.stored : t >= tokens - 3) ring.write(t, c, x);
+}
+
 template <int Step, bool Dynamic>
 __global__ void conv_pair_kernel(ConvPlane key, ConvPlane value, int channels, int tokens,
                                  int heads, float scale) {
@@ -1969,6 +1995,15 @@ void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key
             conv_strip_kernel<strip, false>
                 <<<strips, strip * 32, 0, stream>>>(k, v, channels, tokens, heads, scale);
         }
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    // At most one CTA per 32 channels of each plane, and limit
+    // the total to 32 warps per SM across both planes.
+    if (dynamic && tokens >= 4 && tokens <= 32 && channels % 32 == 0 &&
+        std::int64_t(channels) * batch <= 512LL * device_sms() / tokens) {
+        conv_parallel_kernel<<<dim3(channels / 32, batch, 2), 32 * tokens, 0, stream>>>(
+            k, v, channels, tokens, heads, scale);
         CUDA_CHECK(cudaGetLastError());
         return;
     }

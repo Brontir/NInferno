@@ -486,6 +486,41 @@ int conv_prepare_case(int tokens, int hq, int hkv, int rows) {
                from_device<std::uint16_t>(sb.device, sb.values.size());
 }
 
+// Only stored inputs may replace history. Both filtered planes
+// must still be produced even for a sequence storing no columns.
+int conv_prefix_case(int tokens) {
+    constexpr int channels = 256, heads = 2, batch = 3;
+    const int n = tokens * channels * batch;
+    auto input  = bf16_values(2 * n, 153u, -1.f, 1.f);
+    auto a = to_device_bf16(input), b = to_device_bf16(input);
+    auto taps = to_device_bf16(bf16_values(8 * heads * tokens * batch, 154u, -.5f, .5f));
+    std::vector<float> gains(8 * channels);
+    fill_uniform(gains, 155u, -.5f, .5f);
+    auto weights      = to_device_f32(gains);
+    const int history = ops::inkling2_conv_rows(tokens);
+    ConvRings sa(2 * channels, history, batch, 157u), sb(2 * channels, history, batch, 157u);
+    auto slots = to_device_i32({2, 0, 1}), positions = conv_positions({0, 5, 40}, tokens),
+         stored = to_device_i32({tokens, tokens / 2, 0});
+    auto plane  = [&](const DeviceBuffer& buf, int c, int i) {
+        return Tensor(static_cast<std::uint16_t*>(buf.p) + i * c * tokens * batch, DType::BF16,
+                       {c, tokens, batch});
+    };
+    const auto ref   = sa.state(positions, &slots, &stored),
+               joint = sb.state(positions, &slots, &stored);
+    Tensor kw(weights.p, DType::FP32, {4, channels});
+    Tensor vw(static_cast<float*>(weights.p) + 4 * channels, DType::FP32, {4, channels});
+    const auto kt = plane(taps, 4 * heads, 0), vt = plane(taps, 4 * heads, 1);
+    auto ka = plane(a, channels, 0), va = plane(a, channels, 1), kb = plane(b, channels, 0),
+         vb = plane(b, channels, 1);
+    ops::inkling2_conv(ka, kw, kt, heads, ref, ka, nullptr);
+    ops::inkling2_conv(va, vw, vt, heads, ref.from(channels), va, nullptr);
+    ops::inkling2_conv_pair(kb, kw, kt, joint, vb, vw, vt, joint.from(channels), heads, nullptr);
+    cuda_synchronize();
+    return from_device<std::uint16_t>(a, 2 * n) != from_device<std::uint16_t>(b, 2 * n) ||
+           from_device<std::uint16_t>(sa.device, sa.values.size()) !=
+               from_device<std::uint16_t>(sb.device, sb.values.size());
+}
+
 // A verify whose drafts were not all accepted: the call behind it begins inside it, over columns
 // it wrote, and gives the bytes of a sequence that never held the refused ones.
 int conv_refused_case(int accepted) {
@@ -1306,6 +1341,10 @@ int main() {
         }
         failures += conv_pair_case(t, true);
         failures += conv_pair_case(t, false);
+    }
+    for (int t : {3, 4, 9, 15, 16, 24, 32, 33}) {
+        failures += conv_prefix_case(t);
+        failures += conv_pair_case(t, true, 256);
     }
     for (int t : {16, 17, 31, 32, 33, 65, 257}) {
         failures += conv_pair_case(t, true, 512);
