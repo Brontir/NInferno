@@ -300,8 +300,9 @@ struct Profile {
     // The requests the server is started for, where the load table is to weigh them (facts_load;
     // price_expert_offload sets it); 0: it ends at the first count that loses.
     std::int32_t load_asked = 0;
-    // The requests over whose loads its depths were chosen (select_over_loads), for who chooses among
-    // them again (product::subject_of_mode); 0: at one request. Not written to a profile file.
+    // The requests over whose loads its depths were chosen (select_over_loads), for who chooses
+    // among them again (product::subject_of_mode); 0: at one request. Not written to a profile
+    // file.
     std::int32_t depth_loads = 0;
     // What the requests decoded together do to a plain decode step's price (#777), by number of
     // streams: the step of C streams over one stream's (spec::StepPrices::plain), at

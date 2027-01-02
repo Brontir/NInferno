@@ -1094,8 +1094,9 @@ Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
             if (gpu->streams > 1) {
                 SelectOptions again   = options;
                 again.portable_within = 0;
-                select_over_loads(p, std::move(again), static_cast<std::int32_t>(std::min<std::uint32_t>(
-                                                           gpu->streams, kPricedStreams)));
+                select_over_loads(p, std::move(again),
+                                  static_cast<std::int32_t>(
+                                      std::min<std::uint32_t>(gpu->streams, kPricedStreams)));
             }
             p.load       = facts_load(p);
             p.load_basis = "facts";
