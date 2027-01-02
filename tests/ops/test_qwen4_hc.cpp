@@ -899,6 +899,9 @@ int main() {
         failures += verify_reduction("hc_group_norm H=" + std::to_string(hidden),
                                      from_device_bf16(y, n), ref, kBf16Out);
     }
+    // Materialize the PLE residual for short, odd token counts. Exercise
+    // both a separate destination and the in-place model call.
+    for (int t : {3, 5}) failures += standalone_cases(t, 23091U + t);
     // A wide standalone norm has no inverse-RMS output.
     failures += standalone_cases(33, 7551);
     // A wide MTP batch reaches the packed carry even on a large GPU.

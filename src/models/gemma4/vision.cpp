@@ -257,6 +257,15 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
     };
     if (!weights_.layers.empty() && !first_normalized)
         ops::rmsnorm(x, weights_.layers.front().input_norm, eps, false, normed, stream);
+    // patch_in has no readers after the embedding projection. Its region
+    // remains distinct from every layer's inputs, outputs and scratch.
+    Tensor phases;
+    if (weights_.layers.size() >= 16 && (c.head_dim == 64 || c.head_dim == 72) &&
+        patch_in.bytes() >= std::size_t(patches) * c.head_dim * sizeof(float)) {
+        Tensor available(patch_in.data, DType::FP32, {c.head_dim, patches});
+        if (ops::try_gemma4_vision_phases(position_ids, c.heads, c.rope_theta, available, stream))
+            phases = available;
+    }
     for (std::size_t i = 0; i < weights_.layers.size(); ++i) {
         const auto& layer = weights_.layers[i];
         Tensor q_src, k_src, v_src;
@@ -275,8 +284,8 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
             project(normed, layer.value, v_src, layout.qkv_scratch);
         }
         ops::gemma4_vision_qkv_prepare(q_src, k_src, v_src, c.head_dim, position_ids,
-                                       layer.query_norm, layer.key_norm, eps, c.rope_theta,
-                                       q_scale, q, k, v, stream);
+                                       layer.query_norm, layer.key_norm, eps, c.rope_theta, q_scale,
+                                       q, k, v, stream, phases.data ? &phases : nullptr);
         ops::packed_softmax_attention(q, k, v, {c.head_dim, c.heads, c.heads}, att_scale, patches,
                                       attended, stream);
         Tensor attended_flat = attended.reshape({h, patches});

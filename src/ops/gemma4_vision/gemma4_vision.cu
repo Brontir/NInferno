@@ -274,20 +274,46 @@ __global__ void vision_head_tile(const __grid_constant__ QkvParams p) {
     }
 }
 
+bool valid_vision_phases(const Tensor& p, int d, int t) {
+    return aligned_to(p.data, 8) && p.dtype == DType::FP32 && p.ne[0] == d && p.ne[1] == t &&
+           p.ne[2] == 1 && p.ne[3] == 1 && p.is_contiguous();
+}
+
+template <int D>
+__global__ void vision_precompute(const int* pos, float theta, float2* rot, int tokens) {
+    constexpr int half = D / 2, quart = D / 4;
+    const int row = blockIdx.x * 4 + threadIdx.x / half, i = threadIdx.x % half;
+    if (row >= tokens) return;
+    int axis = i < quart ? 0 : 1, j = i < quart ? i : i - quart;
+    float freq = powf(theta, -4.f * float(j) / float(D));
+    float s, c;
+    sincosf(float(pos[row * 2 + axis]) * freq, &s, &c);
+    rot[std::int64_t(row) * half + i] = make_float2(s, c);
+}
+
 // One warp per head. The norm trees are independent, and both rotary
 // projections can keep their original inputs live across the barrier.
-template <int D>
-__global__ void vision_head_warp(const __grid_constant__ QkvParams p) {
+template <int D, bool Cached = false>
+__global__ void vision_head_warp(const __grid_constant__ QkvParams p,
+                                 const float2* phases = nullptr) {
     constexpr int half = D / 2, quart = D / 4;
     int lane = threadIdx.x & 31;
-    int t    = blockIdx.x;
-    int head = blockIdx.y * kTileHeads + threadIdx.x / 32;
+    int t    = Cached ? blockIdx.y : blockIdx.x;
+    int head = (Cached ? blockIdx.x : blockIdx.y) * kTileHeads + threadIdx.x / 32;
     __shared__ float2 rotation[half];
+    float2 pairs[(half + 31) / 32];
+    if constexpr (Cached) {
+#pragma unroll
+        for (int j = 0; j < (half + 31) / 32; ++j) {
+            const int i = lane + j * 32;
+            if (i < half) pairs[j] = phases[std::int64_t(t) * half + i];
+        }
+    }
     float x[3][3] = {};
     float inv[3], total[3] = {};
 #pragma unroll
     for (int k = 0; k < 3; k++) {
-        if (head < p.heads) {
+        if (Cached || head < p.heads) {
             const auto* src = p.src[k] + std::int64_t(t) * p.src_stride[k] + std::int64_t(head) * D;
 #pragma unroll
             for (int j = 0; j < (D + 31) / 32; j++) {
@@ -298,12 +324,14 @@ __global__ void vision_head_warp(const __grid_constant__ QkvParams p) {
             }
         }
     }
-    if (threadIdx.x < half) {
-        const int i = threadIdx.x, axis = i < quart ? 0 : 1, j = i < quart ? i : i - quart;
-        const float f = powf(p.theta, -4.f * float(j) / float(D));
-        float s, c;
-        sincosf(float(p.positions[2 * t + axis]) * f, &s, &c);
-        rotation[i] = make_float2(s, c);
+    if constexpr (!Cached) {
+        if (threadIdx.x < half) {
+            const int i = threadIdx.x, axis = i < quart ? 0 : 1, j = i < quart ? i : i - quart;
+            const float f = powf(p.theta, -4.f * float(j) / float(D));
+            float s, c;
+            sincosf(float(p.positions[2 * t + axis]) * f, &s, &c);
+            rotation[i] = make_float2(s, c);
+        }
     }
 #pragma unroll
     for (int k = 0; k < 3; k++) {
@@ -311,8 +339,10 @@ __global__ void vision_head_warp(const __grid_constant__ QkvParams p) {
         for (int o = 16; o > 0; o >>= 1) total[k] += __shfl_xor_sync(0xffffffffU, total[k], o);
         inv[k] = rsqrtf(total[k] / float(D) + p.eps);
     }
-    __syncthreads();
-    if (head >= p.heads) return;
+    if constexpr (!Cached) {
+        __syncthreads();
+        if (head >= p.heads) return;
+    }
     const auto at = (std::int64_t(t) * p.heads + head) * D;
 #pragma unroll
     for (int j = 0; j < (D + 31) / 32; j++)
@@ -335,7 +365,7 @@ __global__ void vision_head_warp(const __grid_constant__ QkvParams p) {
             if (i < half) {
                 const float a  = x[k][j] * inv[k] * __bfloat162float(w[i]);
                 const float b  = (j ? tail : hi) * inv[k] * __bfloat162float(w[i + half]);
-                const float2 r = rotation[i];
+                const float2 r = Cached ? pairs[j] : rotation[i];
                 dst[i]         = __float2bfloat16(__fmaf_rn(a, r.y, -__fmul_rn(b, r.x)) * scale);
                 dst[i + half]  = __float2bfloat16(__fmaf_rn(b, r.y, __fmul_rn(a, r.x)) * scale);
             }
@@ -496,11 +526,48 @@ bool try_gemma4_vision_position_norm(const Tensor& table, std::int32_t width, Te
     return true;
 }
 
+bool try_gemma4_vision_phases(const Tensor& positions, std::int32_t heads, float theta,
+                              Tensor& phases, cudaStream_t stream) {
+    const int d = phases.ne[0], t = phases.ne[1];
+    if ((d != 64 && d != 72) || t < 1 || t > 65535 || heads < kTileHeads ||
+        heads % kTileHeads != 0 || heads > 65535 * kTileHeads || !std::isfinite(theta) ||
+        theta <= 0 || positions.dtype != DType::I32 || positions.data == nullptr ||
+        !positions.is_contiguous() || positions.numel() != 2 * t ||
+        !valid_vision_phases(phases, d, t) || overlaps(phases, positions))
+        return false;
+    const auto& device = device_class();
+    // Q, K, V, their outputs and the phase table should fit comfortably
+    // in L2. For streaming grids loading the table can lose to recompute.
+    if (std::int64_t(t) * heads < 16 * device.sms ||
+        std::size_t(t) * d * (12 * heads + 4) > class_l2_bytes(device) * 3 / 4)
+        return false;
+    const auto launch = [&]<int D>() {
+        vision_precompute<D>
+            <<<(t + 3) / 4, 2 * D, 0, stream>>>(static_cast<const std::int32_t*>(positions.data),
+                                                theta, static_cast<float2*>(phases.data), t);
+    };
+    if (d == 64)
+        launch.template operator()<64>();
+    else
+        launch.template operator()<72>();
+    check_launch("try_gemma4_vision_phases");
+    return true;
+}
+
 void gemma4_vision_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& v_src,
                                std::int32_t head_dim, const Tensor& positions,
                                const Tensor& q_weight, const Tensor& k_weight, float eps,
                                float theta, float q_scale, Tensor& q_out, Tensor& k_out,
                                Tensor& v_out, cudaStream_t stream) {
+    gemma4_vision_qkv_prepare(q_src, k_src, v_src, head_dim, positions, q_weight, k_weight, eps,
+                              theta, q_scale, q_out, k_out, v_out, stream, nullptr);
+}
+
+void gemma4_vision_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& v_src,
+                               std::int32_t head_dim, const Tensor& positions,
+                               const Tensor& q_weight, const Tensor& k_weight, float eps,
+                               float theta, float q_scale, Tensor& q_out, Tensor& k_out,
+                               Tensor& v_out, cudaStream_t stream, const Tensor* phases) {
     constexpr const char* op = "gemma4_vision_qkv_prepare";
     require(head_dim >= 4 && head_dim <= 256 && head_dim % 4 == 0,
             std::string(op) + ": head_dim must be a multiple of 4 in [4, 256]");
@@ -552,7 +619,14 @@ void gemma4_vision_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const T
         // needs enough independent heads to cover the rotation latency.
         const bool compact = std::int64_t(tokens) * heads >= 16 * device_class().sms;
         const auto tile    = [&]<int D>() {
-            if (compact)
+            if (phases && compact && tokens <= 65535 && heads % kTileHeads == 0) {
+                require(valid_vision_phases(*phases, D, tokens) && !overlaps(*phases, q_out) &&
+                               !overlaps(*phases, k_out) && !overlaps(*phases, v_out),
+                           "invalid vision phase table");
+                vision_head_warp<D, true>
+                    <<<dim3(heads / kTileHeads, tokens), kTileHeads * 32, 0, stream>>>(
+                        p, static_cast<const float2*>(phases->data));
+            } else if (compact)
                 vision_head_warp<D><<<grid, kTileHeads * 32, 0, stream>>>(p);
             else
                 vision_head_tile<D><<<grid, kTileHeads * 96, 0, stream>>>(p);

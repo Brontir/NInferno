@@ -1616,6 +1616,18 @@ int main(int argc, char** argv) {
             c.seed    = seed++;
             cases.push_back(c);
         }
+        // One gated FP8 tile, the last column of a tile, then the second tile.
+        for (int w : {73, 128, 129}) {
+            Case probe;
+            probe.name     = "fp8_masked_gate_tile_" + std::to_string(w);
+            probe.width    = w;
+            probe.contexts = {3139, 2770};
+            probe.valid    = {w, w - 13};
+            probe.storage  = KvCacheStorage::Fp8E4M3Row256;
+            probe.gate     = true;
+            probe.seed     = 15734 + w;
+            cases.push_back(probe);
+        }
         // Wide quantized prefill: INT8 on the row kernel; on sm < 80 the union-sparse kernel serves
         // it (240 groups of 8 rows: one split a group on 60 SMs, the output written by the main
         // kernel, no merge).
@@ -1652,6 +1664,19 @@ int main(int argc, char** argv) {
                 h.seed    = seed++;
                 cases.push_back(h);
             }
+        // A full score plane uses compact mask CTAs while the fixture's
+        // tiled replay uses three rows at a time. Compare all mask words,
+        // including a tied boundary, inactive rows and partial pools.
+        for (int context : {3023, 5209}) {
+            Case h;
+            h.name     = "wide_pool_mask_" + std::to_string(context);
+            h.width    = 513;
+            h.contexts = {context};
+            h.valid    = {487};
+            h.ties     = context > 4096;
+            h.seed     = 7409 + context;
+            cases.push_back(h);
+        }
         // A complete set of 512 pools and a partial final word, plus a short row.
         // Cross the last accepted capacity in the same fixture.
         for (const int total : {2048, 2051, 2052}) {
@@ -1803,6 +1828,19 @@ int main(int argc, char** argv) {
                 e.seed    = seed++;
                 cases.push_back(e);
             }
+        // BF16 grouped cache reads with an inert tail. The widest case
+        // crosses from the grouped plan into the full tiled producer.
+        // Several rows take at most 16 columns each (the execution contract).
+        for (int w : {9, 16, 48, 256, 257}) {
+            Case probe;
+            probe.name     = "bf16_grouped_gate_" + std::to_string(w);
+            probe.width    = w;
+            probe.contexts = w <= 16 ? std::vector<int>{2817, 2350} : std::vector<int>{2817};
+            probe.valid    = w <= 16 ? std::vector<int>{w, w - 3} : std::vector<int>{w - 3};
+            probe.gate     = true;
+            probe.seed     = 15407 + w;
+            cases.push_back(probe);
+        }
         // BF16 masked prefill at the long-call boundary (49,248 mean visible keys) and
         // beyond it. Check an odd last row, a partially live call and the
         // gate. Unwritten lanes of the last pool carry NaNs from the pages' previous owner.

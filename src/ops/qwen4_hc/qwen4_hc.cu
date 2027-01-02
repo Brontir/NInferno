@@ -2050,6 +2050,17 @@ __global__ void combine_carry_pairs(const float* res, const __nv_bfloat162* bloc
     }
 }
 
+// A short row of the incoming PLE residual. All four streams
+// own their columns even if the output aliases the residual.
+__global__ void combine_slice_kernel(const float* res, const __nv_bfloat16* block,
+                                     const float* inject, int hidden, float* out) {
+    const unsigned c = blockIdx.x * blockDim.x + threadIdx.x;
+    const auto row   = blockIdx.y;
+    const auto at    = static_cast<long long>(row) * hidden + c;
+    const float b    = __bfloat162float(block[static_cast<long long>(row / S) * hidden + c]);
+    out[at]          = fmaf(2.0F * sigmoidf_(inject[row]), b, res[at]);
+}
+
 __global__ void combine_kernel(const float* res, const __nv_bfloat16* block, const float* inject,
                                int hidden, long long count, float* out) {
     const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -2924,6 +2935,14 @@ void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Ten
                 static_cast<const __nv_bfloat16*>(block_out.data),
                 static_cast<const float*>(inject.data), hidden, tokens,
                 static_cast<float*>(out.data));
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    if (hidden % 256 == 0 && tokens <= 65535 / S) {
+        combine_slice_kernel<<<dim3(hidden / 256, S * tokens), 256, 0, stream>>>(
+            static_cast<const float*>(residual.data),
+            static_cast<const __nv_bfloat16*>(block_out.data),
+            static_cast<const float*>(inject.data), hidden, static_cast<float*>(out.data));
         CUDA_CHECK(cudaGetLastError());
         return;
     }

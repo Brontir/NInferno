@@ -1217,8 +1217,10 @@ int main() {
     constexpr std::array<std::int32_t, 7> kQ4Q6Tokens{{1, 2, 46, 47, 127, 257, 768}};
     // 4097 ends on a one-token slice, which is the only way a profile whose prefill starts at
     // twenty reaches the route's small-token branch.
-    constexpr std::array<std::int32_t, 11> kQ8Q8Tokens{
-        {1, 2, 5, 6, 19, 20, 63, 65, 257, 768, 4097}};
+    // Include a full source tile and a partial one in the
+    // multi-rank token gather and cross the slice boundary.
+    constexpr std::array<std::int32_t, 13> kQ8Q8Tokens{
+        {1, 2, 5, 6, 19, 20, 63, 65, 192, 257, 385, 768, 4097}};
     // NVFP4 walks both frontiers: its Small-T edge and first prefill T, where the activation stops
     // being represented, and then the prefill tile boundary and the internal slice.
     constexpr std::array<std::int32_t, 15> kNvfp4Tokens{

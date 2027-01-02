@@ -113,7 +113,8 @@ const char* entry_name(PublicEntry entry) {
 }
 
 int run_case(const std::vector<int>& cu_seqlens, std::uint32_t seed, StorageProfile storage_profile,
-             PublicEntry entry, InputProfile input_profile = InputProfile::Random) {
+             PublicEntry entry, InputProfile input_profile = InputProfile::Random,
+             int source_offset = 0, int token_pad = 0, int output_offset = 0) {
     const int tokens              = cu_seqlens.back();
     const std::size_t token_plane = static_cast<std::size_t>(kHeads) * kDim;
     const std::size_t value_count = static_cast<std::size_t>(tokens) * token_plane;
@@ -162,10 +163,11 @@ int run_case(const std::vector<int>& cu_seqlens, std::uint32_t seed, StorageProf
         k_tensor  = Tensor(k_storage.p, DType::BF16, {kDim, kHeads, tokens});
         v_tensor  = Tensor(v_storage.p, DType::BF16, {kDim, kHeads, tokens});
     } else {
-        interleaved_expected.resize(value_count * 3);
+        const std::size_t pitch = token_plane * 3 + token_pad;
+        interleaved_expected.resize(source_offset + tokens * pitch, 0x52ee);
         for (int token = 0; token < tokens; ++token) {
             const std::size_t source = static_cast<std::size_t>(token) * token_plane;
-            const std::size_t target = static_cast<std::size_t>(token) * token_plane * 3;
+            const std::size_t target = source_offset + static_cast<std::size_t>(token) * pitch;
             std::copy_n(q_expected.data() + source, token_plane,
                         interleaved_expected.data() + target);
             std::copy_n(k_expected.data() + source, token_plane,
@@ -174,21 +176,21 @@ int run_case(const std::vector<int>& cu_seqlens, std::uint32_t seed, StorageProf
                         interleaved_expected.data() + target + token_plane * 2);
         }
         interleaved_storage = to_device(interleaved_expected);
-        q_tensor            = Tensor(interleaved_storage.p, DType::BF16, {kDim, kHeads, tokens});
-        q_tensor.nb[2]      = static_cast<std::int64_t>(token_plane * 3 * sizeof(std::uint16_t));
+        auto* start         = static_cast<std::uint16_t*>(interleaved_storage.p) + source_offset;
+        q_tensor            = Tensor(start, DType::BF16, {kDim, kHeads, tokens});
+        q_tensor.nb[2]      = static_cast<std::int64_t>(pitch * sizeof(std::uint16_t));
         k_tensor            = q_tensor;
         v_tensor            = q_tensor;
-        k_tensor.data =
-            static_cast<std::uint8_t*>(interleaved_storage.p) + token_plane * sizeof(std::uint16_t);
-        v_tensor.data = static_cast<std::uint8_t*>(interleaved_storage.p) +
-                        token_plane * 2 * sizeof(std::uint16_t);
+        k_tensor.data       = start + token_plane;
+        v_tensor.data       = start + token_plane * 2;
     }
 
     DeviceBuffer d_cu_seqlens = to_device_i32(cu_seqlens);
     Tensor cu_tensor(d_cu_seqlens.p, DType::I32, {static_cast<std::int32_t>(cu_seqlens.size())});
-    GuardedDeviceBuffer d_out(value_count * sizeof(std::uint16_t));
+    GuardedDeviceBuffer d_out((value_count + output_offset) * sizeof(std::uint16_t));
     d_out.fill(0x7f);
-    Tensor out_tensor(d_out.data(), DType::BF16, {kDim, kHeads, tokens});
+    auto* out = static_cast<std::uint16_t*>(d_out.data()) + output_offset;
+    Tensor out_tensor(out, DType::BF16, {kDim, kHeads, tokens});
 
     const std::int32_t segments       = static_cast<std::int32_t>(cu_seqlens.size()) - 1;
     const std::size_t workspace_bytes = ops::packed_softmax_attention_workspace_capacity_bytes(
@@ -222,9 +224,9 @@ int run_case(const std::vector<int>& cu_seqlens, std::uint32_t seed, StorageProf
                               storage_name(storage_profile) + " " + entry_name(entry);
     const std::string qualified_label =
         input_profile == InputProfile::SegmentIsolation ? label + " segment-isolation" : label;
-    int failures =
-        verify_reduction(qualified_label.c_str(), from_device_bf16(d_out.data(), value_count),
-                         reference, kPackedAttentionBf16Criterion);
+    int failures = verify_reduction(qualified_label.c_str(), from_device_bf16(out, value_count),
+                                    reference, kPackedAttentionBf16Criterion);
+    if (output_offset && from_device<std::uint16_t>(d_out.data(), 1)[0] != 0x7f7f) ++failures;
     failures += d_out.verify_guards((qualified_label + " output guards").c_str());
     if (storage_profile == StorageProfile::Contiguous) {
         failures += verify_exact((qualified_label + " q unchanged").c_str(),
@@ -299,6 +301,16 @@ int run_softmax_attention_plain_and_packed_tests() {
                              PublicEntry::CuSeqlensArena);
         failures +=
             run_case({0, 68, 136}, 103u, StorageProfile::Contiguous, PublicEntry::UniformSegments);
+    }
+    // A naturally aligned first row does not guarantee aligned later tokens.
+    for (int dim : {64, 72}) {
+        use_geometry(dim, 16);
+        failures += run_case({0, 39, 103}, 47u, StorageProfile::InterleavedQkv,
+                             PublicEntry::CuSeqlensArena, InputProfile::Random, 0, 1, 0);
+        failures += run_case({0, 15, 30}, 49u, StorageProfile::InterleavedQkv,
+                             PublicEntry::UniformSegments, InputProfile::Random, 1, 0, 0);
+        failures += run_case({0, 31, 62}, 53u, StorageProfile::InterleavedQkv,
+                             PublicEntry::UniformSegments, InputProfile::Random, 0, 0, 1);
     }
     // A head width the kernel has no MMA plan for is refused, not computed.
     try {

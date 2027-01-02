@@ -21,7 +21,20 @@ void launch_flash_d(const Tensor& q, const Tensor& k, const Tensor& v,
     constexpr int kSmemBytes =
         (Br + 2 * Bc) * kPackedAttentionPaddedD<D> * static_cast<int>(sizeof(__nv_bfloat16));
     const dim3 grid(static_cast<unsigned>(query_tiles), static_cast<unsigned>(q.ne[1]), 1u);
-    packed_attention_flash_kernel<D, Br, Bc><<<grid, kThreads, kSmemBytes, stream>>>(
+    // The public op allows BF16 slices and a token stride measured
+    // in elements. Only aligned inputs permit a 16-byte copy for every
+    // token. Output rows are contiguous but can start on an odd half.
+    std::uintptr_t alignment = 0;
+    for (const auto* src : {&q, &k, &v}) {
+        alignment |= reinterpret_cast<std::uintptr_t>(src->data);
+        alignment |= static_cast<std::uintptr_t>(src->nb[2]);
+    }
+    const auto address = reinterpret_cast<std::uintptr_t>(out.data);
+    if ((address | alignment) & 1U) throw std::invalid_argument("packed attention: unaligned BF16");
+    const auto kernel = ((alignment & 15U) == 0 && (address & 3U) == 0)
+                            ? packed_attention_flash_kernel<D, Br, Bc, true>
+                            : packed_attention_flash_kernel<D, Br, Bc, false>;
+    kernel<<<grid, kThreads, kSmemBytes, stream>>>(
         static_cast<const __nv_bfloat16*>(q.data), static_cast<const __nv_bfloat16*>(k.data),
         static_cast<const __nv_bfloat16*>(v.data), tiles, q.ne[2], uniform_segment_length,
         static_cast<__nv_bfloat16*>(out.data), stride_elements(q, 0), stride_elements(q, 1),

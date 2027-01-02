@@ -753,7 +753,9 @@ int uneven_groups_contract(int vocab) {
     config.top_p       = 0.91f;
     config.seed        = 644811;
     int failures       = 0;
-    for (const int cap : {2, 31, 32, 33, 50, 63, 64}) {
+    // Cross both subgroup boundaries with incomplete final lists
+    // and ties on opposite sides of a 16-bit token id.
+    for (const int cap : {2, 5, 8, 9, 13, 16, 17, 31, 32, 33, 50, 63, 64}) {
         config.min_p      = cap == 50 ? 0.4f : 0.0f;
         config.top_p      = cap == 64 ? 1.0f : 0.91f;
         config.top_k      = cap;
