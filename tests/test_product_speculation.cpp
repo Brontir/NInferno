@@ -2226,8 +2226,8 @@ int main() {
                               std::vector<std::uint32_t>{batches({4}), batches({2, 3}),
                                                          batches({1}), batches({1, 2, 3, 4})},
                           "each window runs its own batches, the copy window up to four rows");
-        // A count asked for goes to every depth and batch, as much of it as fits; a DFlash engine
-        // has none, nor has a depth of 15.
+        // A count asked for goes to every depth and batch, as much of it as fits; a depth
+        // of 15 has none. A DFlash engine's windows are the same but for copies, which it has none of.
         ninferno::SpeculativeOptions counted = beside_chains;
         counted.side_draft_tokens            = 12;
         counted.load                         = {{.lanes = 3, .draft_tokens = 2}};
@@ -2243,9 +2243,15 @@ int main() {
                           "--side-drafts off beats what the products chose");
         ninferno::SpeculativeOptions masked = beside_chains;
         masked.backend                      = SpeculativeBackend::DFlash;
-        failures += check(plan::launch_window_shapes(masked, 4).size() == 1 &&
-                              plan::launch_window_shapes(masked, 4)[0].drafts == 5,
-                          "side drafts are MTP's");
+        const auto masked_shapes            = plan::launch_window_shapes(masked, 4);
+        failures += check(masked_shapes.size() + 1 == side_shapes.size() &&
+                              std::equal(masked_shapes.begin(), masked_shapes.end(),
+                                         side_shapes.begin(),
+                                         [](const auto& a, const auto& b) {
+                                             return a.drafts == b.drafts && a.sides == b.sides &&
+                                                    a.rows == b.rows && !a.copies && !b.copies;
+                                         }),
+                          "a DFlash engine's side drafts are an MTP one's, without copies");
 
         // Chains that stop themselves (SpeculativeOptions::sure_chains): one row's launches have a
         // window for every depth to the entry's most, beside the load bound's for more rows; the
