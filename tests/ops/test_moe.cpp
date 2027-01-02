@@ -3891,22 +3891,32 @@ int check_prestaged_tables() {
             if (q % 3 != 1)
                 source[q * e + i] = i == 0 ? a.arena_begin : static_cast<Ptr>(bank.p) + 16 * i;
     }
-    table.copy_from_host(source.data(), table.bytes);
-    out.copy_from_host(expected.data(), out.bytes);
-    slots.copy_from_host(index.data(), slots.bytes);
-    ids.copy_from_host(routed.data(), ids.bytes);
-    check(cudaMemset(stats.p, 0, stats.bytes), "clear counters");
+    cudaStream_t stream = nullptr;
+    check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "create stream");
+    check(cudaMemcpyAsync(table.p, source.data(), table.bytes, cudaMemcpyHostToDevice, stream),
+          "upload table");
+    check(cudaMemcpyAsync(out.p, expected.data(), out.bytes, cudaMemcpyHostToDevice, stream),
+          "upload out");
+    check(cudaMemcpyAsync(slots.p, index.data(), slots.bytes, cudaMemcpyHostToDevice, stream),
+          "upload slots");
+    check(cudaMemcpyAsync(ids.p, routed.data(), ids.bytes, cudaMemcpyHostToDevice, stream),
+          "upload ids");
+    check(cudaStreamSynchronize(stream), "finish reading expected sentinel");
+    check(cudaMemsetAsync(stats.p, 0, stats.bytes, stream), "clear counters");
     for (int i : routed)
         for (int q = 0; q < 9; ++q) {
             auto p = source[q * e + i];
             expected[q * e + i] =
                 (index[i] >= 0 && p) ? a.prestage + a.slot_bytes * index[i] + a.at[q] : p;
         }
-    m::launch_stage(a, 1, false, nullptr);
+    m::launch_stage(a, 1, false, stream);
     std::array<unsigned long long, 8> counters{};
-    check(cudaMemcpy(got.data(), out.p, out.bytes, cudaMemcpyDeviceToHost), "prestaged tables");
-    check(cudaMemcpy(counters.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost),
+    check(cudaMemcpyAsync(got.data(), out.p, out.bytes, cudaMemcpyDeviceToHost, stream),
+          "prestaged tables");
+    check(cudaMemcpyAsync(counters.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost, stream),
           "prestaged stats");
+    check(cudaStreamSynchronize(stream), "wait for results");
+    check(cudaStreamDestroy(stream), "destroy stream");
     if (got != expected || counters != std::array<unsigned long long, 8>{0, 0, 0, 0, 1, 4, 3, 0}) {
         std::cerr << "Prestaged tables or counters differ\n";
         return 1;
