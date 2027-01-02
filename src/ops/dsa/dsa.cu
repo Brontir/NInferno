@@ -64,15 +64,21 @@ struct QueryNorm {
     int dimension;
 };
 
-template <bool Joint = false>
+template <bool Joint = false, int Values = 0>
 __global__ __launch_bounds__(Joint ? 256 : kDim) void index_keys_kernel(
     const __nv_bfloat16* k_raw, const __nv_bfloat16* weight, const __nv_bfloat16* bias, float eps,
     const std::int32_t* positions, int width, Gemma4KvAddress a, __nv_bfloat16* keys,
     QueryNorm query = {}) {
     if constexpr (Joint) {
         if (blockIdx.y != 0) {
-            layer_norm_row<256>(query.input, query.weight, query.bias, query.out, query.dimension,
-                                gridDim.x, eps);
+            if constexpr (Values == 0) {
+                layer_norm_row<256>(query.input, query.weight, query.bias, query.out,
+                                    query.dimension, gridDim.x, eps);
+            } else {
+                // try_dsa_prepare_index checks H % 128 == 0 and H <= 8192.
+                layer_norm_bounded_row<256, Values, true>(query.input, query.weight, query.out,
+                                                          query.dimension, eps, query.bias);
+            }
             return;
         }
     }
@@ -106,6 +112,7 @@ __global__ __launch_bounds__(Joint ? 256 : kDim) void index_keys_kernel(
 
 // A warp owns four consecutive D32 slices. Each butterfly and the order of its
 // four partial sums match the block reduction above. No cross-warp scratch.
+template <bool Quarters>
 __global__ __launch_bounds__(128) void index_keys_warp_kernel(
     const __nv_bfloat16* k_raw, const __nv_bfloat16* weight, const __nv_bfloat16* bias, float eps,
     const std::int32_t* positions, int width, Gemma4KvAddress a, __nv_bfloat16* keys, int tokens) {
@@ -113,20 +120,40 @@ __global__ __launch_bounds__(128) void index_keys_warp_kernel(
     if (t >= tokens) return;
     const int b = t / width, j = t % width;
     if (!gemma4_kv_stores(a, b, j)) return;
+    // Each XOR butterfly duplicates the partials. After the first
+    // step each half can finish two of the four independent stripes.
+    const auto total = [&](float a, float b, float c, float d) {
+        if constexpr (!Quarters) { return warp_sum(a) + warp_sum(b) + warp_sum(c) + warp_sum(d); }
+        const auto step = [](float x, int bit) {
+            return x + __shfl_xor_sync(kFullWarpMask, x, bit);
+        };
+        a        = step(a, 16);
+        b        = step(b, 16);
+        c        = step(c, 16);
+        d        = step(d, 16);
+        float lo = step(lane < 16 ? a : c, 8);
+        float hi = step(lane < 16 ? b : d, 8);
+        float v  = (lane & 8) ? hi : lo;
+        v        = step(v, 4);
+        v        = step(v, 2);
+        v        = step(v, 1);
+        return __shfl_sync(kFullWarpMask, v, 0) + __shfl_sync(kFullWarpMask, v, 8) +
+               __shfl_sync(kFullWarpMask, v, 16) + __shfl_sync(kFullWarpMask, v, 24);
+    };
     float x[4], m[4];
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
         const auto offset = static_cast<std::int64_t>(t) * kDim + i * 32 + lane;
         x[i]              = __bfloat162float(k_raw[offset]);
-        m[i]              = warp_sum(x[i]);
+        m[i]              = x[i];
     }
-    const float mean = (m[0] + m[1] + m[2] + m[3]) / kDim;
+    const float mean = total(m[0], m[1], m[2], m[3]) / kDim;
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
         x[i] -= mean;
-        m[i] = warp_sum(x[i] * x[i]);
+        m[i] = x[i] * x[i];
     }
-    const float var    = (m[0] + m[1] + m[2] + m[3]) / kDim;
+    const float var    = total(m[0], m[1], m[2], m[3]) / kDim;
     const int binding  = gemma4_kv_binding(a, b);
     __nv_bfloat16* row = keys + gemma4_kv_plane_offset(a, binding) +
                          static_cast<std::int64_t>(gemma4_kv_slot(a, binding, positions[t])) * kDim;
@@ -277,7 +304,7 @@ constexpr int kMmaKeys     = 64;
 constexpr int kMmaKeyTiles = 8;
 constexpr int kMmaStride   = kDim + 8; // BF16 values a staged row: 68 words, conflict-free reads
 
-template <int FixedHeads, int RowTiles, int Tiles = kMmaKeyTiles>
+template <int FixedHeads, int RowTiles, int Tiles = kMmaKeyTiles, bool StagePair = false>
 __global__ __launch_bounds__(128) void score_mma_kernel(
     const __nv_bfloat16* q, const __nv_bfloat16* head_weights, float weight_scale, int head_count,
     const std::int32_t* positions, int width, int column0, int row_columns, int groups,
@@ -285,7 +312,11 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     const int heads    = FixedHeads ? FixedHeads : head_count;
     constexpr int Rows = 16 * RowTiles;
     constexpr int Keys = kMmaKeys * RowTiles / 4; // of a warp
-    __shared__ __align__(16) __nv_bfloat16 sa[Rows * kMmaStride];
+    // A partitioned query panel is shorter than a key page. Use
+    // a full page here when the panel becomes the other key buffer.
+    constexpr bool Pipeline = NINFERNO_HAS_CP_ASYNC && (FixedHeads == 4 || FixedHeads == 8) &&
+                              (RowTiles == 4 || StagePair);
+    __shared__ __align__(16) __nv_bfloat16 sa[(Pipeline ? kMmaKeys : Rows) * kMmaStride];
     __shared__ __align__(16) __nv_bfloat16 sb[kMmaKeys * kMmaStride];
     __shared__ float sw[kMmaRows];
     __shared__ int s_n[kMmaRows];
@@ -339,11 +370,9 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     }
     const int row0 = warp % RowTiles * 16;
     const int key0 = warp / RowTiles * Keys;
-    // A wide panel holds 64 query rows, exactly the size of one key page.
+    // The widened storage holds 64 rows, exactly the size of one key page.
     // Once each warp has read its query fragments, use that storage as the
     // other side of a two-page key pipeline.
-    constexpr bool Pipeline =
-        NINFERNO_HAS_CP_ASYNC && RowTiles == 4 && (FixedHeads == 4 || FixedHeads == 8);
     static_assert(kMmaKeys == (1 << kGemma4PageTokensLog2));
     const auto issue = [&](int s0, __nv_bfloat16* dst) {
         const auto* start = row_at(keys, a, binding, s0, kDim);
@@ -406,8 +435,8 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
                 for (int n = 0; n < Keys / 8; n += 2) {
                     unsigned bf[4];
                     const auto* ptr = current +
-                                      (n * 8 + (lane & 7) + 8 * (lane >> 4)) * kMmaStride + k +
-                                      (lane & 8);
+                                      (key0 + n * 8 + (lane & 7) + 8 * (lane >> 4)) * kMmaStride +
+                                      k + (lane & 8);
                     ldmatrix_x4(bf[0], bf[1], bf[2], bf[3], smem_addr(ptr));
 #pragma unroll
                     for (int pair = 0; pair < 2; pair++) {
@@ -1199,12 +1228,17 @@ bool try_dsa_prepare_index(const Tensor& k_raw, const Tensor& norm_weight, const
                       static_cast<const __nv_bfloat16*>(query.weight.data),
                       static_cast<const __nv_bfloat16*>(query.bias.data),
                       static_cast<__nv_bfloat16*>(query.output.data), h};
-    index_keys_kernel<true><<<dim3(t, 2), 256, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(k_raw.data),
-        static_cast<const __nv_bfloat16*>(norm_weight.data),
-        static_cast<const __nv_bfloat16*>(norm_bias.data), eps,
-        static_cast<const std::int32_t*>(positions.data), t / batch, binding.address,
-        static_cast<__nv_bfloat16*>(cache.keys.data), q);
+    // The unrolled tree keeps the input and the gain in registers.
+    // Avoid the second wave of query CTAs at that register count.
+    const auto kernel = t > device_sms() ? index_keys_kernel<true>
+                        : h <= 4096      ? index_keys_kernel<true, 16>
+                                         : index_keys_kernel<true, 32>;
+    kernel<<<dim3(t, 2), 256, 0, stream>>>(static_cast<const __nv_bfloat16*>(k_raw.data),
+                                           static_cast<const __nv_bfloat16*>(norm_weight.data),
+                                           static_cast<const __nv_bfloat16*>(norm_bias.data), eps,
+                                           static_cast<const std::int32_t*>(positions.data),
+                                           t / batch, binding.address,
+                                           static_cast<__nv_bfloat16*>(cache.keys.data), q);
     CUDA_CHECK(cudaGetLastError());
     return true;
 }
@@ -1229,7 +1263,11 @@ void dsa_index_keys(const Tensor& k_raw, const Tensor& norm_weight, const Tensor
     if (binding.fp8) fail(op, "the index cache is BF16");
     // Keep four warps per key until there are at least 512 independent blocks.
     if (t >= 2048) {
-        index_keys_warp_kernel<<<(t - 1) / 4 + 1, 128, 0, stream>>>(
+        // The extra broadcasts pay off with at least 32 active
+        // warps per SM. One warp stores one key.
+        const auto kernel =
+            t / 32 >= device_sms() ? index_keys_warp_kernel<true> : index_keys_warp_kernel<false>;
+        kernel<<<(t - 1) / 4 + 1, 128, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(k_raw.data),
             static_cast<const __nv_bfloat16*>(norm_weight.data),
             static_cast<const __nv_bfloat16*>(norm_bias.data), eps,
@@ -1323,6 +1361,14 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
             auto score = heads == 4   ? score_mma_kernel<4, 4>
                          : heads == 8 ? score_mma_kernel<8, 4>
                                       : score_mma_kernel<0, 4>;
+            // Spend spare CTAs on shorter key walks. Count the
+            // unexpanded grid, including every query group.
+            const bool spread =
+                (heads == 4 || heads == 8) && max_keys > top_k && grid.x <= sms / grid.y;
+            if (spread && row_columns > (heads == 4 ? 8 : 2)) {
+                grid.x = (max_keys - 1) / (2 * kMmaKeys) + 1;
+                score  = heads == 4 ? score_mma_kernel<4, 4, 2> : score_mma_kernel<8, 4, 2>;
+            }
             // A single 16-row query panel fits. Partition the keys among warps.
             if (max_keys > top_k && row_columns <= 16 / heads) {
                 score = heads == 1   ? score_mma_kernel<1, 1>
@@ -1330,7 +1376,7 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
                         : heads == 4 ? score_mma_kernel<4, 1>
                                      : score_mma_kernel<8, 1>;
                 // Trade query reuse across tiles with parallel CTAs only on small grids.
-                if (grid.x <= 16 / grid.y) {
+                if (spread || grid.x <= 16 / grid.y) {
                     grid.x = (max_keys - 1) / (2 * kMmaKeys) + 1;
                     score  = heads == 1   ? score_mma_kernel<1, 1, 2>
                              : heads == 2 ? score_mma_kernel<2, 1, 2>
@@ -1340,11 +1386,26 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
             } else if (heads == 4 && max_keys > top_k && row_columns <= 32 / heads) {
                 // Two warps a half of the rows, each with half of the keys.
                 score = score_mma_kernel<4, 2>;
-                if (grid.x <= 16 / grid.y) {
+                if (spread || grid.x <= 16 / grid.y) {
                     grid.x = (max_keys - 1) / (2 * kMmaKeys) + 1;
                     score  = score_mma_kernel<4, 2, 2>;
                 }
             }
+// The build's architecture, not NINFERNO_HAS_CP_ASYNC: that is 1 in the host's pass of every build.
+#if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
+            // Two key pages use 34 KiB. Keep at most two such CTAs
+            // per SM. An expanded two-page grid retains its old kernel.
+            const auto full   = (max_keys - 1) / (kMmaKeys * kMmaKeyTiles) + 1;
+            const auto blocks = static_cast<std::int64_t>(full) * grid.y;
+            if (max_keys > top_k && grid.x == full && blocks > sms && blocks <= 2LL * sms) {
+                if (heads == 4 && row_columns <= 4)
+                    score = score_mma_kernel<4, 1, 8, true>;
+                else if (heads == 4 && row_columns <= 8)
+                    score = score_mma_kernel<4, 2, 8, true>;
+                else if (heads == 8 && row_columns <= 2)
+                    score = score_mma_kernel<8, 1, 8, true>;
+            }
+#endif
             score<<<grid, 128, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(q.data),
                 static_cast<const __nv_bfloat16*>(head_weights.data), weight_scale, heads,

@@ -1399,6 +1399,14 @@ int run_fold_cases() {
     failures += run_fold_case(1, {{50, 1}}, 64, 2.0F, false, true);
     failures += run_fold_case(4, {{300, 4}, {40, 4}}, 64, 2.0F, false, true);
     failures += run_fold_case(8, {{1000, 8}, {333, 3}}, 128, 2.0F, false, true);
+    // Both branches span 32 splits. At 1007 rows the far
+    // branch has the same panel size but zero probability mass.
+    for (bool quantized : {false, true}) {
+        failures += run_fold_case(1, {{3011, 1}}, 1024, 2.0F, false, quantized);
+        failures += run_fold_case(1, {{1007, 1}}, 1024, 2.0F, false, quantized);
+        failures += run_fold_case(1, {{3011, 1}, {751, 1}}, 1024, 1.5F, false, quantized);
+        failures += run_fold_case(1, {{1024, 1}, {1025, 1}}, 1024, 2.0F, false, quantized);
+    }
     // alpha = 1 sanity.
     failures += run_fold_case(4, {{300, 4}}, 64, 1.0F, false);
     failures += run_fold_case(8, {{400, 8}, {250, 8}}, 128, 1.0F, false);

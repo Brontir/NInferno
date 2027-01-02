@@ -495,7 +495,14 @@ struct CombineKernel {
 };
 
 template <class Geo, int Bc>
-CombineKernel combine_kernel(int splits, int tokens, int window) {
+CombineKernel combine_kernel(int splits, int tokens, int window, dim3 grid) {
+    // Splits nine through sixteen have at most two terms per chain.
+    // Four independent feature stripes avoid the CTA exchange.
+    if (splits > 8 && splits <= 16 &&
+        static_cast<std::int64_t>(grid.x) * grid.y * grid.z <= device_class().wave(2)) {
+        return {gemma4_combine_for<Geo, Bc, 4, 4, 88>(splits, tokens, window), 128};
+    }
+
     const int form = gemma4_combine_form(splits);
     CombineKernel picked;
     [&]<int... Forms>(std::integer_sequence<int, Forms...>) {
@@ -999,12 +1006,12 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
             // The combine launches under the attention grid's tail (programmatic dependent): its
             // launch and prologue leave the chain.
             const CombineKernel combine =
-                volta ? combine_kernel<Geo, kGemma4VoltaDecodeBc>(plan.splits, args.tokens,
-                                                                  args.window)
-                : plan.line
-                    ? combine_kernel<Geo, kGemma4PromptTileKeys>(plan.splits, args.tokens,
-                                                                 args.window)
-                    : combine_kernel<Geo, kGeoDecodeBc<Geo>>(plan.splits, args.tokens, args.window);
+                volta       ? combine_kernel<Geo, kGemma4VoltaDecodeBc>(plan.splits, args.tokens,
+                                                                        args.window, combine_grid)
+                : plan.line ? combine_kernel<Geo, kGemma4PromptTileKeys>(plan.splits, args.tokens,
+                                                                         args.window, combine_grid)
+                            : combine_kernel<Geo, kGeoDecodeBc<Geo>>(plan.splits, args.tokens,
+                                                                     args.window, combine_grid);
             CUDA_CHECK(pdl::launch({combine_grid, dim3(combine.threads), 0, stream},
                                    device_class().features.pdl, false, combine.kernel, row));
         }

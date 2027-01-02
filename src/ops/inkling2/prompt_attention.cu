@@ -41,10 +41,10 @@ constexpr int kStripKeys = kKeys / 2;
 template <int G>
 constexpr int kStrip = (kStripKeys + (15 + G - 1) / G + 7) / 8 * 8;
 
-template <int G, int Warps>
+template <int G, int Warps, bool Ring = Warps == 8>
 struct PromptTile {
     using Plane = __nv_bfloat16[kKeys][kDim];
-    Plane k[Warps / 4], v[Warps / 4]; // k holds the queries at first
+    Plane k[Ring ? 2 : 1], v[Ring ? 2 : 1]; // k holds the queries at first
     float strip[Warps][16][kStrip<G>];
 };
 
@@ -99,11 +99,11 @@ __device__ __forceinline__ unsigned fragment(const __nv_bfloat16 (&tile)[kKeys][
     return smem_addr(&tile[row][swizzle_128(row, column)]);
 }
 
-template <int G, int Warps>
+template <int G, int Warps, bool Ring = Warps == 8>
 __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2PromptArgs p) {
     constexpr int kRows = Warps * 16;
     extern __shared__ __align__(16) char storage[];
-    auto& tile  = *reinterpret_cast<PromptTile<G, Warps>*>(storage);
+    auto& tile  = *reinterpret_cast<PromptTile<G, Warps, Ring>*>(storage);
     const int g = blockIdx.x, b = blockIdx.z, first = blockIdx.y * kRows;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, quad = lane >> 2, t = lane & 3;
     const int rows                = min(kRows, p.tokens * G - first);
@@ -113,7 +113,6 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
         return (token0 + (first + row) / G) * p.q_heads + g * G + (first + row) % G;
     };
 
-    constexpr bool Ring = Warps == 8;
     // The queries, 16 rows a warp.
     const auto query = [&](int j) { return j < rows ? p.q + head_row(j) * kDim : nullptr; };
     load_rows<Warps>(tile.k[0], p.q, query);
@@ -178,26 +177,29 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
         cp_commit();
     };
 
-    // Eight warps keep the next pair of cache tiles in shared memory and ask
-    // for the one beyond in registers. A thread owns four pieces of each plane.
-    uint4 held[2][4];
-    const int row0 = static_cast<int>(threadIdx.x) >> 2;
+    // With two buffers a thread prefetches four 16-byte segments
+    // on eight warps and eight on four warps.
+    constexpr int Share    = Warps / 2;
+    constexpr int Segments = 16 / Share;
+    const int chunk        = threadIdx.x % Share;
+    uint4 held[2][Segments];
+    const int row0 = static_cast<int>(threadIdx.x) / Share;
     const auto ask = [&](int start) {
         const int key = start + row0;
         const bool ok = key >= oldest && key <= last;
         const auto offset =
             base + (ok ? static_cast<std::int64_t>(gemma4_kv_slot(p.kv, binding, key)) * kDim : 0);
 #pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            const auto col = offset + (i * 4 + t) * 8;
+        for (int i = 0; i < Segments; ++i) {
+            const auto col = offset + (i * Share + chunk) * 8;
             held[0][i]     = ok ? load_vec<uint4>(p.k + col) : uint4{};
             held[1][i]     = ok ? load_vec<uint4>(p.v + col) : uint4{};
         }
     };
     const auto put = [&](int at) {
 #pragma unroll
-        for (int i = 0; i < 4; ++i) {
-            const int col = swizzle_128(row0, (i * 4 + t) * 8);
+        for (int i = 0; i < Segments; ++i) {
+            const int col = swizzle_128(row0, (i * Share + chunk) * 8);
 #pragma unroll
             for (int plane = 0; plane < 2; ++plane) {
                 const auto x = held[plane][i];
@@ -396,12 +398,12 @@ bool inkling2_prompt_takes(std::int32_t head_dim, std::int32_t relative_dim, std
 
 void inkling2_prompt_attention(const Inkling2PromptArgs& args, std::int32_t batch,
                                cudaStream_t stream) {
-    const auto run = [&]<int G, int Warps>() {
-        constexpr auto kernel = inkling2_prompt_kernel<G, Warps>;
+    const auto run = [&]<int G, int Warps, bool Ring = Warps == 8>() {
+        constexpr auto kernel = inkling2_prompt_kernel<G, Warps, Ring>;
         static ::ninferno::PerDevice<bool> raised;
-        ::ninferno::allow_dynamic_smem(raised, kernel, sizeof(PromptTile<G, Warps>));
+        ::ninferno::allow_dynamic_smem(raised, kernel, sizeof(PromptTile<G, Warps, Ring>));
         const dim3 grid(args.kv_heads, (args.tokens * G + Warps * 16 - 1) / (Warps * 16), batch);
-        kernel<<<grid, 32 * Warps, sizeof(PromptTile<G, Warps>), stream>>>(args);
+        kernel<<<grid, 32 * Warps, sizeof(PromptTile<G, Warps, Ring>), stream>>>(args);
         CUDA_CHECK(cudaGetLastError());
     };
     // A CTA reads every key and value its rows see, so 128 rows a CTA read them half as often. A
@@ -411,8 +413,25 @@ void inkling2_prompt_attention(const Inkling2PromptArgs& args, std::int32_t batc
         if constexpr (sizeof(PromptTile<G, 8>) <= kMaxSharedBytesPerBlock) {
             if (wide >= device_class().sms) { return run.template operator()<G, 8>(); }
         }
+        // The extra planes allow only one CTA per SM on most cards.
+        // Do not pay for them when the narrow grid needs more.
+        if constexpr (G == 3 && sizeof(PromptTile<G, 4, true>) <= kMaxSharedBytesPerBlock) {
+            const auto narrow = static_cast<std::int64_t>(args.kv_heads) *
+                                ((static_cast<std::int64_t>(args.tokens) * G + 63) / 64) * batch;
+            if (narrow <= device_class().sms) return run.template operator()<G, 4, true>();
+        }
         run.template operator()<G, 4>();
     };
+    // With exactly two pages of new queries, widening the CTA
+    // removes a second wave of reads if the narrow grid exceeds
+    // one CTA per SM. Count the actual tail, including an odd tile.
+    if constexpr (sizeof(PromptTile<3, 8>) <= kMaxSharedBytesPerBlock) {
+        if (args.q_heads / args.kv_heads == 3 && args.tokens > kKeys && args.tokens <= 2 * kKeys) {
+            const auto narrow =
+                static_cast<std::int64_t>(args.kv_heads) * ((args.tokens * 3 + 63) / 64) * batch;
+            if (narrow > device_class().sms) return run.template operator()<3, 8>();
+        }
+    }
     switch (args.q_heads / args.kv_heads) {
     case 1:
         return launch.template operator()<1>();

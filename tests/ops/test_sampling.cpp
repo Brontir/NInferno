@@ -1149,7 +1149,7 @@ int masked_greedy_contract(int physical_rows, int token_domain) {
 
 // A masked positive-temperature row matches the FP64 oracle restricted to allowed tokens: the
 // top-k cut is taken among allowed tokens and the support is renormalized over them.
-int masked_distribution_contract() {
+int masked_distribution_contract(bool sparse = false) {
     constexpr int physical_rows = 248320;
     constexpr int token_domain  = 248077;
     const int words             = mask_words(token_domain);
@@ -1163,7 +1163,12 @@ int masked_distribution_contract() {
     MappedWords release(1);
     // The best token (17) is disallowed; so are two filler tokens, which leaves four allowed
     // tokens plus the -20 background.
-    for (int token = 0; token < token_domain; ++token) { set_allowed(masks.host(), token, true); }
+    if (sparse) {
+        // Widely separated allowed tokens leave entire tiles empty.
+        for (int id : ids) set_allowed(masks.host(), id, true);
+    } else {
+        for (int token = 0; token < token_domain; ++token) set_allowed(masks.host(), token, true);
+    }
     set_allowed(masks.host(), 17, false);
     set_allowed(masks.host(), 65537, false);
     release.store_release(5);
@@ -1248,10 +1253,11 @@ int all_allowed_mask_identity_contract() {
     release.store_release(9);
 
     int failures = 0;
-    for (float temperature : {0.0f, 0.9f}) {
+    // Include the single-winner reduction and both halves of a full support.
+    for (int cap : {0, 1, 20, 33, 64}) {
         ops::SamplingConfig plain;
-        plain.temperature = temperature;
-        plain.top_k       = 20;
+        plain.temperature               = cap ? 0.9f : 0.0f;
+        plain.top_k                     = cap ? cap : 20;
         plain.top_p       = 0.95f;
         plain.seed        = 31337;
         ops::SamplingConfig masked      = plain;
@@ -1565,6 +1571,7 @@ int main() {
     failures += masked_greedy_contract(248320, 248077);
     failures += masked_greedy_contract(260, 200);
     failures += masked_distribution_contract();
+    failures += masked_distribution_contract(true);
     failures += banned_only_support_contract();
     failures += all_allowed_mask_identity_contract();
     failures += late_release_contract();

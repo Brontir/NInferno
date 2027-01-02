@@ -1288,6 +1288,8 @@ int main() {
     failures += conv_batch_case(1024, 8, 2, 65u);
     failures += conv_batch_case(1024, 8, 8, 66u);
     for (int accepted = 1; accepted <= 8; ++accepted) { failures += conv_refused_case(accepted); }
+    failures += control_case(2304, 192, 261u);
+    failures += control_case(2051, 195, 262u);
     failures += control_case(1032, 5, 66u);
     failures += control_case(4096, 2, 67u);
     failures += control_case(4104, 2, 68u);
@@ -1314,6 +1316,8 @@ int main() {
     failures += control_case(2304, 3, 71u);
     failures += control_case(2304, 8, 195u);
     failures += control_case(2304, 9, 196u);
+    failures += control_case(2818, 11, 263u);
+    failures += control_case(3073, 5, 264u);
     for (int t = 1; t <= 8; ++t) {
         failures += conv_prepare_case(t, 24, 8, 16);
         failures += prepare_append_case(t, false);
@@ -1349,6 +1353,10 @@ int main() {
     failures += attention_case(0, 71, 153u, KvLayout::Ring, 5, 16);
     failures += attention_case(0, 67, 154u, KvLayout::Ring, 4, 32);
     failures += attention_case(9, 9, 155u, KvLayout::Images, 2, 24, 64);
+    // D128 gated joins with a short history (possibly empty splits)
+    // and a wider batch, including a non-three-head GQA group.
+    failures += attention_case(5, 5, 252u, KvLayout::Images, 2);
+    failures += attention_case(0, 100, 253u, KvLayout::Paged, 6, 32);
     // More columns than a launch of the invariant profile takes.
     failures += attention_case(0, 40, 156u, KvLayout::Paged, 50);
     // Decode, G3 D128. At T9, row zero starts at position 142. A window of 128
@@ -1360,16 +1368,28 @@ int main() {
     // A full layer with 22 columns per request covers repeated pairs per warp
     // and odd tails while staying below the prompt path.
     failures += attention_case(0, 83, 165u, KvLayout::Paged, 22);
+    // Below the prompt threshold, 496 groups fit one key split on
+    // devices of up to 248 SMs. Compare the fused output with the
+    // separate BF16 round trip and sigmoid for both cache layouts.
+    failures += attention_case(0, 101, 240u, KvLayout::Paged, 31);
+    failures += attention_case(19, 19, 241u, KvLayout::Images, 31);
     // A one-key tail and a full group mixing a second key with zero positional bias.
     failures += attention_case(1, 1, 171u, KvLayout::Ring, 1);
     failures += attention_case(0, 1, 172u, KvLayout::Paged, 4);
     // A prompt's tiles: the window's edge and the bias's inside one, page pools, fewer rows than a
     // tile's, one to four query heads a key head.
+    // A ragged second query tile with two staged cache planes on
+    // supported devices. Exercise a page boundary and a single image.
+    failures += attention_case(0, 68, 274u, KvLayout::Paged, 35);
+    failures += attention_case(17, 17, 275u, KvLayout::Ring, 42);
     failures += attention_wide();
     failures += attention_case(37, 37, 157u, KvLayout::Images, 45);
     failures += attention_case(70, 33, 158u, KvLayout::Ring, 61);
     failures += attention_case(0, 200, 159u, KvLayout::Paged, 140);
     failures += attention_case(0, 90, 160u, KvLayout::Paged, 75, 8);
+    // Boundaries of the two-page G3 prompt schedule.
+    for (int t : {64, 65, 127, 128, 129})
+        failures += attention_case(0, 91, 352u + t, KvLayout::Paged, t);
     failures += attention_case(0, 21, 161u, KvLayout::Images, 33, 16);
     failures += attention_case(40, 40, 162u, KvLayout::Images, 47, 32);
     std::cout << (failures ? "FAIL" : "OK") << " inkling2\n";

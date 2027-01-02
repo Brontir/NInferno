@@ -223,7 +223,12 @@ std::vector<Form> forms(const Gemma4AttentionArgs& args) {
                             args.splits, args.tokens, args.window),
                         f.warps * 32, f.splits()};
         };
-        return std::vector<Form> { form.template operator()<I>()... };
+        auto result = std::vector<Form> { form.template operator()<I>()... };
+        result.push_back(
+            {"feature stripes",
+             gemma4_combine_for<Geo, kBc, 4, 4, 88>(args.splits, args.tokens, args.window), 128,
+             16});
+        return result;
     }(std::make_integer_sequence<int, kGemma4CombineFormCount>{});
 }
 
@@ -329,11 +334,20 @@ int main() {
                 check<Gemma4Geometry<256, 2>>({16, 8, 1, 3, splits, window + 100, window}, seed++);
         }
     }
-    // Two-warps to four-warps transition with live and padded positions.
-    for (int splits : {2, 4, 7, 8, 9}) {
+    // Every short chain count including the transition to the first shared form.
+    for (int splits : {1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+        failures += check<Gemma4Geometry<256, 2>>({16, 8, 4, 2, splits, 9000, 1024}, seed++);
+        failures += check<Gemma4Geometry<512, 16>>({16, 1, 1, 2, splits, 75, 0}, seed++);
         failures += check<Gemma4Geometry<64, 8>>({64, 8, 3, 2, splits, 2000, 128}, seed++);
         failures += check<Gemma4Geometry<128, 4>>({32, 8, 6, 2, splits, 90, 128}, seed++);
         failures += check<Gemma4Geometry<256, 0>>({24, 8, 3, 3, splits, 11, 0}, seed++);
+    }
+    // Two terms per chain, with and without a short live prefix.
+    for (int splits : {9, 10, 11, 12, 13, 14, 15, 16, 17}) {
+        failures += check<Gemma4Geometry<64, 8>>({64, 8, 2, 2, splits, 203, 128}, seed++);
+        failures += check<Gemma4Geometry<128, 4>>({32, 8, 1, 1, splits, 632, 384}, seed++);
+        failures += check<Gemma4Geometry<256, 2>>({16, 8, 4, 2, splits, 1082, 1024}, seed++);
+        failures += check<Gemma4Geometry<512, 16>>({16, 1, 1, 2, splits, 7127, 0}, seed++);
     }
     // A sliding layer of 1024 keys, 33 splits: whole, and with fewer live splits near the start.
     for (const Case& c : {Case{16, 8, 1, 1, 33, 5000, 1024}, Case{16, 8, 6, 1, 33, 5000, 1024},

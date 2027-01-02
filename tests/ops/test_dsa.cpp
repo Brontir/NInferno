@@ -243,8 +243,8 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
                 coded ? " (one-byte KV rows)" : "", failures == 0 ? "ok" : "FAILED");
 }
 
-void test_paired_index() {
-    constexpr int h = 2688, t = 6, batch = 2;
+void test_paired_index(int h) {
+    constexpr int t = 6, batch = 2;
     const auto x = randoms(h * t, 821, -1, 1), k = randoms(kIx * t, 822, -1, 1);
     const auto w = randoms(h, 823, 0.5F, 1.5F), b = randoms(h, 824, -0.25F, 0.25F);
     auto dx = to_device_bf16(x), dk = to_device_bf16(k), dw = to_device_bf16(w),
@@ -568,7 +568,8 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
-    test_paired_index();
+    // Equal and ragged first merges in each bounded tree.
+    for (int width : {2048, 2688, 4096, 4224, 6144, 8064, 8192}) test_paired_index(width);
     test_split_law();
     test_exact_sets();
     run_case(40, 3, 64, 11U);       // every column sees at most top_k keys: all of them
@@ -584,6 +585,10 @@ int main(int argc, char** argv) {
     run_case(4096, 3, 2048, 151U);
     run_case(8192, 2, 2048, 157U);
     run_case(8193, 2, 2048, 163U, false, kHq, true);
+    // Two 16-row panels and a partial final page, for the pair
+    // of key buffers on devices in the resident two-CTA band.
+    run_case(13057, 5, 2048, 561U, false, kHq, false, 4);
+    run_case(21913, 1, 2048, 562U, false, kHq, true, 8);
     run_case(24000, 2, 2048, 33U); // a column's scores over several blocks
     run_case(9000, 6, 2048, 34U);  // a panel of 32 query rows, partly full and full
     run_case(9000, 8, 2048, 35U);
@@ -591,6 +596,9 @@ int main(int argc, char** argv) {
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
     run_case(3000, 2, 2048, 51U, true); // --kv-dtype fp8: the build's one-byte row codes
     run_case(537, 11, 64, 119U, false, kHq, false, 8);
+    // Two-page scoring walks on narrow and complete query panels.
+    run_case(4401, 4, 511, 597U, false, kHq, false, 4);
+    run_case(2053, 9, 511, 598U, false, kHq, true, 8);
     // Two full index panels and a tail across an eight-page scoring block.
     run_case(1025, 33, 257, 227U, false, kHq, false, 4);
     run_case(1025, 17, 257, 229U, false, kHq, false, 8);
@@ -608,6 +616,10 @@ int main(int argc, char** argv) {
     run_case(1023, 2, 64, 90U);
     run_case(1024, 2, 64, 91U);
     run_case(1025, 2, 64, 92U);
+    // Two batches of keys straddle the warp threshold. Include
+    // incomplete CTAs and both cache layouts.
+    run_case(1027, 1, 71, 620U);
+    run_case(3075, 2, 91, 621U, false, kHq, true);
     // First selected row on the next 32-entry gather tile.
     run_case(891, 5, 545, 61U);
     run_case(891, 5, 545, 71U, true);

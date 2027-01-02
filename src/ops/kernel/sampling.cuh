@@ -156,8 +156,25 @@ __launch_bounds__(kSamplerBlock) __global__
     sampling_acquire_token_mask(cfg);
     const std::uint32_t* stage = nullptr;
     if (cfg.token_mask != nullptr) {
-        sampling_stage_mask_words(cfg, 0, tile_start, kSamplerPartialTileItems, mask_stage);
+        if (!sampling_stage_tile_mask(cfg, 0, partial, mask_stage)) {
+            // Every in-domain score ties at minus infinity. A missing
+            // tail id is still padding, strictly below any live key.
+            const int rank = threadIdx.x;
+            if (rank < cap) {
+                const int v   = tile_start + rank;
+                const int off = cap == 1 ? sampling_partial_offset(workspace, col, 0, 0) + partial
+                                         : sampling_partial_offset(workspace, col, partial, rank);
+                workspace.partial_keys[off] =
+                    v < token_domain ? sampling_sort_key(-CUDART_INF_F, v) : 0ull;
+            }
+            return;
+        }
         stage = mask_stage;
+    }
+    if (stage != nullptr && !sampling_has_penalties(cfg)) {
+        sampling_store_masked_tile(logits + base, token_domain, tile_start, cap, stage, workspace,
+                                   col, partial, true, topk_storage);
+        return;
     }
     sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys);
     if (cap == 1) {

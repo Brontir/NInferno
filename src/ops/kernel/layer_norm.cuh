@@ -54,9 +54,10 @@ __device__ __forceinline__ void layer_norm_update(LayerNormMoments& moments, flo
 // The caller bounds d by Block * Values. Keep both input and gain
 // in BF16 until their uses. Issuing all loads first also separates
 // the serial Welford recurrence from the memory accesses.
-template <int Block, int Values>
-__global__ void layer_norm_unshifted_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
-                                            __nv_bfloat16* out, int d, float eps) {
+template <int Block, int Values, bool Shift>
+__device__ __forceinline__ void
+layer_norm_bounded_row(const __nv_bfloat16* x, const __nv_bfloat16* weight, __nv_bfloat16* out,
+                       int d, float eps, const __nv_bfloat16* bias) {
     const std::int64_t base = std::int64_t(blockIdx.x) * d;
     LayerNormMoments local{0.0F, 0.0F, 0};
     __nv_bfloat16 inputs[Values], gains[Values];
@@ -115,10 +116,21 @@ __global__ void layer_norm_unshifted_kernel(const __nv_bfloat16* x, const __nv_b
         const int i = j * Block + threadIdx.x;
         if (i < d) {
             const float value = (__bfloat162float(inputs[j]) - mean) * inv;
-            // The previous affine transform had an exact positive-zero bias.
-            out[base + i] = __float2bfloat16_rn(__fmaf_rn(value, __bfloat162float(gains[j]), 0.0F));
+            if constexpr (Shift) {
+                out[base + i] = __float2bfloat16_rn(value * __bfloat162float(gains[j]) +
+                                                    __bfloat162float(bias[i]));
+            } else {
+                out[base + i] =
+                    __float2bfloat16_rn(__fmaf_rn(value, __bfloat162float(gains[j]), 0.f));
+            }
         }
     }
+}
+
+template <int Block, int Values>
+__global__ void layer_norm_unshifted_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
+                                            __nv_bfloat16* out, int d, float eps) {
+    layer_norm_bounded_row<Block, Values, false>(x, weight, out, d, eps, nullptr);
 }
 
 
