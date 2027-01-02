@@ -2,10 +2,12 @@
 
 #include "core/device.h"
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace ninferno {
 namespace {
@@ -106,7 +108,8 @@ CyclicKVCacheLayerView CyclicKVCache::layer_view(std::uint32_t layer) const {
 }
 
 void CyclicKVCache::copy_slot_from(const CyclicKVCache& source, std::int32_t source_slot,
-                                   std::int32_t destination_slot, cudaStream_t stream) {
+                                   std::int32_t destination_slot, cudaStream_t stream,
+                                   std::optional<std::uint64_t> frontier) {
     if (source.layer_count() != layer_count() || source.capacity_ != capacity_ ||
         source.padded_capacity_ != padded_capacity_ || source.num_kv_heads_ != num_kv_heads_ ||
         source.head_dim_ != head_dim_ || source.int8_ != int8_) {
@@ -119,15 +122,45 @@ void CyclicKVCache::copy_slot_from(const CyclicKVCache& source, std::int32_t sou
         throw std::out_of_range("Cyclic KV destination slot is out of range");
     }
     if (&source == this && source_slot == destination_slot) { return; }
-    for (std::size_t layer = 0; layer < k_.size(); ++layer) {
-        Tensor destination_k = k_[layer].slice(3, destination_slot, 1);
-        Tensor destination_v = v_[layer].slice(3, destination_slot, 1);
-        Tensor source_k      = source.k_[layer].slice(3, source_slot, 1);
-        Tensor source_v      = source.v_[layer].slice(3, source_slot, 1);
-        CUDA_CHECK(cudaMemcpyAsync(destination_k.data, source_k.data, destination_k.bytes(),
-                                   cudaMemcpyDeviceToDevice, stream));
-        CUDA_CHECK(cudaMemcpyAsync(destination_v.data, source_v.data, destination_v.bytes(),
-                                   cudaMemcpyDeviceToDevice, stream));
+    const std::vector<Box> boxes = live_boxes(frontier);
+    for (const auto& [to, from] : {std::pair(&k_, &source.k_), std::pair(&v_, &source.v_)}) {
+        for (std::size_t layer = 0; layer < to->size(); ++layer) {
+            copy_boxes((*to)[layer].slice(3, destination_slot, 1).data,
+                       (*from)[layer].slice(3, source_slot, 1).data, boxes,
+                       cudaMemcpyDeviceToDevice, stream);
+        }
+    }
+}
+
+std::vector<CyclicKVCache::Box>
+CyclicKVCache::live_boxes(std::optional<std::uint64_t> frontier) const {
+    const std::size_t heads  = static_cast<std::size_t>(num_kv_heads_);
+    const std::size_t plane  = k_.front().slice(3, 0, 1).bytes();
+    const std::uint64_t rows = std::min<std::uint64_t>(frontier.value_or(capacity_), capacity_);
+    if (rows == capacity_) { return {{.offset = 0, .pitch = plane, .width = plane, .height = 1}}; }
+    if (rows == 0) { return {}; }
+    const auto box = [&](std::size_t offset, std::size_t row) {
+        return Box{.offset = offset,
+                   .pitch  = row * padded_capacity_,
+                   .width  = row * static_cast<std::size_t>(rows),
+                   .height = heads};
+    };
+    const auto dim = static_cast<std::size_t>(head_dim_);
+    if (!int8_) { return {box(0, 2 * dim)}; }
+    return {box(0, dim), box(dim * padded_capacity_ * heads, 2 * (dim / 64))};
+}
+
+void copy_boxes(void* destination, const void* source, std::span<const CyclicKVCache::Box> boxes,
+                cudaMemcpyKind kind, cudaStream_t stream) {
+    for (const CyclicKVCache::Box& box : boxes) {
+        auto* const to         = static_cast<std::byte*>(destination) + box.offset;
+        const auto* const from = static_cast<const std::byte*>(source) + box.offset;
+        if (box.height == 1) {
+            CUDA_CHECK(cudaMemcpyAsync(to, from, box.width, kind, stream));
+        } else {
+            CUDA_CHECK(cudaMemcpy2DAsync(to, box.pitch, from, box.pitch, box.width, box.height,
+                                         kind, stream));
+        }
     }
 }
 
