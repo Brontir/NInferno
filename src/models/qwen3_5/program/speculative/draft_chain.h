@@ -41,9 +41,9 @@ inline void block_drafts(Tensor logits, std::int32_t rows, const std::int32_t* i
     ops::DraftChoices choices{
         frame.candidate_ids.slice(2, 0, batch).view({ops::kDraftChoices, columns}),
         frame.proposal_q.slice(2, 0, batch).view({ops::kDraftChoices, columns}),
-                              frame.choices_arrived,
-                              {frame.sampling, frame.execution_frontiers.slice(0, 0, batch), 0,
-                               qwen3_5::detail::kDraftNoise, steps}};
+        frame.choices_arrived,
+        {frame.sampling, frame.execution_frontiers.slice(0, 0, batch), 0,
+         qwen3_5::detail::kDraftNoise, steps}};
     if (cap > 0.0F) {
         if (ops::try_capped_draft_choices(logits, rows, id_map, drafts, choices, work, cap, scale,
                                           stream))

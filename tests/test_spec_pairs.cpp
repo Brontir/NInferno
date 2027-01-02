@@ -358,11 +358,11 @@ int main() {
             }
             two.tune.measurements.insert(two.tune.measurements.end(), rival.begin(), rival.end());
             two.tune.drafters.push_back({.name = "dflash", .kind = "dflash"});
-            expect(
-                sp::profile_for_target({&two}, {}, &gpu).overall.config.mode == sp::Mode::DFlash &&
-                    sp::profile_for_target({&two}, qwen, &gpu).overall.config.mode ==
-                        sp::Mode::DFlash,
-                "the better chains lead with their side drafts too");
+            expect(sp::profile_for_target({&two}, {}, &gpu).overall.config.mode ==
+                           sp::Mode::DFlash &&
+                       sp::profile_for_target({&two}, qwen, &gpu).overall.config.mode ==
+                           sp::Mode::DFlash,
+                   "the better chains lead with their side drafts too");
 
             // A drafter that is the better one in thinking alone drafts where the chats think (as
             // much as its family's do), the other where they do not (DECISIONS 346).
