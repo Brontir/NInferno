@@ -231,93 +231,111 @@ __device__ __forceinline__ int block128_exclusive_scan(int value, int* totals) {
     return base + inclusive - value;
 }
 
-template <int stripes>
-__global__ __launch_bounds__(kExperts* stripes) void scan_kernel(
-    const int* __restrict__ tile_counts, int route_tiles, int* __restrict__ tile_bases,
-    int* __restrict__ offsets, int* __restrict__ job_experts, int* __restrict__ job_columns,
-    int* __restrict__ job_count) {
-    static_assert(stripes == 1 || stripes == 8);
-    __shared__ int warp_totals[stripes][kExperts / 32];
-
-    const int stripe = stripes == 1 ? 0 : threadIdx.x / kExperts;
-    const int expert = stripes == 1 ? threadIdx.x : threadIdx.x % kExperts;
-    const int lo     = route_tiles * stripe / stripes;
-    const int hi     = route_tiles * (stripe + 1) / stripes;
-    int count        = 0;
-    int before       = 0;
-    if constexpr (stripes == 1) {
-        for (int tile = 0; tile < route_tiles; ++tile) {
-            count += tile_counts[static_cast<std::int64_t>(tile) * kExperts + expert];
+// One CTA owns a contiguous interval of tiles. The selector
+// supplied local ranks, so a CTA only needs the total and the
+// number of slots before its interval for each expert.
+template <int Tiles, int Threads>
+__global__ __launch_bounds__(Threads) void tile_prefix(
+    const int* __restrict__ counts, int tiles, int* __restrict__ offsets, int* __restrict__ experts,
+    int* __restrict__ columns, int* __restrict__ jobs, const int* __restrict__ ids,
+    const int* __restrict__ local_rank, int assignments, int* __restrict__ index,
+    int* __restrict__ token, int* __restrict__ expert) {
+    static_assert(kExperts == 128 && kRouteTile == 8 && kTopK == 8);
+    static_assert(Tiles == 8 || Tiles == 16);
+    static_assert(Threads == 512);
+    // Each token selects an expert at most once. Both packed
+    // sums below therefore fit without carry or signed overflow.
+    static_assert(kSliceMax < (1 << 15) && kSliceMax * kTopK < (1 << 16));
+    static_assert(kSliceMax * kTopK / kJobColumns + kExperts < (1 << 15));
+    constexpr int stripes = Threads / kExperts;
+    constexpr int items   = Tiles * kRouteTile * kTopK / Threads;
+    __shared__ int sums[stripes][kExperts], totals[stripes][kExperts / 32];
+    __shared__ int bases[Tiles][kExperts];
+    const int tid = threadIdx.x, stripe = tid / kExperts, e = tid % kExperts;
+    const int tile  = blockIdx.x * Tiles;
+    const int start = tile * kRouteTile * kTopK;
+    int id[items], position[items];
+#pragma unroll
+    for (int i = 0; i < items; ++i) {
+        const int a = start + tid + i * Threads;
+        if (a < assignments) {
+            id[i]       = ids[a];
+            position[i] = local_rank[a];
+        }
+    }
+    // Low half counts the entire slice. High half counts the
+    // preceding tiles. Read the local counts alongside this sweep.
+    int sum = 0;
+#pragma unroll 8
+    for (int t = stripe; t < tiles; t += stripes) {
+        int n = counts[t * kExperts + e];
+        sum += n + (t < tile ? n << 16 : 0);
+    }
+    sums[stripe][e] = sum;
+    int local[Tiles / stripes];
+#pragma unroll
+    for (int t = 0; t < Tiles / stripes; ++t) {
+        const int k = tile + stripe * (Tiles / stripes) + t;
+        local[t]    = k < tiles ? counts[k * kExperts + e] : 0;
+    }
+    __syncthreads();
+    int total = 0;
+#pragma unroll
+    for (int s = 0; s < stripes; ++s) total += sums[s][e];
+    const int count  = total & 65535;
+    const int size   = (count + kJobColumns - 1) / kJobColumns;
+    const int packed = block128_exclusive_scan((size << 16) | count, totals[stripe]);
+    const int offset = packed & 65535, job = packed >> 16;
+    int cursor = offset + (total >> 16);
+    int own    = 0;
+#pragma unroll
+    for (int n : local) own += n;
+    // The scan barrier retired the previous sums. Reuse them
+    // to start each stripe after the preceding local stripes.
+    sums[stripe][e] = own;
+    __syncthreads();
+#pragma unroll
+    for (int s = 0; s < stripes - 1; ++s)
+        if (s < stripe) cursor += sums[s][e];
+#pragma unroll
+    for (int t = 0; t < Tiles / stripes; ++t) {
+        bases[stripe * (Tiles / stripes) + t][e] = cursor;
+        cursor += local[t];
+    }
+    // Only the first block publishes offsets and jobs. All
+    // blocks exchange their own tile bases before scattering.
+    if (!blockIdx.x) {
+        if (!stripe) {
+            offsets[e] = offset;
+            if (e == kExperts - 1) offsets[kExperts] = offset + count;
+        }
+        for (int j = stripe; j < size; j += stripes) {
+            experts[job + j] = e;
+            columns[job + j] = j * kJobColumns;
+        }
+        int touched = __syncthreads_count(stripe == 0 && count > 0);
+        if (tid == kExperts - 1) {
+            jobs[0] = job + size;
+            jobs[1] = touched;
         }
     } else {
-        // Each stripe handles a contiguous interval of tiles. Its cursor starts after
-        // all preceding stripes of this expert, so the resulting tile order is unchanged.
-        __shared__ int sums[stripes][kExperts];
-        int subtotal = 0;
-#pragma unroll 4
-        for (int tile = lo; tile < hi; ++tile) {
-            subtotal += tile_counts[static_cast<std::int64_t>(tile) * kExperts + expert];
-        }
-        sums[stripe][expert] = subtotal;
         __syncthreads();
+    }
 #pragma unroll
-        for (int s = 0; s < stripes; ++s) {
-            const int n = sums[s][expert];
-            count += n;
-            if (s < stripe) before += n;
+    for (int i = 0; i < items; ++i) {
+        const int a = start + tid + i * Threads;
+        if (a < assignments) {
+            const int p = bases[(tid + i * Threads) / (kRouteTile * kTopK)][id[i]] + position[i];
+            index[a]    = p;
+            token[p]    = a / kTopK;
+            expert[p]   = id[i];
         }
     }
-    int* totals    = warp_totals[stripe];
-    const int jobs = (count + kJobColumns - 1) / kJobColumns;
-    // Pack assignment and job prefixes in one scan. No cross-field carry, even
-    // when the slice is full and every expert needs a partial job.
-    static_assert(kSliceMax * kTopK < (1 << 16));
-    static_assert(kSliceMax * kTopK / kJobColumns + kExperts < (1 << 15));
-    const int packed    = block128_exclusive_scan((jobs << 16) | count, totals);
-    const int base      = packed & 0xFFFF;
-    const int job_begin = packed >> 16;
-    if (stripe == 0) {
-        offsets[expert] = base;
-        if (expert == kExperts - 1) offsets[kExperts] = base + count;
-    }
-    int cursor = base + before;
-
-    for (int tile = lo; tile < hi; ++tile) {
-        const std::int64_t index = static_cast<std::int64_t>(tile) * kExperts + expert;
-        tile_bases[index]        = cursor;
-        cursor += tile_counts[index];
-    }
-    for (int job = stripe; job < jobs; job += stripes) {
-        job_experts[job_begin + job] = expert;
-        job_columns[job_begin + job] = job * kJobColumns;
-    }
-    const int touched = __syncthreads_count(stripe == 0 && count > 0);
-    if (stripe == 0 && expert == kExperts - 1) {
-        job_count[0] = job_begin + jobs;
-        job_count[1] = touched;
-    }
-}
-
-__global__ void index_kernel(const int* __restrict__ ids, const int* __restrict__ local_rank,
-                             const int* __restrict__ tile_bases, int assignments,
-                             int* __restrict__ packed_index, int* __restrict__ packed_token,
-                             int* __restrict__ packed_expert) {
-    const int assignment =
-        static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
-    if (assignment >= assignments) { return; }
-    const int token  = assignment / kTopK;
-    const int expert = ids[assignment];
-    const int tile   = token / kRouteTile;
-    const int packed =
-        tile_bases[static_cast<std::int64_t>(tile) * kExperts + expert] + local_rank[assignment];
-    packed_index[assignment] = packed;
-    packed_token[packed]     = token;
-    packed_expert[packed]    = expert;
 }
 
 // Up to four jobs per expert, a single CTA can keep the complete tile map in shared
 // memory. Let the scatter threads fetch ids and ranks while the first four warps scan.
-// Larger maps use the separate scan and index kernels above.
+// Larger maps use the distributed prefix above.
 template <int Tiles, int Threads>
 __global__ __launch_bounds__(Threads) void scan_scatter_kernel(
     const int* __restrict__ tile_counts, int route_tiles, int* __restrict__ offsets,
@@ -1020,7 +1038,6 @@ void launch_slice(const __nv_bfloat16* router_input, const __nv_bfloat16* expert
     auto* route_weights      = static_cast<float*>(ws.selection.weights.data);
     auto* local_rank         = static_cast<int*>(ws.local_rank.data);
     auto* tile_counts        = static_cast<int*>(ws.tile_counts.data);
-    auto* tile_bases         = static_cast<int*>(ws.tile_bases.data);
     auto* offsets            = static_cast<int*>(ws.offsets.data);
     auto* job_experts        = static_cast<int*>(ws.job_experts.data);
     auto* job_columns        = static_cast<int*>(ws.job_columns.data);
@@ -1059,20 +1076,20 @@ void launch_slice(const __nv_bfloat16* router_input, const __nv_bfloat16* expert
         }
         CUDA_CHECK(cudaGetLastError());
     } else {
-        // With at least 16 tiles per stripe a full CTA amortizes the shared prefix.
-        const auto scan = [&](auto size) {
-            constexpr int stripes = decltype(size)::value;
-            scan_kernel<stripes><<<1, kExperts * stripes, 0, stream>>>(
-                tile_counts, route_tiles, tile_bases, offsets, job_experts, job_columns, job_count);
+        // A CTA takes a second assignment per thread only when
+        // eight-tile blocks would reread the counts over 32 times.
+        const auto pack = [&]<int Tiles>() {
+            constexpr int threads = 512;
+            const int blocks      = (route_tiles + Tiles - 1) / Tiles;
+            tile_prefix<Tiles, threads><<<blocks, threads, 0, stream>>>(
+                tile_counts, route_tiles, offsets, job_experts, job_columns, job_count, ids,
+                local_rank, assignments, packed_index, packed_token, packed_expert);
         };
-        if (route_tiles >= 8 * 16) {
-            scan(std::integral_constant<int, 8>{});
+        if (route_tiles <= 32 * 8) {
+            pack.template operator()<8>();
         } else {
-            scan(std::integral_constant<int, 1>{});
+            pack.template operator()<16>();
         }
-        CUDA_CHECK(cudaGetLastError());
-        index_kernel<<<(assignments + 255) / 256, 256, 0, stream>>>(
-            ids, local_rank, tile_bases, assignments, packed_index, packed_token, packed_expert);
         CUDA_CHECK(cudaGetLastError());
     }
 

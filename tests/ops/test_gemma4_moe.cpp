@@ -787,8 +787,8 @@ int check_prefill_token_invariance(const Fixture& fixture, ops::Gemma4MoeActivat
     };
     const auto widest = run(wide_tokens, activations);
     int failures      = 0;
-    // Compare the fused map's two capacity changes and the first split scan to
-    // the same columns of the original striped scan. A real prompt tail asks for the
+    // Compare both short map transitions and the first distributed prefix
+    // against the same columns of a wide call. A real prompt tail asks for the
     // prefill routes even at one column. The dispatch rounds up the route width only,
     // never the number of columns to encode.
     const std::vector<int> widths{1,   2,   3,   4,    7,    8,   9,   15,  16,  g4::kPrefillMin,
@@ -810,6 +810,9 @@ int check_prefill_token_invariance(const Fixture& fixture, ops::Gemma4MoeActivat
         for (const int tokens : {1, 8, 9, 16, 17, 24, 31, 32, 33}) {
             windows.emplace_back(kHotStart, tokens);
         }
+        // The long map switches from one to two assignments per lane.
+        windows.emplace_back(0, 2048);
+        windows.emplace_back(0, 2049);
         windows.emplace_back(g4::kSliceMax, 1);
         for (int h = 0; h < kHidden; ++h) {
             if (bf16_to_f32(widest[static_cast<std::size_t>(g4::kSliceMax) * kHidden + h]) != 0) {
