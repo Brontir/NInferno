@@ -1,0 +1,129 @@
+--- a/src/models/qwen3_5/execution/qwen4_kernels.cu
++++ b/src/models/qwen3_5/execution/qwen4_kernels.cu
+@@ -85,6 +85,26 @@
+ template <bool Store, bool Split>
+ __global__ void state_sync_kernel(SyncArgs a) {
+     sync_layer<Store, Split>(a, blockIdx.x, blockIdx.y, gridDim.y);
++}
++
++
++// Each row reads the old slot, including its auxiliary history. The caller
++// checked that no written slot is an input to any other row in this grid.
++__global__ void bring_histories(SyncArgs a, Qwen4Sources sources, int stripes) {
++    const int b = blockIdx.y;
++    const int dest = a.slots[b];
++    const int src = sources.from[b];
++    if (src < 0 || dest < 0) return;
++    auto* input = a.plane + src * a.slot_stride;
++    if (blockIdx.x < stripes) {
++        if (src == dest) return;
++        auto* output = a.plane + dest * a.slot_stride;
++        for (auto k = blockIdx.x * blockDim.x + threadIdx.x; k < a.slot_stride / 4;
++             k += stripes * blockDim.x)
++            reinterpret_cast<float4*>(output)[k] = reinterpret_cast<const float4*>(input)[k];
++    } else {
++        sync_layer<false,true>(a,b,blockIdx.x-stripes,gridDim.x-stripes,input);
++    }
+ }
+ 
+ template <bool Rows>
+@@ -665,7 +685,7 @@
+ template <bool Store, bool Restore = false>
+ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
+                 std::int32_t sequences, std::int32_t axes, bool mtp, cudaStream_t stream,
+-                const Qwen4StatePlace& place = {}) {
++                const Qwen4StatePlace& place = {}, const Qwen4Sources* sources = nullptr) {
+     if (state.conv_history.data == nullptr || state.token_history.data == nullptr) {
+         throw std::logic_error("Qwen4 state is unbound");
+     }
+@@ -694,7 +714,12 @@
+     // Distinct layers occupy disjoint key and position ranges. Block
+     // zero also handles the token history, even without any tails.
+     const int layers = std::clamp(a.layer_end - a.layer_begin, 1, 65535);
+-    if constexpr (Restore) {
++    if (sources) {
++        if (Store || Restore || mtp || sequences > 8 || a.slot_stride != 81920)
++            throw std::invalid_argument("invalid Qwen4 prompt history transfer");
++        constexpr int stripes = 80;
++        bring_histories<<<dim3(stripes + layers, sequences), 256, 0, stream>>>(a, *sources, stripes);
++    } else if constexpr (Restore) {
+         static_assert(!Store);
+         const int stripes = slot_grid(a.slot_stride, sequences).x;
+         restore_parallel<<<dim3(stripes + layers, sequences), 256, 0, stream>>>(
+@@ -710,8 +735,8 @@
+ } // namespace
+ 
+ void qwen4_state_load(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
+-                      std::int32_t sequences, cudaStream_t stream, bool mtp) {
+-    state_sync<false>(state, slots, rows, sequences, 3, mtp, stream);
++                      std::int32_t sequences, cudaStream_t stream, bool mtp, const Qwen4Sources* sources) {
++    state_sync<false>(state, slots, rows, sequences, 3, mtp, stream, {}, sources);
+ }
+ 
+ void qwen4_state_store(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
+--- a/src/models/qwen3_5/execution/qwen4.h
++++ b/src/models/qwen3_5/execution/qwen4.h
+@@ -102,13 +102,18 @@
+     const std::int32_t* slots = nullptr; // device I32 [B]
+ };
+ 
++
++struct Qwen4Sources {
++    int from[8];
++};
++
+ // Before a call: each sequence's working token history (at slots[b]) and its trunk QSA tails (at
+ // KV row rows[b]) from the aux row of slot slots[b]. After a call that committed: back into that
+ // aux row, or that of `place`; `axes` is the call's RoPE axes (a one-axis position stands for all
+ // three). Device I32
+ // [B] slots and rows. `mtp`: the MTP block's tail alone, at its own KV rows.
+ void qwen4_state_load(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
+-                      std::int32_t sequences, cudaStream_t stream, bool mtp = false);
++                      std::int32_t sequences, cudaStream_t stream, bool mtp = false, const Qwen4Sources* sources = nullptr);
+ void qwen4_state_store(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
+                        std::int32_t sequences, std::int32_t axes, cudaStream_t stream,
+                        bool mtp = false, const Qwen4StatePlace& place = {});
+--- a/src/models/qwen3_5/execution/text.cpp
++++ b/src/models/qwen3_5/execution/text.cpp
+@@ -2967,13 +2967,34 @@
+     const auto stride =
+         static_cast<std::int64_t>(state.conv_history.ne[0]) * state.conv_history.ne[1];
+     auto* conv = static_cast<float*>(state.conv_history.data);
+-    for (const PrefillRow& row : rows) {
+-        if (row.state_source_slot == row.state_destination_slot) { continue; }
+-        CUDA_CHECK(cudaMemcpyAsync(
+-            conv + stride * row.state_destination_slot, conv + stride * row.state_source_slot,
+-            static_cast<std::size_t>(stride) * sizeof(float), cudaMemcpyDeviceToDevice, s));
+-    }
+-    qwen4_state_load(state, static_cast<const std::int32_t*>(slot_ids.data), table_rows, count, s);
++    Qwen4Sources sources{};
++    int changes = 0;
++    bool independent = count >= 2 && count <= 8 && stride == 81920;
++    for (int i = 0; independent && i < count; ++i) {
++        const auto& row = rows[i];
++        const int dest = row.state_destination_slot;
++        const int src = row.state_source_slot;
++        sources.from[i] = src;
++        if (src != dest) ++changes;
++        for (int j = 0; j < i; ++j) {
++            const auto& prev = rows[j];
++            if (dest == prev.state_destination_slot || dest == prev.state_source_slot ||
++                src == prev.state_destination_slot)
++                independent = false;
++        }
++    }
++    if (independent && changes >= 2) {
++        qwen4_state_load(state, static_cast<const int*>(slot_ids.data), table_rows, count, s,
++                         false, &sources);
++    } else {
++        for (const PrefillRow& row : rows) {
++            if (row.state_source_slot == row.state_destination_slot) { continue; }
++            CUDA_CHECK(cudaMemcpyAsync(
++                conv + stride * row.state_destination_slot, conv + stride * row.state_source_slot,
++                static_cast<std::size_t>(stride) * sizeof(float), cudaMemcpyDeviceToDevice, s));
++        }
++        qwen4_state_load(state, static_cast<const std::int32_t*>(slot_ids.data), table_rows, count, s);
++    }
+     cut_qwen4_pieces(tokens);
+     Qwen4PleCall call;
+     call.tokens.context    = static_cast<const std::int32_t*>(context.data);
