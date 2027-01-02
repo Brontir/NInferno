@@ -144,6 +144,20 @@ bool round_trip(QType format, std::uint64_t k, const std::uint8_t* row, const st
     return std::memcmp(frag.data(), row, bytes) != 0;
 }
 
+void test_inverse_unaligned() {
+    for (const auto format : kFormats)
+        for (int blocks = 1; blocks <= 11; blocks++) {
+            const auto k     = ggml_block_values(format) * blocks;
+            const auto bytes = code_row_bytes(format, k);
+            auto raw         = random_bytes(bytes, blocks + 41);
+            std::vector<std::uint8_t> split(bytes + 3, 0x68), out(bytes + 2, 0xa7);
+            ggml_frag_row(format, k, raw.data(), split.data() + 3, true);
+            ggml_frag_row(format, k, split.data() + 3, out.data() + 1, false);
+            check(std::equal(raw.begin(), raw.end(), out.begin() + 1), "unaligned inverse");
+            check(out.front() == 0xa7 && out.back() == 0xa7, "fragment row guards");
+        }
+}
+
 void test_random_rows() {
     std::uint32_t seed = 1;
     for (const auto format : kFormats) {
@@ -727,6 +741,7 @@ void test_restored_copy() {
 
 int main(int argc, char** argv) {
     try {
+        test_inverse_unaligned();
         test_maps();
         test_random_rows();
         test_geometry();
