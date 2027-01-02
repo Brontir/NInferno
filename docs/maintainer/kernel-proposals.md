@@ -361,27 +361,6 @@ length, so the sliding gain alone would overstate the benefit.
   This measures generated data and standalone writes. Grouped attention
   can fuse the write at short widths. No end-to-end speedup is implied.
 
-### Decode signed three-bit embeddings in whole 24-bit packets
-
-- **Regime.** Generic prefill embeddings, 2048 through 6144 features and at least 262144
-  outputs. Signed Q3 G64 and G128 groups.
-- **Counted law.** Reading four three-bit codes at a time leaves every other lane at a half-byte
-  boundary and computes separate byte shifts. Read a full 24-bit packet aligned on eight codes.
-  All shifts become fixed constants and the group scale is shared by eight conversions. Compare
-  a 64-thread layout and two parallel 128-bit stores.
-- **Prediction.** Expect 15 to 45% lower time across both signed three-bit codecs on the primary
-  prefill grid.
-- **Check.** Exercise the original packed dispatcher. Compare all BF16 outputs against a scalar
-  unpack of the packed byte planes and the production baseline. Check alignments, guards and
-  short controls. Preserve the final FP32 product. Require exact results and a conservative gain
-  of 5% across the primary grid on at least two GPUs. Reject repeatable control regressions
-  above 2% in the aggregate. Report slower cells and controls separately.
-- **Measured.** Confirmation on 5 GPUs gave 5.678 to 4.432 us, 1.283x paired and 1.268x
-  against the faster stock repeat. 654/700 primary cells reached 1.05x, 20 were slower. The
-  lowest primary ratio was 0.940x on RTX 3070 at `5120_0_384_1_16`. Other confirmation groups
-  include offset 0.997x paired and 0.984x strict (47/50 slower, minimum 0.923x), short 1.000x
-  paired and 0.985x strict (243/300 slower, minimum 0.913x).
-
 ### Mixed IQ2 experts on the eight-slot exact tile
 
 **Regime.** Decision 313 splits mixed experts into two A16 launches. At K2048, T1–32,
@@ -1542,6 +1521,27 @@ names, grids, blocks and call counts and average two run medians per arm.
     reasons are checked under this bench.
   - Merged: the gains hold on six boards where they read and nothing measured slower; the
     256-column cells are a law finding, not a regression.
+
+### Decode signed three-bit embeddings in whole 24-bit packets
+
+- **Regime.** Generic prefill embeddings, 2048 through 6144 features and at least 262144
+  outputs. Signed Q3 G64 and G128 groups.
+- **Counted law.** Reading four three-bit codes at a time leaves every other lane at a half-byte
+  boundary and computes separate byte shifts. Read a full 24-bit packet aligned on eight codes.
+  All shifts become fixed constants and the group scale is shared by eight conversions. Compare
+  a 64-thread layout and two parallel 128-bit stores.
+- **Prediction.** Expect 15 to 45% lower time across both signed three-bit codecs on the primary
+  prefill grid.
+- **Check.** Exercise the original packed dispatcher. Compare all BF16 outputs against a scalar
+  unpack of the packed byte planes and the production baseline. Check alignments, guards and
+  short controls. Preserve the final FP32 product. Require exact results and a conservative gain
+  of 5% across the primary grid on at least two GPUs. Reject repeatable control regressions
+  above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 5.678 to 4.432 us, 1.283x paired and 1.268x
+  against the faster stock repeat. 654/700 primary cells reached 1.05x, 20 were slower. The
+  lowest primary ratio was 0.940x on RTX 3070 at `5120_0_384_1_16`. Other confirmation groups
+  include offset 0.997x paired and 0.984x strict (47/50 slower, minimum 0.923x), short 1.000x
+  paired and 0.985x strict (243/300 slower, minimum 0.913x).
 
 ### P. R8 decode schedule of the wide-K Q6_K down projection (#850 candidate (a))
 - Regime: the R8 decode kernel (`r8_kernel`, A8) at T = 1, store and add epilogues: Qwen3.5-9B's
