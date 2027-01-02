@@ -173,26 +173,31 @@ __device__ __forceinline__ void normalize_index(float (&v)[4], const float* norm
 constexpr int kPrepareThreads = 32 * kHeads;
 static_assert(kDim == 128 && kQwen4QsaRotaryDim == 64);
 
+struct SuffixCache : CacheView {
+    int begin;
+};
+
 // The grid starts with ceil(width / kPool) pool items. Even with kPool - 1
 // retained keys, no call can complete more pools. The queries follow.
 // One warp per head. Warp zero shares the phase with the other heads.
 // Pool-only calls launch a single warp per block and skip the query items.
 // Group packs the pool prefix of a large joint grid into four warps per CTA.
-template <bool Group = false>
+template <bool Group = false, class View = CacheView>
 __global__ void __launch_bounds__(kPrepareThreads)
     qsa_prepare_warp_kernel(const __nv_bfloat16* __restrict__ index_q,
                             const __nv_bfloat16* __restrict__ index_k,
                             const float* __restrict__ q_norm, const float* __restrict__ k_norm,
-                            float eps, RopeFrequencies freq, RowsView rows, CacheView cache,
+                            float eps, RopeFrequencies freq, RowsView rows, View cache,
                             float* __restrict__ query) {
     const int width = rows.width, b = blockIdx.y, live = live_rows(rows, b);
     const int block = static_cast<int>(blockIdx.x);
     const int pools = 1 + (width - 1) / kPool;
     const int h = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int axis = rows.axes == 3 ? lane % 3 : 0;
+    const int axis   = rows.axes == 3 ? lane % 3 : 0;
     const int groups = Group ? 1 + (pools - 1) / 4 : pools;
     if (block >= groups) {
-        const int item    = block - groups;
+        int item = block - groups;
+        if constexpr (requires { cache.begin; }) item += cache.begin;
         const auto row    = static_cast<std::int64_t>(b) * width + item;
         const auto offset = (row * kHeads + h) * kDim;
         if (item >= live) {
@@ -1412,7 +1417,8 @@ Qwen4QsaSelection qwen4_qsa_allocate_selection(WorkspaceArena& arena, std::int32
 
 void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
                              const Qwen4QsaIndexNorms& norms, const Qwen4QsaRows& rows,
-                             const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream) {
+                             const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream,
+                             std::int32_t query_begin) {
     constexpr const char* op = "qwen4_qsa_index_prepare";
     const int width = index_k.ne[1], batch = index_k.ne[2];
     const bool queries = query.data != nullptr || index_q.data != nullptr;
@@ -1441,6 +1447,21 @@ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
     // block. Above half the device thread budget retain the original
     // balanced grid. Pool-only launches can always use one warp.
     const int pools = 1 + (width - 1) / kPool;
+    if (query_begin) {
+        if (!queries || query_begin < 0 || query_begin >= width || batch != 1 || r.valid)
+            throw std::invalid_argument(std::string(op) + ": invalid query suffix");
+        const SuffixCache suffix{c, query_begin};
+        const int groups = 1 + (pools - 1) / 4;
+        qsa_prepare_warp_kernel<true, SuffixCache>
+            <<<groups + (width - query_begin), kPrepareThreads, 0, stream>>>(
+                static_cast<const __nv_bfloat16*>(index_q.data),
+                static_cast<const __nv_bfloat16*>(index_k.data),
+                static_cast<const float*>(norms.q_norm.data),
+                static_cast<const float*>(norms.k_norm.data), norms.eps, freq, r, suffix,
+                static_cast<float*>(query.data));
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const auto fits = [&] {
         const auto& device = device_class();
         const auto blocks  = (static_cast<std::int64_t>(width) + pools) * batch;
