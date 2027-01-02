@@ -746,12 +746,16 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
         ops::gated_delta_net_batch_update(q, k, v, gg, bb, scale, true, recurrent, state.slots,
                                           state.slots, o, s, j == 0);
     }
-    // Each row's state: copied from its slot (the slot index lives on the device), its
-    // row_tokens * nh GDN steps run in place on the copy, written back to the slot.
+    // Short rows can advance directly in their slot. The fallback runs
+    // on a copy and writes back only for a committing prompt.
     const std::int32_t n = row_tokens * nh;
     const bool verified  = verify && ops::try_gdp_verify({qe, ke, ve, ge, be, scale}, recurrent,
                                                          state.slots, nh, g.value_dim, oe, s);
-    for (std::int32_t r = 0; state.parts.empty() && !step_major && !verified && r < rows; ++r) {
+    const bool copy_rows = state.parts.empty() && !step_major && !verified;
+    const bool advanced =
+        copy_rows && !verify &&
+        ops::try_gdp_prefill({qe, ke, ve, ge, be, scale}, recurrent, state.slots, nh, oe, s);
+    for (std::int32_t r = 0; copy_rows && !advanced && r < rows; ++r) {
         auto rs    = work.scope();
         Tensor tmp = work.alloc(DType::FP32, {128, 128, H});
         state_copy_kernel<<<grid_for(slot_floats / 4), kThreads, 0, s>>>(
