@@ -2942,6 +2942,12 @@ The 148 measured fallback controls had median 1.000× and minimum 0.9983×.
 Matched router groups on RTX 5090 were 1.1422–1.1662×.
 The full gemma4_moe correctness test passed on 5070 Ti, 5090.
 
+### Count channel waves before splitting the GDN prefill
+
+The first confirmation found a 0.66x minimum on 170 SMs. Where the old grid has at most two CTAs per SM it can retire in two waves without rereading taps. Keep it through that point. On three or more waves with 25 to 32 tokens, C at least 4096, save a block barrier and reduce duplicated input loads. Expect 1.2 to 2.8x on 30 to 50 series GPUs. Confirm on fresh seeds, all admitted means at least 1.05x per generation. Report both controls and every outlier. Check CPU SiLU samples and exact BF16 outputs and state.
+
+Measured against 4f786813b on generated inputs. All / 6.068 / 2.786 / 2.178× / 912/912 / 0 / 1.318× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). An unrestricted screen lost at 9–12 tokens and the initial 25–32 test reached only 0.66× on a 4098-channel RTX 5090 case. The channel-wave guard keeps such cases on master. The table covers only the new dispatch. An earlier harness saw inconsistent state or output twice on a 4070 Ti. Its pageable uploads on the default stream could race a nonblocking test stream. After ordering and synchronizing the uploads, both original seeds passed the replay on 4070 Ti. Only synchronized runs are counted.
+
 ### AE. MoE router top-k select on four warps at small widths (#1359, PR #1403): built before its entry
 - **Regime.** The generic MoE's SIMT router (`router_simt_kernel`) at T 1-4 (and the fused
   select-and-plan at T up to 8), E 256, k 8: Qwen3.6-35B-A3B and Qwen4-35B-A3B decode and verify
