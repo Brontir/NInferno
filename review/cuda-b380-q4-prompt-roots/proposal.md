@@ -1,0 +1,3 @@
+### First plain Qwen4 prompt launch
+
+The first proposal screen against #2971 on two RTX 5090s had 3.110× over equal zero/nonzero offsets, but only 2.776× on zero-offset plain text. Count the frequent zero case explicitly. Pass the already known delta by value, publish it with the first chunk instead of launching the standalone set, and keep later chunks as controls without that avoided launch. Predict 3.3–4.2× on first chunks. Primary on new hosts is the first plain text chunk with no offset and trigrams, 1–768 tokens including boundaries. Measure bigrams, pinned staging, later chunks and nonzero offsets too without claiming their mixture is traffic. Reject any word/canary mismatch.

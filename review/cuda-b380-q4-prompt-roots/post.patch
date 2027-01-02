@@ -1,0 +1,173 @@
+--- a/src/models/qwen3_5/execution/text.cpp
++++ b/src/models/qwen3_5/execution/text.cpp
+@@ -2529,7 +2529,7 @@
+     } else if (text_kv_base_ == 0) {
+         rope_delta_ = 0;
+     }
+-    ops::set_i32_scalar(io_.rope_delta, rope_delta_, s);
++    if (!config_.qwen4 || multimodal) ops::set_i32_scalar(io_.rope_delta, rope_delta_, s);
+ 
+     // Prefix-append prefill continues an existing cache: positions are absolute (start at the
+     // resident length) and KV/GDN state is not reset. For a reset prefill base == 0.
+@@ -2673,13 +2673,31 @@
+             const auto roots             = workspace::text_prefill_roots(
+                 work_, config_, len, rope_axes,
+                 static_cast<std::int32_t>(local_scatter_indices.size()));
++            const bool packet = !multimodal && resident_ple && len <= 768;
+             Tensor ids_device = roots.ids;
+-            copy_from_host(ids.data() + t0, ids_device, s);
+-
+             Tensor positions = roots.positions;
+-            ops::fill_i32_positions(positions, base_i + t0, s);
+-
+             Tensor rope_positions = positions;
++            Tensor prompt_context, prompt_home, prompt_count;
++            if (t0==0 && !packet && config_.qwen4 && !multimodal) ops::set_i32_scalar(io_.rope_delta,rope_delta_,s);
++            if (packet) {
++                // All prompt allocations still have chunk lifetime. Reserve the same
++                // three aligned buffers before embedding so its IDs share this launch.
++                const int ngram = parameters_.qwen4->ple_hash.ngram;
++                prompt_context=work_.alloc(DType::I32, {ngram*len});
++                prompt_home=work_.alloc(DType::I32, {1});
++                prompt_count=work_.alloc(DType::I32, {1});
++                if (rope_delta_) rope_positions = roots.rope_positions;
++                qwen4_stage_prompt(ids.data()+t0,len,base_i+t0,previous,older,
++                                   linear_state_destination_slot_,ngram,
++                                   static_cast<int*>(ids_device.data),static_cast<int*>(positions.data),
++                                   rope_delta_ ? static_cast<int*>(rope_positions.data) : nullptr,
++                                   rope_delta_,t0==0 ? static_cast<int*>(io_.rope_delta.data):nullptr,
++                                   static_cast<int*>(prompt_context.data),static_cast<int*>(prompt_home.data),
++                                   static_cast<int*>(prompt_count.data),s);
++            } else {
++                copy_from_host(ids.data()+t0,ids_device,s);
++                ops::fill_i32_positions(positions,base_i+t0,s);
++            }
+             std::vector<std::int32_t> rope_positions_host;
+             if (multimodal != nullptr) {
+                 rope_positions = roots.rope_positions;
+@@ -2692,7 +2710,7 @@
+                                 rope_positions_host.data() + static_cast<std::size_t>(axis) * len);
+                 }
+                 copy_from_host(rope_positions_host.data(), rope_positions, s);
+-            } else if (rope_delta_ != 0) {
++            } else if (!packet && rope_delta_ != 0) {
+                 rope_positions = roots.rope_positions;
+                 ops::offset_i32_positions(positions, io_.rope_delta, rope_positions, s);
+             }
+@@ -2723,7 +2741,7 @@
+                             : xf;
+             if (config_.qwen4) {
+                 const int ngram = parameters_.qwen4->ple_hash.ngram;
+-                Tensor context  = work_.alloc(DType::I32, {ngram * len});
++                Tensor context  = packet ? prompt_context : work_.alloc(DType::I32, {ngram * len});
+                 if (!resident_ple) { copy_from_host(ple_context_host.data(), context, s); }
+                 auto& q4state = q4_state();
+                 if (q4state.conv_history.data == nullptr) {
+@@ -2741,9 +2759,9 @@
+                 }
+                 // The sequence's token history and QSA tails from its slot (a restored or
+                 // continued state brings its own), back after the chunk's commit.
+-                Tensor state_slot = work_.alloc(DType::I32, {1});
++                Tensor state_slot = packet ? prompt_home : work_.alloc(DType::I32, {1});
+                 Tensor committed;
+-                if (resident_ple) {
++                if (packet) { committed = prompt_count; } else if (resident_ple) {
+                     committed = work_.alloc(DType::I32, {1});
+                     launch_ple_inputs(
+                         static_cast<const int*>(ids_device.data), len, ngram, previous, older,
+--- a/tests/models/qwen3_5/test_qwen4_state_sync.cpp
++++ b/tests/models/qwen3_5/test_qwen4_state_sync.cpp
+@@ -194,6 +194,15 @@
+                           << '\n';
+                 return 1;
+             }
++    {
++        const int ids[]{33,44,55};
++        auto delta = to_device_i32({0});
++        auto out = to_device_i32(std::vector<int>(21, -1));
++        auto* p=static_cast<int*>(out.p);
++        ex::qwen4_stage_prompt(ids,3,571,22,11,7,3,p,p+3,p+6,-9,static_cast<int*>(delta.p),p+9,p+18,p+19,device.stream);
++        device.synchronize();
++        if (from_device_i32(delta,1)[0]!=-9 || from_device_i32(out,21)!=std::vector<int>{33,44,55,571,572,573,562,563,564,33,22,11,44,33,22,55,44,33,7,3,-1})return 1;
++    }
+     for (int trunk : {0, 1, 10, 16})
+         for (int axes : {1, 3})
+             for (bool mtp : {false, true}) {
+--- a/src/models/qwen3_5/execution/qwen4_kernels.cu
++++ b/src/models/qwen3_5/execution/qwen4_kernels.cu
+@@ -449,6 +449,59 @@
+         static_cast<const __nv_bfloat16*>(hidden.data), static_cast<const float*>(enorm.data),
+         static_cast<const float*>(hnorm.data), eps, H, S, static_cast<__nv_bfloat16*>(out.data));
+     CUDA_CHECK(cudaGetLastError());
++}
++
++
++namespace {
++struct PromptRoots {
++    int length, origin, previous, older, slot, ngram;
++    int *ids, *positions, *rope;
++    int delta;
++    int* publish;
++    int *context, *home, *committed;
++};
++
++template<int N> struct PromptPacket {
++    int words[N];
++};
++
++template<int N>
++__global__ void stage_prompt(const __grid_constant__ PromptPacket<N> packet, PromptRoots a) {
++    const int t = blockIdx.x * blockDim.x + threadIdx.x;
++    if (t >= a.length) return;
++    if (t == 0) {
++        *a.home = a.slot;
++        *a.committed = a.length;
++        if (a.publish) *a.publish=a.delta;
++    }
++    const int id = packet.words[t];
++    a.ids[t] = id;
++    a.positions[t] = t + a.origin;
++    if (a.rope) a.rope[t] = t + a.origin + a.delta;
++    int* row = a.context + t*a.ngram;
++    row[0] = id;
++    row[1] = t ? packet.words[t-1] : a.previous;
++    if (a.ngram == 3) row[2] = t >= 2 ? packet.words[t-2] : t ? a.previous : a.older;
++}
++
++template<int N>
++void enqueue_prompt(const int* source, PromptRoots a, cudaStream_t stream) {
++    PromptPacket<N> packet{};
++    std::copy_n(source,a.length,packet.words);
++    stage_prompt<<<(a.length+255)/256,256,0,stream>>>(packet,a);
++    CUDA_CHECK(cudaGetLastError());
++}
++} // namespace
++
++void qwen4_stage_prompt(const int* source, int length, int origin, int previous, int older,
++                        int slot, int ngram, int* ids, int* positions, int* rope,
++                        int delta, int* publish, int* context, int* home, int* committed, cudaStream_t stream) {
++    const PromptRoots a{length,origin,previous,older,slot,ngram,ids,positions,rope,delta,publish,context,home,committed};
++    if (length<1 || length>768 || (ngram!=2 && ngram!=3)) throw std::invalid_argument("Qwen4 prompt packet shape");
++    if (length <= 32) enqueue_prompt<32>(source,a,stream);
++    else if (length <= 128) enqueue_prompt<128>(source,a,stream);
++    else if (length <= 512) enqueue_prompt<512>(source,a,stream);
++    else enqueue_prompt<768>(source,a,stream);
+ }
+ 
+ void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream) {
+--- a/src/models/qwen3_5/execution/qwen4.h
++++ b/src/models/qwen3_5/execution/qwen4.h
+@@ -118,6 +118,13 @@
+ void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bias, Tensor& g,
+                       Tensor& beta, cudaStream_t stream);
+ 
++
++// Plain text only. Source points to length host tokens. The delta, when
++// present, is the device value used for the corresponding RoPE rows.
++void qwen4_stage_prompt(const int* source, int length, int origin, int previous, int older,
++                        int slot, int ngram, int* ids, int* positions, int* rope,
++                        int delta, int* publish, int* context, int* home, int* committed, cudaStream_t stream);
++
+ // out[k, t] = BF16_RNE(residual[k, t]): the FP32 residual as the BF16 hidden the program carries.
+ void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream);
+ 
