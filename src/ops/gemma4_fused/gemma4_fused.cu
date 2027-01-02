@@ -280,14 +280,14 @@ __global__ void __launch_bounds__(Short ? D / 2 : kQkvThreads)
 // With shared KV the layer receives only Q. There is no dependent
 // projection to wait for, no cache destination to compute and no K or V
 // role. Fetch the query and its gain while the CTA builds its angles.
-template <int D, int Warps>
+template <int D, int Warps, bool Reuse = false>
 __global__ void __launch_bounds__(Warps * 32) gemma4_query_kernel(QkvParams p) {
     constexpr int E   = D / 32;
     const int t       = blockIdx.x;
     const double pos  = static_cast<double>(p.places[t]);
     const int row     = blockIdx.y * Warps + threadIdx.x / 32;
     const int lane    = threadIdx.x & 31;
-    const auto offset = std::int64_t(row) * D + lane * E;
+    auto offset       = std::int64_t(row) * D + lane * E;
     float x[E], gain[E];
     load_features<E>(p.q_weight + lane * E, gain);
     load_features<E>(p.q_src + std::int64_t(t) * p.q_stride + offset, x);
@@ -301,21 +301,29 @@ __global__ void __launch_bounds__(Warps * 32) gemma4_query_kernel(QkvParams p) {
         angles[i ^ (i / E)] = a;
     }
     __syncthreads();
-    float squares = 0;
+    // Long prompt. Reuse the token's angles and this lane's gain for
+    // another head. The dispatcher gives each warp the same number of rows.
+    for (int h = row;; h += Warps) {
+        float squares = 0;
 #pragma unroll
-    for (int j = 0; j < E; ++j) squares += x[j] * x[j];
-    const float inv = rsqrtf(warp_sum(squares) / D + p.eps);
+        for (int j = 0; j < E; ++j) squares += x[j] * x[j];
+        const float inv = rsqrtf(warp_sum(squares) / D + p.eps);
 #pragma unroll
-    for (int j = 0; j < E; ++j) x[j] = x[j] * inv * gain[j];
+        for (int j = 0; j < E; ++j) x[j] = x[j] * inv * gain[j];
 #pragma unroll
-    for (int j = 0; j < E; ++j) {
-        const float partner = __shfl_xor_sync(kFullWarpMask, x[j], 16);
-        const int pair      = (lane & 15) * E + j;
-        const float2 a      = angles[pair ^ (lane & 15)];
-        x[j] = lane >= 16 ? fmaf(x[j], a.x, partner * a.y) : fmaf(x[j], a.x, -partner * a.y);
+        for (int j = 0; j < E; ++j) {
+            const float partner = __shfl_xor_sync(kFullWarpMask, x[j], 16);
+            const int pair      = (lane & 15) * E + j;
+            const float2 a      = angles[pair ^ (lane & 15)];
+            x[j] = lane >= 16 ? fmaf(x[j], a.x, partner * a.y) : fmaf(x[j], a.x, -partner * a.y);
+        }
+        if (p.turned) detail::gemma4_turn_row<E>(x, lane);
+        store_features<E>(p.q_out + std::int64_t(t) * p.q_heads * D + offset, x);
+        if constexpr (!Reuse) break;
+        if (h + Warps >= p.q_heads) break;
+        offset += Warps * D;
+        load_features<E>(p.q_src + std::int64_t(t) * p.q_stride + offset, x);
     }
-    if (p.turned) detail::gemma4_turn_row<E>(x, lane);
-    store_features<E>(p.q_out + std::int64_t(t) * p.q_heads * D + offset, x);
 }
 
 __device__ __forceinline__ float gelu_tanh(float z) {
@@ -1412,6 +1420,15 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
     const int groups =
         detail::qkv_blocks_a_token(tokens, q_heads + 2 * kv_heads, threads / 32, device.sms);
     const dim3 grid(static_cast<unsigned>(tokens), static_cast<unsigned>(groups));
+    if (!kv_heads && !c.join_previous && (d == 256 || d == 512) && !(address & 15U) &&
+        groups == 1 && q_heads >= 16 && q_heads % 8 == 0) {
+        if (d == 256)
+            gemma4_query_kernel<256, 8, true><<<grid, 256, 0, stream>>>(p);
+        else
+            gemma4_query_kernel<512, 8, true><<<grid, 256, 0, stream>>>(p);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     // Only whole groups with one query per warp. Sharing a token
     // between twice as many CTAs is useful when each gets its own SM.
     if (!kv_heads && !c.join_previous && (d == 256 || d == 512) && !(address & 15U) &&

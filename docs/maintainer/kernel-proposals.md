@@ -202,6 +202,28 @@ length, so the sliding gain alone would overstate the benefit.
   -0.38% vs forced. Complete BF16 output comparison on generated
   query, gain and position arrays. No generation timing.
 
+### Give a warp alternating queries on shared Gemma 4 KV
+
+- **Regime.** D256 or D512 global and sliding shared-KV prefill, at least 16 queries and one CTA per token. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  gemma4_fused/gemma4_fused.cu at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** When shared KV removes K and V work, the mixed QKV kernel still
+  branches on both roles, weight nullability and output type. Dispatch the
+  existing query-only specialization to long grids too. Let each warp apply
+  its angles to successive query heads with the same coefficient loads.
+- **Prediction.** 0.68 to 0.95 of the old query preparation time on the shared-KV envelope. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1392 target cases, median stage time moved from
+  16.2489 to 13.7360 us. The geometric mean paired speedup was 1.171x.
+  The confirmation ranged from 1.091x to 1.250x per GPU.
+  1132 cases cleared 1.05x, 10 lost and the weakest reached 0.963x.
+  Both arms passed the independent reference and byte checks.
+
 ### Reuse D256 text rotary coefficients across adjacent heads
 
 - **Regime.** Qwen-family single-axis text Q/K normalization and rotation.
