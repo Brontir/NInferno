@@ -15,6 +15,7 @@
 #include "core/measured_boards.h"
 #include "core/per_device.h"
 #include "core/tensor.h"
+#include "core/weight_view.h"
 #include "core/weight_walk_shape.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/arch_limits.h"
@@ -435,6 +436,21 @@ std::optional<int> ring_prefill_schedule(const Problem& p, std::int32_t tokens) 
 
 bool ring_verify_reads(const Problem& p, const Weight& w, std::int32_t tokens) {
     return ring_route(ring_verify_band(p, tokens), p, w).has_value();
+}
+
+// The tile reads a call's gate rows and its up rows together. On an RTX 4090 it waits where they
+// lie a multiple of this apart. To 16 tokens 64 rows between the halves take 5 to 18 % off it on
+// gates and ups of 12288 and 24576 rows in 4 and 8 bits a value, and 2 to 4 % on rows of 8192
+// values (#2690). No other board timed has it (RTX 3090, 4060 Ti, 4070 Ti, 5070 Ti and 5090).
+constexpr std::uint64_t kHalvesApart = 24ULL << 20;
+constexpr std::int32_t kHalvesTokens = 16;
+
+bool ring_halves_collide(const Problem& p, const Weight& w, std::int32_t tokens) {
+    if (p.epilogue != Epilogue::SwiGlu || tokens > kHalvesTokens || device_class().chip != "ad102")
+        return false;
+    const std::array shape{static_cast<std::uint64_t>(w.n), static_cast<std::uint64_t>(w.k)};
+    const auto row = weight_geometry(w.qtype, w.layout, shape).code_bytes_per_row;
+    return row * static_cast<std::uint64_t>(p.n) % kHalvesApart == 0;
 }
 
 std::optional<Route> ring_verify_route(const Problem& p, const Weight& w, std::int32_t tokens,

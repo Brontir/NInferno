@@ -7,6 +7,7 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/tensor.h"
+#include "models/common/verify_head.h"
 #include "models/dense/model.h"
 #include "models/speculation/draft_target.h"
 #include "ninferno/ops/gemma4_attention.h"
@@ -84,8 +85,9 @@ public:
                    const Tensor* final_output = nullptr) const;
 
     // The head (soft-capped when the model caps) over the columns of `normed`.
+    // `read`: what is read of the logits, where that is known.
     void head(DeviceArena& work, const Tensor& normed, Tensor& out,
-              Activations activations = Activations::Recorded) const;
+              Activations activations = Activations::Recorded, const HeadRead& read = {}) const;
 
     // The head without its logit multiplier and soft cap, for callers that only take an argmax:
     // both are monotonic, so the argmax is the same.

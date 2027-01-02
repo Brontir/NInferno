@@ -35,8 +35,10 @@ constexpr int kRows              = 32840;  // no whole number of the kernels' ti
 constexpr int kDomain            = 32771;  // rows above it are never read
 // Eighteen groups of 64 cover a group of four steps per warp on the wide
 // copy, then a tail step in two of the four warps. Keep the BF16 head eligible.
-constexpr int kWidth = 1152;
-static_assert(kRows % 8 == 0 && kWidth % 128 == 0);
+// The second width is an odd number of groups, as gpt-oss's 2,880: the copy's rows are padded.
+constexpr int kWidths[] = {1152, 1216};
+int kWidth              = kWidths[0];
+static_assert(kRows % 8 == 0 && kWidths[0] % 128 == 0 && kWidths[1] % 128 == 64);
 
 Bits normal_values(std::size_t count, std::uint32_t seed, float scale) {
     std::mt19937 random(seed);
@@ -704,8 +706,8 @@ int rests(const Head& head) {
 int heard(const Head& head) {
     WeightWalk walk(WeightWalkShape{.blocks = 1, .warps = 1, .ahead_bytes = 1});
     walk.begin(nullptr);
-    (void)pruned_logits(head, normal_values(std::size_t{kWidth} * 2, 71, 1.0F), {.lane_columns = 2},
-                        ops::detail::SumOrder{});
+    (void)pruned_logits(head, normal_values(static_cast<std::size_t>(kWidth) * 2, 71, 1.0F),
+                        {.lane_columns = 2}, ops::detail::SumOrder{});
     const auto bytes = WeightWalk::passed(nullptr);
     walk.abandon();
     if (bytes >= ops::head_bound_bytes(kRows, kWidth).copy / 2) { return 0; }
@@ -713,14 +715,7 @@ int heard(const Head& head) {
     return 1;
 }
 
-} // namespace
-
-int main() {
-    if (cuda_unavailable()) { return 0; }
-    if (!ops::head_bound_supports(QType::BF16, kRows, kWidth)) {
-        std::cout << "pruned_head: no BF16 tensor cores here\n";
-        return 0;
-    }
+int every_case() {
     const Head head(normal_values(static_cast<std::size_t>(kRows) * kWidth, 1, 0.02F));
     int failures = 0;
     failures += orders(head);
@@ -741,6 +736,22 @@ int main() {
     failures += sampled(head);
     failures += rests(head);
     failures += heard(head);
+    return failures;
+}
+
+} // namespace
+
+int main() {
+    if (cuda_unavailable()) { return 0; }
+    if (!ops::head_bound_supports(QType::BF16, kRows, kWidth)) {
+        std::cout << "pruned_head: no BF16 tensor cores here\n";
+        return 0;
+    }
+    int failures = 0;
+    for (const int width : kWidths) {
+        kWidth = width;
+        failures += every_case();
+    }
     if (failures == 0) { std::cout << "pruned_head: PASS\n"; }
     return failures == 0 ? 0 : 1;
 }

@@ -44,7 +44,7 @@ struct HeadBound {
 // device whose tensor cores take BF16. This and the bytes are the memory plan's too, which links
 // no Op.
 [[nodiscard]] inline bool head_bound_supports(QType format, std::int32_t rows, std::int32_t k) {
-    return format == QType::BF16 && rows > 0 && rows % 8 == 0 && k > 0 && k % 128 == 0 &&
+    return format == QType::BF16 && rows > 0 && rows % 8 == 0 && k > 0 && k % 64 == 0 &&
            device_class().features.mma_bf16_native;
 }
 

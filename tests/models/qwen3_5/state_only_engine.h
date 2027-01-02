@@ -612,7 +612,9 @@ public:
                 write(out.data, hidden.data(), out.bytes(), stream);
                 return out;
             },
-            [&](auto&, const Tensor& hidden, Tensor& logits) { head(hidden, logits, stream); })();
+            [&](auto&, const Tensor& hidden, Tensor& logits, const ops::HeadReading*) {
+                head(hidden, logits, stream);
+            })();
         // The sampler is left waiting for its mask, which the engine writes once this returns.
     }
 
