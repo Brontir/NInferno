@@ -3841,7 +3841,7 @@ int check_prefill_columns() {
 int check_prestage_order() {
     namespace m = ops::detail::moe;
     using Ptr   = const std::uint8_t*;
-    for (int e : {63, 255, 256, 257}) {
+    for (int e : {63, 255, 256, 257, 511, 512, 513, 831, 1024}) {
         const int cap = e / 2;
         DeviceBuffer bank(16 * e), arena(16), staging(16 * cap), plan(m::kStagePlanBytes);
         DeviceBuffer table(6 * e * sizeof(Ptr)), slots(e * sizeof(int));

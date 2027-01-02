@@ -729,11 +729,13 @@ __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageA
     }
 }
 
+// Prestaging preserves ascending expert order until the bank fills.
 // One lane per expert. The number of cold experts in preceding warps,
 // plus those in lower lanes, is its slot before the capacity check.
-__global__ __launch_bounds__(kStageThreads) void ballot_prestage_kernel(StageArgs a, int* slot_of) {
-    static_assert(kStageThreads == 256);
-    __shared__ int counts[kStageThreads / 32];
+template <int Threads>
+__global__ __launch_bounds__(Threads) void ballot_prestage_kernel(StageArgs a, int* slot_of) {
+    static_assert(Threads == 256 || Threads == 512 || Threads == 1024);
+    __shared__ int counts[Threads / 32];
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
     const auto* p   = tid < a.experts ? a.tables[0][tid] : nullptr;
     const bool miss = tid < a.experts && !(p >= a.arena_begin && p < a.arena_end);
@@ -741,11 +743,22 @@ __global__ __launch_bounds__(kStageThreads) void ballot_prestage_kernel(StageArg
     if (lane == 0) counts[warp] = __popc(cold);
     __syncthreads();
     int slot = __popc(cold & ((1u << lane) - 1u));
+    if constexpr (Threads == kStageThreads) {
 #pragma unroll
-    for (int w = 0; w < kStageThreads / 32 - 1; ++w)
-        if (w < warp) slot += counts[w];
+        for (int w = 0; w < Threads / 32 - 1; ++w)
+            if (w < warp) slot += counts[w];
+    } else {
+        // At 16 or 32 warps the serial prefix would take up to 31
+        // dependent adds. Sum preceding warp counts in parallel. In
+        // a 16-warp CTA each half sums separately, then lane zero
+        // broadcasts the result from the lower half.
+        int count = lane < warp ? counts[lane] : 0;
+#pragma unroll
+        for (int d = Threads / 64; d > 0; d >>= 1) count += __shfl_xor_sync(0xffffffffu, count, d);
+        slot += __shfl_sync(0xffffffffu, count, 0);
+    }
     auto* plan = static_cast<StagePlan*>(a.plan);
-    if (tid == kStageThreads - 1) plan->count = min(slot + int(miss), a.staging_slots);
+    if (tid == Threads - 1) plan->count = min(slot + int(miss), a.staging_slots);
     if (tid >= a.experts) return;
     const bool place = miss && slot < a.staging_slots;
     slot_of[tid]     = place ? slot : -1;
@@ -754,37 +767,6 @@ __global__ __launch_bounds__(kStageThreads) void ballot_prestage_kernel(StageArg
 #pragma unroll
     for (int q = 0; q < kExpertPlanes; ++q)
         if (q < a.planes) plan->src[slot][q] = bank_plane(a, q, tid);
-}
-
-// Prestaging (#1578), one CTA: every expert the layer's cache does not hold, in id order, gets a
-// slot of the bank (as many as it has) and a copy in the plan; slot_of maps each expert to its
-// slot or -1. Reads the tables only: the cache and its tables stay as they are.
-__global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs a, int* slot_of) {
-    __shared__ int s_scan[kStageThreads / 32];
-    const int tid   = static_cast<int>(threadIdx.x);
-    auto* plan      = static_cast<StagePlan*>(a.plan);
-    const int per   = (a.experts + kStageThreads - 1) / kStageThreads;
-    const int first = tid * per, last = min(first + per, a.experts);
-    const auto missed = [&](int e) {
-        const auto* p = a.tables[0][e];
-        return !(p >= a.arena_begin && p < a.arena_end);
-    };
-    int mine = 0;
-    for (int e = first; e < last; ++e) mine += missed(e) ? 1 : 0;
-    const int prefix = stage_prefix(mine, s_scan);
-    int k            = prefix - mine;
-    for (int e = first; e < last; ++e) {
-        if (!missed(e) || k >= a.staging_slots) {
-            slot_of[e] = -1;
-            k += missed(e) ? 1 : 0;
-            continue;
-        }
-        std::uint8_t* dst = a.staging + static_cast<std::size_t>(k) * a.slot_bytes;
-        for (int q = 0; q < a.planes; ++q) plan->src[k][q] = bank_plane(a, q, e);
-        plan->dst[k] = dst;
-        slot_of[e]   = k++;
-    }
-    if (tid == kStageThreads - 1) plan->count = min(prefix, a.staging_slots);
 }
 
 __device__ __forceinline__ void wait_fetch(const volatile unsigned* word, unsigned seq) {
@@ -1092,8 +1074,13 @@ void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t
     if (args.fetch != nullptr)
         throw std::invalid_argument(
             "moe: a file-resident layer is fetched by its call, not prestaged");
-    const auto plan = args.experts <= kStageThreads ? ballot_prestage_kernel : prestage_plan_kernel;
-    plan<<<1, kStageThreads, 0, stream>>>(args, slot_of);
+    static_assert(kStageMaxExperts == 1024);
+    if (args.experts <= kStageThreads)
+        ballot_prestage_kernel<kStageThreads><<<1, kStageThreads, 0, stream>>>(args, slot_of);
+    else if (args.experts <= 512)
+        ballot_prestage_kernel<512><<<1, 512, 0, stream>>>(args, slot_of);
+    else
+        ballot_prestage_kernel<1024><<<1, 1024, 0, stream>>>(args, slot_of);
     CUDA_CHECK(cudaGetLastError());
     stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
