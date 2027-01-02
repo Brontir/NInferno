@@ -119,6 +119,11 @@ ninferno_add_test(ninferno_qwen3_5_moe_by_width_test LABELS gpu
 set_tests_properties(ninferno_qwen3_5_moe_by_width_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # Decode round pacing (host only): steps and waits on quiet, lagging and fixed hosts.
+ninferno_add_test(ninferno_mtp_prompt_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mtp_prompt.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_mtp_prompt_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_round_pacing_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_round_pacing.cpp")
 
