@@ -33,6 +33,7 @@ Json pass_json(const PassFacts& p) {
         out["expert_params"] = p.expert_params;
         out["experts"]       = p.experts;
         out["experts_used"]  = p.experts_used;
+        if (p.expert_runs != 1) { out["expert_runs"] = p.expert_runs; }
     }
     if (p.recurrent > 0) { out["recurrent"] = p.recurrent; }
     if (!p.linears.empty()) {
@@ -61,10 +62,12 @@ PassFacts parse_pass(const Json& doc) {
     p.expert_params = doc.value("expert_params", 0.0);
     p.experts       = doc.value("experts", 0);
     p.experts_used  = doc.value("experts_used", 0);
+    p.expert_runs   = doc.value("expert_runs", 1.0);
     p.recurrent     = doc.value("recurrent", 0.0);
     if (p.bytes <= 0 || p.params <= 0 || p.expert_bytes < 0 || p.expert_params < 0 ||
         p.experts < 0 || p.experts_used < 0 || p.experts_used > p.experts || p.recurrent < 0 ||
-        (p.experts > 0 && p.experts_used == 0) || ((p.experts > 0) != (p.expert_bytes > 0))) {
+        !(p.expert_runs >= 1) || (p.experts > 0 && p.experts_used == 0) ||
+        ((p.experts > 0) != (p.expert_bytes > 0))) {
         throw std::runtime_error("round facts: a pass's bytes, parameters or experts are malformed");
     }
     if (const auto groups = doc.find("linears"); groups != doc.end()) {
@@ -262,7 +265,7 @@ public:
                     ns = 0;
                     break;
                 }
-                ns += double(g.count) * call;
+                ns += double(g.halves ? g.count / 2 : g.count) * call;
             }
             at = ns * 1e-9;
         }
@@ -304,7 +307,8 @@ std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const Car
                std::to_string(g.count) + (g.a16 ? ":a16" : "") + (g.expert ? ":expert" : "") +
                (g.mix == MixPart::None   ? ""
                 : g.mix == MixPart::Down ? ":down"
-                                         : ":up");
+                                         : ":up") +
+               (g.halves ? ":halves" : "");
     }
     const std::lock_guard<std::mutex> lock(asked().mutex);
     auto& at = asked().by_key[key];
@@ -312,10 +316,30 @@ std::shared_ptr<Matrices> matrices_of(std::vector<LinearGroup> groups, const Car
     return at;
 }
 
+// Tells NVFP4's gates and ups, which one kernel multiplies: two calls of half the rows gain twice
+// as much from 8 to 16 rows by their price as that kernel takes (DECISIONS 525). They are told by
+// their shape, twice as many as the matrices that turn their product back. The other formats keep
+// the two calls that the constants were fitted with.
+void mark_halves(std::vector<LinearGroup>& groups) {
+    const auto dense = [](const LinearGroup& g) { return !g.head && g.mix == MixPart::None; };
+    const auto count = [&](std::int64_t n, std::int64_t k) {
+        std::int64_t all = 0;
+        for (const LinearGroup& g : groups) {
+            if (dense(g) && g.n == n && g.k == k) { all += g.count; }
+        }
+        return all;
+    };
+    for (LinearGroup& g : groups) {
+        g.halves = format_of_facts(g.format) == QType::NVFP4 && dense(g) && g.n > g.k &&
+                   g.count % 2 == 0 && count(g.n, g.k) == 2 * count(g.k, g.n);
+    }
+}
+
 // A pass's dense matrices: null where it lists none (facts written before they were listed).
 std::shared_ptr<Matrices> dense_of(const PassFacts& pass, const CardRates& card) {
     auto groups = pass.linears;
     std::erase_if(groups, [](const LinearGroup& g) { return g.expert; });
+    mark_halves(groups);
     return matrices_of(std::move(groups), card, pass.recurrent);
 }
 
@@ -502,7 +526,8 @@ struct StepPrices::Impl {
         const double few  = seconds(below);
         const double more = few > 0 ? seconds(2 * below) : 0;
         if (more <= 0) {
-            const double bytes = share * pass.expert_bytes / card.dram_bytes_per_s;
+            const double bytes =
+                share * pass.expert_bytes * pass.expert_runs / card.dram_bytes_per_s;
             return {.seconds = bytes, .work = bytes};
         }
         const double all = std::lerp(few, more, read / double(below) - 1);
@@ -518,7 +543,9 @@ struct StepPrices::Impl {
 
     // The weights of the experts one token routes to.
     [[nodiscard]] static double routed_weights(const PassFacts& pass) {
-        return pass.experts > 0 ? pass.expert_params * pass.experts_used / pass.experts : 0.0;
+        return pass.experts > 0
+                   ? pass.expert_params * pass.expert_runs * pass.experts_used / pass.experts
+                   : 0.0;
     }
 
     [[nodiscard]] std::shared_ptr<Matrices> head_of(const std::string& mode, const PassFacts& head,
