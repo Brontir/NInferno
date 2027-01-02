@@ -434,7 +434,7 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // likeliest places of the chain and beside it (detail::choose_draft_columns), over the whole chain
 // alone, as a share of the chain's breaks:
 //
-//     1 - (1 + 0.047 (depth - 1)^1.5 + (0.11 + 0.89 / depth) sides)^-0.86,
+//     1 - (1 + 0.047 (depth - 1)^1.5 + (0.11 + 0.89 / depth) sides)^-0.84,
 //
 // also with no more columns: the chain's last places are often less likely than a side draft at
 // its first ones. The form is of 92,000 rounds of greedy chats whose drafters' choices were

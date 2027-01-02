@@ -33,11 +33,11 @@ int main() {
     // How many more columns a row takes: the count whose round yields the most tokens for its
     // price, from the chain's own measurements and the share of its breaks that many give back.
     {
-        expect(sp::mended_share(0, 1) == 0 && near(sp::mended_share(0, 5), 0.240045, 1e-5) &&
-                   near(sp::mended_share(2, 5), 0.437416, 1e-5) &&
-                   near(sp::mended_share(10, 5), 0.712221, 1e-5) &&
-                   near(sp::mended_share(8, 7), 0.666698, 1e-5) &&
-                   near(sp::mended_share(14, 1), 0.902599, 1e-5) && sp::mended_share(-1, 5) == 0,
+        expect(sp::mended_share(0, 1) == 0 && near(sp::mended_share(0, 5), 0.235178, 1e-5) &&
+                   near(sp::mended_share(2, 5), 0.429840, 1e-5) &&
+                   near(sp::mended_share(10, 5), 0.703763, 1e-5) &&
+                   near(sp::mended_share(8, 7), 0.658072, 1e-5) &&
+                   near(sp::mended_share(14, 1), 0.897179, 1e-5) && sp::mended_share(-1, 5) == 0,
                "the share of the breaks that columns at the likeliest places give back");
         for (std::int32_t depth = 1; depth <= 14; ++depth) {
             for (std::int32_t sides = 1; sides <= 15 - depth; ++sides) {
