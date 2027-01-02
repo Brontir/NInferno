@@ -376,6 +376,9 @@ def round_facts(pair: dict, tables: dict, registry: dict) -> dict | None:
     target = tables.get(pair["target_repo"])
     if target is None:
         return None
+    meta = target.get("meta", {})
+    if int(meta.get(f"{meta.get('general.architecture', '')}.loop.count", 1) or 1) > 1:
+        return None  # counts each layer once: a looped model's start reads its own file (#2700)
     b, n, experts, used = classes(target)
     out = {"target": with_linears(pass_of(b, n, ["body", "head"], ["experts"], experts, used),
                                   linears(target, ("body", "head", "experts")),
