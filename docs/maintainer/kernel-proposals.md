@@ -414,6 +414,26 @@ length, so the sliding gain alone would overstate the benefit.
 - **Measured.** Final operator comparison across 5 boards in the selected regime,
   1.082x, 1462/1960 at 1.05x or better, 0 below 1.0x, minimum 1.007x. The weakest cell was RTX 5080 CTA K=4096, rows=20.
 
+### Filter dynamic Inkling KV rows from immutable neighbors before a single barrier
+
+- **Regime.** Inkling 2 full-layer K/V conv_pair, 4 through 32 samples and at most 32 token warps per SM across both projections. Preserve any route that already uses the 16-token strip. This targets short prompt segments, stored-prefix verification and the short full-layer calls, for which the static try_conv_prepare does not apply. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The unbounded screen lost some of the benefit above a warp wave. Keep columns*channels <= 512*SM and full warps of channels. Each warp independently acquires the four temporal inputs from the raw projection and ring before any warp writes the filtered plane or replaces the history. Use the existing strip above its crossover on short rings.
+- **Prediction.** 0.30 to 0.75 of prior dynamic time. Seek 3x on retained windows of 16 or more samples, compare all dispatches. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1154 target cases, median stage time moved from
+  3.4258 to 1.7723 us. The geometric mean paired speedup was 2.022x.
+  The confirmation ranged from 1.678x to 2.324x per GPU.
+  1149 cases cleared 1.05x, 0 lost and the weakest reached 1.000x.
+  Both arms passed the independent reference and byte checks.
+  On retained windows of at least 16 samples the confirmation measured 2.746x over 210 cases.
+
 ### Stage an adjacent KV pair before reducing the current pair in Inkling 2 attention
 
 - **Regime.** D128 grouped decode, three Q heads per KV head. Inkling 2
