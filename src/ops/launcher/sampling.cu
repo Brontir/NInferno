@@ -17,6 +17,27 @@ __global__ void increment_token_counts_kernel(const std::int32_t* token_ids, std
     if (index < count) { atomicAdd(&token_counts[token_ids[index]], 1); }
 }
 
+__global__ void increment_token_rows_kernel(const int* ids, int stride, int* counts, int domain,
+                                            TokenCountRows active) {
+    const auto at    = active.entries[blockIdx.y];
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < static_cast<unsigned>(stride)) {
+        const int id = ids[static_cast<std::int64_t>(at.row) * stride + i];
+        atomicAdd(counts + static_cast<std::int64_t>(at.lane) * domain + id, 1);
+    }
+}
+
+void increment_token_rows_launch(const Tensor& token_ids, Tensor& token_counts,
+                                 const TokenCountRows& active, cudaStream_t stream) {
+    const int stride = token_ids.ne[0];
+    const int block  = stride <= 32 ? 32 : 256;
+    const dim3 grid(1 + (stride - 1) / block, active.count);
+    increment_token_rows_kernel<<<grid, block, 0, stream>>>(
+        static_cast<const int*>(token_ids.data), stride, static_cast<int*>(token_counts.data),
+        token_counts.ne[0], active);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 std::size_t sampling_workspace_exact_bytes(std::int32_t token_domain, std::int32_t columns) {
     return make_sampling_workspace_layout(token_domain, columns).bytes;
 }

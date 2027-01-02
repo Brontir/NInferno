@@ -22,6 +22,9 @@ void token_logprobs_launch(const Tensor& logits, const Tensor& sampled, std::int
 void increment_token_counts_launch(const Tensor& token_ids, Tensor& token_counts,
                                    cudaStream_t stream);
 
+void increment_token_rows_launch(const Tensor& token_ids, Tensor& token_counts,
+                                 const TokenCountRows& active, cudaStream_t stream);
+
 [[nodiscard]] std::size_t sampling_workspace_exact_bytes(std::int32_t token_domain,
                                                          std::int32_t columns);
 
