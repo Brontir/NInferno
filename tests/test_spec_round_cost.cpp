@@ -164,9 +164,8 @@ int main() {
         for (const auto mode : {ninferno::ActivationMode::Fast, ninferno::ActivationMode::Exact}) {
             sp::GpuKey start;
             start.activations = mode;
-            expect((sp::card_rates(start).whole_heads == sp::ModeSet::every()) ==
-                       (mode == ninferno::ActivationMode::Exact),
-                   "a start under exact is priced with the whole head (#2721)");
+            expect(sp::card_rates(start).whole_heads == sp::ModeSet{},
+                   "a start with the copy is priced with it, under exact too (525)");
         }
         sp::CardRates full = card;
         full.whole_heads.add(sp::Mode::Mtp);
@@ -450,6 +449,31 @@ int main() {
             return toy_ns(g, rows);
         });
     }
+    // Gemma 4 26B's NVFP4 experts have kernels of their own: an expert is read once a call, past 16
+    // rows at the DRAM's rate, to 16 at what an SM takes in. The same whether a file lists an
+    // expert's gate and up apart or as the one matrix that a converted file stores (525).
+    for (const bool stored : {false, true}) {
+        const auto bank = [](std::int64_t n, std::int64_t k, std::int64_t count) {
+            return sp::LinearGroup{
+                .format = "nvfp4", .n = n, .k = k, .count = count, .expert = true};
+        };
+        sp::RoundFacts gemma       = facts;
+        gemma.target.expert_bytes  = 1e6;
+        gemma.target.expert_params = 2e6;
+        gemma.target.experts       = 128;
+        gemma.target.experts_used  = 8;
+        gemma.target.linears.push_back(stored ? bank(1408, 2816, 128) : bank(704, 2816, 256));
+        gemma.target.linears.push_back(bank(2816, 704, 128));
+        const sp::StepPrices prices(gemma, card);
+        const auto read = [&](std::int32_t rows, double rate) {
+            return 1e6 * sp::moe_read_fraction(gemma.target, rows, 4) / rate;
+        };
+        expect(near(prices.terms(config("mtp:4"), {}, 4)->experts, read(5, 100e9)) &&
+                   near(prices.terms(config("mtp:3"), {}, 4)->experts,
+                        read(4, std::min(100e9, sp::kGemma4SmallBytes * clocks))),
+               std::string("Gemma 4's experts by their bytes, gate and up ") +
+                   (stored ? "stored as one" : "apart"));
+    }
     // The experts a call reads: a token's for one row, fewer more for each further row of the same
     // request than of another one, never past the layer's.
     {
@@ -563,6 +587,7 @@ int main() {
                    sp::format_of_facts("gguf:F16") == sp::format_of_facts("bf16") &&
                    sp::format_of_facts("conv:q4_g64") == QType::Q4_G64_FP16 &&
                    sp::format_of_facts("conv:q8") == QType::Q8_G32_FP16 &&
+                   sp::format_of_facts("fp8") == QType::FP8_E4M3FN_ROW_BF16 &&
                    sp::format_of_facts("gguf:Q4_K").has_value() &&
                    !sp::format_of_facts("gguf:Q9_9"),
                "formats by their names in the facts");

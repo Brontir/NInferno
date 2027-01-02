@@ -210,6 +210,12 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "on the RTX 3090 by 2 %; at 12 to 32 on none of five (RTX 3060, 4070 Ti). Nothing timed at 9 "
      "to 11. No choice of a route: the widths a duel is held at under the rule",
      ""},
+    {"kRingU4ZpExactTokens", Basis::Measured, "generic_ring.h",
+     "inline constexpr std::int32_t kRingU4ZpExactTokens = 32;", 32, "ad104:60sm", "RTX 4070 Ti",
+     "Qwen3.5 4B AWQ in rounds of 32 rows, the mean divergence from exact 0.00127 before the tile "
+     "and 0.00177 with it at eight bits, top-1 98.79 and 98.56 % (ninferno-perplexity, the "
+     "accuracy dial's slice)",
+     ""},
     {"kHalvesApart", Basis::Measured, "generic_select.cpp",
      "constexpr std::uint64_t kHalvesApart = 24ULL << 20;", 24 << 20, "ad102:128sm", "RTX 4090",
      "#2685 and #2690: the ring tile on gates and ups with the halves together and 64 rows apart. "

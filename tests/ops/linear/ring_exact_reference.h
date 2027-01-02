@@ -168,6 +168,15 @@ inline Superblock superblock(const qw::PackedWeight& w, std::int32_t row, std::i
         b.scales.fill(1);
         for (int j = 0; j < 8; ++j) b.d[j] = 0.0625F * half(scale_at + (at * 4 + j / 2) * 2);
         break;
+    case QType::U4_G32_ZP_FP16: // the codes less their group's zero
+    case QType::U4_G128_ZP_FP16:
+        b.block_d = true;
+        b.scales.fill(1);
+        for (int j = 0; j < 8; ++j) {
+            const int blocks = format_facts(q).u4_zp_group / 32;
+            b.d[j]           = half(scale_at + (at * (8 / blocks) + j / blocks) * 2);
+        }
+        break;
     case QType::NVFP4: { // twice the E2M1 codes, of half the E4M3 scale over the row's divisor
         b.grouped             = true;
         const float half_unit = 0.5F * (1.0F / w.weight.weight_scale_divisor);

@@ -83,6 +83,19 @@ constexpr bool rmma_fp8_three_grid(int rows, int sms, int plain, int three) {
 
 [[nodiscard]] bool rmma_fp8_three_takes(const GemmArgs& args);
 
+// NVFP4's tile of eight K warps and 32 columns: the exact profile's from nine tokens on, whose K
+// warps are the same at every width (invariant_rmma). A call of up to 24 tokens runs a tile of 16
+// or 24 columns in its place, which no schedule names: a token's sums depend on the K warps alone,
+// so its bytes are the same (DECISIONS 524).
+constexpr bool rmma_nvfp4_wide_shape(int wm, int wk, int mt, int nt, int cluster) {
+    return wm == 1 && wk == 8 && mt == 1 && nt == 4 && cluster == 1;
+}
+
+// The tiles of eight columns that hold the call.
+constexpr int rmma_nvfp4_tiles(int tokens) {
+    return tokens > 8 && tokens <= 24 ? (tokens + 7) / 8 : 4;
+}
+
 // A substituted board reads the kernel of its release build, even on a host-only build.
 inline bool rmma_fp8_packet_described(int tokens) {
     const auto* d = substituted_device_class();
