@@ -21,6 +21,7 @@ target_sources(ninferno_model_runtime PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/program/lent_prompt.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/decode.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/prefill.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/program/joint_inputs.cu"
   "${CMAKE_CURRENT_LIST_DIR}/program/planning/request_plan.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/speculative/mtp.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/speculative/target_verification.cpp"
