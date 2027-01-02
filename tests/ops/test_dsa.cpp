@@ -582,6 +582,11 @@ int main(int argc, char** argv) {
     run_case(6145, 1, 2079, 190U, false, kHq, true);
     run_case(6145, 1, 2081, 191U, false, kHq, true);
     run_case(24589, 1, 2081, 192U, false, kHq, true);
+    // A cached row covers four or eight stripes per warp, and can
+    // finish in the middle of the final stripe.
+    run_case(3997, 3, 2048, 570U);
+    run_case(4109, 3, 2048, 571U);
+    run_case(8173, 3, 2048, 572U);
     run_case(4096, 3, 2048, 151U);
     run_case(8192, 2, 2048, 157U);
     run_case(8193, 2, 2048, 163U, false, kHq, true);

@@ -606,6 +606,25 @@ Measured against 4f786813b on generated inputs. All / 1.323 / 1.240 / 1.068× / 
   The replay compared residual, normalized, history and partial buffers.
   These are isolated cooperative launches with generated inputs.
 
+### Publish a cached DSA set with a single warp-prefix exchange
+
+- **Regime.** DSA index selection, top-k 2048, single-block, cached selector up to 8192 rows. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/dsa/dsa.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The cached path performs up to eight full-block scans even though each warp knows its accept bits. Give each warp a consecutive run of stripes and publish packed above and equal counts just once. Reuse resident keys and fold preceding ties with a lane ballot.
+- **Prediction.** 0.73 to 0.94 of baseline. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1160 target cases, median stage time moved from
+  6.0720 to 5.6620 us. The geometric mean paired speedup was 1.086x.
+  The confirmation ranged from 1.071x to 1.149x per GPU.
+  830 cases cleared 1.05x, 11 lost and the weakest reached 0.995x.
+  Both arms passed the independent reference and byte checks.
+
 ### Publish DSA stable indices with two warp ballots
 
 - **Regime.** NemoChonk DSA top 2048, 2050 to 8192 visible keys, resident score rows. The gap map has no isolated row for this attention-side
