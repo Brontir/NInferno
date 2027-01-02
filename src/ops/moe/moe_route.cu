@@ -291,8 +291,6 @@ void launch_vote_window(const PlanArgs& a, cudaStream_t stream) {
     CUDA_CHECK(cudaGetLastError());
 }
 
-||||||| parent of 7d66b180a (perf(cuda): build long MoE route maps from 64 disjoint slices)
-
 // Equalize 64 independent segments, keeping every segment
 // large enough to hold the complete expert histogram in slot_of.
 template <int Span>
