@@ -271,8 +271,20 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
         auto scope = workspace.scope();
         auto storage =
             allocate_causal_partials(workspace, 16, width, plan.partition.capacity, batch);
-        const auto p =
+        auto p =
             make_causal_operands(q, rows.positions, out, 0.0625F, envelope.max_visible_keys, 2);
+        // Grouped merges own the final store, including the masked
+        // zero. They preserve sigmoid_mul's intermediate BF16 rounding.
+        if (gate && gate->data && gate->dtype == DType::BF16 && gate->is_contiguous() &&
+            gate->ne[0] == 256 && gate->ne[1] == 16 && gate->ne[2] == width &&
+            gate->ne[3] == batch) {
+            const auto first = reinterpret_cast<std::uintptr_t>(out.data);
+            const auto other = reinterpret_cast<std::uintptr_t>(gate->data);
+            if ((first > other ? first - other : other - first) >= out.bytes()) {
+                p.gate = static_cast<const __nv_bfloat16*>(gate->data);
+                gate   = nullptr;
+            }
+        }
         const auto view = bf16_kv_cache_view<false>(cache, valid, &rows.table_rows);
         switch (plan.instance) {
         case Bf16KvInstance::GroupedDecode:
