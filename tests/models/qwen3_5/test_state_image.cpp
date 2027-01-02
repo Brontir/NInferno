@@ -783,6 +783,70 @@ void test_shared_rings(ninferno::DeviceContext& device, bool fp8) {
     expect(pool.ring_pool_held() == 0, "every page is back");
 }
 
+// A DFlash local ring moves the rows its sequence has written, over the card and through the Host,
+// and leaves what the destination held past them; a full ring moves whole.
+void test_dflash_live_rows(ninferno::DeviceContext& device, bool int8) {
+    constexpr std::uint32_t kCapacity = 100;
+    constexpr std::int32_t kHeads = 3, kDim = 128;
+    ninferno::LayoutBuilder builder;
+    const q36::StateImageSpec spec{.linear       = {.layers = 0, .slot_count = 3},
+                                   .hidden       = 7,
+                                   .dflash_local = q36::DFlashLocalStateSpec{.layers   = 2,
+                                                                             .capacity = kCapacity,
+                                                                             .kv_heads = kHeads,
+                                                                             .head_dim = kDim,
+                                                                             .int8     = int8}};
+    const auto layout = q36::plan_state_image_device_pool(builder, spec);
+    ninferno::DeviceArena arena(builder.finish(256));
+    q36::StateImageDevicePool pool({arena.base(), arena.capacity()}, layout);
+    q36::HostStatePool host(layout.host, 1);
+    const auto key          = host.allocate().value();
+    const std::size_t rows  = pool.dflash_local()->padded_capacity();
+    const std::size_t codes = kDim * (int8 ? 1 : 2), scales = int8 ? kDim / 64 * 2 : 0;
+    const auto check = [&](std::int32_t slot, std::uint32_t live, std::string_view label) {
+        for (std::uint32_t layer = 0; layer < 2; ++layer) {
+            const auto view = pool.dflash_local()->layer_view(layer);
+            for (const auto& [plane, tag] : {std::pair(view.k, 0x30U), std::pair(view.v, 0x40U)}) {
+                const ninferno::Tensor part = plane.slice(3, slot, 1);
+                std::vector<unsigned char> bytes(part.bytes());
+                CUDA_CHECK(
+                    cudaMemcpy(bytes.data(), part.data, bytes.size(), cudaMemcpyDeviceToHost));
+                bool same = bytes.size() == (codes + scales) * rows * kHeads;
+                for (std::size_t i = 0; same && i < bytes.size(); ++i) {
+                    const std::size_t head = codes * rows * kHeads;
+                    const std::size_t row =
+                        i < head ? i / codes % rows : (i - head) / scales % rows;
+                    const unsigned want = live >= kCapacity || row < live ? 0x11U : 0x52U;
+                    same                = bytes[i] == want + tag + layer;
+                }
+                expect(same, label);
+            }
+        }
+    };
+    for (const std::uint32_t frontier : {1U, 64U, 99U, 100U, 350U}) {
+        const std::size_t moved =
+            2U * 2U * (codes + scales) * kHeads * std::min(frontier, kCapacity);
+        const auto whole = q36::state_image_transfer_work(layout.host).payload_bytes;
+        const auto part  = q36::state_image_transfer_work(layout.host, frontier).payload_bytes;
+        expect(frontier < kCapacity ? part >= moved && part < whole : part == whole,
+               "a copy is priced by the rows it moves");
+        fill_slot(pool, 0, 0x11, device.stream);
+        fill_slot(pool, 1, 0x52, device.stream);
+        fill_slot(pool, 2, 0x52, device.stream);
+        pool.copy_slot(0, 1, device.stream, frontier);
+        pool.copy_dflash_local(0, 2, device.stream, frontier);
+        device.synchronize();
+        check(1, frontier, "a DFlash ring copied with its state");
+        check(2, frontier, "a DFlash ring copied alone");
+        pool.copy_to_host(0, host.writable_view(key), device.stream, frontier);
+        fill_slot(pool, 1, 0x52, device.stream);
+        pool.copy_from_host(host.view(key), 1, device.stream, frontier);
+        device.synchronize();
+        check(1, frontier, "a DFlash ring through the Host");
+        check(0, kCapacity, "the source of the copies");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -828,6 +892,8 @@ int main() {
     test_host_roundtrip(true, device);
     test_host_roundtrip(true, device, true);
 
+    test_dflash_live_rows(device, false);
+    test_dflash_live_rows(device, true);
     test_rings(device);
     test_host_roundtrip(false, device, false, true, false);
     test_host_roundtrip(true, device, false, true, true);

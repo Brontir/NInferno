@@ -471,7 +471,8 @@ StateImageDeviceLayout plan_state_image_device_pool(LayoutBuilder& builder,
     return out;
 }
 
-TransferWork state_image_transfer_work(const StateImageHostLayout& layout) {
+TransferWork state_image_transfer_work(const StateImageHostLayout& layout,
+                                       std::optional<std::uint64_t> frontier) {
     std::size_t payload = checked_add(layout.linear_conv.bytes, layout.linear_recurrent.bytes,
                                       "StateImage transfer payload overflow");
     payload             = checked_add(payload, layout.continuation_hidden.bytes,
@@ -483,9 +484,13 @@ TransferWork state_image_transfer_work(const StateImageHostLayout& layout) {
         const std::size_t component_bytes =
             checked_mul(layout.dflash_local_layer_bytes, layout.spec.dflash_local->layers,
                         "StateImage transfer payload overflow");
-        payload = checked_add(
-            payload, checked_mul(component_bytes, 2U, "StateImage transfer payload overflow"),
-            "StateImage transfer payload overflow");
+        const std::uint64_t capacity = layout.spec.dflash_local->capacity;
+        const auto held = static_cast<std::size_t>(std::min(frontier.value_or(capacity), capacity));
+        payload         = checked_add(payload,
+                                      checked_mul(component_bytes / capacity * held, 2U,
+                                                  "StateImage transfer payload overflow"),
+                                      "StateImage transfer payload overflow");
+        if (held == capacity) { payload += 2U * (component_bytes % capacity); }
     }
     // The device plan interleaves a convolution and recurrent plane
     // per layer. Count two DMA commands unless the layer stride exceeds
@@ -1076,7 +1081,7 @@ void StateImageDevicePool::zero_all(cudaStream_t stream) {
 }
 
 void StateImageDevicePool::copy_slot(std::int32_t source, std::int32_t destination,
-                                     cudaStream_t stream) {
+                                     cudaStream_t stream, std::optional<std::uint64_t> frontier) {
     validate_slot(source, slot_count(), "StateImage copy source is out of range");
     validate_slot(destination, slot_count(), "StateImage copy destination is out of range");
     if (source == destination) { return; }
@@ -1095,17 +1100,18 @@ void StateImageDevicePool::copy_slot(std::int32_t source, std::int32_t destinati
             cudaMemcpyAsync(to.data, from.data, to.bytes(), cudaMemcpyDeviceToDevice, stream));
     }
     if (dflash_local_) {
-        dflash_local_->copy_slot_from(*dflash_local_, source, destination, stream);
+        dflash_local_->copy_slot_from(*dflash_local_, source, destination, stream, frontier);
     }
 }
 
 void StateImageDevicePool::copy_dflash_local(std::int32_t source, std::int32_t destination,
-                                             cudaStream_t stream) {
+                                             cudaStream_t stream,
+                                             std::optional<std::uint64_t> frontier) {
     validate_slot(source, slot_count(), "StateImage DFlash copy source is out of range");
     validate_slot(destination, slot_count(), "StateImage DFlash copy destination is out of range");
     if (!dflash_local_) { throw std::logic_error("StateImage has no DFlash local component"); }
     if (source != destination) {
-        dflash_local_->copy_slot_from(*dflash_local_, source, destination, stream);
+        dflash_local_->copy_slot_from(*dflash_local_, source, destination, stream, frontier);
     }
 }
 
@@ -1140,18 +1146,17 @@ void StateImageDevicePool::copy_to_host(std::int32_t source, HostStateImageView 
                                    part.data, part.bytes(), cudaMemcpyDeviceToHost, stream));
     }
     if (dflash_local_) {
+        const auto boxes = dflash_local_->live_boxes(frontier);
         for (std::uint32_t layer = 0; layer < dflash_local_->layer_count(); ++layer) {
             const CyclicKVCacheLayerView view = dflash_local_->layer_view(layer);
-            const Tensor k                    = view.k.slice(3, source, 1);
-            const Tensor v                    = view.v.slice(3, source, 1);
-            CUDA_CHECK(cudaMemcpyAsync(
-                byte_offset(destination.data, host_layout_.dflash_local_k->offset +
-                                                  layer * host_layout_.dflash_local_layer_bytes),
-                k.data, k.bytes(), cudaMemcpyDeviceToHost, stream));
-            CUDA_CHECK(cudaMemcpyAsync(
-                byte_offset(destination.data, host_layout_.dflash_local_v->offset +
-                                                  layer * host_layout_.dflash_local_layer_bytes),
-                v.data, v.bytes(), cudaMemcpyDeviceToHost, stream));
+            const auto keep = [&](const LayoutRegion& region, const Tensor& plane) {
+                copy_boxes(
+                    byte_offset(destination.data,
+                                region.offset + layer * host_layout_.dflash_local_layer_bytes),
+                    plane.slice(3, source, 1).data, boxes, cudaMemcpyDeviceToHost, stream);
+            };
+            keep(*host_layout_.dflash_local_k, view.k);
+            keep(*host_layout_.dflash_local_v, view.v);
         }
     }
     for (std::size_t group = 0; group < rings_.size(); ++group) {
@@ -1194,20 +1199,18 @@ void StateImageDevicePool::copy_from_host(HostStateImageConstView source, std::i
                                    part.bytes(), cudaMemcpyHostToDevice, stream));
     }
     if (dflash_local_) {
+        const auto boxes = dflash_local_->live_boxes(frontier);
         for (std::uint32_t layer = 0; layer < dflash_local_->layer_count(); ++layer) {
             const CyclicKVCacheLayerView view = dflash_local_->layer_view(layer);
-            const Tensor k                    = view.k.slice(3, destination, 1);
-            const Tensor v                    = view.v.slice(3, destination, 1);
-            CUDA_CHECK(cudaMemcpyAsync(
-                k.data,
-                byte_offset(source.data, host_layout_.dflash_local_k->offset +
-                                             layer * host_layout_.dflash_local_layer_bytes),
-                k.bytes(), cudaMemcpyHostToDevice, stream));
-            CUDA_CHECK(cudaMemcpyAsync(
-                v.data,
-                byte_offset(source.data, host_layout_.dflash_local_v->offset +
-                                             layer * host_layout_.dflash_local_layer_bytes),
-                v.bytes(), cudaMemcpyHostToDevice, stream));
+            const auto give = [&](const LayoutRegion& region, const Tensor& plane) {
+                copy_boxes(
+                    plane.slice(3, destination, 1).data,
+                    byte_offset(source.data,
+                                region.offset + layer * host_layout_.dflash_local_layer_bytes),
+                    boxes, cudaMemcpyHostToDevice, stream);
+            };
+            give(*host_layout_.dflash_local_k, view.k);
+            give(*host_layout_.dflash_local_v, view.v);
         }
     }
     for (std::size_t group = 0; group < rings_.size(); ++group) {

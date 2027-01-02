@@ -572,7 +572,9 @@ runtime::ProgramResourceRevision Program::resource_revision() const noexcept {
 
 PhysicalUsageSnapshot Program::physical_usage() const noexcept { return impl_->physical_usage(); }
 
-TransferWork Program::state_copy_work() const noexcept { return impl_->state_copy_work(); }
+TransferWork Program::state_copy_work(std::optional<std::uint64_t> frontier) const noexcept {
+    return impl_->state_copy_work(frontier);
+}
 
 void Program::report_expert_cache(RuntimeStats& out) const noexcept {
     if (const ExpertCache* cache = impl_->model.expert_cache()) { cache->report(out); }

@@ -872,7 +872,8 @@ public:
     }
 
     [[nodiscard]] qwen3_5::PhysicalUsageSnapshot physical_usage() const noexcept;
-    [[nodiscard]] TransferWork state_copy_work() const noexcept;
+    [[nodiscard]] TransferWork
+    state_copy_work(std::optional<std::uint64_t> frontier) const noexcept;
 
     [[nodiscard]] MemorySummary memory_summary() const noexcept;
 
