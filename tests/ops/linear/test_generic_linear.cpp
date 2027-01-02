@@ -3699,6 +3699,10 @@ int main() {
                 if (mins) check(op, 196, 2816, t, true);
             }
         }
+        // Packet preparation, both register bands and the return to shared rows.
+        for (const int k : {1024, 2048, 2112, 2304, 4032, 4096, 4352}) {
+            if (generic::wide_takes_k(f.qtype, k)) check(Op::Linear, 64, k, 39);
+        }
         check(Op::SwiGlu, 196, 2816, generic::kWidePassTokens + 40);
         for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
             failures += check_wide_widths(f, op, 520, 2816, 230, 67U);
