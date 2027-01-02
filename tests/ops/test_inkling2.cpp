@@ -1288,6 +1288,8 @@ int main() {
     failures += conv_batch_case(1024, 8, 2, 65u);
     failures += conv_batch_case(1024, 8, 8, 66u);
     for (int accepted = 1; accepted <= 8; ++accepted) { failures += conv_refused_case(accepted); }
+    failures += control_case(2304, 192, 261u);
+    failures += control_case(2051, 195, 262u);
     failures += control_case(1032, 5, 66u);
     failures += control_case(4096, 2, 67u);
     failures += control_case(4104, 2, 68u);

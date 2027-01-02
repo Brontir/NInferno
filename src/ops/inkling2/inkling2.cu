@@ -688,6 +688,19 @@ __global__ void conv_pair_kernel(ConvPlane key, ConvPlane value, int channels, i
 // ---------------------------------------------------------------------------------------------
 // controller, norm pair
 
+__global__ void control_packet_kernel(const __nv_bfloat162* cur, const __nv_bfloat162* msg,
+                                      const __nv_bfloat162* gain, const __nv_bfloat162* forget,
+                                      __nv_bfloat162* out, std::int64_t pairs) {
+    const std::int64_t i = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x;
+    if (i >= pairs) return;
+    const auto x = __bfloat1622float2(cur[i]);
+    const auto v = __bfloat1622float2(msg[i]);
+    const auto u = __bfloat1622float2(gain[i]);
+    const auto z = __bfloat1622float2(forget[i]);
+    out[i]       = __floats2bfloat162_rn(x.x - tanhf(z.x) * x.x + tanhf(u.x) * v.x,
+                                         x.y - tanhf(z.y) * x.y + tanhf(u.y) * v.y);
+}
+
 __global__ void control_kernel(const __nv_bfloat16* cur, const __nv_bfloat16* msg,
                                const __nv_bfloat16* gain, const __nv_bfloat16* forget,
                                __nv_bfloat16* out, std::int64_t n) {
@@ -1853,11 +1866,26 @@ void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& ga
         need(t->numel() == cur.numel(), op, "every tensor has cur's shape");
     }
     const std::int64_t n = cur.numel();
-    control_kernel<<<static_cast<unsigned>((n + 255) / 256), 256, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(cur.data),
-        static_cast<const __nv_bfloat16*>(message.data),
-        static_cast<const __nv_bfloat16*>(gain.data),
-        static_cast<const __nv_bfloat16*>(forget.data), static_cast<__nv_bfloat16*>(out.data), n);
+    // Keep at least 32 warps per SM when halving the thread count.
+    const auto aligned = [](const Tensor& x) {
+        return reinterpret_cast<std::uintptr_t>(x.data) % alignof(__nv_bfloat162) == 0;
+    };
+    if (n % 2 == 0 && n >= 8LL * 256 * device_class().sms && aligned(cur) && aligned(message) &&
+        aligned(gain) && aligned(forget) && aligned(out)) {
+        control_packet_kernel<<<static_cast<unsigned>((n + 255) / 256), 128, 0, stream>>>(
+            static_cast<const __nv_bfloat162*>(cur.data),
+            static_cast<const __nv_bfloat162*>(message.data),
+            static_cast<const __nv_bfloat162*>(gain.data),
+            static_cast<const __nv_bfloat162*>(forget.data), static_cast<__nv_bfloat162*>(out.data),
+            n / 2);
+    } else {
+        control_kernel<<<static_cast<unsigned>((n + 255) / 256), 256, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(cur.data),
+            static_cast<const __nv_bfloat16*>(message.data),
+            static_cast<const __nv_bfloat16*>(gain.data),
+            static_cast<const __nv_bfloat16*>(forget.data), static_cast<__nv_bfloat16*>(out.data),
+            n);
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
