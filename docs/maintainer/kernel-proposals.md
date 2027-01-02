@@ -4321,6 +4321,22 @@ Unprofiled requests (BAAB) matched 2/2 output hashes and counters. Steady genera
 step measured C1 2.6520 → 2.6525 ms (0.9998×), C4 4.2185 → 4.2025 ms (1.0038×), C8 5.5445 →
 5.5230 ms (1.0039×). Prompt ratios were 1.0028×, 1.0019×.
 
+### Copy disjoint Qwen4 histories and load their state rows together
+
+- **Regime.** Joint Qwen4 prompt on RTX 5090 with independent continued sequences that
+  change destination slots. No gap-map cell. The loop in qwen4_prefill_rows does one
+  device copy per changed slot before loading the saved auxiliary rows.
+- **Law.** Each slot is ten FP32 rows of 8192 values. The last row contains the tokens
+  and indexer tails. On disjoint moves read this row from the original slot, scatter the
+  session into its home, and stripe all full-plane copies beside the load, avoiding a
+  stream dependency between the copied auxiliary row and its subsequent read.
+- **Prediction.** 1.4x or more across two to eight moved slots on RTX 5090 with disjoint
+  sources. Require exact full slots, tokens and ten live tails and aggregate >=1.05x.
+  Reject dependencies, wrong geometry and repeated targets. Report the single move separately.
+
+Measured with two RTX 5090 hosts. 11.653 to 2.287 µs, strict 5.091x across 40
+cases, floor 2.822x, 40 at or above 1.05x, 0 slower. The full group clears the estimate.
+
 ### Read Qwen4 recommit tails directly from the saved round
 
 A partial recommit copies a full slot to its destination, then launches a grid to read the just-copied auxiliary bytes into the working token history and the QSA tail cache. There is one saved slot per row. The second grid can directly read the saved one. Measure combining both grids with disjoint CTAs, and distributing tail layers over copy CTAs. Expect at least 1.2x on one to four rows from an eliminated graph node and less waiting on the memory dependency. Require identical copies, tokens, positions and tail data, a separate byte oracle and >=1.05x across GPUs with both positive and skipped row ids. Report five to eight rows separately.

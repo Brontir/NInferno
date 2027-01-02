@@ -77,13 +77,18 @@ struct Qwen4StatePlace {
     const std::int32_t* slots = nullptr; // device I32 [B]
 };
 
+struct Qwen4Sources {
+    int from[8];
+};
+
 // Before a call: each sequence's working token history (at slots[b]) and its trunk QSA tails (at
 // KV row rows[b]) from the aux row of slot slots[b]. After a call that committed: back into that
 // aux row, or that of `place`; `axes` is the call's RoPE axes (a one-axis position stands for all
 // three). Device I32
 // [B] slots and rows. `mtp`: the MTP block's tail alone, at its own KV rows.
 void qwen4_state_load(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
-                      std::int32_t sequences, cudaStream_t stream, bool mtp = false);
+                      std::int32_t sequences, cudaStream_t stream, bool mtp = false,
+                      const Qwen4Sources* sources = nullptr);
 void qwen4_state_store(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
                        std::int32_t sequences, std::int32_t axes, cudaStream_t stream,
                        bool mtp = false, const Qwen4StatePlace& place = {});
