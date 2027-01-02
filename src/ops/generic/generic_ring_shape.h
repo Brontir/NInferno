@@ -121,9 +121,10 @@ inline constexpr int kRingRoundTokens = 128;
 
 static_assert(ring_round_whole(kRingExact, 48, false) && !ring_round_whole(kRingExact, 56, false) &&
               ring_round_whole(kRingExact, 56, true) && ring_round_whole(kRingExact, 64, false) &&
-              ring_round_whole(kRingExact, 65, false) && ring_round_whole(kRingExact, 128, false) &&
-              !ring_round_whole(kRingExact, 129, true) && ring_round_whole(kRingA8, 64, false) &&
-              !ring_round_whole(kRingA8, 65, true));
+              ring_round_whole(kRingExact, 65, false) &&
+              ring_round_whole(kRingExact, kRingRoundTokens, false) &&
+              !ring_round_whole(kRingExact, kRingRoundTokens + 1, true) &&
+              ring_round_whole(kRingA8, 64, false) && !ring_round_whole(kRingA8, 65, true));
 
 // The tokens of a call's next pass, with `left` of them to go: all of them where one tile takes
 // them, else those of the tile of kRingMaxColumns. A 16-bit tile past those columns saves a read

@@ -223,6 +223,11 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "and Q5_K's stages of 128 rows 98.7 of a block's 99 KiB. The last pass of a call takes them "
      "where that saves a pass (ring_next_pass)",
      ""},
+    {"kRingRoundTokens", Basis::Structural, "generic_ring_shape.h",
+     "inline constexpr int kRingRoundTokens = 128;", 128, "none recorded", "none recorded",
+     "the widest round a start makes, eight sequences of sixteen tokens: past it a call is no "
+     "round's (ring_round_whole, decision 493)",
+     ""},
     {"kRingVerifyQuarters", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
      "inline constexpr int kRingVerifyQuarters = 7;", 7, "ad102:128sm, gb203:70sm",
      "RTX 4090, RTX 5070 Ti",
