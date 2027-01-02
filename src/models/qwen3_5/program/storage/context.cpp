@@ -1920,7 +1920,7 @@ bool ProgramImpl::move_checkpoints_for_rings(std::uint32_t pages) {
     }
     if (moves.empty()) { return false; }
     CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
-    if (state_store->copying_ahead()) { end_copy_ahead(); }
+    end_copies_ahead();
     publish_checkpoint_moves(moves);
     advance_resource_revision();
     return true;

@@ -928,9 +928,9 @@ ReleaseResult ProgramImpl::release_shared_prefix(SharedPrefixHandle&& handle) no
 }
 
 void ProgramImpl::fail_all_cleanup() noexcept {
-    if (state_store && state_store->copying_ahead()) {
-        (void)cudaStreamSynchronize(device.transfer_stream); // it writes into the Host pool
-        state_store->end_copy_ahead();
+    if (state_store && state_store->copying_ahead() != 0) {
+        (void)cudaStreamSynchronize(copy_ahead_stream_->get()); // they write into the Host pool
+        while (state_store->copying_ahead() != 0) { state_store->end_copy_ahead(); }
     }
     pending_transaction_.reset();
     if (auto* transaction = std::get_if<ActiveCaptureTransaction>(&context_transaction_)) {

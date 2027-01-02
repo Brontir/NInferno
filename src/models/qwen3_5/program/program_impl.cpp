@@ -103,7 +103,6 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                                                              sizeof(qwen3_5::DFlashDecodeEgress))
                       : std::nullopt),
       context_source_ready_(device_in), context_completion_(device_in),
-      copy_ahead_completion_(device_in), copy_ahead_timer_(device_in, device_in.transfer_stream),
       speculative_tail_ready_(device_in),
       context_transfer_timers_{CudaEventTimer(device_in, device_in.transfer_stream),
                                CudaEventTimer(device_in, device_in.transfer_stream),
@@ -237,13 +236,16 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     if (host_memory && to_pin.states + to_pin.kv != 0) {
         require_host_tier_fits(to_pin, *host_memory);
     }
-    // The room for a copy ahead of need, one image beyond the tier: where the host can spare it
-    // too.
+    // The room for copies ahead of need, beyond the tier: an image for each request served at once,
+    // or as many as the host can spare too.
     const HostTierBytes tier{.states = host_state_total, .kv = host_kv_total};
-    const bool spare_state =
-        !host_memory ||
-        fits_beside_host_tier(host_image_bytes, tier,
-                              tier.states + tier.kv - to_pin.states - to_pin.kv, *host_memory);
+    std::uint32_t spare_states = max_concurrency;
+    while (spare_states != 0 && host_memory &&
+           !fits_beside_host_tier(host_image_bytes * spare_states, tier,
+                                  tier.states + tier.kv - to_pin.states - to_pin.kv,
+                                  *host_memory)) {
+        --spare_states;
+    }
     if (plan.context_cache.host_state_slots != 0) {
         const std::uint64_t host_state_bytes =
             static_cast<std::uint64_t>(state_images->host_layout().image_bytes) *
@@ -252,7 +254,13 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                                            StartupProgressUnit::Bytes, host_state_bytes);
         host_state_images = std::make_unique<qwen3_5::HostStatePool>(
             state_images->host_layout(), plan.context_cache.host_state_slots,
-            std::move(host_pins.states), spare_state);
+            std::move(host_pins.states), spare_states);
+        if (host_state_images->spares() != 0) { copy_ahead_stream_.emplace(device_in); }
+        for (std::uint32_t copy = 0; copy < host_state_images->spares(); ++copy) {
+            copy_ahead_clocks_.push_back(
+                {.completion = CudaCompletionEvent(device_in),
+                 .timer      = CudaEventTimer(device_in, copy_ahead_stream_->get())});
+        }
         host_state_phase.complete(host_state_bytes, host_state_bytes);
     }
     const std::uint64_t logical_state_capacity =
@@ -558,6 +566,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
 }
 
 ProgramImpl::~ProgramImpl() noexcept {
+    if (copy_ahead_stream_) { (void)cudaStreamSynchronize(copy_ahead_stream_->get()); }
     if (device.transfer_stream != nullptr) { (void)cudaStreamSynchronize(device.transfer_stream); }
     if (device.stream != nullptr) { (void)cudaStreamSynchronize(device.stream); }
 }
@@ -804,9 +813,9 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
     }
 }
 
-void ProgramImpl::order_transfers() {
+void ProgramImpl::order_transfers(cudaStream_t stream) {
     context_source_ready_.record(device.stream);
-    context_source_ready_.wait(device.transfer_stream);
+    context_source_ready_.wait(stream);
 }
 
 void ProgramImpl::start_context_transfer_timer(runtime::ContextResourceClass resource) {

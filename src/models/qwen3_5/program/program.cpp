@@ -527,7 +527,9 @@ ReleaseResult Program::release_shared_prefix(SharedPrefixHandle&& shared) noexce
 
 void Program::fail_all_cleanup() noexcept { impl_->fail_all_cleanup(); }
 
-void Program::copy_checkpoint_ahead() { impl_->copy_checkpoint_ahead(); }
+void Program::copy_checkpoints_ahead(std::uint32_t requests) {
+    impl_->copy_checkpoints_ahead(requests);
+}
 
 void Program::report_copies_ahead(RuntimeStats& out) const noexcept {
     impl_->report_copies_ahead(out);
