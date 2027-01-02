@@ -66,9 +66,9 @@ public:
                       drafter ? drafter->weights().feature_projection.weight.k : 0,
                   .max_positions      = static_cast<std::uint64_t>(c_.max_positions),
                   .dflash_block_width = drafter != nullptr,
-                  .copy_rounds    = qwen3_5::detail::family_copy_rounds(StateFamily::Inkling2),
-                  .joined_prefill = family_joins_prefill(StateFamily::Inkling2),
-                  .joint_prompts  = true} {
+                  .copy_rounds        = qwen3_5::detail::family_copy_rounds(StateFamily::Inkling2),
+                  .joined_prefill     = family_joins_prefill(StateFamily::Inkling2),
+                  .joint_prompts      = true} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_rows) {
             throw std::invalid_argument("Inkling 2 public token domain exceeds the head's rows");
         }
@@ -337,8 +337,8 @@ private:
         return out;
     }
 
-    // Where the convolution states of a prompt's `tokens` in a call go: up to the first capture that
-    // the call runs past into the sequence's own slot, then into the slots set aside for what
+    // Where the convolution states of a prompt's `tokens` in a call go: up to the first capture
+    // that the call runs past into the sequence's own slot, then into the slots set aside for what
     // follows (PrefillContext::passed_frontiers).
     [[nodiscard]] std::vector<ConvPiece> conv_pieces(program::PrefillContext& state,
                                                      std::uint32_t tokens) const {
@@ -442,9 +442,8 @@ program::PrefillChunkResult Inkling2Execution::prefill_text_chunk(
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
     {
         auto scope = core.work.scope();
-        const Tensor normed =
-            pass_.forward(core.work, device_ids, positions, {.parts = parts}, s,
-                          tap ? &*tap : nullptr);
+        const Tensor normed = pass_.forward(core.work, device_ids, positions, {.parts = parts}, s,
+                                            tap ? &*tap : nullptr);
         CUDA_CHECK(
             cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
     }

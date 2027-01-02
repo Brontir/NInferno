@@ -97,21 +97,22 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                            tap->sink.ne[1] != n)) {
         throw std::invalid_argument("inkling2: a tap names every visit and the final norm");
     }
+
     // What keeps a state runs a span of columns at a time: the whole call of B rows, or one prompt
     // of several. Its convolutions run by piece.
     struct Piece {
         std::span<const ops::Inkling2ConvState> conv;
         std::int32_t slot, first, columns; // columns of the call
     };
+
     struct Span {
         std::span<const ops::Gemma4KvLayer> kv;
         std::vector<Piece> pieces;
         std::int32_t first, columns, row_tokens; // T of its B rows
     };
+
     std::vector<Span> spans;
-    if (bound.parts.empty()) {
-        spans.push_back({bound.kv, {{bound.conv, 0, 0, n}}, 0, n, n / B});
-    }
+    if (bound.parts.empty()) { spans.push_back({bound.kv, {{bound.conv, 0, 0, n}}, 0, n, n / B}); }
     for (std::int32_t at = 0; const PromptPart& part : bound.parts) {
         Span span{part.kv, {}, at, 0, 0};
         for (const ConvPiece& piece : part.pieces) {
@@ -412,10 +413,9 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                 c_.log_scale_floor, full,        append ? &kv : nullptr, T};
             const Piece& all = span.pieces.front();
             if (span.pieces.size() > 1 ||
-                !ops::try_inkling2_conv_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip, at,
-                                                prep, T, L.key_conv, L.value_conv,
-                                                conv_at(all, v.slot, 0), conv_at(all, v.slot, KV),
-                                                s)) {
+                !ops::try_inkling2_conv_prepare(
+                    q3, k3, v3, r3, L.query_clip, L.relative_clip, at, prep, T, L.key_conv,
+                    L.value_conv, conv_at(all, v.slot, 0), conv_at(all, v.slot, KV), s)) {
                 if (full && ktaps.data == nullptr) {
                     ktaps = tmp(Hkv * c_.conv_taps), vtaps = tmp(Hkv * c_.conv_taps);
                     project(hk, L.key_taps, ktaps, work, s);
@@ -471,7 +471,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         see("node_84", attn);
         const bool start = v.layer % c_.block_size == 0;
         Tensor x         = start ? attn : P(kX);
-        const bool add = !start && !observe;
+        const bool add   = !start && !observe;
         filter(attn, L.output_conv, v.slot, 2 * KV, add ? x : attn, add ? &cur : nullptr);
         see("ffn_inp-0", attn);
 
@@ -522,9 +522,9 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                 see("ffn_moe_out-0", y);
                 filter(y, L.ffn_conv, v.slot, 2 * KV + H, out, &x);
             } else {
-                const Span& all    = spans.front();
-                const auto rows    = all.row_tokens;
-                Tensor residual    = columns_of(x, H, 0, rows), to = columns_of(out, H, 0, rows);
+                const Span& all = spans.front();
+                const auto rows = all.row_tokens;
+                Tensor residual = columns_of(x, H, 0, rows), to = columns_of(out, H, 0, rows);
                 ops::inkling2_moe_conv(fn, L.moe, L.moe_config, y, scratch, L.ffn_conv,
                                        conv_at(all.pieces.front(), v.slot, 2 * KV + H), residual,
                                        to, s);
