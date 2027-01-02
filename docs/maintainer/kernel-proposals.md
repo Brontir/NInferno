@@ -5402,6 +5402,30 @@ Measured against 09c65fda6 on generated inputs. All / 7.359 / 5.371 / 1.370× / 
   lowest primary ratio was 0.949x on RTX 5090 at `131072_131072_4_0_0`. Other confirmation
   groups include collision 1.322x (0/100 slower, minimum 1.209x).
 
+### Read head bias four aligned entries at a time (vector)
+
+- **Regime.** Pruned BF16 head_bar_kernel with positive bias in every request and 196608..262144
+  rows. Include negative-only, absent, offset and mixed bias inputs, all rank and geometry
+  controls from the first bias trial.
+- **Counted law.** The first bias trial reduced time by over 3x, but had a small regression on
+  some devices with no bias. Read eight separated vectors at a time and preserve scalar prefix
+  and tail access. Keep the existing selection sequence to reduce register and control-flow
+  impact on unbiased requests.
+- **Prediction.** Target 3x for positive bias with no material impact on unbiased requests.
+- **Check.** Check published norms, bars and state against the incumbent. Detect positive
+  outputs by independent host scan, compare the full bias table and force unaligned tails, NaN
+  and mixed requests. Require exact results and a conservative gain of 5% across the primary
+  grid on at least two GPUs. Reject repeatable control regressions above 2% in the aggregate.
+  Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 172.475 to 44.227 us, 3.900x paired and 3.895x
+  against the faster stock repeat. 480/480 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 2.187x on RTX 4060 Ti at `196608_4096_32_3_0`. Other confirmation
+  groups include mixed 3.880x paired and 3.875x strict (0/96 slower, minimum 2.796x), negative
+  5.565x paired and 5.552x strict (0/192 slower, minimum 2.927x), offset 3.915x paired and
+  3.909x strict (0/96 slower, minimum 2.542x), plain 1.014x paired and 1.008x strict (88/192
+  slower, minimum 0.977x), short 1.137x paired and 1.123x strict (10/88 slower, minimum
+  0.981x).
+
 ### Issue aligned BF16 key and value packets before projected prefix rotation
 
 - **Regime.** DFlash D64 and D128 BF16 projected prefixes, standalone and grouped on flat rings or pages. The gap map has no isolated row for this attention-side
