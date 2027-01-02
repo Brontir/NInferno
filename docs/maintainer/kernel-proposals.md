@@ -4296,6 +4296,29 @@ Keep the original byte, gain and round-value acceptance.
 
 - A/B for slot ranking on RTX 2070, RTX 3070, RTX 3090, RTX 4090 and RTX 5090. At 256 or more slots, 8, 32 and 64 assignments, the planner ran 1.1974–1.8872× as fast by device and width. 165/165 graphs cleared 5% against the faster of #2358 and #2375. Below 256 slots the aggregate was 1.0868×, worst 0.9510× on RTX 5090, 8 assignments and 17 slots (4.522 → 4.752 µs). Full hits were 0.9994× on this holdout. A Turing screen showed a full-hit regression in a combined binary. With the production translation unit in separate processes the all-hit planner and stage groups were 1.0004–1.0008× against #2375. An independent stable sort checked routing and the copied bytes. No transfer or model timing.
 
+### Normalize the first DFlash layer directly from a decoded mask row
+
+- **Regime.** Qwen DFlash and shared block draft, 2048 to 8192 hidden features divisible by 128
+  when dense, or up to 4096 for Q6/Q8. Widths 2 through 16 with full and clipped positions. The
+  graph must have no intervening normalization. Use the existing two launches for FP8 and wide
+  quantized rows.
+- **Counted law.** The first screen found large conversion pressure for FP8 and for long
+  quantized rows with more than four quartet decode passes. Keep a single CTA per column with
+  shared redistribution to the exact plain RMS lanes. Retain the rounded residual as a separate
+  output. Avoid the second launch and global read without depending on the GPU name.
+- **Prediction.** Expect more than twenty percent in aggregate. The two-launch controls should
+  remain neutral.
+- **Check.** Bitwise residual, normalized state, ids, positions and valid lengths against
+  current launches. CPU checks of table decoding, RMS and signed BF16 references. Include wide
+  quantized and FP8 controls and both clipped and full positions. Require exact results and a
+  conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
+  control regressions above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 2.835 to 2.294 us, 1.236x paired and 1.226x
+  against the faster stock repeat. 3899/4000 primary cells reached 1.05x, 26 were slower. The
+  lowest primary ratio was 0.875x on RTX 3060 at `4096_1_16_1_8`. Other confirmation groups
+  include fp8 1.000x paired and 0.994x strict (1391/1760 slower, minimum 0.944x), long 1.000x
+  paired and 0.994x strict (1026/1280 slower, minimum 0.952x).
+
 ### Widen a padded expert input with a single cooperative copy
 
 - **Regime.** Nemotron-H IQ3_XXS can have a 2688-value BF16 input and a gate/up

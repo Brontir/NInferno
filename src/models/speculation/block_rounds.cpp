@@ -688,10 +688,16 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
     Tensor hn              = work.alloc(DType::BF16, {h, columns});
     const auto normed_rows = target_.draft_embedding_norm();
     const bool behind_norm = normed_rows.weight.data != nullptr;
-    ops::full_masked_embedding(anchors, frontiers, valid, dc.mask_token, target_.draft_table(), ids,
-                               positions, behind_norm ? hn : residual, s);
-    if (behind_norm) { ops::rmsnorm(hn, normed_rows.weight, normed_rows.eps, false, residual, s); }
-    ops::rmsnorm(residual, dw.layers.front().input_norm, eps, false, hn, s);
+    if (behind_norm || !ops::try_masked_embedding_rms(
+                           anchors, frontiers, valid, dc.mask_token, target_.draft_table(), ids,
+                           positions, residual, dw.layers.front().input_norm, hn, eps, true, s)) {
+        ops::full_masked_embedding(anchors, frontiers, valid, dc.mask_token, target_.draft_table(),
+                                   ids, positions, behind_norm ? hn : residual, s);
+        if (behind_norm) {
+            ops::rmsnorm(hn, normed_rows.weight, normed_rows.eps, false, residual, s);
+        }
+        ops::rmsnorm(residual, dw.layers.front().input_norm, eps, false, hn, s);
+    }
 
     const auto depth    = static_cast<std::int32_t>(k);
     const bool sum_tail = !dc.dflash2 && h >= 512 && h <= ops::kRmsnormSumMaxWidth && h % 8 == 0;

@@ -331,9 +331,9 @@ bool try_embedding_norm(const Tensor& ids, const Weight& table, float scale, con
 
 namespace {
 
-void build_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor valid_columns,
-                            std::int32_t mask_id, const Weight& table, Tensor& ids,
-                            Tensor& positions, Tensor& out, bool full, cudaStream_t stream) {
+void validate_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor valid_columns,
+                               std::int32_t mask_id, Tensor& ids, Tensor& positions, Tensor& out,
+                               bool full) {
     detail::validate_masked_block(anchors, lengths, valid_columns, mask_id, ids, positions);
     if (full && (overlaps(valid_columns, anchors) || overlaps(valid_columns, lengths))) {
         throw std::invalid_argument("full_masked_embedding: extent overlaps input");
@@ -346,6 +346,13 @@ void build_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor
         overlaps(out, valid_columns)) {
         throw std::invalid_argument("masked_embedding: invalid or overlapping output");
     }
+}
+
+void build_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor valid_columns,
+                            std::int32_t mask_id, const Weight& table, Tensor& ids,
+                            Tensor& positions, Tensor& out, bool full, cudaStream_t stream) {
+    validate_masked_embedding(anchors, lengths, valid_columns, mask_id, ids, positions, out, full);
+    const Tensor flat_ids = ids.view({ids.ne[0] * ids.ne[1]});
     const auto bases =
         reinterpret_cast<std::uintptr_t>(out.data) | reinterpret_cast<std::uintptr_t>(table.qdata);
     if (table.qtype == QType::BF16 && out.ne[0] % 8 == 0 && bases % 16 == 0) {
@@ -379,6 +386,56 @@ void build_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor
 }
 
 } // namespace
+
+bool try_masked_embedding_rms(const Tensor& anchors, const Tensor& lengths, Tensor& valid_columns,
+                              std::int32_t mask_id, const Weight& table, Tensor& ids,
+                              Tensor& positions, Tensor& out, const Tensor& gain, Tensor& normed,
+                              float eps, bool full, cudaStream_t stream) {
+    const int d      = out.ne[0];
+    const bool dense = table.qtype == QType::BF16;
+    const bool q6    = table.qtype == QType::Q6_G64_FP16;
+    if (!(dense || q6 || table.qtype == QType::Q8_G32_FP16) || d < 2048 ||
+        d > (dense ? 8192 : 4096) || d % 128 || ids.ne[0] < 2 || !std::isfinite(eps) || eps <= 0 ||
+        !table.qdata ||
+        !aligned_to(table.qdata, dense ? 8
+                                 : q6  ? 2
+                                       : 4))
+        return false;
+    validate_masked_embedding(anchors, lengths, valid_columns, mask_id, ids, positions, out, full);
+    const auto plane = [&](const Tensor& x, int cols) {
+        return x.data && x.dtype == DType::BF16 && x.is_contiguous() && x.ne[0] == d &&
+               x.ne[1] == cols && x.ne[2] == 1 && x.ne[3] == 1 && aligned_to(x.data, 4);
+    };
+    if (!plane(gain, 1) || !plane(normed, out.ne[1]) || !aligned_to(out.data, 4) ||
+        overlaps(gain, normed) || overlaps(gain, out) || overlaps(gain, ids) ||
+        overlaps(gain, positions) || (full && overlaps(gain, valid_columns)) ||
+        overlaps(normed, out) || overlaps(normed, ids) || overlaps(normed, positions) ||
+        overlaps(normed, anchors) || overlaps(normed, lengths) || overlaps(normed, valid_columns))
+        return false;
+    if (dense)
+        require_dense_metadata(table, out);
+    else if (q6)
+        require_q6_metadata(table, out);
+    else
+        require_q8_metadata(table, out);
+    const auto values = std::size_t(table.shape[0]) * d;
+    const auto writes = [&](const void* ptr, std::size_t size) {
+        const auto touches = [&](const Tensor& x) {
+            return overlaps(ptr, size, x.data, x.bytes());
+        };
+        return touches(normed) || touches(out) || touches(ids) || touches(positions) ||
+               (full && touches(valid_columns));
+    };
+    if (writes(table.qdata, dense ? 2 * values
+                            : q6  ? values / 2
+                                  : values) ||
+        (q6 && writes(table.qhigh, values / 4)) ||
+        (!dense && writes(table.scales, 2 * values / (q6 ? 64 : 32))))
+        return false;
+    detail::masked_rms_launch(anchors, lengths, valid_columns, mask_id, table, ids, positions, out,
+                              gain, normed, eps, full, stream);
+    return true;
+}
 
 void masked_embedding(const Tensor& anchors, const Tensor& lengths, const Tensor& valid_columns,
                       std::int32_t mask_id, const Weight& table, Tensor& ids, Tensor& positions,

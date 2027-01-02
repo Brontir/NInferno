@@ -795,6 +795,69 @@ int test_q8_gemma4() {
     return failures;
 }
 
+int masked_rms_case(const Weight& table, int d, bool full) {
+    constexpr int width = 8, batch = 2;
+    constexpr float eps = 1.e-6F;
+    auto anchors = to_device(std::vector<int>{1, 2}), lengths = to_device(std::vector<int>{21, 31});
+    auto live = to_device(std::vector<int>{3, 1});
+    std::vector<float> gains(d);
+    fill_uniform(gains, 419, -1.5F, 1.5F);
+    auto gain = to_device_bf16(gains);
+    Tensor a(anchors.p, DType::I32, {batch}), l(lengths.p, DType::I32, {batch}),
+        v(live.p, DType::I32, {batch});
+    Tensor w(gain.p, DType::BF16, {d});
+    GuardedDeviceBuffer ii(width * batch * 4), pp(width * batch * 4), yy(d * width * batch * 2),
+        nn(d * width * batch * 2);
+    Tensor ids(ii.data(), DType::I32, {width, batch}), pos(pp.data(), DType::I32, {width, batch});
+    Tensor y(yy.data(), DType::BF16, {d, width * batch}),
+        n(nn.data(), DType::BF16, {d, width * batch});
+    if (full)
+        ops::full_masked_embedding(a, l, v, 6, table, ids, pos, y, nullptr);
+    else
+        ops::masked_embedding(a, l, v, 6, table, ids, pos, y, nullptr);
+    ops::rmsnorm(y, w, eps, false, n, nullptr);
+    cuda_synchronize();
+    auto old      = guarded_to_host<std::uint16_t>(nn, d * width * batch);
+    auto residual = guarded_to_host<std::uint16_t>(yy, d * width * batch);
+    nn.fill(0x5d);
+    yy.fill(0x2a);
+    if (ops::try_masked_embedding_rms(a, l, v, 6, table, ids, pos, y, w, y, eps, full, nullptr))
+        return 1;
+    const bool joined =
+        ops::try_masked_embedding_rms(a, l, v, 6, table, ids, pos, y, w, n, eps, full, nullptr);
+    cuda_synchronize();
+    if (joined != (table.qtype == QType::BF16 || d <= 4096)) return 1;
+    if (!joined) return 0;
+    return verify_exact("masked RMS", guarded_to_host<std::uint16_t>(nn, old.size()), old) +
+           verify_exact("masked residual", guarded_to_host<std::uint16_t>(yy, residual.size()),
+                        residual) +
+           nn.verify_guards("masked RMS") + yy.verify_guards("masked residual");
+}
+
+int test_masked_rms() {
+    int failures = 0;
+    for (int d : {2048, 2816, 4096, 5120}) {
+        Q8Table q8(d, 7, {1, 2, 6});
+        Q6Table q6(d, 7, {1, 2, 6});
+        std::vector<float> weights(7 * d);
+        fill_uniform(weights, 428, -1.F, 1.F);
+        auto data = to_device_bf16(weights);
+        Weight dense{};
+        dense.qtype    = QType::BF16;
+        dense.layout   = QuantLayout::Contiguous;
+        dense.qdata    = data.p;
+        dense.ndim     = 2;
+        dense.shape[0] = 7;
+        dense.shape[1] = d;
+        for (bool full : {true, false}) {
+            failures += masked_rms_case(q6.weight(), d, full);
+            failures += masked_rms_case(q8.weight(), d, full);
+            failures += masked_rms_case(dense, d, full);
+        }
+    }
+    return failures;
+}
+
 int test_fp8() {
     Fp8Table table;
     int failures = 0;
@@ -971,6 +1034,7 @@ int main() {
         failures += test_q6();
         failures += test_q8();
         failures += test_q8_gemma4();
+        failures += test_masked_rms();
         failures += test_fp8();
     } catch (const std::exception& error) {
         std::cerr << "embedding test exception: " << error.what() << '\n';
