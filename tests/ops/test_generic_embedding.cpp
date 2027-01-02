@@ -79,6 +79,13 @@ int main() {
         errors += gather(f.q, 768, 1);
         errors += gather(f.q, 768, 342);
     }
+    for (QType q : {QType::Q3_G64_FP16, QType::Q3_G128_FP16}) {
+        errors += gather(q, 2048, 127);
+        errors += gather(q, 2048, 128);
+        errors += gather(q, 2816, 192);
+        errors += gather(q, 4096, 128, 4);
+        errors += gather(q, 2048, 128, 2);
+    }
     errors += gather(QType::GGML_Q4_K, 5120, 7, 1);
     errors += gather(QType::GGML_IQ2_XS, 2048, 128, 2);
     for (QType q : {QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_S}) {
