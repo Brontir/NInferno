@@ -379,7 +379,8 @@ void TextContext::append_row_parts(const PrefillRow& row, std::int32_t column) {
             throw std::logic_error(
                 "a joint prefill row past a checkpoint has no state for its end");
         }
-        passed_states_ = row.passed_states;
+        passed_states_  = row.passed_states;
+        passed_history_ = row.passed_history;
     }
     if (!ops::invariant_routes_active()) { cut_at(row.execution_frontiers); }
     std::sort(ends.begin(), ends.end());
@@ -395,6 +396,63 @@ void TextContext::append_row_parts(const PrefillRow& row, std::int32_t column) {
              .destination = row.state_destination_slot});
         source = -1;
     }
+}
+
+void TextContext::cut_qwen4_pieces(std::span<const std::int32_t> context) {
+    q4_pieces_.clear();
+    cudaStream_t s         = ctx_.stream;
+    const auto& state      = q4_state();
+    const auto ngram       = static_cast<std::size_t>(parameters_.qwen4->ple_hash.ngram);
+    const auto device_word = [&](std::int32_t value) {
+        Tensor out = work_.alloc(DType::I32, {1});
+        ops::set_i32_scalar(out, value, s);
+        return out;
+    };
+    std::int32_t begin = 0;
+    std::size_t row    = 0; // one more than the sequence's place in attended_rows_
+    bool first         = false;
+    for (std::size_t at = 0; at < prefill_parts_.size(); ++at) {
+        const PrefillPart& part = prefill_parts_[at];
+        if (part.source >= 0) {
+            ++row;
+            first = true;
+        }
+        if (at + 1 != prefill_parts_.size() && prefill_parts_[at + 1].state == part.state &&
+            prefill_parts_[at + 1].source < 0) {
+            continue;
+        }
+        Qwen4Piece piece;
+        piece.begin = begin;
+        piece.end   = part.end;
+        piece.home  = part.destination;
+        piece.first = first;
+        piece.plane = static_cast<float*>(part.state < 0 ? state.conv_history.data
+                                                         : passed_history_.data);
+        if (piece.plane == nullptr) {
+            throw std::logic_error("Qwen4: a call past a checkpoint has no state plane for its end");
+        }
+        piece.slot      = part.state < 0 ? part.destination : part.state;
+        piece.home_id   = device_word(piece.home);
+        piece.slot_id   = device_word(piece.slot);
+        piece.count_id  = device_word(piece.end - piece.begin);
+        piece.table_row = !attended_rows_.empty() ? attended_rows_[row - 1].table_row
+                          : active_kv_table_rows_ != nullptr
+                              ? active_kv_table_rows_->view({1})
+                              : Tensor(io_.text_kv_table_row).view({1});
+        for (std::size_t back = 0; back < std::min<std::size_t>(ngram, 2); ++back) {
+            piece.tokens[back] = context[ngram * (static_cast<std::size_t>(piece.end) - 1) + back];
+        }
+        q4_pieces_.push_back(piece);
+        begin = part.end;
+        first = false;
+    }
+}
+
+void TextContext::qwen4_store_piece(const Qwen4Piece& piece, const Tensor& table_row,
+                                    std::int32_t axes, bool mtp) {
+    qwen4_state_store(q4_state(), static_cast<const std::int32_t*>(piece.home_id.data), table_row, 1,
+                      axes, ctx_.stream, mtp,
+                      {piece.plane, static_cast<const std::int32_t*>(piece.slot_id.data)});
 }
 
 void TextContext::set_gdn_state_action(GdnStateAction action,
@@ -628,10 +686,22 @@ void TextContext::mtp_prefill_chunk(const Tensor& ids, const Tensor& hidden,
                  input_embeddings != nullptr ? &embeddings : nullptr,
                  positions.slice(0, first, count), rope);
         };
-        const int read = final_chunk ? 1 : 0;
-        part(0, T - read,
-             [&](const Tensor& i, const Tensor& h, const Tensor* e, const Tensor& at,
-                 const Tensor& rope) { qwen4_mtp_append(i, h, e, at, rope); });
+        const auto append = [&](const Tensor& i, const Tensor& h, const Tensor* e, const Tensor& at,
+                                const Tensor& rope) { qwen4_mtp_append(i, h, e, at, rope); };
+        const int read    = final_chunk ? 1 : 0;
+        // A call past a capture appends up to it first: the tail there is the checkpoint's.
+        ScopedValue<const Qwen4Piece*> piece_binding(q4_mtp_piece_, nullptr);
+        ScopedValue<bool> held(q4_mtp_tail_held_, false);
+        int first = 0;
+        for (const Qwen4Piece& piece : q4_mtp_pieces_) {
+            q4_mtp_piece_ = &piece;
+            if (&piece == &q4_mtp_pieces_.back()) { break; }
+            part(first, piece.end - first, append);
+            q4_mtp_tail_held_ = true;
+            first             = piece.end;
+        }
+        part(first, T - read - first, append);
+        q4_mtp_tail_held_ = q4_mtp_tail_held_ || (!q4_mtp_pieces_.empty() && T - read != first);
         part(T - read, read,
              [&](const Tensor& i, const Tensor& h, const Tensor* e, const Tensor& at,
                  const Tensor& rope) {
@@ -1768,15 +1838,7 @@ void TextContext::qwen4_qsa_attend(const Qwen4IndexerParameters& indexer, std::i
 
 void TextContext::qwen4_qsa_commit(std::int32_t columns, const Tensor& committed,
                                    ops::Qwen4QsaCount count) {
-    if (attended_rows_.empty()) {
-        qwen4_qsa_commit(qwen4_qsa_rows(columns), 0, committed, count);
-        return;
-    }
-    for (std::size_t r = 0; r < attended_rows_.size(); ++r) {
-        const AttendedRow& row = attended_rows_[r];
-        qwen4_qsa_commit(qwen4_qsa_rows(row), row.begin,
-                         committed.slice(0, static_cast<std::int32_t>(r), 1), count);
-    }
+    qwen4_qsa_commit(qwen4_qsa_rows(columns), 0, committed, count);
 }
 
 void TextContext::qwen4_qsa_commit(const Qwen4QsaRowsView& view, std::int32_t begin,
@@ -1875,7 +1937,7 @@ void TextContext::qwen4_mtp_append(const Tensor& ids, const Tensor& hidden,
     ScopedPositions rope_binding(active_rope_positions_, rope_positions);
     const auto view = qwen4_qsa_rows(T, true);
     const auto axes = view.rows.rope_positions.ne[2];
-    if (q4_mtp_slots_ != nullptr) {
+    if (q4_mtp_slots_ != nullptr && !q4_mtp_tail_held_) {
         qwen4_state_load(q4_state(), static_cast<const std::int32_t*>(q4_mtp_slots_->data),
                          view.rows.table_rows, view.batch, s, true);
     }
@@ -1892,7 +1954,9 @@ void TextContext::qwen4_mtp_append(const Tensor& ids, const Tensor& hidden,
         {indexer->query_norm, indexer->key_norm, eps, config_.rope_parameters->rope_theta},
         view.rows, caches[0], queries, s);
     ops::qwen4_qsa_commit(keys, caches, view.rows, *q4_mtp_committed_, s);
-    if (q4_mtp_slots_ != nullptr) {
+    if (q4_mtp_piece_ != nullptr) {
+        qwen4_store_piece(*q4_mtp_piece_, view.rows.table_rows, axes, true);
+    } else if (q4_mtp_slots_ != nullptr) {
         qwen4_state_store(q4_state(), static_cast<const std::int32_t*>(q4_mtp_slots_->data),
                           view.rows.table_rows, view.batch, axes, s, true);
     }
@@ -1924,7 +1988,7 @@ void TextContext::qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden,
                           : commit ? work_.alloc(DType::BF16, {ops::kQwen4QsaIndexDim, T})
                                    : Tensor{};
     const auto mtp_rows = qwen4_qsa_rows(T, true);
-    if (qsa && q4_mtp_slots_ != nullptr) {
+    if (qsa && q4_mtp_slots_ != nullptr && !q4_mtp_tail_held_) {
         qwen4_state_load(q4_state(), static_cast<const std::int32_t*>(q4_mtp_slots_->data),
                          mtp_rows.rows.table_rows, mtp_rows.batch, s, true);
     }
@@ -1956,7 +2020,9 @@ void TextContext::qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden,
             q4_mtp_index_keys_.view({ops::kQwen4QsaIndexDim, view.width, view.batch})};
         const ops::Qwen4QsaIndexCache caches[1] = {qwen4_qsa_cache(0, true, axes)};
         ops::qwen4_qsa_commit(keys, caches, view.rows, *q4_mtp_committed_, s);
-        if (q4_mtp_slots_ != nullptr) {
+        if (q4_mtp_piece_ != nullptr) {
+            qwen4_store_piece(*q4_mtp_piece_, view.rows.table_rows, axes, true);
+        } else if (q4_mtp_slots_ != nullptr) {
             qwen4_state_store(q4_state(), static_cast<const std::int32_t*>(q4_mtp_slots_->data),
                               view.rows.table_rows, view.batch, axes, s, true);
         }
@@ -2102,18 +2168,29 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
     Tensor ws           = work_.alloc(DType::FP32, {static_cast<std::int32_t>((ws_bytes + 3) / 4)});
     Tensor res          = residual.view({h, dimension(config_.qwen4->hc.count), T});
     dump(residual, T, "ple_in", s);
-    if (attended_rows_.empty()) {
+    if (q4_pieces_.empty()) {
         ops::qwen4_ple_post(key, value, res, res, pp.post, call.state, call.round,
                             call.rows_per_sequence, call.sequences, ws, s);
     }
-    // A joint call: each sequence's columns behind its own convolution history.
-    for (const AttendedRow& row : attended_rows_) {
-        auto state    = call.state;
-        state.data    = call.state.data + call.state.slot_stride * row.state_slot;
-        Tensor of_row = res.slice(2, row.begin, row.count);
-        ops::qwen4_ple_post(key.slice(1, row.begin, row.count),
-                            value.slice(1, row.begin, row.count), of_row, of_row, pp.post, state,
-                            call.round, row.count, 1, ws, s);
+    // By piece: each behind its sequence's convolution history, or what the piece before it left.
+    for (std::size_t i = 0; i < q4_pieces_.size(); ++i) {
+        const Qwen4Piece& piece = q4_pieces_[i];
+        auto state              = call.state;
+        state.data              = piece.plane + call.state.slot_stride * piece.slot;
+        if (!piece.first) {
+            const Qwen4Piece& before = q4_pieces_[i - 1];
+            const auto& history      = q4_state().conv_history;
+            CUDA_CHECK(cudaMemcpyAsync(state.data,
+                                       before.plane + call.state.slot_stride * before.slot,
+                                       static_cast<std::size_t>(history.ne[0]) *
+                                           static_cast<std::size_t>(q4_state().conv_rows) *
+                                           sizeof(float),
+                                       cudaMemcpyDeviceToDevice, s));
+        }
+        const std::int32_t count = piece.end - piece.begin;
+        Tensor of_piece          = res.slice(2, piece.begin, count);
+        ops::qwen4_ple_post(key.slice(1, piece.begin, count), value.slice(1, piece.begin, count),
+                            of_piece, of_piece, pp.post, state, call.round, count, 1, ws, s);
     }
     dump(residual, T, "ple_res", s);
 }
@@ -2275,8 +2352,22 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
         tap.capture_layer(static_cast<int>(parameters_.text.layers.size()) - 1, hidden, s);
     }
     if (carried != nullptr) { qwen4_residual_to_bf16(res[cur], *carried, s); }
-    if (qsa_committed != nullptr && qwen4_qsa_available()) {
+    if (qsa_committed != nullptr && qwen4_qsa_available() && q4_pieces_.empty()) {
         qwen4_qsa_commit(T, *qsa_committed, ops::Qwen4QsaCount::Rows);
+    }
+    auto* history = static_cast<std::int32_t*>(q4_state().token_history.data);
+    for (const Qwen4Piece& piece : q4_pieces_) {
+        if (qwen4_qsa_available()) {
+            AttendedRow row;
+            row.begin     = piece.begin;
+            row.count     = piece.end - piece.begin;
+            row.table_row = piece.table_row;
+            qwen4_qsa_commit(qwen4_qsa_rows(row), piece.begin, piece.count_id,
+                             ops::Qwen4QsaCount::Rows);
+        }
+        CUDA_CHECK(cudaMemcpyAsync(history + 2 * piece.home, piece.tokens, sizeof(piece.tokens),
+                                   cudaMemcpyHostToDevice, s));
+        qwen4_store_piece(piece, piece.table_row, 1, false);
     }
     q4_index_keys_ = Tensor{};
 }
@@ -2518,6 +2609,12 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 const auto state_rows = qwen4_qsa_rows(len);
                 const auto* slot_ptr  = static_cast<const std::int32_t*>(state_slot.data);
                 qwen4_state_load(q4_state(), slot_ptr, state_rows.rows.table_rows, 1, s);
+                q4_pieces_.clear();
+                if (std::any_of(prefill_parts_.begin(), prefill_parts_.end(),
+                                [](const PrefillPart& part) { return part.state >= 0; })) {
+                    cut_qwen4_pieces(ple_context_host);
+                }
+                q4_mtp_pieces_ = q4_pieces_;
                 Qwen4PleCall call;
                 call.tokens.context    = static_cast<const std::int32_t*>(context.data);
                 call.state.data        = conv + stride * linear_state_destination_slot_;
@@ -2534,8 +2631,10 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 CUDA_CHECK(cudaMemcpyAsync(hist + 2 * linear_state_destination_slot_,
                                            ple_token_tail, sizeof(ple_token_tail),
                                            cudaMemcpyHostToDevice, s));
-                qwen4_state_store(q4_state(), slot_ptr, state_rows.rows.table_rows, 1,
-                                  state_rows.rows.rope_positions.ne[2], s);
+                if (q4_pieces_.empty()) {
+                    qwen4_state_store(q4_state(), slot_ptr, state_rows.rows.table_rows, 1,
+                                      state_rows.rows.rope_positions.ne[2], s);
+                }
             } else {
                 run_layers(x, Phase::Prefill, tap);
             }
@@ -2698,7 +2797,7 @@ void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x
     const int len   = x.ne[1];
     const int ngram = parameters_.qwen4->ple_hash.ngram;
     std::vector<std::int32_t> tokens; // each column's n-gram: itself, then those before it
-    std::vector<std::int32_t> slots, counts;
+    std::vector<std::int32_t> slots;
     tokens.reserve(static_cast<std::size_t>(ngram) * len);
     for (const PrefillRow& row : rows) {
         for (std::uint32_t at = row.begin; at < row.begin + row.tokens; ++at) {
@@ -2709,42 +2808,32 @@ void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x
             }
         }
         slots.push_back(row.state_destination_slot);
-        counts.push_back(static_cast<std::int32_t>(row.tokens));
     }
     const auto count = static_cast<std::int32_t>(rows.size());
     Tensor context   = work_.alloc(DType::I32, {ngram * len});
     Tensor slot_ids  = work_.alloc(DType::I32, {count});
-    Tensor committed = work_.alloc(DType::I32, {count});
     copy_from_host(tokens.data(), context, s);
     copy_from_host(slots.data(), slot_ids, s);
-    copy_from_host(counts.data(), committed, s);
     const auto stride =
         static_cast<std::int64_t>(state.conv_history.ne[0]) * state.conv_history.ne[1];
     auto* conv = static_cast<float*>(state.conv_history.data);
     for (const PrefillRow& row : rows) {
         if (row.state_source_slot == row.state_destination_slot) { continue; }
-        CUDA_CHECK(cudaMemcpyAsync(
-            conv + stride * row.state_destination_slot, conv + stride * row.state_source_slot,
-            static_cast<std::size_t>(stride) * sizeof(float), cudaMemcpyDeviceToDevice, s));
+        CUDA_CHECK(cudaMemcpyAsync(conv + stride * row.state_destination_slot,
+                                   conv + stride * row.state_source_slot,
+                                   static_cast<std::size_t>(stride) * sizeof(float),
+                                   cudaMemcpyDeviceToDevice, s));
     }
-    const auto* slot_ptr = static_cast<const std::int32_t*>(slot_ids.data);
-    qwen4_state_load(state, slot_ptr, table_rows, count, s);
+    qwen4_state_load(state, static_cast<const std::int32_t*>(slot_ids.data), table_rows, count, s);
+    cut_qwen4_pieces(tokens);
     Qwen4PleCall call;
     call.tokens.context    = static_cast<const std::int32_t*>(context.data);
     call.state.data        = conv;
     call.state.slot_stride = stride;
     call.rows_per_sequence = len;
     call.sequences         = 1;
-    qwen4_forward(x, Phase::Prefill, tap, call, hidden, &carried, &committed);
-    auto* history = static_cast<std::int32_t*>(state.token_history.data);
-    for (std::size_t r = 0, end = 0; r < rows.size(); ++r) {
-        end += static_cast<std::size_t>(ngram) * rows[r].tokens;
-        const std::int32_t* last   = tokens.data() + end - ngram;
-        const std::int32_t tail[2] = {last[0], ngram > 1 ? last[1] : -1};
-        CUDA_CHECK(cudaMemcpyAsync(history + 2 * rows[r].state_destination_slot, tail, sizeof(tail),
-                                   cudaMemcpyHostToDevice, s));
-    }
-    qwen4_state_store(state, slot_ptr, table_rows, count, 1, s);
+    const Tensor every     = q4_state().ones.slice(0, 0, 1); // the pieces carry their own counts
+    qwen4_forward(x, Phase::Prefill, tap, call, hidden, &carried, &every);
 }
 
 template <class Tap>
@@ -2810,8 +2899,7 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
                                   .count     = static_cast<std::int32_t>(rows[r].tokens),
                                   .table_row = table_rows.slice(0, static_cast<std::int32_t>(r), 1),
                                   .envelope  = {keys, keys},
-                                  .dense     = 0,
-                                  .state_slot = rows[r].state_destination_slot});
+                                  .dense     = 0});
     }
     ScopedPositions scoped_cache(active_cache_positions_, positions);
     ScopedPositions scoped_rope(active_rope_positions_, rope_positions);
@@ -2905,6 +2993,13 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
             if (config_.qwen4) {
                 backend_row = work_.alloc(DType::I32, {1});
                 copy_from_host(&row.backend_kv_table_row, backend_row, s);
+            }
+            q4_mtp_pieces_.clear();
+            for (Qwen4Piece piece : q4_pieces_) {
+                if (piece.begin < span.begin || piece.end > span.begin + span.count) { continue; }
+                piece.begin -= span.begin;
+                piece.end -= span.begin;
+                q4_mtp_pieces_.push_back(piece);
             }
             ScopedValue<const Tensor*> own_row(active_backend_kv_table_rows_,
                                                config_.qwen4 ? &backend_row
