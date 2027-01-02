@@ -171,6 +171,7 @@ struct RequestRecord {
     std::optional<BeginSummary> begin;
     std::vector<TokenId> generated;
     std::uint32_t injected = 0; // of `generated`: committed by the Engine without a decode
+    std::uint32_t dictated = 0; // of `injected`: the end that the constraint left no choice about
     // Aligned with `generated` when the request asked (options.execution.sampling.logprobs >= 0);
     // a stream has published the first published_logprobs.
     std::vector<GeneratedLogprob> logprobs;
