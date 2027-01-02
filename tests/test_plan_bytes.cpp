@@ -865,11 +865,13 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                 // In the drafter's tree, or one row's copy alone at least.
                 const ninferno::models::CopyRounds rounds =
                     detail::family_copy_rounds(s.family.family);
-                const bool tree = rounds != ninferno::models::CopyRounds::None &&
+                const bool drafts = spec != SpeculativeBackend::None;
+                const bool tree   = drafts && rounds != ninferno::models::CopyRounds::None &&
                                   (spec == SpeculativeBackend::Mtp ||
                                    detail::family_side_drafts(s.family.family));
-                const bool copies = tree || (rounds == ninferno::models::CopyRounds::Alone &&
-                                             spec != SpeculativeBackend::Mtp);
+                const bool copies =
+                    tree || (drafts && rounds == ninferno::models::CopyRounds::Alone &&
+                             spec != SpeculativeBackend::Mtp);
                 for (const std::uint32_t cached : {0U, 2U}) {
                     const std::uint32_t logical = rt::plan_context_pages(32768);
                     const std::uint32_t low     = std::max(logical, concurrency);
