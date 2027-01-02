@@ -782,6 +782,31 @@ Measured against 4f786813b on generated inputs. All / 10.119 / 7.069 / 1.431× /
   groups include offset 1.000x paired and 0.998x strict (77/105 slower, minimum 0.986x), short
   1.000x paired and 0.994x strict (334/460 slower, minimum 0.884x).
 
+### Reuse the score shortlist workspace for radix merging
+
+- **Regime.** ProgramImpl scoring slabs on 128 to 1024 columns, 131072 through 262144 finite
+  BF16 rows, K=32 plus K=1,8,64. Same fixed grid, concentrated, flat, cutoff and short controls
+  as the independent-buffer trial.
+- **Counted law.** Independent storage for 2048 row ids, the 256 winners and radix sorting
+  raised the footprint from 8 to 35 KiB per block. That left just two resident blocks on smaller
+  devices and slowed low-selectivity controls. Collect keys into registers, synchronize once and
+  reuse the list buffer for radix sort. Keep the original fallback separate and leave short
+  grids untouched.
+- **Prediction.** Target 3x on ordinary full scoring slabs and reduce the earlier tails while
+  retaining the same ranking algorithm.
+- **Check.** Require exact values against the original and a sorted CPU FP64 oracle for ids,
+  window truncation, ties and gathered values. Repeat seed and provide results on all controls,
+  including slower cases. Require exact results and a conservative gain of 5% across the primary
+  grid on at least two GPUs. Reject repeatable control regressions above 2% in the aggregate.
+  Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 1481.743 to 332.202 us, 4.464x paired and 4.417x
+  against the faster stock repeat. 114/116 primary cells reached 1.05x, 2 were slower. The
+  lowest primary ratio was 0.997x on RTX 3060 at `131072_131072_128_4_1`. Other confirmation
+  groups include pruned 1.682x paired and 1.675x strict (18/44 slower, minimum 0.622x), short
+  1.000x paired and 0.996x strict (878/1000 slower, minimum 0.894x), skew 1.564x paired and
+  1.553x strict (14/44 slower, minimum 0.712x), tie 2.387x paired and 2.379x strict (0/44
+  slower, minimum 1.045x).
+
 ### Match one causal KV column stripe with one table ballot
 
 - **Regime.** Four through thirty-two scheduled causal cache moves with a fixed-width plane fitting a 256-thread stripe. The gap map has no isolated row for this attention-side
