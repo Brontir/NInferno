@@ -1530,6 +1530,89 @@ __global__ void cpu_merge_kernel(const void* mailbox, std::size_t y_offset, cons
     }
 }
 
+// A tiled prompt has no jobs yet. Its smaller banks can hold the
+// 32 partial histograms in 16 KiB, even for an incomplete final stripe.
+__global__ __launch_bounds__(256) void count_tiled_routes(StageArgs a) {
+    pdl::trigger_dependents();
+    __shared__ unsigned hist[256];
+    const int tid = threadIdx.x;
+    hist[tid]     = 0;
+    pdl::wait_for_dependencies();
+    __syncthreads();
+#pragma unroll 4
+    for (int i = blockIdx.x * 256 + tid; i < a.assignments; i += 32 * 256) {
+        atomicAdd(hist + a.ids[i], 1U);
+    }
+    __syncthreads();
+    static_assert(32 * 256 * sizeof(unsigned short) <= kStagePlanBytes);
+    static_cast<unsigned short*>(a.plan)[blockIdx.x * 256 + tid] = hist[tid];
+}
+
+__global__ __launch_bounds__(512) void rank_tiled_routes(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int tid = threadIdx.x, e = tid >> 1;
+    const auto* bins = static_cast<const unsigned short*>(a.plan);
+    int own          = 0;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) own += bins[i * 512 + tid];
+    // Two coalesced half-sums, one in each half of this CTA.
+    __shared__ int halfs[512];
+    __shared__ int scores[256];
+    halfs[tid] = own;
+    __syncthreads();
+    own               = halfs[e] + halfs[e + 256];
+    const auto* code  = own ? a.tables[0][e] : nullptr;
+    const bool miss   = own && !(code >= a.arena_begin && code < a.arena_end);
+    const int key     = miss ? (own << 8) + 255 - e : 0;
+    const bool leader = (tid & 1) == 0;
+    if (leader) scores[e] = key;
+    // The full CTA has finished reading plan scratch before any output.
+    const int touched = __syncthreads_count(own && leader);
+    const int missed  = __syncthreads_count(miss && leader);
+    auto* plan        = static_cast<StagePlan*>(a.plan);
+    if (!tid) {
+        plan->count = min(missed, a.staging_slots);
+        if (a.stats) {
+            auto* s = a.stats + (a.admits ? 0 : 4);
+            ++s[0];
+            s[1] += touched;
+            s[2] += missed;
+        }
+    }
+
+    // Each lane checks a disjoint half. The priority suffix breaks
+    // ties in expert order. No serial search for the next-best slot.
+    int rank = 0;
+#pragma unroll
+    for (int i = 0; i < 128; i += 32) {
+        unsigned mask = 0;
+#pragma unroll
+        for (int j = 0; j < 32; ++j) {
+            const int other = scores[(tid & 1) * 128 + i + j];
+            mask |= unsigned(other > key) << j;
+        }
+        rank += __popc(mask);
+    }
+    rank += __shfl_xor_sync(0xffffffffu, rank, 1);
+    if (!own || !leader) return;
+    const bool copy = miss && rank < a.staging_slots;
+    auto* dst       = copy ? a.staging + static_cast<std::size_t>(rank) * a.slot_bytes : nullptr;
+    if (copy) plan->dst[rank] = dst;
+#pragma unroll
+    for (int q = 0; q < kExpertPlanes; ++q) {
+        if (q >= a.planes) continue;
+        const int row   = q % 3 * a.experts + e;
+        const auto* ptr = a.tables[q / 3][row];
+        if (copy) {
+            const auto* src    = bank_plane(a, q, e);
+            plan->src[rank][q] = src;
+            ptr                = src ? dst + a.at[q] : nullptr;
+        }
+        a.out[q / 3][row] = ptr;
+    }
+}
+
 // Widen to the expert bank's K without a separate tail memset.
 // Each input and output row has a multiple of eight BF16 values.
 constexpr int kPadThreads = 128;
@@ -1604,6 +1687,22 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream,
                                stage_copy_kernel, args));
         return;
     }
+    // A top-eight prompt here has already crossed the offload tile
+    // boundary. No per-tile job list is available to recover counts.
+    // 32 stripes of 256 lanes keep each partial count at most 4096.
+    if (args.top_k == 8 && args.experts == 256 && args.assignments > 8 * kMoeOffloadTile &&
+        args.assignments <= 131072 && !args.mailbox && (!args.cache.slots || !args.admits) &&
+        !args.fetch && !args.prestage_slot_of && !args.prestage && args.out[0] && args.out[1] &&
+        (args.planes == 6 || (args.planes == 9 && args.out[2]))) {
+        CUDA_CHECK(
+            pdl::launch({dim3(32), dim3(256), 0, stream}, pdl, false, count_tiled_routes, args));
+        CUDA_CHECK(
+            pdl::launch({dim3(1), dim3(512), 0, stream}, pdl, false, rank_tiled_routes, args));
+        CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
+                               stage_copy_kernel, args));
+        return;
+    }
+
     // Programmatic dependents where the device has them (sm_90+): each kernel lets its consumer
     // be scheduled at its start, so the plan, the copy and the expert GEMM after them do not each
     // wait out a launch (#1572).
