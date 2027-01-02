@@ -15,6 +15,7 @@
 #include "core/device_class.h"
 #include "core/machine_facts.h"
 #include "core/weight_walk_shape.h"
+#include "ops/generic/generic_ring_shape.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_analyzer.h"
 #include "ops/generic/selector_facts.h"
@@ -74,7 +75,7 @@ std::map<int, int> check_int4_zero_points(int& failures) {
         const DeviceClass board = generic::board_device_class(
             generic::registry_facts_board(row.name.c_str(), row.pci_device_id));
         const int arch = board.compute_capability();
-        if (!generic::ga10x_cc(board.major, board.minor)) continue;
+        if (arch != 86 && arch != 89 && arch < 120) continue;
         ++asked[arch];
         const ScopedDeviceClass scoped(board);
         for (const QType qtype : {QType::U4_G32_ZP_FP16, QType::U4_G128_ZP_FP16}) {
