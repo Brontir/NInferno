@@ -370,7 +370,7 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
     const cudaStream_t s     = device_.stream;
     std::int32_t t           = ids.ne[0];
     const std::int32_t batch = kv.batch;
-    const auto bound = [&](std::span<const ops::Gemma4KvLayer> layers) {
+    const auto bound         = [&](std::span<const ops::Gemma4KvLayer> layers) {
         return static_cast<std::int32_t>(layers.size()) == c_.layers;
     };
     if (batch < 1 || t % batch != 0 || (kv.parts.empty() && !bound(kv.layers))) {
@@ -566,7 +566,7 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
             prep.join_previous = qkv_released;
             prep.positions    = pos;
             if (kv.places != nullptr) { prep.places = *kv.places; }
-            prep.q_out        = work_.alloc(DType::BF16, {d, c_.query_heads, t});
+            prep.q_out = work_.alloc(DType::BF16, {d, c_.query_heads, t});
             // The decode graph stays one chain: prefetching the output projection's weights into
             // L2 on a side branch forked here measured 0.4-1.1 % slower (RTX 5090, a 30B NVFP4
             // model), since any fork widens every kernel boundary of the layer and the GEMM gains

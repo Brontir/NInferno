@@ -153,8 +153,8 @@ struct JointPrefillInputs {
     core.work.reset();
     const auto upload = [&](const std::vector<std::int32_t>& host) {
         Tensor device = core.work.alloc(DType::I32, {static_cast<std::int32_t>(host.size())});
-        CUDA_CHECK(cudaMemcpyAsync(device.data, host.data(), device.bytes(), cudaMemcpyHostToDevice,
-                                   s));
+        CUDA_CHECK(
+            cudaMemcpyAsync(device.data, host.data(), device.bytes(), cudaMemcpyHostToDevice, s));
         return device;
     };
     out.ids         = upload(ids);
@@ -208,8 +208,8 @@ std::int32_t finish_joint_prefill(std::span<const JointPrefillRow> rows, const T
     head(core.work, out.hidden.slice(1, 0, taking), logits);
     ops::suppress_tokens(logits, core.model.traits().suppressed_tokens, s);
     Tensor positions = core.work.alloc(DType::I32, {taking});
-    CUDA_CHECK(cudaMemcpyAsync(positions.data, ends.data(), positions.bytes(),
-                               cudaMemcpyHostToDevice, s));
+    CUDA_CHECK(
+        cudaMemcpyAsync(positions.data, ends.data(), positions.bytes(), cudaMemcpyHostToDevice, s));
     std::int32_t taken = 0;
     for (const JointPrefillRow& row : rows) {
         if (!row.finalizes()) { continue; }

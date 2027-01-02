@@ -412,12 +412,11 @@ void DenseExecution::prefill_joint(std::span<program::JointPrefillRow> rows) con
     const auto& cache = rows.front().state.text_cache;
     for (std::size_t r = 0; r < rows.size(); ++r) {
         const auto at = static_cast<std::int32_t>(r);
-        parts.push_back({.layers  = bindings(cache, core.state_images,
-                                             cache.batch_layer_view(0).block_tables,
-                                             call.table_rows.slice(0, at, 1),
-                                             call.state_slots.slice(0, at, 1)),
-                         .columns = static_cast<std::int32_t>(rows[r].tokens),
-                         .max_visible_keys = rows[r].state.text_kv_base + rows[r].tokens});
+        parts.push_back(
+            {.layers  = bindings(cache, core.state_images, cache.batch_layer_view(0).block_tables,
+                                 call.table_rows.slice(0, at, 1), call.state_slots.slice(0, at, 1)),
+             .columns = static_cast<std::int32_t>(rows[r].tokens),
+             .max_visible_keys = rows[r].state.text_kv_base + rows[r].tokens});
     }
     const std::int32_t t = call.ids.ne[0];
     std::optional<FeatureTap> tap;
@@ -435,10 +434,9 @@ void DenseExecution::prefill_joint(std::span<program::JointPrefillRow> rows) con
             cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
     }
     if (tap) {
-        program::append_joint_prefill_context(rows, tap->sink, call.positions,
-                                              [this](auto&... args) {
-                                                  append_prefill_context(args...);
-                                              });
+        program::append_joint_prefill_context(
+            rows, tap->sink, call.positions,
+            [this](auto&... args) { append_prefill_context(args...); });
     }
     program::finish_joint_prefill(
         rows, hidden, traits_.public_tokens,
