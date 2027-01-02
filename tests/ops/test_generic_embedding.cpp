@@ -84,6 +84,12 @@ int main() {
             continue;
         errors += gather(f.q, 768, 1);
         errors += gather(f.q, 768, 342);
+        if (f.q == QType::FP8_E4M3FN_ROW_F32 || f.q == QType::FP8_E4M3FN_B128_F32) {
+            // Pair and quartet code paths on opposite sides of the launch boundary.
+            errors += gather(f.q, 4096, 63);
+            errors += gather(f.q, 4096, 64);
+            errors += gather(f.q, 2816, 128, 2);
+        }
     }
     for (QType q : {QType::Q3_G64_FP16, QType::Q3_G128_FP16}) {
         errors += gather(q, 2048, 127);

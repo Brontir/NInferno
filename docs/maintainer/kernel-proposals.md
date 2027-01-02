@@ -3133,6 +3133,29 @@ Measured against 81784a18b on generated inputs. All / 3.446 / 3.050 / 1.130× / 
   weak cells and avoid changing dispatch on a repeatable regression.
 - **Final comparison.** 1.209x, 268/288 at 1.05x or better, 7 below 1.0x, minimum 0.991x. Weakest RTX 4060 Ti fp8block K=16384, rows=768.
 
+### Widen pairs of E4M3 codes without a native FP8 conversion softh
+
+- **Regime.** Generic row-F32 and B128-F32 E4M3 input tables. Devices without native FP8 pair
+  widening, prefill starting at the established 512 four-value CTAs. Short prompts and native
+  FP8 devices as controls.
+- **Counted law.** Scalar software casts include special-case normalization on pre-Ada devices.
+  Decode two adjacent bytes directly via the existing pair widening, restore both reserved NaNs,
+  and keep the original float scale multiplication. Avoid extra packets and preserve the
+  original gather geometry.
+- **Prediction.** Expect more than 20 percent faster prefill on devices without the native
+  conversion. Native devices compile the existing branch.
+- **Check.** Vary width, token count, row locality and destination alignment. Include every E4M3
+  bit pattern. Compare every BF16 word to both the production result and scalar CPU decode.
+  Include at least two older GPUs and native-conversion controls. Require exact results and a
+  conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
+  control regressions above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 3 GPUs gave 9.887 to 6.305 us, 1.570x paired and 1.559x
+  against the faster stock repeat. 1546/1548 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.028x on RTX 3090 at `5376_2_512_1_8616`. Other confirmation
+  groups include native 1.000x paired and 0.982x strict (566/632 slower, minimum 0.901x),
+  offset 1.384x paired and 1.374x strict (0/84 slower, minimum 1.048x), short 1.306x paired
+  and 1.297x strict (0/264 slower, minimum 1.091x).
+
 ### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
 - **Process breach, stated first.** The tile was built and timed before this entry existed (codex
   review of #1263). One prediction was written in the session notes before the first A/B (below);

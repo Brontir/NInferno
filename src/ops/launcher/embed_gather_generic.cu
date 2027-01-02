@@ -357,6 +357,22 @@ __global__ void embed_gather_packed_kernel(const std::int32_t* ids, generic::Gem
     const int row   = ids[t];
     auto* dst       = out + t * a.k + k;
     const auto pair = [&](int i) {
+// NINFERNO-SPECIAL(arch:sm89): Native E4M3 widening starts on
+// Ada. Avoid scalar software conversion where it is unavailable.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+        if constexpr (Codec == WeightCodec::Fp8RowF32 || Codec == WeightCodec::Fp8B128) {
+            const auto* src     = a.codes + static_cast<std::int64_t>(row) * a.k + i;
+            const unsigned word = unsigned(src[0]) | (unsigned(src[1]) << 8);
+            const float scale   = Codec == WeightCodec::Fp8RowF32
+                                      ? generic::Fp8RowF32Decoder::row_scale(a, row)
+                                      : generic::Fp8B128Decoder::block_scale(a, row, i);
+            const auto x        = __half22float2(e4m3x2_to_half2_bits(word));
+            // The bitwise decoder widens a reserved NaN to +/-480.
+            const float u = (word & 127u) == 127u ? __uint_as_float(0x7fffffffu) : x.x;
+            const float v = ((word >> 8) & 127u) == 127u ? __uint_as_float(0x7fffffffu) : x.y;
+            return __floats2bfloat162_rn(u * scale, v * scale);
+        }
+#endif
         return __floats2bfloat162_rn(generic::decode_element(a, Codec, row, i),
                                      generic::decode_element(a, Codec, row, i + 1));
     };
