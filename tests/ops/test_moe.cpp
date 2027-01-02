@@ -715,6 +715,16 @@ int check_shared_gate() {
             std::vector<std::uint16_t> x(33 * k);
             for (auto& v : x)
                 v = exact ? dyadic() : to_bf16((static_cast<int>(rng() % 2001) - 1000) / 1000.0);
+            // Make a transposition or exchange of adjacent splits visible.
+            // These exact dyadic lanes exercise both ends of each 32-value step.
+            if (exact) {
+                for (int t = 0; t < 33; ++t) {
+                    for (int i = 0; i + 63 < k; i += 64) {
+                        x[t * k + i]      = to_bf16((t + 1) / 64.0);
+                        x[t * k + i + 63] = to_bf16(-(t + 1) / 128.0);
+                    }
+                }
+            }
             std::array<std::uint16_t, 33> oracle{};
             if (exact) {
                 for (int j = 0; j < 33; ++j) {
