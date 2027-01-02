@@ -102,6 +102,57 @@ __global__ __launch_bounds__(Flat ? kFlatThreads : 256) void moe_w4a8_quantize_k
     }
 }
 
+#ifndef NINFERNO_WITHOUT_NVFP4
+// Four lanes take contiguous parts of one G32 block. Using a row
+// dimension keeps the padded tail of an MXFP4 expert out of the input.
+__global__ __launch_bounds__(96) void packed_mx8(const __nv_bfloat16* __restrict__ x, int ldx,
+                                                 int k, int ld, std::int8_t* __restrict__ codes,
+                                                 float* __restrict__ scales) {
+    const auto row = static_cast<std::int64_t>(blockIdx.y);
+    const int b    = blockIdx.x * 24 + threadIdx.x / 4;
+    if (b >= ld / 32) return;
+    const int lane    = threadIdx.x & 3;
+    const auto task   = row * (ld / 32) + b;
+    unsigned words[2] = {}, e = 0;
+    if (b < k / 32) {
+        const auto* p          = x + row * ldx + 32 * b + lane * 8;
+        const auto a           = *reinterpret_cast<const uint4*>(p);
+        const unsigned data[4] = {a.x, a.y, a.z, a.w};
+        float2 v[4];
+        float most = 0.0F;
+#    pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            v[i] =
+                make_float2(__uint_as_float(data[i] << 16), __uint_as_float(data[i] & 0xffff0000U));
+            most = fmaxf(most, fmaxf(fabsf(v[i].x), fabsf(v[i].y)));
+        }
+        const unsigned mask = 15U << (threadIdx.x & 28);
+        most                = fmaxf(most, __shfl_xor_sync(mask, most, 2, 4));
+        most                = fmaxf(most, __shfl_xor_sync(mask, most, 1, 4));
+        if (most > 0.0F) {
+            const unsigned bits = __float_as_uint(most * (1.0F / 448.0F));
+            e                   = max(1U, min(253U, (bits >> 23) + ((bits & 0x7fffffU) != 0)));
+            const float inv     = __uint_as_float((254U - e) << 23);
+            const auto two      = [&](int i) {
+                return static_cast<unsigned>(__nv_cvt_float2_to_fp8x2(
+                    make_float2(v[i].x * inv, v[i].y * inv), __NV_SATFINITE, __NV_E4M3));
+            };
+            words[0] = two(0) | (two(1) << 16);
+            words[1] = two(2) | (two(3) << 16);
+        }
+    }
+    *reinterpret_cast<uint2*>(codes + task * 32 + lane * 8) = make_uint2(words[0], words[1]);
+    if (lane == 0) scales[task] = __uint_as_float(e << 23);
+}
+
+// Leave packs through one wave (four threads per group), and those
+// streaming beyond L2, on the ordinary path.
+bool use_packed_mx8(std::int64_t tasks, int sms, std::size_t cache) {
+    constexpr int bytes = 32 * (sizeof(__nv_bfloat16) + sizeof(std::int8_t)) + sizeof(float);
+    return sms > 0 && tasks > 512LL * sms && static_cast<std::uint64_t>(tasks) <= cache / bytes;
+}
+#endif
+
 // One thread per (row, 32-value block of ld): E4M3 codes in value order and the block's scale.
 template <bool Flat>
 __global__ __launch_bounds__(Flat ? kFlatThreads : 256) void moe_mx8_quantize_kernel(
@@ -154,6 +205,16 @@ void launch_moe_mx8_quantize(const void* x, int ldx, int k, int rows, const MoeW
 #if NINFERNO_BUILD_ARCH >= 80
     if (short_pack(tasks, device_class().sms)) {
         launch_short_pack<true>(x, ldx, k, static_cast<int>(tasks), out, stream);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+#endif
+#ifndef NINFERNO_WITHOUT_NVFP4
+    if (k < out.ld && rows <= 65535 &&
+        use_packed_mx8(tasks, device_class().sms, class_l2_bytes(device_class()))) {
+        const dim3 grid((out.ld / 32 + 23) / 24, rows);
+        packed_mx8<<<grid, 96, 0, stream>>>(static_cast<const __nv_bfloat16*>(x), ldx, k, out.ld,
+                                            out.codes, out.scales);
         CUDA_CHECK(cudaGetLastError());
         return;
     }
