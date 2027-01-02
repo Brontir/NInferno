@@ -5,6 +5,9 @@
 
 #include <cstring>
 #include <stdexcept>
+#if defined(__x86_64__) || defined(_M_X64)
+#    include <emmintrin.h>
+#endif
 #include <string>
 
 namespace ninferno {
@@ -73,6 +76,20 @@ void ggml_published_row(QType format, QuantLayout layout, std::uint64_t k, const
         const std::uint64_t blocks = k / 32;
         const std::uint8_t* c      = code + row * (k / 2);
         const std::uint8_t* e      = scale + row * blocks;
+#if defined(__x86_64__) || defined(_M_X64)
+        const __m128i mask = _mm_set1_epi8(15);
+        for (std::uint64_t b = 0; b < blocks; ++b) {
+            const auto v      = _mm_loadu_si128(reinterpret_cast<const __m128i*>(c + b * 16));
+            const auto lo     = _mm_and_si128(v, mask);
+            const auto hi     = _mm_and_si128(_mm_srli_epi16(v, 4), mask);
+            const auto first  = _mm_unpacklo_epi8(lo, hi);
+            const auto second = _mm_unpackhi_epi8(lo, hi);
+            auto* dst         = out + b * 17;
+            dst[0]            = e[b];
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + 1),
+                             _mm_or_si128(first, _mm_slli_epi16(second, 4)));
+        }
+#else
         const auto nibble          = [](const std::uint8_t* b, unsigned m) {
             return static_cast<std::uint8_t>((b[m >> 1] >> ((m & 1U) * 4U)) & 15U);
         };
@@ -84,6 +101,7 @@ void ggml_published_row(QType format, QuantLayout layout, std::uint64_t k, const
                 o[1 + j] = static_cast<std::uint8_t>(nibble(in, j) | (nibble(in, j + 16) << 4));
             }
         }
+#endif
         return;
     }
     const GgmlBlockRanges r    = ggml_block_ranges(format);

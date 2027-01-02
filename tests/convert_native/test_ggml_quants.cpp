@@ -4,6 +4,7 @@
 
 #include "convert/ggml_quants.h"
 #include "convert/numerics.h"
+#include "core/ggml_block_layout.h"
 
 #include <cmath>
 #include <cstdint>
@@ -150,6 +151,28 @@ void test_iq4_nl() {
     check(ok, "iq4_nl: d * codebook");
 }
 
+void test_mx_order() {
+    constexpr int groups = 7;
+    std::vector<std::uint8_t> code(32 * groups + 3), exponent(2 * groups),
+        out(17 * groups + 2, 0xa7);
+    for (std::size_t j = 0; j < code.size(); ++j) code[j] = static_cast<std::uint8_t>(j * 117 + 29);
+    for (int j = 0; j < 2 * groups; ++j) exponent[j] = static_cast<std::uint8_t>(102 + j);
+    ninferno::ggml_published_row(ninferno::QType::MXFP4, ninferno::QuantLayout::BlockScaleK32E8M0,
+                                 32 * groups, code.data() + 3, nullptr, exponent.data(), 1,
+                                 out.data() + 1);
+    for (int b = 0; b < groups; b++) {
+        auto* src = code.data() + 3 + 16 * (b + groups);
+        auto* dst = out.data() + 1 + 17 * b;
+        check(dst[0] == exponent[groups + b], "MXFP4 exponent");
+        for (int j = 0; j < 32; ++j) {
+            int stored   = (src[j / 2] >> (4 * (j % 2))) & 15;
+            int restored = (dst[1 + j % 16] >> (4 * (j / 16))) & 15;
+            check(stored == restored, "MXFP4 nibble");
+        }
+    }
+    check(out.front() == 0xa7 && out.back() == 0xa7, "MXFP4 guard bytes");
+}
+
 void test_mxfp4() {
     std::vector<std::uint8_t> b(17);
     b[0] = 130; // 2^3
@@ -221,6 +244,7 @@ int main() {
     test_q4_k();
     test_q6_k();
     test_iq4_nl();
+    test_mx_order();
     test_mxfp4();
     test_nvfp4();
     test_plain();
