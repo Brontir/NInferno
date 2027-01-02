@@ -2391,6 +2391,19 @@ void test_capped_context_before_drafter() {
     check(drafted > 0 && gave_way > 0, "both sides of the edge");
 }
 
+// The subject under a placeholder bound, plain from one request on, and without the gains its
+// profile publishes: with them the bounds are priced (DECISIONS 523).
+pr::SpeculationSubject by_placeholder(pr::SpeculationSubject subject) {
+    ninferno::spec::Profile& profile = subject.resolved->profile;
+    profile.load                     = {{.lanes = 1, .depth = 0}};
+    profile.load_basis               = "none";
+    for (ninferno::spec::Choice* choice :
+         {&profile.overall, &profile.thinking, &profile.non_thinking}) {
+        choice->tok_s = choice->plain_tok_s = 0;
+    }
+    return subject;
+}
+
 // Speculation by default in the quantization pick (#1437): under --spec auto, where the rule's
 // largest decodes plainly at the asked streams while a quantization of its tier drafts there, the
 // pick is the largest that drafts, and the rule says so; where none drafts, the largest stands.
@@ -2514,9 +2527,7 @@ void test_auto_quant_keeps_speculation() {
         // one stream): their speculation is unknown, not off, and the pick stays the largest
         // (#1437).
         if (subj.resolved) {
-            pr::SpeculationSubject placeholder       = subj;
-            placeholder.resolved->profile.load       = {{.lanes = 1, .depth = 0}};
-            placeholder.resolved->profile.load_basis = "none";
+            const pr::SpeculationSubject placeholder = by_placeholder(subj);
             const auto unknown_above =
                 [&](const pr::QuantListing& l) -> const pr::SpeculationSubject* {
                 const pr::SpeculationSubject* own = below(l);
@@ -2646,9 +2657,7 @@ void test_auto_quant_unknown_and_worth() {
         pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true}, gpu);
     check(subj.resolved.has_value(), "the subject resolves");
     if (!subj.resolved) { return; }
-    pr::SpeculationSubject placeholder       = subj;
-    placeholder.resolved->profile.load       = {{.lanes = 1, .depth = 0}};
-    placeholder.resolved->profile.load_basis = "none";
+    const pr::SpeculationSubject placeholder = by_placeholder(subj);
     using Row = std::tuple<std::string, double, std::string>; // label, bits per weight, digest
     const auto listing_of = [](const std::vector<Row>& rows, double params = 27e9) {
         std::vector<pr::QuantListing> out;
@@ -2688,8 +2697,8 @@ void test_auto_quant_unknown_and_worth() {
         nine.model.weight_elements = 0;
         const auto saturated = listing_of({{"UD-Q8_K_XL", 11.58, ""}, {"Q8_0", 8.50, ""}}, 9e9);
         const pr::QuantPlan moved_q8 = plan_of(saturated, 0, {{"Q8_0", &subj}}, &nine);
-        check(moved_q8.pick && moved_q8.plain_largest_index &&
-                  moved_q8.rows[moved_q8.pick->index].listing.quant == "Q8_0",
+        // With the gains of its profile Q8_0 has its error too, and is the largest at that error.
+        check(moved_q8.pick && moved_q8.rows[moved_q8.pick->index].listing.quant == "Q8_0",
               "UD-Q8_K_XL 11.58 -> Q8_0 8.50 moves (bits above 8.5 count as 8.5): " +
                   moved_q8.rule_code);
         const auto low              = listing_of({{"Q8_0", 8.50, ""}, {"Q4_K_M", 4.90, ""}}, 9e9);
