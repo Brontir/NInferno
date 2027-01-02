@@ -390,8 +390,8 @@ int adversaries() {
         run("greedy, last warp across zero", head, x, 1, 1, 1);
     }
     // Few logits above zero or none, the others below it and a hundredth apart: the best below zero
-    // are those nearest to it, and a bar from others would keep every row. Values near each other lie
-    // far apart, since sixteen rows in a row offer one of them.
+    // are those nearest to it, and a bar from others would keep every row. Values near each other
+    // lie far apart, since sixteen rows in a row offer one of them.
     for (const int above : {0, 3}) {
         Bits weights(static_cast<std::size_t>(kRows) * kWidth);
         for (int r = 0; r < kRows; ++r) {
