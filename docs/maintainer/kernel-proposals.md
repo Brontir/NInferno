@@ -2574,6 +2574,29 @@ step measured C1 2.6520 → 2.6520 ms (1.0000×), C4 4.2175 → 4.0510 ms (1.041
   and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
   32K (cold L2), QSA ~1.5x slower (select latency).
 
+### Issue aligned BF16 key and value packets before projected prefix rotation
+
+- **Regime.** DFlash D64 and D128 BF16 projected prefixes, standalone and grouped on flat rings or pages. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/kv_cache/append/projected_prefix.cuh at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The first early-store version left the key loads after the stores.
+  The projected slices and strides have 16-byte alignment. Load
+  consecutive pairs of both operands together, keep bias loads
+  scalar, and write values while the phase and normalized keys are
+  still independent. Keep the key sum in original feature order.
+- **Prediction.** 0.72 to 0.94 of current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 2240 target cases, median stage time moved from
+  1.9873 to 1.8157 us. The geometric mean paired speedup was 1.094x.
+  The confirmation ranged from 1.074x to 1.104x per GPU.
+  1872 cases cleared 1.05x, 19 lost and the weakest reached 0.957x.
+  Both arms passed the independent reference and byte checks.
+
 ### Distribute the return projection reduction and store adjacent BF16 pairs
 
 On recent E2B and E4B profiles the PLE return projection with K256 costs 71–261 µs
