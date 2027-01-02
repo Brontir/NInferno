@@ -682,6 +682,7 @@ int post_cuts_case() {
     const Tensor k(key.p, DType::BF16, {kChannels, n}), v(value.p, DType::BF16, {kHidden, n});
     Tensor x(a.p, DType::FP32, {kHidden, 4, n}), y(b.p, DType::FP32, {kHidden, 4, n});
     Tensor work(scratch.p, DType::FP32, {static_cast<int>(scratch.bytes / 4)});
+    DeviceContext context;
     ops::Qwen4PleCuts cuts{};
     int at = 0, i = 0;
     for (int count : {1, 3, 18, 7, 35}) {
@@ -690,20 +691,20 @@ int post_cuts_case() {
         auto& row     = cuts.rows[cuts.count - 1];
         auto* history = static_cast<float*>(base.p) + offset;
         if (row.count)
-            CUDA_CHECK(cudaMemcpy(history, history + stride, stride * sizeof(float),
-                                  cudaMemcpyDeviceToDevice));
+            CUDA_CHECK(cudaMemcpyAsync(history, history + stride, stride * sizeof(float),
+                                       cudaMemcpyDeviceToDevice, context.stream));
         row.history[row.count] = static_cast<float*>(group.p) + offset;
         row.end[row.count++]   = at + count - row.begin;
         auto res               = x.slice(2, at, count);
         const ops::Qwen4PleConvState st{history, stride, nullptr};
         ops::qwen4_ple_post(k.slice(1, at, count), v.slice(1, at, count), res, res, w.op, st, {},
-                            count, 1, work, nullptr);
+                            count, 1, work, context.stream);
         at += count;
         ++i;
     }
     const ops::Qwen4PleConvState st{static_cast<float*>(group.p), stride, nullptr, &cuts};
-    ops::qwen4_ple_post(k, v, y, y, w.op, st, {}, n, 1, work, nullptr);
-    cuda_synchronize();
+    ops::qwen4_ple_post(k, v, y, y, w.op, st, {}, n, 1, work, context.stream);
+    context.synchronize();
     return from_device<float>(a, input.res.size()) != from_device<float>(b, input.res.size()) ||
            from_device<float>(base, state.size()) != from_device<float>(group, state.size());
 }
