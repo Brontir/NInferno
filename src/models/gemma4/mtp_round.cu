@@ -216,10 +216,7 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
     if (choices != nullptr) {
         ops::draft_choices(logits, logits.ne[0], head_token_ids, next, *choices, work_, s);
     } else {
-        ops::argmax(logits, next, dw.head.weight.n, s);
-        if (head_token_ids != nullptr) {
-            ops::proposal_remap_token_ids(next, head_token_ids, dw.head.weight.n, s);
-        }
+        ops::argmax(logits, next, dw.head.weight.n, head_token_ids, s);
     }
     project(hn, dw.post_projection, carry_out, work_, s);
 }

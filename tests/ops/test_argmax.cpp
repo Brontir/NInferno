@@ -150,6 +150,23 @@ int run_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t t
     return failures;
 }
 
+int mapped_case(int valid, int stride) {
+    constexpr int cols = 9;
+    auto logits        = make_logits(stride, cols, valid);
+    auto expected      = argmax_oracle(logits, stride, cols, valid);
+    // The map reverses row order. Ties still use the lower physical row.
+    std::vector<std::int32_t> ids(valid);
+    for (int i = 0; i < valid; ++i) ids[i] = valid + 17 - i;
+    auto in = to_device(logits), map = to_device(ids);
+    auto dst = to_device(stale_cells(expected, stride, valid));
+    Tensor x(in.p, DType::BF16, {stride, cols}), out(dst.p, DType::I32, {cols});
+    ops::argmax(x, out, valid, static_cast<const std::int32_t*>(map.p), nullptr);
+    cuda_synchronize();
+    for (auto& row : expected) row = ids[row];
+    return verify_exact("mapped argmax", from_device<std::int32_t>(dst, cols), expected) +
+           verify_exact("map preserved", from_device<std::int32_t>(map, valid), ids);
+}
+
 // Rows of NaN logits (a numerically failed forward) select id 0 on every route, NaN ranking as
 // -inf; a row with one finite logit among NaNs selects it.
 int nan_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t tokens,
@@ -243,6 +260,10 @@ int main() {
     failures += nan_case(248320, 248077, 2);
     failures += nan_case(248320, 248077, 64);
     failures += nan_case(200, 200, 3);
+    for (const int n : {8, 1024, 1032, 4096, 4104, 8192, 8200, 65537})
+        failures += mapped_case(n, n + 8);
+    failures += mapped_case(4096, 4103);
+    failures += mapped_case(8191, 8192);
     // The tiled route leaves its cells as it finds them before the launch: an id that is no row
     // of the head, or a row of it, the winner's own among them, changes no answer.
     failures += run_case(248320, 248077, 1, true);
