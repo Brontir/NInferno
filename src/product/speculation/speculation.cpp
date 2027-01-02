@@ -275,7 +275,8 @@ void price_one(spec::ResolvedSpeculation& resolved, const std::optional<spec::Ro
     if (!facts) { return measured_or_unpriced(resolved, why); }
     if (std::none_of(modes.begin(), modes.end(),
                      [&](spec::Mode m) { return facts->drafters.contains(spec::mode_name(m)); })) {
-        return measured_or_unpriced(resolved, "no round facts of its drafter kinds");
+        return measured_or_unpriced(
+            resolved, facts->drafters.empty() ? why : "no round facts of its drafter kinds");
     }
     if (!card.known()) {
         return measured_or_unpriced(resolved, "this GPU's rates are not in the facts table");
