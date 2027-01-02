@@ -82,4 +82,10 @@ void full_masked_embedding(const Tensor& anchors, const Tensor& lengths, Tensor&
                                              const Tensor& wb, float eps, Tensor& out,
                                              cudaStream_t stream);
 
+/// As embedding followed by try_mtp_norm_pack, with (1 + gain) on both inputs.
+/// Returns false without launching for unsupported types, sizes and layouts.
+[[nodiscard]] bool try_embedding_mtp_pack(const Tensor& ids, const Weight& table, const Tensor& wa,
+                                          const Tensor& hidden, const Tensor& wb, float eps,
+                                          Tensor& out, cudaStream_t stream);
+
 } // namespace ninferno::ops
