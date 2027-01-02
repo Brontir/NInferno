@@ -972,7 +972,8 @@ __global__ void __launch_bounds__(256) qsa_striped_mask_kernel(RowsView rows, Se
 // One CTA selects one row. The register capacity bounds the number of keys held by
 // a thread. Larger rows use the streaming path when the capacity is exhausted.
 // Ties are resolved in pool order, even when the equality bitmap needs several chunks.
-template <int kHeld, bool TieBallots = false, bool RegisterRows = (kHeld < 16)>
+template <int kHeld, bool TieBallots = false, bool RegisterRows = (kHeld < 16),
+          bool EarlyZeros = false>
 __global__ void __launch_bounds__(kSelectThreads)
     qsa_select_kernel(RowsView rows, SelectionView sel) {
     extern __shared__ __align__(16) unsigned char select_smem[];
@@ -1025,7 +1026,30 @@ __global__ void __launch_bounds__(kSelectThreads)
     for (int pass = 0; pass < 3; ++pass) {
         const int bins = 1 << kBits[pass];
         for (int e = tid; e < bins; e += kSelectThreads) hist[e] = 0;
-        __syncthreads();
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+        if constexpr (EarlyZeros) {
+            static_assert(kHeld == 1 && RegisterRows && kSelectWarps == 32);
+            const bool zero = tid < nv && keys[0] == 0;
+            // Count at the reset barrier. If all positives fit, remove excess
+            // zeros from high to low pool index instead of issuing votes.
+            const int zeros = __syncthreads_count(zero);
+            if (pass == 0 && zeros >= nv - kTopPools) {
+                const int lane = tid & 31, warp = tid >> 5;
+                const unsigned mask = __ballot_sync(0xffffffffU, zero);
+                if (lane == 0) warp_totals[warp] = __popc(mask);
+                __syncthreads();
+                const int above =
+                    __reduce_add_sync(0xffffffffU, lane > warp ? warp_totals[lane] : 0);
+                const int after   = above + __popc(mask & (~1U << lane));
+                const bool select = tid < nv && (!zero || after >= nv - kTopPools);
+                const unsigned word =
+                    __ballot_sync(0xffffffffU, select || (tid == nv && end % kPool));
+                if (lane == 0 && warp < sel.words) row_out[warp] = word;
+                return;
+            }
+        } else
+#endif
+            __syncthreads();
         const unsigned high_mask = pass == 0 ? 0U : ~0U << (kShift[pass] + kBits[pass]);
         const auto count         = [&](int j, unsigned key) {
             if (j < nv && (pass != 0 || key != 0) && (key & high_mask) == prefix)
@@ -1574,6 +1598,9 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
         if (tile <= 32 / batch && s.pools > kTopPools && s.pools <= 2 * kSelectThreads) {
             kernel =
                 s.pools <= kSelectThreads ? qsa_select_kernel<1, true> : qsa_select_kernel<2, true>;
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+            if (s.pools <= kTopPools + 32) kernel = qsa_select_kernel<1, true, true, true>;
+#endif
         }
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
         if (s.pools > 2048 && s.pools <= 4096 &&
