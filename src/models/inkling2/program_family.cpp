@@ -323,7 +323,7 @@ private:
     // row's ring state slot `slots[b]` (BF16 [C, rows] a slot; the pool's slot axis is its
     // outermost).
     [[nodiscard]] std::vector<ops::Inkling2ConvState>
-    conv_bindings(const qwen3_5::LinearAttentionStatePool& linear, const Tensor& slots) const {
+    conv_bindings(const LinearAttentionStatePool& linear, const Tensor& slots) const {
         std::vector<ops::Inkling2ConvState> out;
         out.reserve(kinds_.size());
         for (std::size_t i = 0; i < kinds_.size(); ++i) {
@@ -345,7 +345,7 @@ private:
         program::ExecutionCore& core = state.execution;
         std::vector<ConvPiece> out;
         std::uint32_t at  = state.text_kv_base;
-        const auto end_at = [&](std::uint32_t end, const qwen3_5::LinearAttentionStatePool& pool,
+        const auto end_at = [&](std::uint32_t end, const LinearAttentionStatePool& pool,
                                 std::int32_t slot) {
             Tensor slots = core.work.alloc(DType::I32, {1});
             ops::set_i32_scalar(slots, slot, core.device.stream);
