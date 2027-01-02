@@ -179,6 +179,25 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   0.999x paired and 0.996x strict (346/540 slower, minimum 0.973x), singleton 1.260x paired
   and 1.253x strict (173/576 slower, minimum 0.945x).
 
+### Retire the longest walks early for a single Inkling prompt
+
+- **Regime.** Inkling 2 full prompt G3, single sequence only. Require a wide grid larger than the SM count, retaining the existing two-page override. Controls include interleaved requests and sliding windows. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/prompt_attention.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Each later CTA sees a longer causal history. On a single image reverse the row tile coordinate to leave short work in the partial final wave. Never interleave requests. Extra concurrency between distinct images caused cache pressure in the earlier prototype.
+- **Prediction.** 0.62 to 0.96 of original on a long request, approaching parity under very long prior context. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 376 target cases, median stage time moved from
+  261.8240 to 218.2080 us. The geometric mean paired speedup was 1.180x.
+  The confirmation ranged from 1.058x to 1.319x per GPU.
+  320 cases cleared 1.05x, 0 lost and the weakest reached 1.001x.
+  Both arms passed the independent reference and byte checks.
+
 ### Let the Inkling 2 prompt warps walk bias, scores and values without meeting
 
 Before measuring at 67c01e161 (#2493 and #2510). A CTA on a wide
