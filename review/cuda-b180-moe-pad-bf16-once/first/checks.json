@@ -1,0 +1,7 @@
+{
+  "RTX_4090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4090 sm89 sms 128",
+    "check": "PASS BF16 exhaustive pattern and scalar copy oracle, slop, strides, grid limits."
+  }
+}
