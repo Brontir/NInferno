@@ -4195,6 +4195,28 @@ on RTX 4060 Ti. The median was 1.153x. End-to-end step ratios were
 responses, counter values, side columns and moves. The internal
 non-sparse distribution scratch has no subsequent reader.
 
+### Preload and pair the gate only on gated causal attention stripes
+
+- **Regime.** Natural-exponent D256 causal merges with a gate, up to 8 split slots, decode or a grid below two heads per SM. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  common/causal_merge.cuh at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The gate preload wins consistently in the short stripe. Applying
+  its paired epilogue to ungated work slowed a full ungated grid on
+  Blackwell. Keep that kernel unchanged with a compile-time selector and
+  issue the gate read before the partials for the gated variant only.
+- **Prediction.** 0.84 to 0.94 of the current time on gated short stripes. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 3024 target cases, median stage time moved from
+  1.8057 to 1.6251 us. The geometric mean paired speedup was 1.118x.
+  The confirmation ranged from 1.115x to 1.122x per GPU.
+  3020 cases cleared 1.05x, 0 lost and the weakest reached 1.045x.
+  Both arms passed the independent reference and byte checks.
+
 ### Causal attention, gated two-head panels
 
 Prediction before integration. Keep the released stripe merge for decode

@@ -651,6 +651,16 @@ int main() {
             bf16_case<false, false, false>(c, b);
         }
     }
+    // The one-column gated path stays on independent warp stripes.
+    // Vary the live count inside a wider captured capacity.
+    for (int cap : {3, 4, 5, 8, 9}) {
+        const Case c{
+            "gate stripes", cap - 1, cap, 1, 2, true, false, window_positions(cap - 1, 1, 2),
+            {1, 0}};
+        Buffers b;
+        if (!fill(c, ++seed, b)) return 1;
+        causal_case<true, true, false, false>(c, b);
+    }
     // Short capacities right at the register panels and across their boundaries.
     for (int capacity : {1, 3, 4, 5, 7, 8, 9}) {
         for (int splits : {1, capacity}) {
