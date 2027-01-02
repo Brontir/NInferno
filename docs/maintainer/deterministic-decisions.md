@@ -346,8 +346,9 @@ Host tier, none with one. From the top:
 
 1. **top:** N tokens for every lane, a pool of C whole contexts, two cached states per lane, the
    configured chunk; at C = 1 an MoE's automatic chunk starts at its widest (`plan_widest_chunk`,
-   #1483: the narrowest power of two from 1024 at which each routed expert takes 128 tokens, at
-   most 4096; a dense model's prefill does not grow past 1024, so it keeps it) and halves down to
+   #1483: the narrowest power of two from 1024 at which each routed expert takes 256 tokens, at
+   most 4096; a dense model's prefill hardly grows past 1024, so it keeps it, but on Volta, whose
+   calls decode their matrix first, it starts at 4096 too) and halves down to
    the configured one before any other axis steps: the width is prefill speed alone, worth less
    than the context, the pool, the cached states and the drafter (at C > 1 a wider call would also
    stall the other lanes' decode longer);

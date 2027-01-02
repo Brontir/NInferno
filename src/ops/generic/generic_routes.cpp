@@ -389,7 +389,7 @@ bool volta_speed_profile() noexcept {
 }
 
 std::int32_t volta_hmma_max_tokens(bool speed) noexcept {
-    return speed ? kVoltaHmmaMaxTokens : kPrefillBandMinTokens - 1;
+    return speed || !invariant_routes_active() ? kVoltaHmmaMaxTokens : kPrefillBandMinTokens - 1;
 }
 
 bool volta_hmma_takes(WeightCodec codec, const GemmArgs& args) {
