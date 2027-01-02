@@ -662,6 +662,38 @@ struct SparseAcceptSuite {
                                           anchors, configs, history, {!general});
     }
 
+    // The target id is at rank 19. Its proposal probability is in
+    // the last lane of the 16-entry support. Two rows fail at different
+    // steps, one takes a bonus immediately and one accepts all fifteen.
+    int late_rank_accept_case() {
+        std::vector<int> targets(4 * 16, 0), drafts(4 * 15, 19), ids(4 * 15 * 16);
+        const std::vector<int> extents{0, 5, 13, 15}, fail{-1, 2, 12, -1};
+        const std::vector<int> lengths(4, 7000), anchors(4, -1);
+        const std::vector<int> counts(4 * kSparseTokenDomain, 0);
+        const std::vector<std::uint16_t> logits(4 * 16 * kSparsePhysicalRows, f32_to_bf16(0.0F));
+        std::vector<float> q(ids.size(), 0.0F);
+        std::vector<ops::SamplingConfig> configs(4);
+        for (int row = 0; row < 4; ++row) {
+            auto& cfg       = configs[row];
+            cfg.top_k       = 20;
+            cfg.temperature = 1.0F;
+            cfg.seed        = fail[row] < 0 ? 123
+                                            : find_seed_for_uniform(lengths[row] + fail[row] + 1,
+                                                                    ops::kSamplePurposeSpeculativeAccept,
+                                                                    0.5F, 0.8F);
+            for (int step = 0; step < 15; step++) {
+                const int start = sparse_candidate_index(row, step, 0);
+                for (int rank = 0; rank < 15; ++rank) ids[start + rank] = 100 + rank;
+                ids[start + 15] = 19;
+                q[start + 15]   = step == fail[row] ? 1.0F : 1.0F / 32;
+                q[start]        = 1.0F - q[start + 15];
+            }
+        }
+        return execute_sparse_accept_case("late target and proposal ranks", targets, logits, drafts,
+                                          ids, q, extents, lengths, anchors, configs, counts,
+                                          {false});
+    }
+
     int generated_general_case() {
         std::vector<int> targets(kSparseColumns * kSparseBatch),
             drafts(kSparseDrafts * kSparseBatch);
@@ -1534,6 +1566,7 @@ int main(int argc, char** argv) {
         failures += SparseAcceptSuite(k, 1).repeated_history_case(false);
         failures += SparseAcceptSuite(k, 1).repeated_history_case(true);
     }
+    failures += SparseAcceptSuite(15, 4, 4096, 4096).late_rank_accept_case();
     // Muse Glimmer 1.5's vocabulary (its DFlash2 drafter, #1617): no padded rows.
     for (int k : {7, 15}) {
         SparseAcceptSuite glimmer(k, 8, 202048, 202048);

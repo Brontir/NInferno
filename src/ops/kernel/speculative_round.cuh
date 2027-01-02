@@ -238,32 +238,43 @@ __device__ __forceinline__ void speculative_sparse_warp_accept(
     int* lengths, int* anchors, int* licensed_tokens, int* licensed_counts, int* accepted) {
     const int lane       = threadIdx.x & 31;
     const int old_length = lengths[row];
-    bool reject          = false;
-    if (lane < extent) {
-        const int d = drafts[row * k + lane];
-        if (greedy)
-            reject = workspace.dist_idx[sampling_dist_offset(lane, 0)] != d;
-        else {
-            const int support = workspace.dist_support[lane];
-            float pd          = 0.0f;
-            for (int j = 0; j < support; ++j) {
-                const int at = sampling_dist_offset(lane, j);
-                if (workspace.dist_idx[at] == d) {
-                    pd = workspace.dist_prob[at];
-                    break;
-                }
+    int a;
+    if (greedy) {
+        const bool reject = lane < extent && workspace.dist_idx[sampling_dist_offset(lane, 0)] !=
+                                                 drafts[row * k + lane];
+        const unsigned failures = __ballot_sync(0xffffffffU, reject);
+        a                       = failures ? __ffs(failures) - 1 : extent;
+    } else {
+        // At most fifteen conditional proposals and at least sixteen
+        // warps in the finishing CTA. Each warp checks one draft.
+        __shared__ int failed[16];
+        const int step = threadIdx.x >> 5;
+        if (step < extent) {
+            const int d             = drafts[row * k + step];
+            const int count         = workspace.dist_support[step];
+            const int start         = sampling_dist_offset(step, 0);
+            const int at            = (row * k + step) * kSparseSpeculativeCandidates;
+            constexpr unsigned mask = 0xffffffffu;
+            const unsigned lo =
+                __ballot_sync(mask, lane < count && workspace.dist_idx[start + lane] == d);
+            const unsigned hi = __ballot_sync(mask, lane + 32 < count &&
+                                                        workspace.dist_idx[start + lane + 32] == d);
+            const unsigned q  = __ballot_sync(mask, lane < kSparseSpeculativeCandidates &&
+                                                        candidate_ids[at + lane] == d);
+            if (lane == 0) {
+                const int rank = lo ? __ffs(lo) - 1 : hi ? 32 + __ffs(hi) - 1 : -1;
+                const float pd = rank < 0 ? 0.0F : workspace.dist_prob[start + rank];
+                const float qd = q ? proposal_q[at + __ffs(q) - 1] : 0.0F;
+                const float u  = sampling_uniform(cfg.seed, old_length + step + 1,
+                                                  kSamplePurposeSpeculativeAccept, 0);
+                failed[step]   = !(qd > 0.0F && (pd >= qd || u * qd < pd));
             }
-            const int at   = (row * k + lane) * kSparseSpeculativeCandidates;
-            const float qd = speculative_sparse_probability(candidate_ids + at, proposal_q + at, d);
-            const float u  = sampling_uniform(cfg.seed, old_length + lane + 1,
-                                              kSamplePurposeSpeculativeAccept, 0);
-            // A draft its proposal gave no mass (qd = 0, e.g. a rank the draw fell back to) has
-            // no acceptance ratio: reject it rather than accept it unconditionally.
-            reject = !(qd > 0.0f && (pd >= qd || u * qd < pd));
         }
+        __syncthreads();
+        if (threadIdx.x >= 32) return;
+        const unsigned failures = __ballot_sync(0xffffffffu, lane < extent && failed[lane]);
+        a                       = failures ? __ffs(failures) - 1 : extent;
     }
-    const unsigned failures = __ballot_sync(0xffffffffU, reject);
-    const int a             = failures ? __ffs(failures) - 1 : extent;
     int terminal;
     if (greedy)
         terminal = workspace.dist_idx[sampling_dist_offset(a, 0)];
@@ -783,7 +794,7 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
             last_column = atomicAdd(workspace.speculative_finalize_count, 1) + 1 == extent + 1;
         }
         __syncthreads();
-        if (last_column && tid < 32)
+        if (last_column)
             speculative_sparse_warp_accept(workspace, drafts, candidate_ids, proposal_q, cfg, k,
                                            row, extent, false, lengths, anchors, licensed_tokens,
                                            licensed_counts, accepted);
