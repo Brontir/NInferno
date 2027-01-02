@@ -282,7 +282,9 @@ std::uint64_t price(const Memory& memory, const Evaluation& target) {
 
 // The cheapest target that leaves room, over every one there is: each owner evicted, or with any of
 // its checkpoints dropped but the last and any number of the pages at its end moved to Host.
-std::uint64_t best_price(const Memory& memory) {
+// Of the conversations at most `places` may stay.
+std::uint64_t best_price(const Memory& memory,
+                         std::size_t places = std::numeric_limits<std::size_t>::max()) {
     // Per owner and set of dropped checkpoints, by the pages that move.
     std::vector<std::vector<std::vector<Outcome>>> choices(memory.owners.size());
     for (std::size_t index = 0; index < memory.owners.size(); ++index) {
@@ -316,6 +318,11 @@ std::uint64_t best_price(const Memory& memory) {
                 }
                 const Evaluation target = evaluate(memory, outcomes);
                 if (!target.valid) { break; }
+                std::size_t stay = 0;
+                for (std::size_t owner = 0; owner < outcomes.size(); ++owner) {
+                    stay += !memory.owners[owner].shared && !outcomes[owner].evicted;
+                }
+                if (stay > places) { break; }
                 if (target.residual == PhysicalResources{}) {
                     best = std::min(best, price(memory, target));
                     break; // more pages of the same owner only add to the price
@@ -1200,6 +1207,37 @@ void test_shared_checkpoint() {
            "the second image takes both owners of the shared checkpoint");
 }
 
+// Neither the catalog nor the device has a place for the request: one conversation goes, and
+// nothing besides it, not even what is worth nothing and would make room on the device. The search
+// ends once that is settled, long before its first window does.
+void test_full_catalog() {
+    Memory memory;
+    for (std::uint32_t index = 0; index < 20; ++index) {
+        memory.owners.push_back(
+            conversation(memory, 4, {{kEndpoint, 640 + 8 * index}, {kClosure, 600 + 8 * index}}));
+    }
+    for (std::uint32_t index = 0; index < 4; ++index) {
+        Owner prefix    = conversation(memory, 0, {{rt::CheckpointKind::SharedStablePrefix, 300}});
+        prefix.shared   = true;
+        prefix.credited = false;
+        memory.owners.push_back(prefix);
+    }
+    memory.image_capacity = memory.images;
+    memory.page_capacity  = memory.pages;
+    memory.needed_images  = 1;
+    memory.needed_pages   = 10;
+    memory.request        = rt::make_prefill_work(0, 640, 0, 0, kPrefillChunk);
+    const auto result     = plan(memory, 19);
+    std::uint32_t touched = 0;
+    for (const Outcome& outcome : result.plan->outcomes) {
+        touched += outcome.evicted || !outcome.dropped.empty() || !outcome.moves.empty();
+    }
+    expect(touched == 1 && result.plan->outcomes[0].evicted,
+           "the conversation that is cheapest to read again goes, and nothing else");
+    expect(result.diagnostics.search_units < rt::PlanningWork::kInitialGrant / 2,
+           "the search goes on with nothing left to gain");
+}
+
 // The drop of a checkpoint beside pages already on their way to Host: a page is never both.
 void test_drop_beside_moves() {
     Memory memory;
@@ -1322,7 +1360,8 @@ Memory random_memory(std::mt19937& random, bool prefix, bool once) {
 // one kept, moves trimmed to what a drop leaves, a page changed once a target, joint releases, and
 // targets short of room completed before they are assessed. With none of them the plans were 23 %
 // over the best on average where a system prompt is shared, and 21 times its price at worst.
-void test_random(std::uint32_t problems, bool prefix, bool once) {
+// `full`: the catalog has no place for the request either, so a conversation has to go.
+void test_random(std::uint32_t problems, bool prefix, bool once, bool full = false) {
     std::mt19937 random(20261224U);
     std::vector<double> regret;
     std::uint64_t assessments = 0, most = 0, exact = 0;
@@ -1330,13 +1369,17 @@ void test_random(std::uint32_t problems, bool prefix, bool once) {
     while (regret.size() < problems) {
         const Memory memory       = random_memory(random, prefix, once);
         const Evaluation identity = evaluate(memory, std::vector<Outcome>(memory.owners.size()));
-        const std::uint64_t best  = best_price(memory);
+        const auto stay           = static_cast<std::uint32_t>(
+            std::count_if(memory.owners.begin(), memory.owners.end(),
+                                    [](const Owner& owner) { return !owner.shared; }));
+        const std::uint32_t places = full ? stay - 1U : stay;
+        const std::uint64_t best   = best_price(memory, places);
         if (identity.residual == PhysicalResources{} ||
             best == std::numeric_limits<std::uint64_t>::max()) {
             continue; // nothing to give up, or nothing that helps
         }
         Session::assessments    = 0;
-        const auto result       = plan(memory);
+        const auto result       = plan(memory, places);
         const std::uint64_t got = result.diagnostics.predicted_total_ns;
         if (got < best) { throw std::logic_error("a plan beat the exhaustive search"); }
         regret.push_back(static_cast<double>(got) / static_cast<double>(best) - 1.0);
@@ -1351,12 +1394,13 @@ void test_random(std::uint32_t problems, bool prefix, bool once) {
     const auto quantile = [&](double at) {
         return regret[static_cast<std::size_t>(at * static_cast<double>(regret.size() - 1))];
     };
-    std::printf("random%s%s: %u problems, best plan in %.1f %%, over the best by mean %.2f %%, "
+    std::printf("random%s%s%s: %u problems, best plan in %.1f %%, over the best by mean %.2f %%, "
                 "95 %% under %.1f %%, 99 %% under %.1f %%, worst %.0f %%; assessments mean %.1f, "
                 "most %llu\n",
                 prefix ? " with a shared prefix" : "", once ? " and one-time requests" : "",
-                problems, 100.0 * static_cast<double>(exact) / problems, 100.0 * mean,
-                100.0 * quantile(0.95), 100.0 * quantile(0.99), 100.0 * regret.back(),
+                full ? " in a full catalog" : "", problems,
+                100.0 * static_cast<double>(exact) / problems, 100.0 * mean, 100.0 * quantile(0.95),
+                100.0 * quantile(0.99), 100.0 * regret.back(),
                 static_cast<double>(assessments) / problems, static_cast<unsigned long long>(most));
     for (std::size_t reason = 0; reason < stops.size(); ++reason) {
         if (stops[reason] == 0) { continue; }
@@ -2040,12 +2084,16 @@ int main(int argc, char** argv) {
         };
         const std::uint32_t problems = argument(1, 200);
         test_checkpoint_rebuilds();
+        test_full_catalog();
         test_drop_beside_moves();
         test_scenario();
         test_shared_checkpoint();
         test_random(problems, false, false);
         test_random(problems, true, false);
         test_random(problems, true, true);
+        test_random(problems, false, false, true);
+        test_random(problems, true, false, true);
+        test_random(problems, true, true, true);
         test_random_captures(problems, false);
         test_random_captures(problems, true);
         test_streams(argument(2, 2), argument(3, 200));
