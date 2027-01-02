@@ -235,6 +235,66 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     }
     __syncthreads();
     if constexpr (Independent) {
+        // Independent calls with enough distinct experts can publish a
+        // complete plan entry from the same lane that ranks it. A small
+        // active set keeps the plane-parallel gather below.
+        if (s_count >= kStageThreads / 2 && a.fetch == nullptr && a.prestage_slot_of == nullptr &&
+            a.out[0] && a.out[1] && (a.planes == 6 || a.out[2])) {
+            constexpr int tile = 16;
+            static_assert(kStageMaxExperts % tile == 0);
+            if (tid < ((-s_count) & (tile - 1))) order[s_count + tid] = 0;
+            __syncthreads();
+            for (int j = tid; j < s_count; j += kStageThreads) {
+                const int e     = s_expert[j];
+                const int count = order[j];
+                int rank        = a.staging_slots;
+                if (count) {
+                    // Compare whole tiles before this expert with >= and those after it
+                    // with >. Inactive experts have count zero, so padding cannot win.
+                    rank           = 0;
+                    const int base = j & ~(tile - 1);
+                    for (int o = 0; o < base; o += tile) {
+#pragma unroll
+                        for (int i = 0; i < tile; ++i) rank += order[o + i] >= count;
+                    }
+#pragma unroll
+                    for (int i = 0; i < tile; ++i) {
+                        const int other = order[base + i];
+                        rank += other > count || (other == count && base + i < j);
+                    }
+                    for (int o = base + tile; o < s_count; o += tile) {
+#pragma unroll
+                        for (int i = 0; i < tile; ++i) rank += order[o + i] > count;
+                    }
+                }
+                const bool copy = rank < a.staging_slots;
+                auto* slot =
+                    copy ? a.staging + static_cast<std::size_t>(rank) * a.slot_bytes : nullptr;
+                if (copy) plan->dst[rank] = slot;
+#pragma unroll
+                for (int q = 0; q < kExpertPlanes; ++q) {
+                    if (q >= a.planes) continue;
+                    const int at      = (q % 3) * a.experts + e;
+                    const auto* entry = a.tables[q / 3][at];
+                    if (copy) {
+                        const auto* src    = bank_plane(a, q, e);
+                        plan->src[rank][q] = src;
+                        entry              = src ? slot + a.at[q] : nullptr;
+                    }
+                    a.out[q / 3][at] = entry;
+                }
+            }
+            if (tid == 0) {
+                plan->count = min(s_missed, a.staging_slots);
+                if (a.stats) {
+                    auto* s = a.stats + (a.admits ? 0 : 4);
+                    ++s[0];
+                    s[1] += s_count;
+                    s[2] += s_missed;
+                }
+            }
+            return;
+        }
         // No admission or CPU split. A miss can publish its own destination:
         // higher assignment count first, breaking ties by the increasing expert id of
         // the compact list. Non-misses have zero priority and consume no slot.

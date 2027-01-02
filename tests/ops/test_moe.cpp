@@ -3572,6 +3572,80 @@ int check_bank_refusals() {
     return failures;
 }
 
+// Distinct counts straddle the independent planner's publication boundary.
+// Priority ties follow the increasing expert id, including the last partial tile.
+int check_stage_priority() {
+    namespace m     = ops::detail::moe;
+    using Byte      = std::uint8_t;
+    using Ptr       = const Byte*;
+    constexpr int n = 273, planes = 6, stride = 16 * planes, slots = 79;
+    const DeviceContext dev;
+    const auto s = dev.stream;
+    DeviceBuffer bank(n * stride), staging(slots * stride), in(n * planes * sizeof(Ptr)),
+        out(in.bytes), ids(n * 3 * sizeof(int)), plan(ops::kMoeStagePlanBytes);
+    m::StageArgs a{};
+    a.plan          = plan.p;
+    a.planes        = planes;
+    a.experts       = n;
+    a.staging       = static_cast<Byte*>(staging.p);
+    a.slot_bytes    = stride;
+    a.staging_slots = slots;
+    a.arena_begin   = a.staging;
+    a.arena_end     = a.staging + staging.bytes;
+    a.ids           = static_cast<int*>(ids.p);
+    std::vector<Ptr> source(n * planes);
+    std::vector<Byte> payload(bank.bytes);
+    std::iota(payload.begin(), payload.end(), Byte{1});
+    for (int q = 0; q < planes; ++q) {
+        if (q % 3 == 0) {
+            a.tables[q / 3] = static_cast<Ptr*>(in.p) + q * n;
+            a.out[q / 3]    = static_cast<Ptr*>(out.p) + q * n;
+        }
+        a.at[q]     = 16 * q;
+        a.chunks[q] = 1;
+        ++a.chunks_per_expert;
+        for (int e = 0; e < n; ++e)
+            source[q * n + e] = static_cast<Byte*>(bank.p) + stride * e + 16 * q;
+    }
+    check(cudaMemcpyAsync(in.p, source.data(), in.bytes, cudaMemcpyHostToDevice, s),
+          "bank pointers");
+    check(cudaMemcpyAsync(bank.p, payload.data(), bank.bytes, cudaMemcpyHostToDevice, s),
+          "bank bytes");
+    for (int count : {127, 128, 129, 273}) {
+        std::vector<int> request, order(count);
+        for (int e = count; e-- > 0;) request.insert(request.end(), 1 + e % 3, e);
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [](int l, int r) { return l % 3 > r % 3; });
+        std::vector<Ptr> expect(n * planes), actual(n * planes);
+        std::vector<Byte> bytes(staging.bytes), want(staging.bytes);
+        for (int rank = 0; rank < count; ++rank) {
+            const int e = order[rank];
+            if (rank < slots)
+                std::copy_n(payload.data() + stride * e, stride, want.data() + stride * rank);
+            for (int q = 0; q < planes; ++q)
+                expect[q * n + e] =
+                    rank < slots ? a.staging + stride * rank + 16 * q : source[q * n + e];
+        }
+        a.assignments = static_cast<int>(request.size());
+        check(cudaMemcpyAsync(ids.p, request.data(), request.size() * sizeof(int),
+                              cudaMemcpyHostToDevice, s),
+              "stage ids");
+        check(cudaMemsetAsync(out.p, 0, out.bytes, s), "clear stage table");
+        check(cudaMemsetAsync(staging.p, 0, staging.bytes, s), "clear staging slots");
+        m::launch_stage(a, 3, false, s);
+        check(cudaMemcpyAsync(actual.data(), out.p, out.bytes, cudaMemcpyDeviceToHost, s),
+              "stage pointers");
+        check(cudaMemcpyAsync(bytes.data(), staging.p, staging.bytes, cudaMemcpyDeviceToHost, s),
+              "stage payload");
+        check(cudaStreamSynchronize(s), "independent priority");
+        if (actual != expect || bytes != want) {
+            std::cerr << "stage order or payload mismatch at " << count << " distinct experts\n";
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // The columns of a prompt's experts on the register MMA go by the slots an expert has, where their
 // weights are light enough to be read twice (moe.cpp rmma_columns): a layer of 256 experts, eight
 // a token.
@@ -3675,6 +3749,7 @@ int check_cache_prestage() {
     std::vector<std::vector<std::uint16_t>> want;
     for (std::uint32_t i = 0; i < 3; ++i) { layers.push_back(make_layer(c, 81 + 20 * i)); }
     for (const Layer& l : layers) { want.push_back(run_op(c, l, x, 0, kWide, {}).out); }
+    if (check_stage_priority()) return 1;
     // The banks in mapped host memory, where the offload keeps them.
     std::vector<PinnedHostBuffer> banks;
     for (Layer& l : layers) {
