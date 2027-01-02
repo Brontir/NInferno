@@ -1,0 +1,18 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__13d4bee5_7_main_cu_4413656b10lend_slotsILb0EEEvNS2_9StageArgsEii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__13d4bee5_7_main_cu_4413656b10lend_slotsILb0EEEvNS2_9StageArgsEii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 5.746 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__13d4bee5_7_main_cu_4413656b11lend_layersENS3_9LoanBatchE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__13d4bee5_7_main_cu_4413656b11lend_layersENS3_9LoanBatchE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers
+ptxas info    : Compile time = 3.663 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__13d4bee5_7_main_cu_4413656b11lend_kernelENS2_9StageArgsEiib' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__13d4bee5_7_main_cu_4413656b11lend_kernelENS2_9StageArgsEiib
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers
+ptxas info    : Compile time = 5.332 ms
+NVIDIA GeForce RTX 5090 sm120 sms 170
+PASS independent pointer oracle, relabeled slots after capture, holes, guard words and untouched entries.
