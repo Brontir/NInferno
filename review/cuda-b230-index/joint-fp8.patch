@@ -1,0 +1,10 @@
+--- a/src/ops/generic/relative_fit_aged.txt
++++ b/src/ops/generic/relative_fit_aged.txt
+@@ -30,3 +30,7 @@
+ 86 68c7d705d08d801e47d34118199598d19e53c1ea084039b0269ef4b510b0b8ce  Same reviewed families as e28f745a9f77 above. The FP8 row packer only reaches the FP8 prompt tile (decision 335), selected by its own heuristic outside the relative ranking.
+ 89 75bc1b3744a464435c222c1048ef06fb41ea58b41529e7f78175ab711adee601  Same reviewed families as 367a582b97ea above. The FP8 row packer only reaches the FP8 prompt tile (decision 335), selected by its own heuristic outside the relative ranking.
+ 120 e0c388862616bdabaa9db5319c68bdda7da106916a705c4bf73b2b1a4d4df776  Same reviewed families as 18a4a441dc3b above. The FP8 row packer only reaches the FP8 prompt tile (decision 335), selected by its own heuristic outside the relative ranking.
++75 28bb079d72229259c2044a02015c08e3362f866b98bb369dae5faf265bb48db2  Generic FP8 block and row activation packing for the standalone prompt tile, decision 335. The relative list ranks neither.
++86 7b5f02f8454c6b6a5fba5b51d511dc7d3d8b6b22b398cf5d9386793ac2f7f27f  Generic FP8 block and row activation packing for the standalone prompt tile, decision 335. The relative list ranks neither.
++89 ab2ef3cdf8148b64106f404609cd3074b563322a99faee098bee31ee6a86c086  Generic FP8 block and row activation packing for the standalone prompt tile, decision 335. The relative list ranks neither.
++120 fb292fdf624a1e8e6d56217ae3d478163b1b8be12e400d9a3c92c6c1ec5ee735  Generic FP8 block and row activation packing for the standalone prompt tile, decision 335. The relative list ranks neither.
