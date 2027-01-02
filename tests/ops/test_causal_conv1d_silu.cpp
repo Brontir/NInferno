@@ -777,6 +777,11 @@ int main() {
                                8100U + static_cast<std::uint32_t>(T));
     }
 
+    // With one column, two of the three state rows still come from history.
+    for (bool alias : {false, true}) {
+        for (int c : {2046, 2048, 2050, 10240})
+            failures += split_case(c, 512, 512, c - 1024, 1, alias, true, 8510U + c);
+    }
     // A partial channel tile for the two-token path. The oldest
     // output state value still comes from history in the in-place case.
     failures += ordinary_case(4099, 2, StateCall::InPlaceEntry, 8400U);

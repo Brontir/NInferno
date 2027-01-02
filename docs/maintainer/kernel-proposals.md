@@ -750,6 +750,12 @@ sample averages mirrored graph launches over 24 calls. Each cell reports the med
 paired ratios. Per-arm time medians are separate. Device profiles match all remaining kernel
 names, grids, blocks and call counts and average two run medians per arm.
 
+### A single split GDN token has no tap reuse across warps
+
+Qwen GDN, one-column prefill parts, BF16. The register loop screened at 1.26 to 1.42x for one token but slowed 5 to 8. Drop the broader hypothesis. At one token each CTA publishes weights and history only for its own warp. Remove the barrier and seven shared writes per channel. Predict 15 to 45% on 6144 to 10240 channels. Preserve three history rows including aliasing, PDL and BF16 output exactly. Require +5% geometric on RTX 30, 40 and 50 combined with at least two generations above +5%. Check widths below 2048 on the old path.
+
+Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 144/144 / 0 / 1.216× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Extending this loop through eight tokens lost time in screening, down to about 0.74×. Only T=1 changes. An earlier harness saw inconsistent state or output twice on a 4070 Ti. Its pageable uploads on the default stream could race a nonblocking test stream. After ordering and synchronizing the uploads, both original seeds passed the replay on 4070 Ti. Only synchronized runs are counted.
+
 ### Single-token sliding attention joins without a row-index divider
 
 - **Regime.** The two-tile shortcut S gave 188/220 wins at 1.05x
