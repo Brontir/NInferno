@@ -460,6 +460,7 @@ qw::PackedWeight loudest(QType qtype, int n, int k, double mean) {
     int best_codes = 0, best_high = 0;
     for (const int codes : {0x00, 0x7F, 0x80, 0xFF}) {
         for (const int high : {0x00, 0x7F, 0x80, 0xFF}) {
+            if (high > 0x7F && format_facts(qtype).u4_zp_group != 0) continue; // a zero's most
             const qw::PackedWeight w = filled(codes, high, 1.0F);
             double sum               = 0.0;
             for (int i = 0; i < kStage; ++i) sum += std::fabs(qw::logical_weight_fp64(w, 0, i));
@@ -639,12 +640,12 @@ void check_resident(const std::string& name, const qw::PackedWeight& packed) {
     }
 }
 
-constexpr QType kFormats[] = {QType::GGML_Q4_K,    QType::GGML_Q5_K,    QType::GGML_Q6_K,
-                              QType::GGML_Q3_K,    QType::GGML_Q2_K,    QType::GGML_IQ4_XS,
-                              QType::GGML_IQ4_NL,  QType::GGML_IQ3_XXS, QType::GGML_IQ3_S,
-                              QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS,  QType::GGML_IQ2_S,
-                              QType::GGML_IQ1_S,   QType::GGML_IQ1_M,   QType::GGML_Q4_0,
-                              QType::Q8_G32_FP16,  QType::NVFP4,        QType::Q4_G64_FP16};
+constexpr QType kFormats[] = {
+    QType::GGML_Q4_K,  QType::GGML_Q5_K,    QType::GGML_Q6_K,      QType::GGML_Q3_K,
+    QType::GGML_Q2_K,  QType::GGML_IQ4_XS,  QType::GGML_IQ4_NL,    QType::GGML_IQ3_XXS,
+    QType::GGML_IQ3_S, QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS,    QType::GGML_IQ2_S,
+    QType::GGML_IQ1_S, QType::GGML_IQ1_M,   QType::GGML_Q4_0,      QType::Q8_G32_FP16,
+    QType::NVFP4,      QType::Q4_G64_FP16,  QType::U4_G32_ZP_FP16, QType::U4_G128_ZP_FP16};
 
 // The bytes themselves, held from one release to the next: every format's values of a fixed weight
 // and activation, as one number. Another number is another arithmetic, and other answers of
@@ -654,6 +655,8 @@ constexpr std::uint64_t kPromised = 0xD09FEDCAB21C7A4DU;
 constexpr std::uint64_t kPromisedNvfp4 = 0x41E1DDB9E08EECA3U;
 // Q4_G64's, and those of the formats before it.
 constexpr std::uint64_t kPromisedQ4 = 0x35E0FD91527C0D5BU;
+// The two of U4 with zero points, and those of the formats before them.
+constexpr std::uint64_t kPromisedU4Zp = 0xDCE3B95E880B3393U;
 
 void check_promise() {
     constexpr int kTokens = 4, kRows = 48, kWidth = 5 * kStage;
@@ -669,6 +672,7 @@ void check_promise() {
     for (const QType q : kFormats) {
         if (q == QType::NVFP4) held(kPromised);
         if (q == QType::Q4_G64_FP16) held(kPromisedNvfp4);
+        if (q == QType::U4_G32_ZP_FP16) held(kPromisedQ4);
         Bits x(static_cast<std::size_t>(kTokens) * kWidth);
         for (std::uint16_t& v : x) {
             const unsigned exponent = 120U + rng() % 11U;
@@ -680,7 +684,7 @@ void check_promise() {
             digest = (digest ^ qw::detail::float_bits(v)) * 1099511628211U;
         }
     }
-    held(kPromisedQ4);
+    held(kPromisedU4Zp);
 }
 
 } // namespace

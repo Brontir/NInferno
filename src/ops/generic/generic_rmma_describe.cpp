@@ -78,18 +78,19 @@ struct Instance {
 
 // The committed facts of an instance (rmma_kernel_facts, generic_gemm_launch.cuh): nullopt where
 // none are known. The decoder is a function of the codec and of K a multiple of 128
-// (rmma_decoder_of), the wide one of the variant, so the integers key it; the schedule is below
-// 4096 (rmma_schedule_count).
+// (rmma_decoder_of), the wide one of the variant, so the integers key it. The token tiles may be
+// fewer than the schedule's (rmma_nvfp4_tiles): at most eight, and the schedules below 256.
 const std::optional<kernel_facts::KernelFacts>& facts_of(const Instance& in, const RmmaDecoder& dec,
                                                          Variant variant) {
     static const std::optional<kernel_facts::KernelFacts> none;
     if (in.memo == nullptr || !in.memo->arch) return none;
-    const std::uint64_t key = (((static_cast<std::uint64_t>(in.codec) * 2 + (in.quad ? 1 : 0)) * 6 +
-                                static_cast<std::uint64_t>(variant)) *
-                                   4096 +
-                               static_cast<std::uint64_t>(in.schedule)) *
-                                  8 +
-                              static_cast<std::uint64_t>(in.epilogue);
+    const std::uint64_t key =
+        (((static_cast<std::uint64_t>(in.codec) * 2 + (in.quad ? 1 : 0)) * 6 +
+          static_cast<std::uint64_t>(variant)) *
+             4096 +
+         static_cast<std::uint64_t>(in.schedule) * 16 + static_cast<std::uint64_t>(in.s.n_tiles)) *
+            8 +
+        static_cast<std::uint64_t>(in.epilogue);
     const std::lock_guard lock(in.memo->mutex);
     auto it = in.memo->facts.find(key);
     if (it == in.memo->facts.end()) {
@@ -259,6 +260,10 @@ std::optional<KernelResources> rmma_resources(int schedule, const Weight& w, Epi
         rmma_fp8_three_takes(args);
     // Keep the public schedule. The instance key separates latency and plain facts.
     if (three) s.n_tiles = 3;
+    if (codec == WeightCodec::Nvfp4 &&
+        rmma_nvfp4_wide_shape(s.warps_m, s.warps_k, s.m_tiles, s.n_tiles, s.cluster)) {
+        s.n_tiles = rmma_nvfp4_tiles(tokens);
+    }
     const Instance instance{facts_memo(), codec, args.k % 128 == 0, schedule, s, epilogue};
 
     // launch_rmma_schedule's choice of the kernel instance: the call's add-sums form, else the

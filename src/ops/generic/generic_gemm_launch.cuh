@@ -320,8 +320,28 @@ inline constexpr bool kRmmaFp8Store =
     std::is_same_v<Decoder, Fp8RowF32Decoder> && E == Epilogue::Store &&
     std::is_same_v<Schedule, Fp8FourStore>;
 
+// The tile whose narrower calls run on tiles of their own (rmma_nvfp4_tiles). These add no
+// schedule to the public menu, as the three-tile Store above.
+template <class Decoder, class Schedule>
+inline constexpr bool kRmmaNvfp4Wide =
+    std::is_same_v<Decoder, Nvfp4Decoder> &&
+    rmma_nvfp4_wide_shape(Schedule::kWarpsM, Schedule::kWarpsK, Schedule::kMTiles,
+                          Schedule::kNTiles, Schedule::kCluster);
+
 template <class Decoder, class Schedule, Epilogue E>
 void launch_rmma_schedule(const GemmArgs& args, cudaStream_t stream) {
+    if constexpr (kRmmaNvfp4Wide<Decoder, Schedule>) {
+        switch (rmma_nvfp4_tiles(args.tokens)) {
+        case 2:
+            launch_rmma_kernel<Decoder, RmmaSchedule<1, 8, 1, 2, 1>, E, false>(args, stream);
+            return;
+        case 3:
+            launch_rmma_kernel<Decoder, RmmaSchedule<1, 8, 1, 3, 1>, E, false>(args, stream);
+            return;
+        default:
+            break;
+        }
+    }
     if constexpr (kRmmaIq1HalfTile<Decoder, Schedule, E> &&
                   rmma_iq1_half_arch(NINFERNO_BUILD_ARCH)) {
         if (rmma_iq1_half_width(args.tokens)) {

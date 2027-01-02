@@ -167,11 +167,11 @@ __device__ __forceinline__ void byte_codes(unsigned w, unsigned& lo, unsigned& h
 }
 
 // NINFERNO-SPECIAL(arch:sm75): Turing's MMA takes FP16, not BF16 (ops/common/mma.cuh rounds every
-// BF16 operand register to FP16 and composes each k16 from two k8). A decoder whose weight codes
-// come from byte_codes alone (small integers, exact in either element) declares kF16 =
-// kF16Operands: in the sm_75 device pass its codes are built as FP16 and mma_step converts the
-// activations once per step instead of every operand of every MMA (A16 there measured 3.2x slower
-// than R8: Llama 3.1 8B Q4_K_M 27.3 against 85.9 tok/s). Every other build keeps BF16; the
+// BF16 operand register to FP16 and composes each k16 from two k8). A decoder whose weight values
+// are exact in either element (small integers, codebook entries, NVFP4's and FP8's values) declares
+// kF16 = kF16Operands: in the sm_75 device pass its codes are built as FP16 and mma_step converts
+// the activations once per step instead of every operand of every MMA (A16 there measured 3.2x
+// slower than R8: Llama 3.1 8B Q4_K_M 27.3 against 85.9 tok/s). Every other build keeps BF16; the
 // sm_70 build too, whose MMA is FP32 FMAs that read BF16 as cheaply as FP16 (ops/common/mma.cuh).
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750 && __CUDA_ARCH__ < 800
 inline constexpr bool kF16Operands = true;
@@ -222,6 +222,13 @@ __device__ __forceinline__ void e2m1x2_bf16(unsigned c, unsigned& lo, unsigned& 
     hi               = __byte_perm(l, h, 0x7362U) | ((c & 0x0800U) << 4) | ((c & 0x8000U) << 16);
 }
 
+// e2m1x2_bf16 in FP16, where the low byte of each of the eight values is zero.
+__device__ __forceinline__ void e2m1x2_f16(unsigned c, unsigned& lo, unsigned& hi) {
+    const unsigned h = __byte_perm(0x42403c00U, 0x4a484644U, c & 0x7777U);
+    lo               = __byte_perm(h, 0U, 0x1404U) | ((c & 0x0008U) << 12) | ((c & 0x0080U) << 24);
+    hi               = __byte_perm(h, 0U, 0x3424U) | ((c & 0x0800U) << 4) | ((c & 0x8000U) << 16);
+}
+
 // An E4M3 byte's binary32 value with selects, no branch: the library's conversion below sm_89
 // branches on subnormals and NaN, which put 16 never-taken arms a K step into the NVFP4 decode
 // (sm_86 w4x1: 1017 instructions in the loop, 624 executed an iteration, #1182) that the warp
@@ -240,6 +247,7 @@ __device__ __forceinline__ float e4m3_value(unsigned b) {
 }
 
 struct Nvfp4Decoder {
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = 16; // one 16-value scale group: eight code bytes
     static constexpr bool kStepScale = false;
     struct Run {
@@ -262,6 +270,20 @@ struct Nvfp4Decoder {
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
         const unsigned word = j < 2 ? r.codes.x : r.codes.y;
         const int shift     = (j & 1) * 16;
+        if constexpr (kF16) {
+            // As below sm_100, in FP16: the doubled code is 12 at most, half the scale lies between
+            // 2^-10 and 224, and their product has eight significant bits.
+            const __half2 half_scale = __float2half2_rn(0.5F * e4m3_value(r.scale & 0xffU));
+            unsigned doubled_lo, doubled_hi;
+            e2m1x2_f16(word >> shift, doubled_lo, doubled_hi);
+            const __half2 product_lo =
+                __hmul2(*reinterpret_cast<const __half2*>(&doubled_lo), half_scale);
+            const __half2 product_hi =
+                __hmul2(*reinterpret_cast<const __half2*>(&doubled_hi), half_scale);
+            lo = *reinterpret_cast<const unsigned*>(&product_lo);
+            hi = *reinterpret_cast<const unsigned*>(&product_hi);
+            return;
+        }
 // cvt with .e2m1x2 / FP8-to-half: Blackwell's architecture- and family-specific targets
 // (sm_100a.., sm_120a, sm_120f: __CUDA_ARCH_FAMILY_SPECIFIC__), not a plain target's PTX.
 #if defined(__CUDA_ARCH__) && NINFERNO_ARCH_FAMILY_SPECIFIC >= 1000
@@ -347,6 +369,7 @@ struct Mxfp4Decoder {
 };
 
 struct Fp8Decoder {
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = 16;
     static constexpr bool kStepScale = false;
     struct Run {
@@ -358,6 +381,10 @@ struct Fp8Decoder {
     __device__ static __forceinline__ Run zero() { return {make_uint4(0, 0, 0, 0)}; }
     __device__ static __forceinline__ Run masked(const GemmArgs&, int, int) { return zero(); }
     __device__ static __forceinline__ unsigned widen(unsigned packed) {
+        if constexpr (kF16) {
+            const __half2 pair = e4m3x2_to_half2_bits(packed & 0xffffU);
+            return *reinterpret_cast<const unsigned*>(&pair);
+        }
         return fp8_e4m3x2_to_bf16x2_bits(packed & 0xffffU);
     }
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
@@ -382,6 +409,7 @@ struct Fp8RowF32Decoder : Fp8Decoder {
 // FP8 with one binary32 multiplier per 128x128 block. A K step is 64 values, inside one block
 // column, so the multiplier of the lane's row and block scales the step's FP32 partial.
 struct Fp8B128Decoder {
+    static constexpr bool kF16       = Fp8Decoder::kF16;
     static constexpr int kRun        = 16;
     static constexpr bool kStepScale = true;
     struct Run {
@@ -1257,17 +1285,21 @@ using GgmlQ5KQuadDecoder = GgmlQ45KQuadDecoder<5>;
 // Four 4-bit codes (bytes of q, each < 16) looked up in the kvalues_iq4nl codebook as BF16 pairs
 // of exact integers: lo holds codes 0, 1 and hi codes 2, 3. The codebook's BF16 words sit as
 // their low and high bytes in eight constant words: byte permutes pick entries 0..7 and 8..15 of
-// each, and a third permute takes the half each code's bit 3 names.
-__device__ __forceinline__ void iq4nl_bf16(unsigned q, unsigned& lo, unsigned& hi) {
+// each, and a third permute takes the half each code's bit 3 names. F16: as FP16 pairs.
+template <bool F16 = false>
+__device__ __forceinline__ void iq4nl_words(unsigned q, unsigned& lo, unsigned& hi) {
     using namespace ggml_iq;
     const unsigned t   = q | (q >> 4);
     const unsigned c   = __byte_perm(t, 0U, 0x4420U); // nibble n: code n
     const unsigned s   = c & 0x7777U;
     const unsigned sel = ((c & 0x8888U) >> 1) | 0x3210U;
-    const unsigned l   = __byte_perm(__byte_perm(kIq4nlLow0, kIq4nlLow1, s),
-                                     __byte_perm(kIq4nlLow2, kIq4nlLow3, s), sel);
-    const unsigned h   = __byte_perm(__byte_perm(kIq4nlHigh0, kIq4nlHigh1, s),
-                                     __byte_perm(kIq4nlHigh2, kIq4nlHigh3, s), sel);
+    const unsigned l   = __byte_perm(
+        __byte_perm(F16 ? kIq4nlHalfLow0 : kIq4nlLow0, F16 ? kIq4nlHalfLow1 : kIq4nlLow1, s),
+        __byte_perm(F16 ? kIq4nlHalfLow2 : kIq4nlLow2, F16 ? kIq4nlHalfLow3 : kIq4nlLow3, s), sel);
+    const unsigned h = __byte_perm(
+        __byte_perm(F16 ? kIq4nlHalfHigh0 : kIq4nlHigh0, F16 ? kIq4nlHalfHigh1 : kIq4nlHigh1, s),
+        __byte_perm(F16 ? kIq4nlHalfHigh2 : kIq4nlHigh2, F16 ? kIq4nlHalfHigh3 : kIq4nlHigh3, s),
+        sel);
     lo = __byte_perm(l, h, 0x5140U);
     hi = __byte_perm(l, h, 0x7362U);
 }
@@ -1296,7 +1328,7 @@ template <Ggml32 F>
 struct Ggml32Decoder {
     // Its kernel-facts key (kernel_facts.h decoder_name).
     static constexpr int kKeyArgument = static_cast<int>(F);
-    static constexpr bool kF16       = kF16Operands && F != Ggml32::IQ4_NL;
+    static constexpr bool kF16        = kF16Operands;
     static constexpr bool kFive      = F == Ggml32::Q5_0 || F == Ggml32::Q5_1;
     static constexpr bool kWithMin   = F == Ggml32::Q4_1 || F == Ggml32::Q5_1;
     static constexpr int kRun        = 32;
@@ -1371,7 +1403,7 @@ struct Ggml32Decoder {
             q |= ((b * 0x00204081U) & 0x01010101U) << 4;
         }
         if constexpr (F == Ggml32::IQ4_NL) {
-            iq4nl_bf16(q, lo, hi);
+            iq4nl_words<kF16>(q, lo, hi);
         } else {
             byte_codes<F == Ggml32::Q4_0 ? 8 : F == Ggml32::Q5_0 ? 16 : 0, kF16>(q, lo, hi);
         }
@@ -1405,6 +1437,7 @@ using GgmlIq4NlDecoder = Ggml32Decoder<Ggml32::IQ4_NL>;
 // need only be whole groups: a step past the row's end reads its groups as zero and mma_step
 // stops before them (kGroupTail).
 struct Mxfp4SpreadDecoder {
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = 32;
     static constexpr bool kStepScale = true;
     static constexpr int kSplits     = 4;
@@ -1448,7 +1481,12 @@ struct Mxfp4SpreadDecoder {
     __device__ static __forceinline__ Run masked(const GemmArgs&, int, int) { return zero(); }
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
         const unsigned w = uint4_word(r.codes, j >> 1);
-        e2m1x2_bf16((j & 1) ? (w >> 16) : (w & 0xffffU), lo, hi);
+        const unsigned c = (j & 1) ? (w >> 16) : (w & 0xffffU);
+        if constexpr (kF16) {
+            e2m1x2_f16(c, lo, hi);
+        } else {
+            e2m1x2_bf16(c, lo, hi);
+        }
     }
     __device__ static __forceinline__ float sub_scale(const Run& r, int g) {
         return 0.5F * e8m0_value((r.exps >> (8 * g)) & 0xffU);
@@ -1470,6 +1508,7 @@ using Mxfp4RmmaDecoder = Mxfp4Decoder;
 // d*(ls - 32)*kvalues_iq4nl[q]. A K step is half h of a superblock: sub-blocks 4h .. 4h + 3,
 // one scale group each; MMA j is sub-block 4h + j / 2, nibble j % 2.
 struct GgmlIq4XsDecoder {
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = 32;
     static constexpr bool kStepScale = true;
     static constexpr int kSplits     = 4;
@@ -1494,7 +1533,7 @@ struct GgmlIq4XsDecoder {
     __device__ static __forceinline__ Run zero() { return {make_uint4(0, 0, 0, 0), 0, 0}; }
     __device__ static __forceinline__ Run masked(const GemmArgs&, int, int) { return zero(); }
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
-        iq4nl_bf16((uint4_word(r.qs, j >> 1) >> (4 * (j & 1))) & 0x0f0f0f0fU, lo, hi);
+        iq4nl_words<kF16>((uint4_word(r.qs, j >> 1) >> (4 * (j & 1))) & 0x0f0f0f0fU, lo, hi);
     }
     __device__ static __forceinline__ float sub_scale(const Run& r, int g) {
         const int ls = static_cast<int>(((r.sl >> (4 * g)) & 0xfU) |
@@ -1649,6 +1688,23 @@ constexpr unsigned kIq1PlusLow   = 0x00900060U;
 constexpr unsigned kIq1PlusHigh  = 0x003f3ebfU;
 constexpr unsigned kIq1MinusLow  = 0x00600090U;
 constexpr unsigned kIq1MinusHigh = 0x003fbebfU;
+// The same six values as FP16 words.
+constexpr unsigned kIq1PlusHalfLow   = 0x00800000U;
+constexpr unsigned kIq1PlusHalfHigh  = 0x003c30bbU;
+constexpr unsigned kIq1MinusHalfLow  = 0x00000080U;
+constexpr unsigned kIq1MinusHalfHigh = 0x003bb0bcU;
+
+// The operands of four codes of a grid word, its delta negative (`minus`) or not.
+template <bool F16>
+__device__ __forceinline__ void iq1_words(unsigned sel, bool minus, unsigned& lo, unsigned& hi) {
+    if constexpr (F16) {
+        lut4_bf16(sel & 0x3333U, minus ? kIq1MinusHalfLow : kIq1PlusHalfLow,
+                  minus ? kIq1MinusHalfHigh : kIq1PlusHalfHigh, lo, hi);
+    } else {
+        lut4_bf16(sel & 0x3333U, minus ? kIq1MinusLow : kIq1PlusLow,
+                  minus ? kIq1MinusHigh : kIq1PlusHigh, lo, hi);
+    }
+}
 
 // Four 8-bit codes (bytes of w, each < 3) as base-3 digits: digit n of every byte, the way ggml's
 // TQ1_0 reads it (q = byte * 3^n mod 256, digit = q*3 >> 8), two bytes per 16-bit lane.
@@ -1861,6 +1917,7 @@ struct GgmlIq2SDecoder {
 // grid + delta is exact in BF16. The grid (a nibble per value) is staged in shared memory. A K
 // step is half h; MMA j's lane qd takes group 2(j % 2) + qd / 2 of sub-block 4h + j / 2.
 struct GgmlIq1SDecoder {
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = 32;
     static constexpr bool kStepScale = true;
     static constexpr int kSplits     = 4;
@@ -1897,7 +1954,6 @@ struct GgmlIq1SDecoder {
         return ((g < 2 ? r.qh.x : r.qh.y) >> (16 * (g & 1))) & 0xffffU;
     }
 
-    template <bool Half = false>
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
         const unsigned w   = qh_word(r, j >> 1);
         const unsigned l   = 2U * static_cast<unsigned>(j & 1) + ((threadIdx.x >> 1) & 1U);
@@ -1905,15 +1961,7 @@ struct GgmlIq1SDecoder {
                              (((w >> (3U * l)) & 7U) << 8);
         const unsigned sel = table()[idx] >> (16U * (threadIdx.x & 1U));
         const bool minus   = (w & 0x8000U) != 0;
-        if constexpr (Half) {
-            // All six trit-plus-delta values are exact in FP16. Low and high
-            // byte tables for (-1.125, -0.125, 0.875) or (-0.875, 0.125, 1.125).
-            lut4_bf16(sel & 0x3333U, minus ? 0x00000080U : 0x00800000U,
-                      minus ? 0x003bb0bcU : 0x003c30bbU, lo, hi);
-        } else {
-            lut4_bf16(sel & 0x3333U, minus ? kIq1MinusLow : kIq1PlusLow,
-                      minus ? kIq1MinusHigh : kIq1PlusHigh, lo, hi);
-        }
+        iq1_words<kF16>(sel, minus, lo, hi);
     }
     __device__ static __forceinline__ float sub_scale(const Run& r, int g) {
         return half_bits(r.d) *
@@ -1923,16 +1971,6 @@ struct GgmlIq1SDecoder {
     __device__ static __forceinline__ float row_scale(const GemmArgs&, int) { return 1.0F; }
 };
 
-// An operand of the generic MMA step. Keep the public decoder, codebook,
-// staging, scales and every consumer outside that step in their original form.
-struct Iq1SHalfPacket : GgmlIq1SDecoder {
-    static constexpr bool kF16 = true;
-
-    __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
-        GgmlIq1SDecoder::pair<true>(r, j, lo, hi);
-    }
-};
-
 // IQ1_M planes: per superblock its 32 qs bytes (codes, as IQ1_S), qh (16 bytes, high plane: byte
 // 2ib + l / 2, nibble l % 2 holds group 4ib + l's three high index bits and, in bit 3, its delta's
 // sign) and scales (8 bytes, scale plane: four 16-bit words, 3-bit ls per 16 values in bits
@@ -1940,6 +1978,7 @@ struct Iq1SHalfPacket : GgmlIq1SDecoder {
 // K step is half h; MMA j's lane qd takes group 2(j % 2) + qd / 2 of sub-block 4h + j / 2 (qh
 // byte 8h + j, nibble qd / 2), its 16 values one scale group.
 struct GgmlIq1MDecoder {
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = 32;
     static constexpr bool kStepScale = true;
     static constexpr int kSplits     = 8;
@@ -1988,8 +2027,7 @@ struct GgmlIq1MDecoder {
                              ((n & 7U) << 8);
         const unsigned sel = table()[idx] >> (16U * (threadIdx.x & 1U));
         const bool minus   = (n & 8U) != 0;
-        lut4_bf16(sel & 0x3333U, minus ? kIq1MinusLow : kIq1PlusLow,
-                  minus ? kIq1MinusHigh : kIq1PlusHigh, lo, hi);
+        iq1_words<kF16>(sel, minus, lo, hi);
     }
     __device__ static __forceinline__ float sub_scale(const Run& r, int g) {
         const unsigned ls = (r.sc >> (16 * (g >> 2) + 3 * (g & 3))) & 7U;
@@ -2086,6 +2124,7 @@ struct GgmlTq10Decoder {
 // groups (both d) keep the spread value order. MMA j's lane qd takes nibble qd % 2 of byte
 // 2j + qd / 2.
 struct GgmlQ10Decoder {
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = 32;
     static constexpr bool kStepScale = true;
     static constexpr int kSplits     = 2;
@@ -2107,7 +2146,7 @@ struct GgmlQ10Decoder {
     __device__ static __forceinline__ Run masked(const GemmArgs&, int, int) { return zero(); }
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
         const unsigned nib = ((j < 4 ? r.bits.x : r.bits.y) >> (8 * (j & 3))) & 0xfU;
-        lo = hi = 0x3f803f80U; // BF16 1.0, twice
+        lo = hi = kF16 ? 0x3c003c00U : 0x3f803f80U; // 1.0, twice
         apply_signs(~nib & 0xfU, lo, hi);
     }
     __device__ static __forceinline__ float sub_scale(const Run& r, int) { return half_bits(r.d); }
@@ -3364,14 +3403,25 @@ inline constexpr bool kRmmaAhead =
 // Q2_K w1x4 152 (sm_89) / 146 (sm_120), Q5_K w1x4 129 (sm_120); capped, none spills on sm_75,
 // sm_89 or sm_120 (cuobjdump: no rmma kernel gains stack or local memory). Not the two-warp-M
 // ones: U4Zp w2x2 went from 159 registers to 128 and 16 bytes of stack on sm_75.
+// NVFP4's SwiGLU on eight K warps and 24 or 32 columns too: the exact profile's tile from 17 tokens
+// on. Uncapped it took 137 to 155 registers, and an SM held one CTA where its 128 x 2 threads
+// leave room for two. At 28 and 32 tokens, RTX 4060 Ti, 24576 x 4096 654 and 659 us against 446
+// and 448, 34816 x 5120 1069 and 1082 against 819 and 831 (DECISIONS 524). From sm_80 on no
+// capped kernel has a stack; sm_75's would take 120 bytes and sm_70's 168 and 224.
+template <class Decoder, class Schedule, Epilogue E>
+inline constexpr bool kRmmaTwoBlocks =
+    NINFERNO_BUILD_ARCH >= 80 && std::is_same_v<Decoder, Nvfp4Decoder> && E == Epilogue::SwiGlu &&
+    Schedule::kWarpsM == 1 && Schedule::kWarpsK == 8 && Schedule::kMTiles == 1 &&
+    Schedule::kNTiles >= 3;
 template <class Decoder, class Schedule, Epilogue E, bool Latency = false>
-inline constexpr int kRmmaMinBlocks =
-    (FinishOf<Decoder>::value || kRmmaAhead<Decoder, Schedule, E, Latency> ||
-     (Schedule::kWarpsM == 1 && Schedule::kNTiles == 1)) &&
-            Schedule::kMTiles == 1 &&
-            E != Epilogue::SwiGlu && 65536 / (Schedule::kThreads * 128) > Schedule::kMinBlocks
-        ? 65536 / (Schedule::kThreads * 128)
-        : Schedule::kMinBlocks;
+inline constexpr int
+    kRmmaMinBlocks = kRmmaTwoBlocks<Decoder, Schedule, E> ? 2
+                     : (FinishOf<Decoder>::value || kRmmaAhead<Decoder, Schedule, E, Latency> ||
+                        (Schedule::kWarpsM == 1 && Schedule::kNTiles == 1)) &&
+                             Schedule::kMTiles == 1 && E != Epilogue::SwiGlu &&
+                             65536 / (Schedule::kThreads * 128) > Schedule::kMinBlocks
+                         ? 65536 / (Schedule::kThreads * 128)
+                         : Schedule::kMinBlocks;
 
 // The schedules and decoders with an add-sums instance (rmma_kernel's AddSums). Host-side too, so
 // no architecture condition: the sm_70 and sm_75 passes compile it as their plain kernel (Volta's
@@ -3825,28 +3875,22 @@ __launch_bounds__(Schedule::kThreads,
                                   ? x + static_cast<std::int64_t>(token) * a.ldx
                                   : nullptr;
         }
-        // NINFERNO-SPECIAL(arch:sm75): a single row and token tile split
-        // over four or eight K warps can consume IQ1_S directly as half.
-        // Leave clustered, wider and residual launches on their original path.
-        constexpr bool kHalfIq1 =
-            Latency && kF16Operands && std::is_same_v<Decoder, GgmlIq1SDecoder>;
-        using Packet = std::conditional_t<kHalfIq1, Iq1SHalfPacket, Decoder>;
         if constexpr (kStaged) {
             if (ahead) {
                 cp_wait<1>();
             } else {
                 cp_wait<0>();
             }
-            mma_step<Packet, NT, J, kSets, MT, true, false, kPlaneForm>(
+            mma_step<Decoder, NT, J, kSets, MT, true, false, kPlaneForm>(
                 acc, runs, col, step * KStep, quad, a.k, &act_stage[slot][warp][0][lane], nullptr,
                 false, plane);
         } else if constexpr (kAhead) {
             (void)ahead;
-            mma_step<Packet, NT, J, kSets, MT, false, true, kPlaneForm>(
+            mma_step<Decoder, NT, J, kSets, MT, false, true, kPlaneForm>(
                 acc, runs, col, step * KStep, quad, a.k, nullptr, act_ring[slot][0], false, plane);
         } else {
             (void)ahead;
-            mma_step<Packet, NT, J, kSets, MT, false, false, kPlaneForm>(
+            mma_step<Decoder, NT, J, kSets, MT, false, false, kPlaneForm>(
                 acc, runs, col, step * KStep, quad, a.k, nullptr, nullptr, Sums == RmmaSums::Adds,
                 plane, plane_rows);
         }
