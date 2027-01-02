@@ -467,6 +467,13 @@ int main() {
     // A single free column forces the first chain draft only without a competing copy.
     // Include a non-power-of-two choice count and launch the full fifteen warps.
     for (bool copies : {false, true}) { failures += run_columns(5, 15, 2, 9, copies, seed++); }
+    // One draft evaluates competing choices in one warp. Wider
+    // rows can split the work, including the 271-slot upper bound.
+    for (int k : {1, 2, 7, 15}) {
+        for (int width : {17, 18, 32}) {
+            failures += run_columns(16, k, width, 9, true, seed++, true);
+        }
+    }
     // Nine ranks make the winning slot cross warp boundaries between successive places.
     // The full output width exercises repeated maximum and minimum reductions.
     for (bool copies : {false, true}) { failures += run_columns(9, 7, 32, 9, copies, seed++); }

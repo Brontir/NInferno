@@ -3274,6 +3274,30 @@ step measured C1 2.6520 → 2.6525 ms (0.9998×), C4 4.2185 → 4.2025 ms (1.003
   by side, 514 and 503 us at 1024; one CTA over all sixteen slices, 268 and 350, but 87 and 131 at
   32.
 
+### Bypass the speculative tree join when there is no competing copy
+
+- **Regime.** Speculative verification with one or more draft places and a copy at four or more
+  columns. Inspect divergent and matching rows separately, and inspect no-copy, bypass and
+  two-column controls.
+- **Counted law.** Two 272-entry workspaces hold one chance per branching slot and only one per
+  copy-only place. Independent warps choose the two trees when the copy diverges. Earlier work
+  always published a choice through shared memory even for a single tree. Let the original warp
+  publish its own result immediately when the copy agrees or is absent. Use the same FP32
+  products and a half-unit bias on a bounded reciprocal for slot decoding.
+- **Prediction.** Expect 15 to 35% less full tree time on copies and neutral or faster no-copy
+  cases. Include one-draft sequential joins and both clipped and full budgets.
+- **Check.** Compare all ids, positions and counters against the current kernel and the FP64
+  oracle on all non-ambiguous rows. Include tied, invalid and clipped distributions. Require
+  exact results and a conservative gain of 5% across the primary grid on at least two GPUs.
+  Reject repeatable control regressions above 2% in the aggregate. Report slower cells and
+  controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 9.137 to 6.911 us, 1.322x paired and 1.318x
+  against the faster stock repeat. 2208/3008 primary cells reached 1.05x, 409 were slower. The
+  lowest primary ratio was 0.944x on RTX 3060 at `1_8_4_1_4`. Other confirmation groups
+  include bypass 1.003x paired and 0.992x strict (53/80 slower, minimum 0.907x), other 1.009x
+  paired and 1.004x strict (722/1376 slower, minimum 0.915x), small 1.001x paired and 0.995x
+  strict (216/320 slower, minimum 0.915x).
+
 ### Specialize row transitions inside a Gemma 4 gate warp
 
 S3 streams 352 packets of 32 hidden values per warp. A packet
