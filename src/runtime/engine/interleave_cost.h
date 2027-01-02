@@ -180,16 +180,13 @@ inline constexpr std::uint64_t kJointPromptWaitNs = 5'000'000;
 // leaves one. A call of one prompt hides the next one's copies behind its own work, and prompts
 // that wait for one another's do not. `copy_ns`: one such copy. `call_ns`: what a short prompt's
 // own call last took (0: none was timed), nearly all of it the read of the weights that sharing
-// saves. Apart was 8 % faster where a call is 1.2 to 1.6 times the two copies, 4 % where it is 2.3
-// to 3.3 times them, and together 42 to 68 % where it is 6.5 times (decisions 498 and 505): a call
-// has to be worth the two four times.
+// saves. Apart was 8 % faster where a call is 1.2 to 1.6 times the two copies. Together was 5 to
+// 24 % faster where it is 2.3 to 3.3 times them, once the state that many requests go on from
+// stayed on the card (decision 513), and 42 to 68 % where it is 6.5 times (decisions 498 and 505):
+// a call has to be worth the two twice.
 [[nodiscard]] inline bool joint_prompts_pay(std::uint64_t copy_ns, std::uint64_t call_ns) noexcept {
     return interleave_detail::mul(copy_ns, 4) <= call_ns;
 }
-
-// And how many requests a server has to have for that. One alone has nobody to share with, and of
-// two the one that came first waits longer than the shared call saves.
-inline constexpr std::size_t kJointPromptRequests = 3;
 
 // The widest call that tells it, in tokens.
 inline constexpr std::uint32_t kShortPromptTokens = 256;
