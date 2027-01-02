@@ -231,8 +231,6 @@ inline constexpr std::int32_t kVoltaHmmaMinTokens = 1;
 // launches (GV100, IQ2_XXS gate and up of 14336 x 5120: 2.1 ms at 32 columns against 0.23).
 inline constexpr std::int32_t kVoltaHmmaColumns   = 32;
 inline constexpr std::int32_t kVoltaHmmaMaxTokens = 128;
-// The widest call of a prompt it takes.
-inline constexpr std::int32_t kVoltaHmmaPromptTokens = 128;
 // The widest verify call of a BF16 matrix the register MMA keeps there (volta_bf16_route): the
 // widest a round of eight requests has.
 inline constexpr std::int32_t kVoltaBf16MaxTokens = 64;
@@ -241,9 +239,9 @@ inline constexpr std::int32_t kVoltaBf16MaxTokens = 64;
 inline constexpr double kVoltaBf16Tiles    = 550.0;
 inline constexpr double kVoltaBf16RowTiles = 0.2;
 // The widest call the HMMA kernel takes now: kVoltaHmmaMaxTokens under the speed profile (verify);
-// 16 inside a prefill or the invariant profile, where a call of 17 tokens or more takes the tiled
-// route so a prefill token's bytes do not depend on its chunk's width from 17 tokens on (the
-// prefill width invariance the token-invariance tests hold; #1274).
+// 16 in the invariant profile, where a call of 17 tokens or more takes the tiled route so a prefill
+// token's bytes do not depend on its chunk's width from 17 tokens on (#1274); in a prefill of the
+// fast profile the widths at which it is ahead of that route (decision 496).
 [[nodiscard]] std::int32_t volta_hmma_max_tokens(bool speed = volta_speed_profile()) noexcept;
 bool volta_hmma_codec(WeightCodec codec);
 // The K multiple a row needs: whole superblocks, or for the formats of 32-value blocks and NVFP4

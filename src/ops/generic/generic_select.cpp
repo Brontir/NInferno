@@ -2411,7 +2411,7 @@ std::optional<Route> few_rows_route(const Problem& problem, const Weight& weight
 
 namespace {
 
-// A call of 17..volta_hmma_max_tokens() tokens (none inside a prefill or the invariant profile) of
+// A call of 17..volta_hmma_max_tokens() tokens (none in the invariant profile) of
 // a format Volta's HMMA kernel reads (whole K runs).
 bool volta_hmma_band(const Weight& weight, std::int32_t tokens, bool speed) {
     return tokens >= kPrefillBandMinTokens && tokens <= volta_hmma_max_tokens(speed) &&
@@ -2420,7 +2420,7 @@ bool volta_hmma_band(const Weight& weight, std::int32_t tokens, bool speed) {
            weight.k % volta_hmma_k_multiple(codec_of(weight)) == 0;
 }
 
-// A BF16 call of 17..kVoltaBf16MaxTokens tokens outside a prefill and the invariant profile whose
+// A BF16 call of 17..kVoltaBf16MaxTokens tokens outside the invariant profile whose
 // tiles the register MMA finishes before the tiled route is done: it keeps it (volta_bf16_route).
 bool volta_bf16_band(const Weight& weight, std::int32_t tokens, bool speed) {
     if ((!speed && invariant_routes_active()) || tokens < kPrefillBandMinTokens ||
@@ -2447,8 +2447,8 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     // Through kVoltaHmmaMaxTokens a format the HMMA kernel reads keeps it (volta_hmma_route): it
     // reads the quantized weight once, where the tiled route's copy writes and reads it again as
     // f16 (GV100 MTP3 C = 8 verify at T = 32: the copy and its GEMM 82 % of the step, #1260).
-    // Only under the speed profile (verify): a prefill chunk (and the invariant profile) of 17
-    // tokens or more takes the tiled route, so the prefill width invariance still starts at 17.
+    // A prefill chunk does so to fewer tokens, and the invariant profile not at all from 17 on
+    // (volta_hmma_max_tokens).
     if (volta_hmma_band(weight, tokens, speed)) return std::nullopt;
     // So does BF16 with the register MMA, through the widths it was timed at (volta_bf16_route).
     if (volta_bf16_band(weight, tokens, speed)) return std::nullopt;
