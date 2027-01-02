@@ -1792,7 +1792,12 @@ void TextContext::qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std
         // enough work for two pool blocks per SM in preparation.
         const bool only_pools = attended_rows_.empty() && dense == T &&
                                 T >= 8 * std::max(1, ctx_.execution_view().multiprocessor_count);
-        if (only_pools)
+        // A QSA prefill may still need the causal bitmap (e.g. 24 heads).
+        // If every visible pool fits, even that bitmap is independent of Q.
+        const bool all_pools = ph == Phase::Prefill && attended_rows_.empty() && dense == 0 &&
+                               active_causal_attention_envelope_->max_visible_keys <=
+                                   config_.qwen4->indexer.dense_context();
+        if (only_pools || all_pools)
             queries = Tensor{};
         else
             ops::linear(hidden, indexer.query.weight, queries, indexer.query.policy, work_, s);
@@ -1831,8 +1836,10 @@ void TextContext::qwen4_qsa_attend(const Qwen4IndexerParameters& indexer, std::i
     const ops::Qwen4QsaIndexNorms norms{indexer.query_norm, indexer.key_norm, config_.rms_norm_eps,
                                         config_.rope_parameters->rope_theta};
     const auto raw = queries.data ? queries.view({dim, heads, view.width, view.batch}) : Tensor{};
-    ops::qwen4_qsa_index_prepare(raw, keys.view({dim, view.width, view.batch}), norms, view.rows,
-                                 cache, query, s);
+    if (queries.data || dense > 0) {
+        ops::qwen4_qsa_index_prepare(raw, keys.view({dim, view.width, view.batch}), norms,
+                                     view.rows, cache, query, s);
+    }
     if (dense == view.width * view.batch) { return; }
     // The rows past the dense context: all of them, or one sequence's last.
     const std::int32_t width = view.width - dense;
@@ -1849,7 +1856,12 @@ void TextContext::qwen4_qsa_attend(const Qwen4IndexerParameters& indexer, std::i
     const auto max_keys = static_cast<std::int32_t>(envelope.max_visible_keys);
     const ops::Qwen4QsaSelection selection =
         ops::qwen4_qsa_allocate_selection(work_, max_keys, width, view.batch);
-    ops::qwen4_qsa_index_select(rest(query, 2), rows, pools, selection, s);
+    if (queries.data) {
+        ops::qwen4_qsa_index_select(rest(query, 2), rows, pools, selection, s);
+    } else {
+        ops::qwen4_qsa_index_prepare(raw, keys.view({dim, view.width, view.batch}), norms,
+                                     view.rows, cache, query, s, &selection);
+    }
     const auto rows_of = [&](const Tensor& t) {
         return rest(t.view({t.ne[0], t.ne[1], view.width, view.batch}), 2);
     };

@@ -70,6 +70,8 @@ struct Qwen4QsaIndexNorms {
     float rope_theta = 0.0F;
 };
 
+struct Qwen4QsaSelection;
+
 /**
  * Op: indexer queries and the pools the call completes.
  *
@@ -90,11 +92,14 @@ struct Qwen4QsaIndexNorms {
  * slots of the completed pools are the only cache bytes written; their pages must be
  * materialized. CUDA Graph capturable for fixed W, B and tensor views; one launch.
  *
- * index_q and query both empty: the pools alone, for rows no attention of this call asks for.
+ * index_q and query both empty: retain the pools without preparing queries. In this case
+ * all may specify an output selection with at most kQwen4QsaTopPools complete pools.
+ * Every visible block is selected: also write its row_blocks, as in index_select.
  */
 void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
                              const Qwen4QsaIndexNorms& norms, const Qwen4QsaRows& rows,
-                             const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream);
+                             const Qwen4QsaIndexCache& cache, Tensor& query, cudaStream_t stream,
+                             const Qwen4QsaSelection* all = nullptr);
 
 /**
  * The selection of a call, caller-owned device buffers sized by max_keys, the largest r + 1 of a
