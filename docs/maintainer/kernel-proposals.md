@@ -14345,6 +14345,25 @@ cell was 1.001×. The previous conditional shuffle yielded only 1.026× on
 SM120a. Output and FP32 split records agreed byte for byte across eight
 boards. These numbers concern the isolated attention call.
 
+### Use independent queries with the original bounded nine-chunk gather
+
+- **Regime.** Multi-query depth_mix in the nine-chunk model, one to four live states and no more than two tokens per SM. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Folding the loop bound away made each sum one dependent load chain, up to 30% slower. Preserve the existing paired helper exactly and require the complete nine-chunk producer pitch. The single warp computes all twenty live terms with a single publication, while other warps can gather the states.
+- **Prediction.** 0.72 to 0.94 of original output time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1104 target cases, median stage time moved from
+  2.3504 to 1.9532 us. The geometric mean paired speedup was 1.205x.
+  The confirmation ranged from 1.159x to 1.267x per GPU.
+  1104 cases cleared 1.05x, 0 lost and the weakest reached 1.065x.
+  Both arms passed the independent reference and byte checks.
+
 ### Publish eight warp partials once in the Inkling 2 controller input norm
 
 A pair of 2,304-wide inputs uses exactly nine 256-lane strides. There are

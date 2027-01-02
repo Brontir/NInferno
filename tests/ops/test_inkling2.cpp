@@ -1231,6 +1231,12 @@ int main() {
         return 77;
     }
     int failures = 0;
+    // Independent multi-query output, all states and both neighboring widths.
+    failures += depth_mix_case(2048, 5, 2, 4, 601U);
+    failures += depth_mix_case(2304, 11, 4, 3, 602U);
+    failures += depth_mix_case(2304, 2, 1, 2, 603U);
+    failures += depth_mix_case(2304, 3, 3, 4, 604U);
+    failures += depth_mix_case(2560, 7, 4, 4, 605U);
     failures += depth_mix_case(2304, 385, 3, 1, 92u);
     failures += depth_mix_case(3072, 385, 8, 1, 93u);
     for (int t = 1; t <= 9; ++t) failures += controller_down_case(4608, 64, t);

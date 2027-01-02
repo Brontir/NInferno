@@ -387,6 +387,14 @@ __device__ __forceinline__ void pair_out(const MixParams& p, const float* part,
     }
 }
 
+// An independent request can also use the paired warp gather
+// when all nine scratch chunks are present and full.
+template <int Live>
+__global__ void depth_gather_kernel(const __grid_constant__ MixParams p, const float* part) {
+    __shared__ float weight[kInkling2MaxMixQueries][Live];
+    pair_out<Live, kInkling2MaxMixQueries>(p, part, weight);
+}
+
 __global__ void depth_pair_out_kernel(const __grid_constant__ MixParams msg,
                                       const __grid_constant__ MixParams attn, const float* part,
                                       const float* other) {
@@ -1758,6 +1766,14 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
             depth_mix_sums_kernel<Live, Q><<<grid, kMixThreads, 0, stream>>>(p, part);
         }
         CUDA_CHECK(cudaGetLastError());
+        if constexpr (Live <= 4) {
+            // Keep the narrow-row strategy below the token CTA threshold.
+            if (p.queries > 1 && hidden == 9 * kMixThreads && tokens <= 2 * device_sms()) {
+                depth_gather_kernel<Live><<<grid, kMixThreads, 0, stream>>>(p, part);
+                CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
         depth_mix_out_kernel<Live><<<grid, kMixThreads, 0, stream>>>(p, part);
         CUDA_CHECK(cudaGetLastError());
     };
