@@ -410,6 +410,12 @@ Measured against 4f786813b on generated inputs. All / 10.119 / 7.069 / 1.431× /
   change -1.05% vs dispatch and -3.18% vs forced. Generated inputs,
   isolated activation, no inference timing.
 
+### One channel per lane below one Qwen gate wave
+
+Scalarize the paired HC gate on underoccupied grids. Only double the width when H*T<=256*SM and the prompt would occupy at most one CTA per SM. Check a fresh seed and layouts on RTX 30 through 50, same sigmoid sequence and BF16 words. Predict 6–10% geometric in the target regime. Require +5% on two generations and a non-losing mean on the third.
+
+Measured against 4f786813b on generated inputs. All / 1.323 / 1.240 / 1.068× / 269/395 / 4 / 0.992× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The unrestricted scalar kernel was slower on wide Blackwell prompts. Charging a full warp pair to each 64-thread block was less consistent. Some Blackwell results are below +5%, listed by GPU. No overlapped predecessor or dependent is in the timing.
+
 ### Ordered PLE gate bounds on short calls
 
 - **Regime.** Qwen4 and Flash-Next use eight or ten 256-channel chunks per stream.

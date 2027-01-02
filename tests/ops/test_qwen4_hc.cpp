@@ -829,6 +829,10 @@ int main() {
         for (int t : {1, 4, 17}) {
             failures += mix_case(flash, Qwen4HcEntry::Combine, t, 9000 + t);
         }
+        // The small-grid gate owns one channel instead of a pair.
+        const int boundary = std::max(1, device_class().sms * 256 / H);
+        for (int n : {boundary, boundary + 1})
+            failures += mix_case(flash, Qwen4HcEntry::Combine, n, 9500 + n);
         failures += tiled_inject_case(flash, 9101);
         failures += mix_case(flash, Qwen4HcEntry::Plain, 3, 9100);
         failures += mix_case(flash, Qwen4HcEntry::Plain, 19, 9102);
