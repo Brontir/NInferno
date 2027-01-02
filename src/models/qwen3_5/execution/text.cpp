@@ -2202,6 +2202,43 @@ void TextContext::qwen4_ple(const Qwen4PleCall& call, Tensor& residual) {
         ops::qwen4_ple_post(key, value, res, res, pp.post, call.state, call.round,
                             call.rows_per_sequence, call.sequences, ws, s);
     }
+    // A captured prompt needs each intermediate history intact. Unlike
+    // independent rows, pieces in that prompt form a single convolution.
+    if (h == 2048 && q4_pieces_.size() >= 2 && q4_pieces_.size() <= 24 && !call.round.parents &&
+        !call.round.normalized && !call.state.slots &&
+        std::any_of(q4_pieces_.begin(), q4_pieces_.end(),
+                    [](const Qwen4Piece& piece) { return !piece.first; })) {
+        ops::Qwen4PleCuts cuts{};
+        int at = 0;
+        for (const auto& piece : q4_pieces_) {
+            const int n = piece.end - piece.begin;
+            if (piece.begin != at || n < 1 || n > 127 || !piece.plane || piece.slot < 0) break;
+            if (piece.first) {
+                if (cuts.count == 8) break;
+                cuts.rows[cuts.count++].begin = at;
+            }
+            if (!cuts.count) break;
+            auto& row = cuts.rows[cuts.count - 1];
+            if (row.count == 3) break;
+            auto* history = piece.plane + call.state.slot_stride * piece.slot;
+            bool shared   = false;
+            for (int b = 0; b < cuts.count; b++) {
+                for (int p = 0; p < cuts.rows[b].count; p++)
+                    shared |= cuts.rows[b].history[p] == history;
+            }
+            if (shared) break;
+            row.history[row.count] = history;
+            row.end[row.count++]   = piece.end - row.begin;
+            at                     = piece.end;
+        }
+        if (at == T) {
+            auto state = call.state;
+            state.cuts = &cuts;
+            ops::qwen4_ple_post(key, value, res, res, pp.post, state, call.round, T, 1, ws, s);
+            dump(residual, T, "ple_res", s);
+            return;
+        }
+    }
     // By piece: each behind its sequence's convolution history, or what the piece before it left.
     for (std::size_t i = 0; i < q4_pieces_.size(); ++i) {
         const Qwen4Piece& piece = q4_pieces_[i];
