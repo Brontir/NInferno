@@ -37,12 +37,11 @@ enum class CopyRounds : std::uint8_t {
 
 // Whether the family's prefill calls join (ModelTraits::joined_prefill): one runs over the prompt's
 // execution boundaries and the captures of a turn. Elsewhere each of them ends a call, the
-// boundaries behind the last message too (a plan's tail calls). Not Qwen4, whose n-gram and indexer
-// states a call past a capture would have to leave twice (nor NemoChonk: joins_prefill).
+// boundaries behind the last message too (a plan's tail calls). Not NemoChonk (joins_prefill).
 [[nodiscard]] constexpr bool family_joins_prefill(StateFamily family) noexcept {
-    return family == StateFamily::Qwen35 || family == StateFamily::DenseDecoder ||
-           family == StateFamily::Gemma4 || family == StateFamily::NemotronH ||
-           family == StateFamily::Inkling2;
+    return family == StateFamily::Qwen35 || family == StateFamily::Qwen4 ||
+           family == StateFamily::DenseDecoder || family == StateFamily::Gemma4 ||
+           family == StateFamily::NemotronH || family == StateFamily::Inkling2;
 }
 
 // Whether the attention of the family's prefill gives a token the same bytes in a call of any width

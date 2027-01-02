@@ -97,7 +97,8 @@ PrefillChunkResult prefill_text_chunk(PrefillContext& state, std::span<const Tok
     card.set_rewrite_checkpoint_hidden_output(state.rewrite_checkpoint_hidden);
     card.set_prefill_split_frontier(split_frontier ? static_cast<std::int64_t>(*split_frontier)
                                                    : -1);
-    card.set_joined_prefill(state.execution_frontiers, state.passed_frontiers, state.passed_states);
+    card.set_joined_prefill(state.execution_frontiers, state.passed_frontiers, state.passed_states,
+                            state.passed_history);
     const std::span<const int> prompt(ids.data(), ids.size());
     if (state.dflash != nullptr) {
         DFlashFeatureSink sink = make_dflash_prefill_sink(state);
@@ -115,6 +116,7 @@ void prefill_joint(std::span<JointPrefillRow> rows) {
                      first.execution.io, first.execution.prefill_hidden,
                      first.execution.prefill_chunk, first.text_kv_base, first.mtp_kv,
                      &first.text_cache, first.mtp_cache);
+    card.bind_qwen4_state(first.execution.qwen4_state);
     configure_text_card(card, first.execution, first.sampling, first.state_source_slot,
                         first.state_destination_slot, first.mtp_proposal_extent);
     std::vector<PrefillRow> columns;
@@ -126,11 +128,13 @@ void prefill_joint(std::span<JointPrefillRow> rows) {
                            .execution_frontiers    = row.state.execution_frontiers,
                            .passed_frontiers       = row.state.passed_frontiers,
                            .passed_states          = row.state.passed_states,
+                           .passed_history         = row.state.passed_history,
                            .passed_slot            = row.state.passed_slot,
                            .state_source_slot      = row.state.state_source_slot,
                            .state_destination_slot = row.state.state_destination_slot,
                            .rope_delta             = row.state.rope_delta,
                            .kv_table_row           = row.state.text_kv_table_row,
+                           .backend_kv_table_row   = row.state.dflash_kv_table_row,
                            .mtp_kv                 = row.state.mtp_kv,
                            .sampling               = row.state.sampling});
         propose = propose || row.state.mtp_proposal_extent != 0;
@@ -1304,7 +1308,10 @@ std::uint32_t ProgramImpl::shared_with_prefilling(const PreparedPromptData& prom
 }
 
 std::uint32_t ProgramImpl::joint_prefill_tokens(SequenceHandle handle) const {
-    if (!model.traits().joint_prompts || !io.ordinary || !valid_sequence(handle)) { return 0; }
+    // The host stages the engram rows of one prompt at a time (--host-table disk).
+    if (!model.traits().joint_prompts || !io.ordinary || engram_stage || !valid_sequence(handle)) {
+        return 0;
+    }
     const RequestControl& request = requests[ContractAccess::lane(handle).value];
     if (request.lifecycle != Lifecycle::Prefilling || !request.prefill) { return 0; }
     const RequestControl::Prefill& staged = *request.prefill;
@@ -1431,8 +1438,9 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
                 context.passed_frontiers = std::span(passed[r].data(), inside);
                 context.passed_states =
                     prefill_ahead->recurrent ? &*prefill_ahead->recurrent : nullptr;
-                context.passed_slot = ahead[r].slot;
-                end                 = staged.prompt_tokens;
+                context.passed_history = prefill_ahead->history;
+                context.passed_slot    = ahead[r].slot;
+                end                    = staged.prompt_tokens;
             }
             const runtime::PrefillWork own =
                 runtime::make_prefill_work(staged.cursor, end - staged.cursor, 0, 0, prefill_chunk);
@@ -1749,6 +1757,12 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             state_images->linear().copy_slot_from(*prefill_ahead->recurrent, slot,
                                                   selectors.destination, device.stream);
         }
+        if (prefill_ahead->history.data != nullptr) {
+            const Tensor from = prefill_ahead->history.slice(2, slot, 1);
+            const Tensor to   = state_images->history().slice(2, selectors.destination, 1);
+            CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, from.bytes(), cudaMemcpyDeviceToDevice,
+                                       device.stream));
+        }
         copy_tail(sequence, prefill_ahead->hidden.slice(1, slot, 1));
         if (is_masked_draft_backend(speculative_backend)) {
             append_ahead_context(sequence, ahead, staged.cursor, stop);
@@ -1877,6 +1891,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             schedule_state.passed_frontiers             = passed;
             schedule_state.passed_states =
                 !passed.empty() && prefill_ahead->recurrent ? &*prefill_ahead->recurrent : nullptr;
+            if (!passed.empty()) { schedule_state.passed_history = prefill_ahead->history; }
             std::uint32_t nominal =
                 joins ? model.joined_call_tokens(chunk, staged.cursor, joined.end,
                                                  staged.prompt.identity.rewrite_execution_frontiers)

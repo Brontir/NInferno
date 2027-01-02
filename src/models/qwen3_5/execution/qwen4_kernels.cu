@@ -26,6 +26,7 @@ struct SyncArgs {
     std::int64_t slot_stride; // floats
     std::int64_t aux_offset;  // floats
     const std::int32_t* slots;
+    const std::int32_t* token_slots; // of the working token history
     const std::int32_t* rows;
     std::int32_t* tokens;
     std::byte* tails;
@@ -50,9 +51,9 @@ __global__ void state_sync_kernel(SyncArgs a) {
     auto* aux_tokens = reinterpret_cast<std::int32_t*>(aux);
     if (a.tokens_too && (!Split || blockIdx.y == 0) && threadIdx.x < 2) {
         if constexpr (Store) {
-            aux_tokens[threadIdx.x] = a.tokens[2 * slot + threadIdx.x];
+            aux_tokens[threadIdx.x] = a.tokens[2 * a.token_slots[b] + threadIdx.x];
         } else {
-            a.tokens[2 * slot + threadIdx.x] = aux_tokens[threadIdx.x];
+            a.tokens[2 * a.token_slots[b] + threadIdx.x] = aux_tokens[threadIdx.x];
         }
     }
     auto* aux_pos = reinterpret_cast<std::int32_t*>(aux + kAuxKeys + kTailKeyB * a.bound_layers);
@@ -441,7 +442,8 @@ namespace {
 
 template <bool Store>
 void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
-                std::int32_t sequences, std::int32_t axes, bool mtp, cudaStream_t stream) {
+                std::int32_t sequences, std::int32_t axes, bool mtp, cudaStream_t stream,
+                const Qwen4StatePlace& place = {}) {
     if (state.conv_history.data == nullptr || state.token_history.data == nullptr) {
         throw std::logic_error("Qwen4 state is unbound");
     }
@@ -451,10 +453,11 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
     }
     const std::int32_t rows_n = state.tail_rows;
     SyncArgs a{};
-    a.plane        = static_cast<float*>(state.conv_history.data);
+    a.plane = place.plane != nullptr ? place.plane : static_cast<float*>(state.conv_history.data);
     a.slot_stride  = std::int64_t(state.conv_history.ne[0]) * state.conv_history.ne[1];
     a.aux_offset   = std::int64_t(state.conv_history.ne[0]) * state.conv_rows;
-    a.slots        = slots;
+    a.slots        = place.plane != nullptr ? place.slots : slots;
+    a.token_slots  = slots;
     a.rows         = static_cast<const std::int32_t*>(rows.data);
     a.tokens       = static_cast<std::int32_t*>(state.token_history.data);
     a.tails        = static_cast<std::byte*>(state.tail_storage.p);
@@ -485,8 +488,9 @@ void qwen4_state_load(Qwen4RuntimeState& state, const std::int32_t* slots, const
 }
 
 void qwen4_state_store(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
-                       std::int32_t sequences, std::int32_t axes, cudaStream_t stream, bool mtp) {
-    state_sync<true>(state, slots, rows, sequences, axes, mtp, stream);
+                       std::int32_t sequences, std::int32_t axes, cudaStream_t stream, bool mtp,
+                       const Qwen4StatePlace& place) {
+    state_sync<true>(state, slots, rows, sequences, axes, mtp, stream, place);
 }
 
 void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bias, Tensor& g,

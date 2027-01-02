@@ -1660,10 +1660,14 @@ void ProgramImpl::abort_pressure_work(MaterializationTransaction::PressureWork& 
     } catch (...) { std::terminate(); }
 }
 
-void ProgramImpl::end_copy_ahead() {
-    state_store->end_copy_ahead();
-    ++copies_ahead_;
-    copies_ahead_seconds_ += static_cast<double>(copy_ahead_timer_.elapsed_ms()) * 1e-3;
+void ProgramImpl::end_copies_ahead() {
+    while (state_store->copying_ahead() != 0) {
+        CopyAheadClock& clock = copy_ahead_clocks_[copies_ahead_ % copy_ahead_clocks_.size()];
+        if (!clock.completion.ready()) { return; }
+        state_store->end_copy_ahead();
+        ++copies_ahead_;
+        copies_ahead_seconds_ += static_cast<double>(clock.timer.elapsed_ms()) * 1e-3;
+    }
 }
 
 void ProgramImpl::report_copies_ahead(RuntimeStats& out) const noexcept {
@@ -1676,21 +1680,25 @@ void ProgramImpl::report_copies_ahead(RuntimeStats& out) const noexcept {
     out.actual_context_transfer_seconds += copies_ahead_seconds_;
 }
 
-void ProgramImpl::copy_checkpoint_ahead() {
+void ProgramImpl::copy_checkpoints_ahead(std::uint32_t requests) {
     if (!state_store) { return; }
-    if (state_store->copying_ahead()) {
-        if (!copy_ahead_completion_.ready()) { return; }
-        end_copy_ahead();
-    }
+    end_copies_ahead();
     // An open transaction gives images away and takes them: what is next to go shows behind it.
     if (has_context_transaction()) { return; }
-    const std::optional<StateImageHandle> next = state_store->next_copy_ahead();
+    std::optional<StateImageHandle> next = state_store->next_copy_ahead(requests);
     if (!next) { return; }
-    order_transfers();
-    copy_ahead_timer_.start();
-    state_store->begin_copy_ahead(*next, device.transfer_stream);
-    copy_ahead_timer_.record_stop();
-    copy_ahead_completion_.record(device.transfer_stream);
+    const cudaStream_t stream = copy_ahead_stream_->get();
+    order_transfers(stream);
+    // A move takes the slot of a copy that still runs, so more than the slots could run.
+    for (; next && state_store->copying_ahead() < copy_ahead_clocks_.size();
+         next = state_store->next_copy_ahead(requests)) {
+        CopyAheadClock& clock = copy_ahead_clocks_[(copies_ahead_ + state_store->copying_ahead()) %
+                                                   copy_ahead_clocks_.size()];
+        clock.timer.start();
+        state_store->begin_copy_ahead(*next, stream, &clock.completion);
+        clock.timer.record_stop();
+        clock.completion.record(stream);
+    }
 }
 
 bool ProgramImpl::begin_checkpoint_moves(std::vector<StateImageHandle> states,
@@ -1700,7 +1708,7 @@ bool ProgramImpl::begin_checkpoint_moves(std::vector<StateImageHandle> states,
         throw std::logic_error("the plan counted a StateImage as movable that is not");
     }
     states.resize(planned);
-    if (state_store->copying_ahead() && copy_ahead_completion_.ready()) { end_copy_ahead(); }
+    end_copies_ahead();
     const auto on_device_alone = [&](StateImageHandle state) {
         return state_store->residency(state) == StateReplicaResidency::DeviceOnly;
     };
@@ -1712,7 +1720,9 @@ bool ProgramImpl::begin_checkpoint_moves(std::vector<StateImageHandle> states,
             return on_device_alone(state) && !copied_ahead(state);
         }));
     const bool ahead      = std::any_of(states.begin(), states.end(), copied_ahead);
-    const bool ahead_runs = ahead && state_store->copying_ahead();
+    const bool ahead_runs = std::any_of(states.begin(), states.end(), [&](StateImageHandle state) {
+        return state_store->copy_ahead_runs(state);
+    });
     constexpr runtime::ContextResourceClass kState = runtime::ContextResourceClass::State;
     if (copies != 0) { start_context_transfer_timer(kState); }
     for (const StateImageHandle state : states) {

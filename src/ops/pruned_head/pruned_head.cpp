@@ -4,6 +4,7 @@
 #include "core/device_class.h"
 #include "core/weight_walk.h"
 #include "core/weight_view.h"
+#include "ninferno/ops/head_copy_price.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/tensor_checks.h"
@@ -21,13 +22,24 @@
 namespace ninferno::ops {
 namespace {
 
-// The order ops::linear sums the head in at this width: a register-MMA route's K split, or that of
-// the routes that add in the order of one warp. None for another route.
-std::optional<detail::SumOrder> head_order(const Weight& head, std::int32_t columns,
-                                           const WorkspaceArena& workspace) {
-    namespace generic   = detail::generic;
-    const auto decision = detail::linear_decision(head, LinearPolicy::A16Only, columns);
-    if (decision.claim == detail::LinearClaim::Owned) { return std::nullopt; }
+double clock_hz(const DeviceClass& board) { return board.facts.reference_clock_khz * 1e3; }
+
+// Bytes the memory gives an SM in a clock; 0 where a fact is missing.
+double memory_of_an_sm(const DeviceClass& board) {
+    const double clocks = board.sms * clock_hz(board);
+    return clocks > 0 ? board.dram_gbps() * 1e9 / clocks : 0.0;
+}
+
+void require(bool ok, const char* what) {
+    if (!ok) { throw std::invalid_argument(std::string("pruned_head: ") + what); }
+}
+
+} // namespace
+
+std::optional<detail::SumOrder> detail::head_order(const Weight& head, std::int32_t columns,
+                                                   const WorkspaceArena& workspace) {
+    const auto decision = linear_decision(head, LinearPolicy::A16Only, columns);
+    if (decision.claim == LinearClaim::Owned) { return std::nullopt; }
     const generic::Problem problem{head.qtype, decision.policy, head.n, head.k,
                                    generic::Epilogue::Store};
     const generic::CallLayout layout{.ldx            = head.k,
@@ -37,18 +49,17 @@ std::optional<detail::SumOrder> head_order(const Weight& head, std::int32_t colu
     const auto route =
         generic::launch_answer(problem, head, prefill_routes_active(), layout).executed;
     if (generic::summation_order(route).kind == generic::SummationOrder::Kind::Register) {
-        return detail::SumOrder{1, 1};
+        // The staged tiles give one warp all of K and share its rows between them. The kernel here
+        // has no such tile: with one warp a CTA it takes twice their time over all rows, which
+        // every round pays whose bound does not hold, and with eight no more than they
+        // (DECISIONS 511).
+        if (columns > 16 && !invariant_routes_active()) { return SumOrder{8, 1}; }
+        return SumOrder{1, 1};
     }
     if (route.family != generic::Family::RegisterMma) { return std::nullopt; }
     const auto schedule = generic::rmma_schedule_info(route.schedule);
-    return detail::SumOrder{schedule.warps_k, schedule.cluster};
+    return SumOrder{schedule.warps_k, schedule.cluster};
 }
-
-void require(bool ok, const char* what) {
-    if (!ok) { throw std::invalid_argument(std::string("pruned_head: ") + what); }
-}
-
-} // namespace
 
 HeadBound head_bound_view(std::int32_t rows, std::int32_t k, DeviceSpan storage) {
     require(head_bound_supports(QType::BF16, rows, k), "this head can have no bound");
@@ -74,7 +85,7 @@ void fill_head_bound(const Weight& head, const HeadBound& bound, cudaStream_t st
     const auto g = head_copy_geometry(head.n, head.k);
     // The copy is the bound's own: its planes are written here alone.
     auto* bytes = static_cast<std::uint8_t*>(const_cast<void*>(bound.copy.payload));
-    CUDA_CHECK(cudaMemsetAsync(bound.scratch.data, 0, 2 * sizeof(std::int32_t), stream));
+    CUDA_CHECK(cudaMemsetAsync(bound.scratch.data, 0, 9 * sizeof(std::int32_t), stream));
     detail::head_bound_launch(head.qdata, head.n, head.k,
                               {.codes  = bytes,
                                .high   = bytes + g.high_offset,
@@ -87,7 +98,7 @@ void fill_head_bound(const Weight& head, const HeadBound& bound, cudaStream_t st
 bool pruned_head(const Tensor& hidden, const Weight& head, const HeadBound& bound, Tensor& logits,
                  const HeadReading& reading, const WorkspaceArena& workspace, cudaStream_t stream) {
     if (hidden.ne[1] > kPrunedHeadColumns) { return false; }
-    const auto order = head_order(head, hidden.ne[1], workspace);
+    const auto order = detail::head_order(head, hidden.ne[1], workspace);
     if (order) {
         detail::pruned_head_in_order(hidden, head, bound, logits, reading, *order, stream);
     }
@@ -96,7 +107,7 @@ bool pruned_head(const Tensor& hidden, const Weight& head, const HeadBound& boun
 
 void detail::pruned_head_in_order(const Tensor& hidden, const Weight& head, const HeadBound& bound,
                                   Tensor& logits, const HeadReading& reading, SumOrder order,
-                                  cudaStream_t stream) {
+                                  cudaStream_t stream, std::optional<HeadCopyTile> copy) {
     const std::int32_t columns = hidden.ne[1];
     require(bound.copy.n == head.n && bound.copy.k == head.k, "the bound is another head's");
     require(hidden.dtype == DType::BF16 && hidden.ne[0] == head.k && hidden.is_contiguous() &&
@@ -122,9 +133,12 @@ void detail::pruned_head_in_order(const Tensor& hidden, const Weight& head, cons
     call.columns = columns;
     call.reading = reading;
     call.turns   = head_bound_turns(head.n);
-    call.rest    = reinterpret_cast<std::int32_t*>(scratch);
-    call.pause   = call.rest + 1;
-    call.count   = call.rest + 2;
+    // Wide rounds may lose where narrow ones of the same chats gain: each width's count is its own.
+    const int width = columns <= 8 ? 0 : columns <= 16 ? 1 : 2;
+    call.rest       = reinterpret_cast<std::int32_t*>(scratch) + 3 * width;
+    call.pause      = call.rest + 1;
+    call.credit     = reinterpret_cast<float*>(call.rest) + 2;
+    call.count      = reinterpret_cast<std::int32_t*>(scratch) + 9;
     scratch += 256;
     call.norms = reinterpret_cast<float*>(scratch);
     call.bars  = call.norms + kPrunedHeadColumns;
@@ -134,7 +148,12 @@ void detail::pruned_head_in_order(const Tensor& hidden, const Weight& head, cons
     call.best = reinterpret_cast<std::int32_t*>(scratch);
     // At least the copy is read, at the end of a round's layers: the companion stops before it.
     WeightWalk::passes(stream, head_copy_geometry(head.n, head.k).bytes, true);
-    pruned_head_launch(call, order, device_class().sms, stream);
+    const DeviceClass& board = device_class();
+    call.leaves = static_cast<float>(head_copy_leaves(head.n, head.k, columns, board.sms,
+                                                      clock_hz(board), board.dram_gbps() * 1e9));
+    pruned_head_launch(
+        call, order, copy.value_or(head_copy_tile(columns, head.n, head.k, memory_of_an_sm(board))),
+        board.sms, stream);
 }
 
 } // namespace ninferno::ops

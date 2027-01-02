@@ -862,7 +862,7 @@ public:
     [[nodiscard]] ReleaseResult release_continuation(ContinuationHandle&& continuation) noexcept;
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
-    void copy_checkpoint_ahead();
+    void copy_checkpoints_ahead(std::uint32_t requests);
     void report_copies_ahead(RuntimeStats& out) const noexcept;
     [[nodiscard]] detail::PhysicalResources admission_capacity() const noexcept;
     [[nodiscard]] bool isolated_request_feasible(const RequestBasePlan& base) const noexcept;
@@ -969,6 +969,7 @@ public:
     struct PrefillAhead {
         Tensor hidden;
         std::optional<LinearAttentionStatePool> recurrent;
+        Tensor history;
         Tensor features;
     };
 
@@ -1260,9 +1261,17 @@ private:
     std::uint64_t next_materialization_id_ = 1;
     CudaCompletionEvent context_source_ready_;
     CudaCompletionEvent context_completion_;
-    // copy_checkpoint_ahead's last copy, all it has made, and the moves that needed no other.
-    CudaCompletionEvent copy_ahead_completion_;
-    CudaEventTimer copy_ahead_timer_;
+
+    // The copies of copy_checkpoints_ahead, copy i on clock i modulo their number; all that have
+    // ended, and the moves that needed no other.
+    struct CopyAheadClock {
+        CudaCompletionEvent completion;
+        CudaEventTimer timer;
+    };
+
+    std::vector<CopyAheadClock> copy_ahead_clocks_;
+    // Of their own: on transfer_stream a request's copies would stand behind all of them.
+    std::optional<CudaStream> copy_ahead_stream_;
     std::uint64_t copies_ahead_  = 0;
     double copies_ahead_seconds_ = 0;
     std::uint64_t moves_ahead_   = 0;
@@ -1362,7 +1371,9 @@ private:
     // given. Every batch of copies there begins with it, with its timer or alone: what they read or
     // write over may have work left, a capture, or the zeroed image of a prompt closed as it began,
     // whose slot is free since and somebody else's (#2256).
-    void order_transfers();
+    void order_transfers() { order_transfers(device.transfer_stream); }
+
+    void order_transfers(cudaStream_t stream);
     void start_context_transfer_timer(runtime::ContextResourceClass resource);
     void stop_context_transfer_timer(runtime::ContextResourceClass resource);
     [[nodiscard]] runtime::ContextTransferObservation context_transfer_observation(
@@ -1448,7 +1459,7 @@ private:
     ring_pages_of(std::span<const StateImageHandle> states) const;
     void plan_checkpoint_moves(detail::PhysicalDemand& demand, detail::CheckpointMovePlan& plan,
                                const detail::PhysicalDelta& pressure = {}) const;
-    void end_copy_ahead(); // copy_checkpoint_ahead's last copy has completed
+    void end_copies_ahead(); // takes note of those that have completed
     // Move the first `planned` of `states`: start the copies that are not made ahead on
     // device.transfer_stream (whether one runs there now), and publish them. `kept`: the checkpoint
     // whose image the request takes over.
