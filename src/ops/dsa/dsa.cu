@@ -18,6 +18,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace ninferno::ops {
 namespace detail::dsa {
@@ -831,13 +832,15 @@ __device__ __forceinline__ uint4 load_bf16_row8(const void* plane, const Gemma4K
 // four heads runs the online softmax in FP32, and warp w adds P x V (P rounded to BF16) for
 // dimensions 64w..64w+63. One part: the output; more: each part's max, sum and unnormalised
 // output into `partial` ([T, splits] records of heads x (2 + D) floats), merged by combine_kernel.
-template <bool Fp8, bool FullRows>
+template <bool Fp8, bool FullRows, bool Packed = false>
 __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
     const __nv_bfloat16* q, int heads, int width, Gemma4KvAddress a, const void* k, const void* v,
     const float* k_scale, const float* v_scale, const std::int32_t* indices,
     const std::int32_t* counts, int top_k, float scale, __nv_bfloat16* out, float* partial) {
-    __shared__ __align__(16) __nv_bfloat16 sk[kAttnTile * kAttnStride];
-    __shared__ __align__(16) __nv_bfloat16 sv[kAttnTile * kAttnStride];
+    static_assert(!Packed || Fp8);
+    using Elem          = std::conditional_t<Packed, std::uint8_t, __nv_bfloat16>;
+    constexpr int Pitch = Packed ? kAttnDim + 16 : kAttnStride;
+    __shared__ __align__(16) Elem sk[kAttnTile * Pitch], sv[kAttnTile * Pitch];
     __shared__ __align__(16) __nv_bfloat16 sp[kAttnMaxHeads * kAttnPStride];
     __shared__ float ss[kAttnMaxHeads][kAttnTile + 1];
     __shared__ float sm[kAttnMaxHeads], sl[kAttnMaxHeads], salpha[kAttnMaxHeads];
@@ -889,27 +892,41 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
     float acc[8][4];
 #pragma unroll
     for (int i = 0; i < 8; ++i) acc[i][0] = acc[i][1] = acc[i][2] = acc[i][3] = 0.0F;
-    // In BF16, let each warp load exactly the K rows it scores and the V columns it
-    // multiplies. It can then reuse each plane after its own last read, with only the
+    // In BF16 or a packed row gather, let each warp load exactly the K rows it scores and the V
+    // columns it multiplies. It can then reuse each plane after its own last read, with only the
     // two CTA exchanges for scores and probabilities left.
     static_assert(kAttnTile == 32 && kAttnDim == 256 && kAttnThreads == 128);
-    constexpr bool Pipeline = !Fp8 && NINFERNO_HAS_CP_ASYNC;
+    constexpr bool Pipeline = (!Fp8 || Packed) && NINFERNO_HAS_CP_ASYNC;
     const auto slot_of      = [&](int from) {
         return lane < n - from ? gemma4_kv_slot(a, binding, set[from + lane]) : 0;
     };
     const auto gather = [&](bool values, int slot, int live) {
         const auto start = gemma4_kv_plane_offset(a, binding);
-        // K takes a whole row at once. For V, four groups of eight lanes each
-        // read this warp's 64 columns in one row.
+        if constexpr (Packed) {
+            // Two rows per K instruction, eight rows of this warp's slice for V.
 #pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            const int r       = values ? i * 4 + (lane >> 3) : warp * 8 + i;
-            const int d       = values ? warp * 64 + (lane & 7) * 8 : lane * 8;
-            const int address = __shfl_sync(0xffffffffu, slot, r);
-            const auto idx    = start + static_cast<std::int64_t>(address) * kAttnDim + d;
-            cp_async_zfill<16>((values ? sv : sk) + r * kAttnStride + d,
-                               static_cast<const __nv_bfloat16*>(values ? v : k) + idx,
-                               r < live ? 16 : 0);
+            for (int i = 0; i < 4; i++) {
+                int r          = values ? 8 * i + (lane >> 2) : 8 * warp + 2 * i + (lane >> 4);
+                int d          = values ? 64 * warp + 16 * (lane & 3) : 16 * (lane & 15);
+                int id         = __shfl_sync(0xffffffffU, slot, r);
+                const auto idx = start + std::int64_t(id) * kAttnDim + d;
+                cp_async_zfill<16>((values ? sv : sk) + r * Pitch + d,
+                                   static_cast<const std::uint8_t*>(values ? v : k) + idx,
+                                   r < live ? 16 : 0);
+            }
+        } else {
+            // K takes a whole row at once. For V, four groups of eight lanes each
+            // read this warp's 64 columns in one row.
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const int r       = values ? i * 4 + (lane >> 3) : warp * 8 + i;
+                const int d       = values ? warp * 64 + (lane & 7) * 8 : lane * 8;
+                const int address = __shfl_sync(0xffffffffu, slot, r);
+                const auto idx    = start + static_cast<std::int64_t>(address) * kAttnDim + d;
+                cp_async_zfill<16>((values ? sv : sk) + r * kAttnStride + d,
+                                   static_cast<const __nv_bfloat16*>(values ? v : k) + idx,
+                                   r < live ? 16 : 0);
+            }
         }
         cp_commit();
     };
@@ -922,6 +939,15 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
     }
     for (int base = begin; base < n; base += kAttnTile) {
         const int tile = min(kAttnTile, n - base);
+        float k_self = 0.f, v_self = 0.f;
+        if constexpr (Packed) {
+            // Lane i owns both scales for key i, also for the transposed value reads.
+            const auto idx = gemma4_kv_plane_offset(a, binding) / kAttnDim + next_slot;
+            if (lane < tile) {
+                k_self = k_scale[idx];
+                v_self = v_scale[idx];
+            }
+        }
         if constexpr (Pipeline) {
             __syncwarp(); // the previous V has been read
             gather(true, next_slot, tile);
@@ -973,12 +999,25 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
         // Logits of keys 8w..8w+7 for the 16 heads.
         {
             float c0 = 0.0F, c1 = 0.0F, c2 = 0.0F, c3 = 0.0F;
-            const __nv_bfloat16* kr = sk + (warp * 8 + g) * kAttnStride + 2 * t4;
+            if constexpr (Packed) {
+                const auto* kr = sk + (warp * 8 + g) * Pitch + 2 * t4;
+                const float sc = __shfl_sync(0xffffffffU, k_self, warp * 8 + g);
 #pragma unroll
-            for (int s = 0; s < kAttnDim / 16; ++s) {
-                const unsigned b0 = *reinterpret_cast<const unsigned*>(kr + s * 16);
-                const unsigned b1 = *reinterpret_cast<const unsigned*>(kr + s * 16 + 8);
-                mma_bf16(c0, c1, c2, c3, qa[s][0], qa[s][1], qa[s][2], qa[s][3], b0, b1);
+                for (int s = 0; s < kAttnDim / 16; s++) {
+                    const unsigned key =
+                        unsigned(load_vec<unsigned short>(kr + s * 16)) |
+                        (unsigned(load_vec<unsigned short>(kr + s * 16 + 8)) << 16);
+                    const uint2 b0 = gemma4_fp8x4_to_bf16(key, sc);
+                    mma_bf16(c0, c1, c2, c3, qa[s][0], qa[s][1], qa[s][2], qa[s][3], b0.x, b0.y);
+                }
+            } else {
+                const __nv_bfloat16* kr = sk + (warp * 8 + g) * kAttnStride + 2 * t4;
+#pragma unroll
+                for (int s = 0; s < kAttnDim / 16; ++s) {
+                    const unsigned b0 = *reinterpret_cast<const unsigned*>(kr + s * 16);
+                    const unsigned b1 = *reinterpret_cast<const unsigned*>(kr + s * 16 + 8);
+                    mma_bf16(c0, c1, c2, c3, qa[s][0], qa[s][1], qa[s][2], qa[s][3], b0, b1);
+                }
             }
             const int key      = warp * 8 + 2 * t4;
             ss[g][key]         = c0;
@@ -1049,13 +1088,37 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
             const unsigned a1       = *reinterpret_cast<const unsigned*>(pr + 8 * kAttnPStride);
             const unsigned a2       = *reinterpret_cast<const unsigned*>(pr + 8);
             const unsigned a3       = *reinterpret_cast<const unsigned*>(pr + 8 * kAttnPStride + 8);
-            const unsigned row      = static_cast<unsigned>(
-                __cvta_generic_to_shared(sv + (s * 16 + (lane & 15)) * kAttnStride + warp * 64));
+            if constexpr (Packed) {
+                // The transpose groups two adjacent features per element. MMA tiles
+                // alternate even and odd columns, restored at the paired stores.
+                const unsigned row     = smem_addr(sv + (s * 16 + (lane & 15)) * Pitch + warp * 64);
+                const int pos          = s * 16 + 2 * t4;
+                const auto low_scales  = make_float2(__shfl_sync(0xffffffffU, v_self, pos),
+                                                     __shfl_sync(0xffffffffU, v_self, pos + 1));
+                const auto high_scales = make_float2(__shfl_sync(0xffffffffU, v_self, pos + 8),
+                                                     __shfl_sync(0xffffffffU, v_self, pos + 9));
 #pragma unroll
-            for (int i = 0; i < 8; ++i) {
-                unsigned b0 = 0, b1 = 0;
-                ldmatrix_x2_t(b0, b1, row + i * 8 * sizeof(__nv_bfloat16));
-                mma_bf16(acc[i][0], acc[i][1], acc[i][2], acc[i][3], a0, a1, a2, a3, b0, b1);
+                for (int i = 0; i < 8; i += 2) {
+                    unsigned lo, hi;
+                    ldmatrix_x2_t(lo, hi, row + i * 8);
+                    const auto even = gemma4_fp8x4_to_bf16_keys(__byte_perm(lo, hi, 0x6420),
+                                                                low_scales, high_scales);
+                    const auto odd  = gemma4_fp8x4_to_bf16_keys(__byte_perm(lo, hi, 0x7531),
+                                                                low_scales, high_scales);
+                    mma_bf16(acc[i][0], acc[i][1], acc[i][2], acc[i][3], a0, a1, a2, a3, even.x,
+                             even.y);
+                    mma_bf16(acc[i + 1][0], acc[i + 1][1], acc[i + 1][2], acc[i + 1][3], a0, a1, a2,
+                             a3, odd.x, odd.y);
+                }
+            } else {
+                const unsigned row = static_cast<unsigned>(__cvta_generic_to_shared(
+                    sv + (s * 16 + (lane & 15)) * kAttnStride + warp * 64));
+#pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    unsigned b0 = 0, b1 = 0;
+                    ldmatrix_x2_t(b0, b1, row + i * 8 * sizeof(__nv_bfloat16));
+                    mma_bf16(acc[i][0], acc[i][1], acc[i][2], acc[i][3], a0, a1, a2, a3, b0, b1);
+                }
             }
         }
     }
@@ -1079,8 +1142,12 @@ __global__ __launch_bounds__(kAttnThreads) void sparse_attention_kernel(
         if (h >= heads) continue;
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
-            const int d   = warp * 64 + i * 8 + 2 * t4;
-            const float x = acc[i][half * 2], y = acc[i][half * 2 + 1];
+            // Pair adjacent even/odd features back into the original order.
+            const int col  = Packed ? (i / 2) * 16 + 4 * t4 + 2 * (i & 1) : i * 8 + 2 * t4;
+            const int d    = warp * 64 + col;
+            const int pick = half * 2 + (Packed ? (i & 1) : 0);
+            const float x  = acc[Packed ? (i & ~1) : i][pick],
+                        y  = acc[Packed ? (i | 1) : i][pick + !Packed];
             if (splits == 1) {
                 const auto pair =
                     __floats2bfloat162_rn(n > 0 ? x / sl[h] : 0.f, n > 0 ? y / sl[h] : 0.f);
@@ -1474,11 +1541,21 @@ void dsa_sparse_attention(const Tensor& q, const Gemma4KvLayer& kv, std::int32_t
         partial = static_cast<float*>(
             workspace.alloc(DType::FP32, {(2 + kAttnDim) * heads, splits, t}).data);
     }
-    auto* const kernel = heads > kAttnMaxHeads - kAttnThreads / 32
-                             ? (binding.fp8 ? sparse_attention_kernel<true, true>
-                                            : sparse_attention_kernel<false, true>)
-                             : (binding.fp8 ? sparse_attention_kernel<true, false>
-                                            : sparse_attention_kernel<false, false>);
+    auto* kernel = heads > kAttnMaxHeads - kAttnThreads / 32
+                       ? (binding.fp8 ? sparse_attention_kernel<true, true>
+                                      : sparse_attention_kernel<false, true>)
+                       : (binding.fp8 ? sparse_attention_kernel<true, false>
+                                      : sparse_attention_kernel<false, false>);
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    if (binding.fp8 && top_k >= 512 &&
+        ((reinterpret_cast<std::uintptr_t>(kv.k.data) |
+          reinterpret_cast<std::uintptr_t>(kv.v.data)) &
+         15U) == 0) {
+        kernel = heads > kAttnMaxHeads - kAttnThreads / 32
+                     ? sparse_attention_kernel<true, true, true>
+                     : sparse_attention_kernel<true, false, true>;
+    }
+#endif
     kernel<<<dim3(splits, t), kAttnThreads, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(q.data), heads, t / batch, binding.address, kv.k.data,
         kv.v.data, binding.fp8 ? static_cast<const float*>(kv.k_scale.data) : nullptr,
