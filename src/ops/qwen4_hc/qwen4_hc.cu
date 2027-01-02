@@ -2006,6 +2006,29 @@ __global__ void gate_mix_kernel(const float* res, const float* rstd, const float
         __floats2bfloat162_rn(m.x * (1.0F / S), m.y * (1.0F / S));
 }
 
+// Work on pairs while the four stream gates are live. Load adjacent
+// gates once per warp, and keep the original scalar path for odd rows.
+__global__ void combine_carry_pairs(const float* res, const __nv_bfloat162* block,
+                                    const float* inject, int half_hidden, int tokens,
+                                    __nv_bfloat162* out) {
+    const unsigned c = blockIdx.x * blockDim.x + threadIdx.x;
+    for (long long t = blockIdx.y; t < tokens; t += gridDim.y) {
+        const auto lane = threadIdx.x & 31;
+        const float a   = lane < S ? 2.0F * sigmoidf_(inject[t * S + lane]) : 0.0F;
+        float gate[S];
+#pragma unroll
+        for (int s = 0; s < S; ++s) gate[s] = __shfl_sync(0xffffffffu, a, s);
+        if (c >= static_cast<unsigned>(half_hidden)) continue;
+        const float2 b = __bfloat1622float2(block[t * half_hidden + c]);
+#pragma unroll
+        for (int s = 0; s < S; ++s) {
+            long long at = (t * S + s) * half_hidden + c;
+            float2 x     = reinterpret_cast<const float2*>(res)[at];
+            out[at]      = __floats2bfloat162_rn(fmaf(gate[s], b.x, x.x), fmaf(gate[s], b.y, x.y));
+        }
+    }
+}
+
 __global__ void combine_kernel(const float* res, const __nv_bfloat16* block, const float* inject,
                                int hidden, long long count, float* out) {
     const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -2881,6 +2904,26 @@ void qwen4_hc_combine_bf16(const Tensor& residual, const Tensor& block_out, cons
     need(is_bf16(out) && out.numel() == count, op, "out must be BF16 [4H, T]");
     need(!overlaps(out, residual) && !overlaps(out, block_out) && !overlaps(out, inject), op,
          "out must be disjoint from all inputs");
+    // Four 128-thread blocks of pairs per SM amortize the four shuffles.
+    // Sharing gate arithmetic saves no compulsory memory traffic. Check
+    // the FP32 residual and gates, BF16 block and BF16 output together.
+    const std::size_t row_bytes =
+        static_cast<std::size_t>(hidden) * (S * sizeof(float) + (S + 1) * sizeof(__nv_bfloat16)) +
+        S * sizeof(float);
+    if (hidden >= 2048 && hidden % 2 == 0 &&
+        static_cast<std::size_t>(tokens) <= class_l2_bytes(device_class()) / row_bytes &&
+        static_cast<long long>(hidden) * tokens >= 256 * device_class().wave(4) &&
+        (reinterpret_cast<std::uintptr_t>(residual.data) & 7u) == 0 &&
+        (reinterpret_cast<std::uintptr_t>(block_out.data) & 3u) == 0 &&
+        (reinterpret_cast<std::uintptr_t>(out.data) & 3u) == 0) {
+        combine_carry_pairs<<<dim3((hidden / 2 + 127) / 128, std::min(tokens, 65535)), 128, 0,
+                              stream>>>(static_cast<const float*>(residual.data),
+                                        static_cast<const __nv_bfloat162*>(block_out.data),
+                                        static_cast<const float*>(inject.data), hidden / 2, tokens,
+                                        static_cast<__nv_bfloat162*>(out.data));
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     combine_bf16_kernel<<<dim3((hidden + 255u) / 256, std::min(tokens, 65535)), 256, 0, stream>>>(
         static_cast<const float*>(residual.data), static_cast<const __nv_bfloat16*>(block_out.data),
         static_cast<const float*>(inject.data), hidden, tokens,
