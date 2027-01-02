@@ -5205,6 +5205,32 @@ Outside the primary interval, 9.892 to 8.602 µs, 1.150×, 130/192 at 1.05× or 
   and a parity word) would remove the plain call's second barrier (~2 us a step, 0.02 % of a
   ~10 ms token); not worth the state-contract change before the family runs e2e.
 
+### Keep Gemma 4's split router moving across K tiles
+
+- **Regime.** Gemma 4 26B-A4B prefill produces two exact
+  partials per logit. Every 64 channels the block waits for all
+  weight copies. A pending input and two FP32 scale vectors must
+  also arrive before the next tile can start.
+- **Prediction.** Use a fixed pair of K slices. Overlap three or
+  four activation packets per lane with a deeper asynchronous
+  weight pipeline. Keep head and tail double buffered. Recycle a
+  weight slot only after every warp has crossed the next barrier.
+  Expect at least 25% savings at moderate token counts. Check
+  larger grids for pressure on resident blocks.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Revision.** Four slots (three pending steps) and a
+  fully unrolled 22-step K split through one grid wave. Preserve
+  the two-stage walk for larger grids and uncommon split counts.
+  Repeat with the shared implementation and probe both sides of
+  the wave on each GPU. The later waves lost on Ada.
+- **Measured.** Final operator comparison across 7 boards in the selected regime,
+  1.208x, 267/267 at 1.05x or better, 0 below 1.0x, minimum 1.094x. The weakest cell was RTX 3080 active K=2816, rows=255.
+- **Scope.** Selected widths from the normal prefill threshold
+  T=17 gave 1.208x, 204/204 at 1.05x or better, 0 below 1.0x, minimum 1.094x. Selection and expert layers were excluded.
+
 ### Gemma 4 router locality in pairs of token blocks
 
 Follow-up to the full router blocks. A transposed grid won for complete public blocks on

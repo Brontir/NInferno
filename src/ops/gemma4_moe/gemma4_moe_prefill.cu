@@ -46,11 +46,13 @@ static_assert(kRouterKTiles * kRouterBK == kHidden);
 // blockIdx.z is a slice of K: the block writes its partial dot products and,
 // from the first expert tile, its partial sums of squares; the consumer adds
 // the slices (RouterPartials).
+template <bool Pipeline>
 __global__ __launch_bounds__(kRouterThreads) void router_mma_kernel(
     const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ router,
     const float* __restrict__ router_scale, float* __restrict__ dot_out,
     float* __restrict__ square_out, int tokens) {
-    __shared__ __align__(16) __nv_bfloat16 weight_tile[2][kRouterBN * kRouterBK];
+    constexpr int depth = Pipeline ? 4 : 2;
+    __shared__ __align__(16) __nv_bfloat16 weight_tile[depth][kRouterBN * kRouterBK];
     __shared__ __align__(16) __nv_bfloat16 head_tile[2][kRouterBM * kRouterBK];
     __shared__ __align__(16) __nv_bfloat16 tail_tile[2][kRouterBM * kRouterBK];
 
@@ -82,15 +84,20 @@ __global__ __launch_bounds__(kRouterThreads) void router_mma_kernel(
         cp_commit();
     };
     float square = 0.0F;
-    uint4 pending_x{};
-    float4 pending_s0{}, pending_s1{};
-    auto load_x = [&](int k_tile) {
-        const int h = k_tile * kRouterBK + stage_chunk * 8;
-        pending_x   = token_live ? load_vec<uint4>(token_row + h) : make_uint4(0, 0, 0, 0);
-        pending_s0  = load_vec<float4>(router_scale + h);
-        pending_s1  = load_vec<float4>(router_scale + h + 4);
+
+    struct Packet {
+        uint4 x;
+        float4 a, b;
     };
-    auto store_x = [&](int slot) {
+
+    auto load_x = [&](Packet& packet, int k_tile) {
+        const int h = k_tile * kRouterBK + stage_chunk * 8;
+        packet.x    = token_live ? load_vec<uint4>(token_row + h) : make_uint4(0, 0, 0, 0);
+        packet.a    = load_vec<float4>(router_scale + h);
+        packet.b    = load_vec<float4>(router_scale + h + 4);
+    };
+    auto store_x = [&](int slot, const Packet& packet) {
+        const auto& [pending_x, pending_s0, pending_s1] = packet;
         float value[8];
         bf16x8_to_float(pending_x, value);
         const float scale[8]{pending_s0.x, pending_s0.y, pending_s0.z, pending_s0.w,
@@ -113,26 +120,13 @@ __global__ __launch_bounds__(kRouterThreads) void router_mma_kernel(
         store_vec(&tail_tile[slot][at], make_uint4(tail[0], tail[1], tail[2], tail[3]));
     };
 
-    stage_weight(0, k_first);
-    load_x(k_first);
-    store_x(0);
-
     float acc[2][4] = {};
     const int a_row = (lane & 7) + (((lane >> 3) & 1) << 3);
     const int a_col = (lane >> 4) << 3;
     const int b_row = lane & 7;
     const int b_col = ((lane >> 3) & 1) << 3;
 
-#pragma unroll 1
-    for (int step = 0; step < k_count; ++step) {
-        const int slot = step & 1;
-        cp_wait<0>();
-        __syncthreads();
-        const bool more = step + 1 < k_count;
-        if (more) {
-            stage_weight(slot ^ 1, k_first + step + 1);
-            load_x(k_first + step + 1);
-        }
+    auto product = [&](int slot, int weight) {
 #pragma unroll
         for (int k16 = 0; k16 < kRouterBK / 16; ++k16) {
             unsigned head[4], tail[4];
@@ -148,16 +142,55 @@ __global__ __launch_bounds__(kRouterThreads) void router_mma_kernel(
                 ldmatrix_x2(
                     b[0], b[1],
                     smem_addr(
-                        &weight_tile[slot][row * kRouterBK + gemm_swz64(row, k16 * 16 + b_col)]));
+                        &weight_tile[weight][row * kRouterBK + gemm_swz64(row, k16 * 16 + b_col)]));
                 mma_bf16(acc[n8][0], acc[n8][1], acc[n8][2], acc[n8][3], head[0], head[1], head[2],
                          head[3], b[0], b[1]);
                 mma_bf16(acc[n8][0], acc[n8][1], acc[n8][2], acc[n8][3], tail[0], tail[1], tail[2],
                          tail[3], b[0], b[1]);
             }
         }
-        if (more) { store_x(slot ^ 1); }
+    };
+    if constexpr (Pipeline) {
+        constexpr int tiles = kRouterKTiles / kPrefillRouterSplits;
+        Packet ahead[depth];
+#pragma unroll
+        for (int s = 0; s < depth - 1; ++s) {
+            stage_weight(s, k_first + s);
+            load_x(ahead[s], k_first + s);
+        }
+#pragma unroll
+        for (int step = 0; step < tiles; ++step) {
+            store_x(step & 1, ahead[step % depth]);
+            cp_wait<depth - 2>();
+            __syncthreads();
+            // The previous weight slot is now dead in all warps.
+            const int next = step + depth - 1;
+            if (next < tiles) {
+                stage_weight(next % depth, k_first + next);
+                load_x(ahead[next % depth], k_first + next);
+            } else
+                cp_commit();
+            product(step & 1, step % depth);
+        }
+    } else {
+        Packet pending;
+        stage_weight(0, k_first);
+        load_x(pending, k_first);
+        store_x(0, pending);
+#pragma unroll 1
+        for (int step = 0; step < k_count; ++step) {
+            const int slot = step & 1;
+            cp_wait<0>();
+            __syncthreads();
+            const bool more = step + 1 < k_count;
+            if (more) {
+                stage_weight(slot ^ 1, k_first + step + 1);
+                load_x(pending, k_first + step + 1);
+            }
+            product(slot, slot);
+            if (more) store_x(slot ^ 1, pending);
+        }
     }
-
     square = warp_sum<8>(square);
     if (blockIdx.y == 0 && stage_chunk == 0 && token_live) {
         square_out[static_cast<std::int64_t>(split) * tokens + token0 + stage_token] = square;
@@ -180,6 +213,11 @@ __global__ __launch_bounds__(kRouterThreads) void router_mma_kernel(
     }
 }
 
+bool router_pipeline(int tokens, int splits, int sms) {
+    const int blocks = (tokens + kRouterBM - 1) / kRouterBM;
+    return NINFERNO_BUILD_ARCH >= 80 && splits == kPrefillRouterSplits &&
+           blocks * (kExperts / kRouterBN) * kPrefillRouterSplits <= sms;
+}
 __device__ __forceinline__ int warp_inclusive_scan(int value) {
     const int lane = threadIdx.x & 31;
     int inclusive  = value;
@@ -1304,11 +1342,14 @@ void launch_router_mma(const void* x, std::int32_t tokens, const Gemma4MoeWeight
     if (splits < 1 || kRouterKTiles % splits != 0) {
         throw std::logic_error("gemma4_moe router: the K split must divide the k-tiles");
     }
-    router_mma_kernel<<<dim3((tokens + kRouterBM - 1) / kRouterBM, kExperts / kRouterBN, splits),
-                        kRouterThreads, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(x),
-        static_cast<const __nv_bfloat16*>(weights.router.qdata),
-        static_cast<const float*>(weights.router_scale.data), dot, square, tokens);
+    const auto kernel = router_pipeline(tokens, splits, device_class().sms)
+                            ? router_mma_kernel<true>
+                            : router_mma_kernel<false>;
+    kernel<<<dim3((tokens + kRouterBM - 1) / kRouterBM, kExperts / kRouterBN, splits),
+             kRouterThreads, 0, stream>>>(static_cast<const __nv_bfloat16*>(x),
+                                          static_cast<const __nv_bfloat16*>(weights.router.qdata),
+                                          static_cast<const float*>(weights.router_scale.data), dot,
+                                          square, tokens);
     CUDA_CHECK(cudaGetLastError());
 }
 
