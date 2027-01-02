@@ -124,6 +124,9 @@ void prefill_joint(std::span<JointPrefillRow> rows) {
                            .begin                  = row.state.text_kv_base,
                            .tokens                 = row.tokens,
                            .execution_frontiers    = row.state.execution_frontiers,
+                           .passed_frontiers       = row.state.passed_frontiers,
+                           .passed_states          = row.state.passed_states,
+                           .passed_slot            = row.state.passed_slot,
                            .state_source_slot      = row.state.state_source_slot,
                            .state_destination_slot = row.state.state_destination_slot,
                            .rope_delta             = row.state.rope_delta,
@@ -141,9 +144,10 @@ void prefill_joint(std::span<JointPrefillRow> rows) {
             std::int32_t column = 0;
             for (JointPrefillRow& row : rows) {
                 const auto count = static_cast<std::int32_t>(row.tokens);
+                const auto own   = appended_columns(row.state, count);
                 auto scope       = first.execution.work.scope();
-                append_prefill_context(row.state, features.slice(1, column, count),
-                                       positions.slice(0, column, count));
+                append_prefill_context(row.state, features.slice(1, column, own),
+                                       positions.slice(0, column, own));
                 column += count;
             }
         });
@@ -1174,8 +1178,9 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
 }
 
 // The drafter's context rows of [begin, end), whose features a call computed past a capture
-// (PrefillAhead::features, from the token at `first` on).
-void ProgramImpl::append_ahead_context(const SequenceState& sequence, std::uint32_t first,
+// (PrefillAhead::features).
+void ProgramImpl::append_ahead_context(const SequenceState& sequence,
+                                       const RequestControl::Prefill::Ahead& ahead,
                                        std::uint32_t begin, std::uint32_t end) {
     publish_kv_rows(sequence);
     const StateImageSelectors selectors = state_selectors(sequence);
@@ -1195,7 +1200,7 @@ void ProgramImpl::append_ahead_context(const SequenceState& sequence, std::uint3
         selectors.destination,
         0,
         sequence.kv->backend ? backend_kv_addresses->bound_row(*sequence.kv->backend) : 0};
-    const auto column = static_cast<std::int32_t>(begin - first);
+    const auto column = ahead.column + static_cast<std::int32_t>(begin - ahead.first);
     const auto width  = static_cast<std::int32_t>(end - begin);
     mark_workspace_usage(workspace_plan.dflash_context);
     work.reset();
@@ -1300,26 +1305,40 @@ std::uint32_t ProgramImpl::joint_prefill_tokens(SequenceHandle handle) const {
     if (staged.next_capture < staged.capture_groups.size()) {
         end = std::min(end, staged.capture_groups[staged.next_capture].frontier);
     }
-    return end - staged.cursor; // 0 at a capture that waits for no call
+    if (end == staged.cursor) { return 0; } // at a capture that waits for no call
+    return (passes_captures(staged) ? staged.prompt_tokens : end) - staged.cursor;
+}
+
+std::size_t ProgramImpl::captures_inside(const RequestControl::Prefill& staged,
+                                         std::span<std::uint32_t> frontiers) const {
+    std::size_t inside = 0;
+    for (std::size_t at = staged.next_capture; at < staged.capture_groups.size(); ++at) {
+        const std::uint32_t frontier = staged.capture_groups[at].frontier;
+        if (frontier >= staged.prompt_tokens) { break; }
+        if (inside < frontiers.size()) { frontiers[inside] = frontier; }
+        ++inside;
+    }
+    return inside;
+}
+
+bool ProgramImpl::passes_captures(const RequestControl::Prefill& staged) const {
+    if (!model.traits().joined_prefill || !prefill_ahead) { return false; }
+    std::array<std::uint32_t, runtime_support::kPassedCaptures + 1> frontiers{};
+    const std::size_t known = std::min(captures_inside(staged, frontiers), frontiers.size());
+    return runtime_support::joined_prefill_call(prefill_chunk, staged.cursor, staged.prompt_tokens,
+                                                std::span(frontiers.data(), known))
+               .end == staged.prompt_tokens;
 }
 
 JointPrefillCalls ProgramImpl::joint_prefill_calls(SequenceHandle handle) const {
     if (joint_prefill_tokens(handle) == 0) { return {}; }
     const RequestControl::Prefill& staged = *requests[ContractAccess::lane(handle).value].prefill;
-    std::array<std::uint32_t, runtime_support::kPassedCaptures + 1> frontiers{};
-    std::size_t known    = 0;
-    std::uint32_t inside = 0;
-    for (std::size_t at = staged.next_capture; at < staged.capture_groups.size(); ++at) {
-        const std::uint32_t frontier = staged.capture_groups[at].frontier;
-        if (frontier >= staged.prompt_tokens) { break; }
-        if (known < frontiers.size()) { frontiers[known++] = frontier; }
-        ++inside;
-    }
-    const auto alone = runtime_support::joined_prefill_call(
-        prefill_chunk, staged.cursor, staged.prompt_tokens, std::span(frontiers.data(), known));
-    const bool one = model.traits().joined_prefill && prefill_ahead &&
-                     alone.end == staged.prompt_tokens;
-    return {.joint = inside + 1, .alone = one ? 1U : inside + 1};
+    const auto stops  = static_cast<std::uint32_t>(captures_inside(staged, {}) + 1);
+    const bool passes = passes_captures(staged);
+    // A joint call runs past the captures of as many rows as there are slots for.
+    const bool all =
+        passes && prefill_ahead->hidden.ne[1] >= static_cast<std::int32_t>(max_concurrency);
+    return {.joint = all ? 1U : stops, .alone = passes ? 1U : stops};
 }
 
 bool ProgramImpl::prefill_read_ahead(SequenceHandle handle) const {
@@ -1351,6 +1370,16 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
         std::vector<execution::JointPrefillRow> rows;
         rows.reserve(lanes.size());
         std::vector<std::size_t> taking; // the rows whose prompts end here
+        // What each leaves past its first capture (PrefillAhead), if its call runs past it.
+        std::vector<RequestControl::Prefill::Ahead> ahead(lanes.size());
+        std::vector<std::array<std::uint32_t, runtime_support::kPassedCaptures>> passed(
+            lanes.size());
+        const bool slots = prefill_ahead &&
+                           std::none_of(requests.begin(), requests.end(),
+                                        [](const RequestControl& other) {
+                                            return other.prefill && other.prefill->ahead;
+                                        });
+        std::int32_t slot = 0, feature = 0; // the next free of its slots and columns
         runtime::PrefillWork work_done{.chunks = 1};
         runtime::MaskedUnit masks(token_masks.get(), active_masks, lanes);
         for (std::size_t r = 0; r < lanes.size(); ++r) {
@@ -1367,6 +1396,27 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
             std::uint32_t end = staged.prompt_tokens;
             if (staged.next_capture < staged.capture_groups.size()) {
                 end = std::min(end, staged.capture_groups[staged.next_capture].frontier);
+            }
+            const std::size_t inside = captures_inside(staged, passed[r]);
+            const auto rest          = static_cast<std::int32_t>(staged.prompt_tokens - end);
+            if (slots && inside != 0 && passes_captures(staged) &&
+                slot + static_cast<std::int32_t>(inside) <= prefill_ahead->hidden.ne[1] &&
+                (!is_masked_draft_backend(speculative_backend) ||
+                 feature + rest <= prefill_ahead->features.ne[1])) {
+                ahead[r] = {.count  = static_cast<std::uint32_t>(inside),
+                            .first  = end,
+                            .slot   = slot,
+                            .column = feature};
+                for (std::size_t i = 0; i < inside; ++i) {
+                    ahead[r].stops[i] = i + 1 < inside ? passed[r][i + 1] : staged.prompt_tokens;
+                }
+                slot += static_cast<std::int32_t>(inside);
+                feature += rest;
+                context.passed_frontiers = std::span(passed[r].data(), inside);
+                context.passed_states =
+                    prefill_ahead->recurrent ? &*prefill_ahead->recurrent : nullptr;
+                context.passed_slot = ahead[r].slot;
+                end                 = staged.prompt_tokens;
             }
             const runtime::PrefillWork own =
                 runtime::make_prefill_work(staged.cursor, end - staged.cursor, 0, 0, prefill_chunk);
@@ -1404,7 +1454,8 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
         for (std::size_t r = 0; r < rows.size(); ++r) {
             SequenceState& sequence         = active_sequence(lanes[r]);
             RequestControl::Prefill& staged = *requests[lanes[r]].prefill;
-            staged.cursor += rows[r].tokens;
+            const std::uint32_t begin       = staged.cursor;
+            staged.cursor = ahead[r].count != 0 ? ahead[r].first : begin + rows[r].tokens;
             sequence.prefill_exact_frontier = runtime_support::prefill_exact_after_call(
                 sequence.prefill_exact_frontier, sequence.text_kv_valid, staged.cursor);
             sequence.text_kv_valid = staged.cursor;
@@ -1414,8 +1465,25 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
             }
             commit_sequence_kv(sequence, sequence.text_kv_valid, backend_kv_valid(sequence));
             settle_state_fork(sequence);
+            const auto column_of = [&](std::uint32_t at) {
+                return column + static_cast<std::int32_t>(at - begin);
+            };
+            const auto keep = [&](const Tensor& from, const Tensor& to) {
+                CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, from.bytes(),
+                                           cudaMemcpyDeviceToDevice, device.stream));
+            };
+            copy_tail(sequence, prefill_hidden.slice(1, column_of(staged.cursor) - 1, 1));
+            for (std::uint32_t i = 0; i < ahead[r].count; ++i) {
+                keep(prefill_hidden.slice(1, column_of(ahead[r].stops[i]) - 1, 1),
+                     prefill_ahead->hidden.slice(1, ahead[r].slot + static_cast<std::int32_t>(i),
+                                                 1));
+            }
+            if (ahead[r].count != 0 && is_masked_draft_backend(speculative_backend)) {
+                const auto rest = static_cast<std::int32_t>(staged.prompt_tokens - staged.cursor);
+                keep(dflash->prefill_features.slice(1, column_of(staged.cursor), rest),
+                     prefill_ahead->features.slice(1, ahead[r].column, rest));
+            }
             column += static_cast<std::int32_t>(rows[r].tokens);
-            copy_tail(sequence, prefill_hidden.slice(1, column - 1, 1));
         }
         const auto taken = static_cast<std::int32_t>(taking.size());
         if (taken != 0) {
@@ -1437,7 +1505,10 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
             RequestControl& request         = requests[lanes[r]];
             RequestControl::Prefill& staged = *request.prefill;
             staged.elapsed_seconds += seconds;
-            RequestControl::Prefill::Joint joint{.tokens = rows[r].tokens};
+            RequestControl::Prefill::Joint joint{
+                .tokens = ahead[r].count != 0
+                              ? ahead[r].first + rows[r].tokens - staged.prompt_tokens
+                              : rows[r].tokens};
             if (rows[r].finalizes()) {
                 RequestControl::Prefill::Begin begin;
                 begin.token     = ordinary_host_egress->sampled_tokens[out];
@@ -1450,9 +1521,10 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
                 }
                 // The call proposes one draft a row; the first round makes the rest.
                 staged.initial_mtp_extent = std::min(staged.initial_mtp_extent, 1U);
-                joint.begin               = begin;
+                (ahead[r].count != 0 ? ahead[r].begin : joint.begin) = begin;
                 ++out;
             }
+            if (ahead[r].count != 0) { staged.ahead = ahead[r]; }
             staged.joint = joint;
         }
         RequestControl::Prefill::Joint& first = *requests[lanes.front()].prefill->joint;
@@ -1640,7 +1712,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
     // there is over.
     const auto take_stop = [&] {
         RequestControl::Prefill::Ahead& ahead = *staged.ahead;
-        const auto slot                       = static_cast<std::int32_t>(ahead.next);
+        const auto slot = ahead.slot + static_cast<std::int32_t>(ahead.next);
         const std::uint32_t stop              = ahead.stops[ahead.next];
         if (stop <= staged.cursor || sequence.text_kv_valid != staged.cursor) {
             throw std::logic_error("a prefill's next stop does not follow the sequence's frontier");
@@ -1660,7 +1732,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         }
         copy_tail(sequence, prefill_ahead->hidden.slice(1, slot, 1));
         if (is_masked_draft_backend(speculative_backend)) {
-            append_ahead_context(sequence, ahead.first, staged.cursor, stop);
+            append_ahead_context(sequence, ahead, staged.cursor, stop);
             sequence.dflash_context_frontier = stop;
         }
         if (staged.prepare_mtp) { sequence.mtp_kv_valid = stop; }
@@ -1682,7 +1754,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         return offer_capture();
     };
     try {
-        if (staged.ahead) { return take_stop(); }
+        if (staged.ahead && !staged.joint) { return take_stop(); }
         if (staged.joint) {
             const RequestControl::Prefill::Joint joint = *staged.joint;
             staged.joint.reset();

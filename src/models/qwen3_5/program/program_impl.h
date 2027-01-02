@@ -649,6 +649,8 @@ struct RequestControl {
             std::uint32_t count = 0;
             std::uint32_t next  = 0;
             std::uint32_t first = 0; // where the call left the sequence
+            std::int32_t slot   = 0; // the first stop's place in PrefillAhead::hidden and its pool
+            std::int32_t column = 0; // of the token at `first` in PrefillAhead::features
             std::optional<Begin> begin;
         };
 
@@ -765,6 +767,11 @@ public:
                                                   std::span<const SequenceHandle> beside = {});
     [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;
     [[nodiscard]] JointPrefillCalls joint_prefill_calls(SequenceHandle sequence) const;
+    // The captures left before a prompt's end, as many of them as fit in `frontiers`; and whether
+    // one call reads the rest of the prompt past them (joined_prefill_call).
+    std::size_t captures_inside(const RequestControl::Prefill& staged,
+                                std::span<std::uint32_t> frontiers) const;
+    [[nodiscard]] bool passes_captures(const RequestControl::Prefill& staged) const;
     [[nodiscard]] bool prefill_read_ahead(SequenceHandle sequence) const;
     [[nodiscard]] bool joint_prefill_waits(SequenceHandle sequence) const;
     void settle_forks_by_copy();
@@ -955,8 +962,8 @@ public:
     std::vector<LentWidth> lent_prompt_widths;
     LentPrices lent_prompt_prices;
 
-    // RequestControl::Prefill::ahead on the device (PrefillAheadLayout), for the one lane that has
-    // it.
+    // RequestControl::Prefill::ahead on the device (PrefillAheadLayout), for the lanes that one
+    // call left it to.
     struct PrefillAhead {
         Tensor hidden;
         std::optional<LinearAttentionStatePool> recurrent;
@@ -1688,8 +1695,9 @@ private:
     [[nodiscard]] runtime::PrefillStepResult
     advance_prefill(SequenceState& sequence, RequestControl& request, std::uint32_t chunk,
                     runtime::ExecutionTiming* failed_timing);
-    void append_ahead_context(const SequenceState& sequence, std::uint32_t first,
-                              std::uint32_t begin, std::uint32_t end);
+    void append_ahead_context(const SequenceState& sequence,
+                              const RequestControl::Prefill::Ahead& ahead, std::uint32_t begin,
+                              std::uint32_t end);
     void enqueue_dflash_context_append(std::span<const std::uint32_t> lanes,
                                        std::span<const std::uint32_t> starts,
                                        std::span<const std::uint32_t> counts);

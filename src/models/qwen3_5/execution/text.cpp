@@ -366,20 +366,36 @@ void TextContext::cut_prefill_parts(std::uint32_t begin, std::int32_t columns) {
 
 void TextContext::append_row_parts(const PrefillRow& row, std::int32_t column) {
     const std::uint32_t end = row.begin + row.tokens;
-    std::int32_t source     = row.state_source_slot;
-    const auto part         = [&](std::uint32_t at) {
-        prefill_parts_.push_back({.end         = column + static_cast<std::int32_t>(at - row.begin),
-                                          .source      = source,
-                                          .destination = row.state_destination_slot});
-        source = -1;
-    };
     // As cut_prefill_parts cuts a call of the row alone.
-    if (!ops::invariant_routes_active()) {
-        for (const std::uint32_t frontier : row.execution_frontiers) {
-            if (frontier > row.begin && frontier < end) { part(frontier); }
+    std::vector<std::uint32_t> ends{end};
+    const auto cut_at = [&](std::span<const std::uint32_t> frontiers) {
+        for (const std::uint32_t frontier : frontiers) {
+            if (frontier > row.begin && frontier < end) { ends.push_back(frontier); }
         }
+    };
+    cut_at(row.passed_frontiers);
+    if (ends.size() > 1) {
+        if (row.passed_states == nullptr) {
+            throw std::logic_error("a joint prefill row past a checkpoint has no state for its end");
+        }
+        passed_states_ = row.passed_states;
     }
-    part(end);
+    if (!ops::invariant_routes_active()) { cut_at(row.execution_frontiers); }
+    std::sort(ends.begin(), ends.end());
+    ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
+    std::int32_t source = row.state_source_slot;
+    for (const std::uint32_t at : ends) {
+        const auto passed =
+            std::count_if(row.passed_frontiers.begin(), row.passed_frontiers.end(),
+                          [&](std::uint32_t f) { return f > row.begin && f < at; });
+        prefill_parts_.push_back(
+            {.end    = column + static_cast<std::int32_t>(at - row.begin),
+             .state  = passed == 0 ? -1
+                                   : row.passed_slot + static_cast<std::int32_t>(passed) - 1,
+             .source = source,
+             .destination = row.state_destination_slot});
+        source = -1;
+    }
 }
 
 void TextContext::set_gdn_state_action(GdnStateAction action,

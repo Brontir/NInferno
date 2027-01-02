@@ -427,7 +427,8 @@ public:
             if (i == 0) {
                 store(states, state.state_destination_slot, at, stream);
             } else {
-                store(*state.passed_states, static_cast<std::int32_t>(i) - 1, at, stream);
+                store(*state.passed_states, state.passed_slot + static_cast<std::int32_t>(i) - 1,
+                      at, stream);
             }
         }
         exec::finish_prefill_text(
@@ -484,6 +485,11 @@ public:
         }
         write(core.prefill_hidden.data, columns.data(), columns.size() * sizeof(columns[0]),
               stream);
+        // The features are the hidden columns.
+        if (const auto* dflash = rows.front().state.dflash; dflash != nullptr) {
+            write(dflash->prefill_features.data, columns.data(), columns.size() * sizeof(columns[0]),
+                  stream);
+        }
         ++joint_calls;
         joint_rows += rows.size();
     }

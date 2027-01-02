@@ -1752,7 +1752,8 @@ private:
             const std::uint32_t tokens = joint_tokens(request);
             shared                     = (out.lanes++ == 0 || shared) && tokens != 0;
             out.tokens += tokens;
-            out.read    = out.read || instance_.program->joint_prefill_waits(*request.sequence);
+            out.read    = out.read || instance_.program->joint_prefill_waits(*request.sequence) ||
+                       instance_.program->prefill_read_ahead(*request.sequence);
             out.copying = out.copying || request.capture_pending;
         }
         out.open = shared && room && out.tokens < joint_prompt_limit();
