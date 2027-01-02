@@ -326,7 +326,8 @@ public:
     void fill_slot(std::int32_t slot, unsigned char value, cudaStream_t stream);
     void zero_all(cudaStream_t stream);
     void copy_slot(std::int32_t source, std::int32_t destination, cudaStream_t stream);
-    void copy_dflash_local(std::int32_t source, std::int32_t destination, cudaStream_t stream);
+    void copy_dflash_local(std::int32_t source, std::int32_t destination,
+                           cudaStream_t stream);
     // Copies one slot's rings, every group and layer: of paged ones the blocks the source holds.
     void copy_rings(std::int32_t source, std::int32_t destination, cudaStream_t stream);
     // `frontier`: the positions the image holds (0 .. frontier - 1). Given, a ring moves only the
