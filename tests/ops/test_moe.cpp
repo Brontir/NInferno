@@ -4144,6 +4144,12 @@ int check_fp16() {
     c.up           = Q::GGML_IQ3_XXS;
     c.frag_experts = true;
     run(c, "iq2s, iq3xxs halves beside iq4nl on int8", false);
+    // Sixteen superblocks in a token, with the other projection reusing its input in place.
+    c         = shaped(Q::GGML_Q3_K, Q::GGML_IQ2_S, 4096, 256, Act::SwiGlu);
+    c.experts = c.top_k = c.config.top_k = 2;
+    c.label                              = "FP16 experts q3k full token, iq2s";
+    const ops::ScopedPrefillRoutes profile(true);
+    failures += check_case(c, seed, {17, 33});
     return failures;
 }
 
