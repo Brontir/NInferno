@@ -829,4 +829,17 @@ void qwen4_ple_advance_tokens(Qwen4RuntimeState& state, const std::int32_t* toke
     CUDA_CHECK(cudaGetLastError());
 }
 
+namespace {
+__global__ void piece_words_kernel(const __grid_constant__ Qwen4PieceWords pack, int count) {
+    const int i = threadIdx.x;
+    if (i < count) *pack.words[i].address = pack.words[i].value;
+}
+} // namespace
+
+void qwen4_write_piece_words(const Qwen4PieceWords& pack, int count, cudaStream_t stream) {
+    if (count < 1 || count > 24) throw std::invalid_argument("Qwen4: invalid piece metadata count");
+    piece_words_kernel<<<1, 32, 0, stream>>>(pack, count);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::models::qwen3_5::execution

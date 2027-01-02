@@ -409,9 +409,15 @@ void TextContext::cut_qwen4_pieces(std::span<const std::int32_t> context,
     cudaStream_t s         = ctx_.stream;
     const auto& state      = q4_state();
     const auto ngram       = static_cast<std::size_t>(parameters_.qwen4->ple_hash.ngram);
+    Qwen4PieceWords pack{};
+    int pending            = 0;
     const auto device_word = [&](std::int32_t value) {
-        Tensor out = work_.alloc(DType::I32, {1});
-        ops::set_i32_scalar(out, value, s);
+        Tensor out            = work_.alloc(DType::I32, {1});
+        pack.words[pending++] = {static_cast<std::int32_t*>(out.data), value};
+        if (pending == 24) {
+            qwen4_write_piece_words(pack, pending, s);
+            pending = 0;
+        }
         return out;
     };
     std::int32_t begin = 0;
@@ -464,6 +470,7 @@ void TextContext::cut_qwen4_pieces(std::span<const std::int32_t> context,
         begin = part.end;
         first = false;
     }
+    if (pending) qwen4_write_piece_words(pack, pending, s);
 }
 
 void TextContext::qwen4_store_piece(const Qwen4Piece& piece, const Tensor& table_row,

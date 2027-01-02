@@ -10313,6 +10313,36 @@ relocated banks, split K or the price model.
   at least five percent vs the best measured stock control across
   families and no repeatable losses over two percent.
 
+### Publish the Qwen4 PLE piece metadata in slabs
+
+- **Regime.** Qwen4-35B-A3B on RTX 5090, joint or checkpointed prompt with at least two
+  state pieces. No isolated gap-map cell. The counted work in TextContext::cut_qwen4_pieces
+  at aeca5ceaa is three calls of set_i32_scalar per piece.
+- **Law.** For N pieces, 3N single-thread submissions write just 12N bytes. At 1,792 GB/s
+  even 32 sectors take under a nanosecond by the DRAM bound. Launches bind. Set the same
+  addresses from a single warp carrying eight triples by value, repeated per eight pieces.
+- **Prediction.** 0.06 to 0.33 of existing wall time on 2–8 pieces, allowing for packing.
+  Include a one-piece control, partial final slabs, displaced destinations and more than
+  eight pieces. The single-piece case also uses the slab.
+- **Acceptance.** Require every destination and surrounding word exact, with at least
+  1.05x aggregate and no technical change outside piece metadata. Measure eager submission
+  through synchronization, with a second graph control. No graph claim for prompt input.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 3919, 8663, 9997. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples. Seeds 3919 and 8663 share a host.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 32.732 | 2.464 | 13.281 | 13.259 | 117/117 | 0 | 2.867 |
+| Seed 3919 | 24.924 | 1.874 | 13.294 | 13.289 | 39/39 | 0 | 2.867 |
+| Seed 8663 | 24.952 | 1.863 | 13.386 | 13.379 | 39/39 | 0 | 2.882 |
+| Seed 9997 | 56.389 | 4.285 | 13.162 | 13.111 | 39/39 | 0 | 2.876 |
+| 2–8 pieces | 23.389 | 1.803 | 12.979 | 12.945 | 63/63 | 0 | 5.668 |
+| One piece | 5.179 | 1.780 | 2.899 | 2.898 | 9/9 | 0 | 2.867 |
+| 9–24 pieces | 75.766 | 4.074 | 18.596 | 18.586 | 45/45 | 0 | 12.859 |
+| Graph replay | 12.215 | 2.717 | 4.495 | 4.493 | 117/117 | 0 | 1.154 |
+
+The measured two-to-eight-piece time lies within the predicted 0.06–0.33 fraction. A one-piece call still benefits but can fall below 3×. Graph replay has much less launch overhead to remove.
+
 ### Apply the same IQ2 selectors to prompt Down
 
 - On the first 24 layers of Qwen4 35B-A3B UD-IQ2_XXS the Down
