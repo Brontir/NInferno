@@ -314,9 +314,14 @@ public:
         bool settled            = false;
         // A source that leaves no free place in the catalog needs a private owner evicted, and a
         // plan's losses only grow with each further action. So none of its plans gives up less than
-        // the cheapest eviction that frees one. Once the plan in hand gives up no more than that,
-        // only its copies are left to save: the search goes on for as long as they pay for it.
+        // the cheapest eviction that frees one. Once the plan in hand is an eviction that gives up
+        // no more than that, only its copies are left to save: the search goes on for as long as
+        // they pay for it. (One with further actions may still hand back what costs nothing.)
         const auto settle = [&] {
+            if (incumbent.owner_outcomes.size() != 1) {
+                gain_left = std::numeric_limits<std::uint64_t>::max();
+                return;
+            }
             gain_left = 0;
             for (const IdentityRoot& root : roots) {
                 if (!root.expandable || root.lower_bound_ns > incumbent.cost.total_ns) { continue; }
@@ -510,6 +515,9 @@ public:
             // leaves a place in the catalog gives up.
             bool first_scan          = false;
             std::uint64_t least_loss = std::numeric_limits<std::uint64_t>::max();
+            // The best of those options that is a whole plan, in the order of exact plans.
+            std::optional<GuidanceCost> whole;
+            PressureConstructionOptionId whole_option;
             GuidanceCost parent;
             std::optional<GuidanceCost> best;
             PressureConstructionOptionId best_option;
@@ -553,6 +561,7 @@ public:
             path.visited.push_back(path.parent.stable_target_ordinal);
             path.first_scan = !restore && !deferred;
             path.least_loss = std::numeric_limits<std::uint64_t>::max();
+            path.whole.reset();
             path.cursor.emplace(session.begin_construction(target, restore));
         };
         std::size_t next_path  = 0;
@@ -590,6 +599,11 @@ public:
                 if (path.first_scan && cost.logical_ready) {
                     path.least_loss =
                         std::min(path.least_loss, cost.recovery_complete ? cost.lost_ns : 0U);
+                    if (cost.unsatisfied_constraints == 0 &&
+                        (!path.whole || cost.exact_key() < path.whole->exact_key())) {
+                        path.whole        = cost;
+                        path.whole_option = step.option;
+                    }
                 }
                 if (construction_option_better(path.parent, path.best, cost, path.feasibility_first,
                                                path.restore)) {
@@ -604,6 +618,11 @@ public:
                     path.least_loss != std::numeric_limits<std::uint64_t>::max()) {
                     least_loss[path.candidate_index] = path.least_loss;
                     settle();
+                    // No plan gives up less: the further actions of another choice gain nothing.
+                    if (path.whole && path.whole->lost_ns == path.least_loss) {
+                        path.best        = path.whole;
+                        path.best_option = path.whole_option;
+                    }
                 }
             }
             if (!path.best || optional_targets >= kTargetBudget) {
@@ -1010,6 +1029,24 @@ private:
         bool current_session_binding            = false;
         std::uint32_t candidate_ordinal         = 0;
         std::uint32_t stable_target_ordinal     = 0;
+
+        // The order of FoldedCost: whole plans by their estimates.
+        [[nodiscard]] auto exact_key() const noexcept {
+            return std::tuple{
+                estimated_total_ns,
+                affected_selected_hits,
+                newest_affected_hit_epoch,
+                owner_evictions,
+                checkpoint_drops,
+                copy_operations,
+                transferred_bytes,
+                remaining_prefill,
+                remaining_vision_prefill,
+                std::numeric_limits<std::uint32_t>::max() - reused_prompt_tokens,
+                current_session_binding ? 0U : 1U,
+                candidate_ordinal,
+            };
+        }
 
         [[nodiscard]] auto key() const noexcept {
             return std::tuple{
