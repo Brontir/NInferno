@@ -1374,6 +1374,27 @@ Outside the primary interval, 1.676 to 1.704 µs, 0.982×, 0/24 at 1.05× or bet
   This measures generated data and standalone writes. Grouped attention
   can fuse the write at short widths. No end-to-end speedup is implied.
 
+### Retain Qwen4 prompt keys in registers between trunk commit and image publication
+
+- **Regime.** Qwen4 trunk prefill with two or more pieces, including separate clients and intra-prompt captures. Target 3x on two through eight clients and triple windows in a single prompt. Test 1 to 16 trunk layers with and without a reserved MTP tail. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/models/qwen3_5/execution/qwen4_kernels.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** A CTA owns one prompt and trunk layer. Carry four BF16 key rows through up to three capture cuts. Write directly to each state image and save only the final state back to the working tail. Also publish the host-known token pair. Leave drafter bytes and working three-axis positions untouched. Compare against packed existing commit plus the split state store with prepositioned tokens, excluding host copies from the cost.
+- **Prediction.** 0.07 to 0.35 of the two serial launches per piece. Long projections may leave raw input keys cold and lower the gain. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1620 target cases, median stage time moved from
+  15.3049 to 1.4791 us. The geometric mean paired speedup was 9.068x.
+  The confirmation ranged from 9.107x to 9.914x per GPU.
+  1620 cases cleared 1.05x, 0 lost and the weakest reached 3.025x.
+  Both arms passed the independent reference and byte checks.
+  On multiple clients or three checkpoint pieces the confirmation measured 10.274x over 1008 cases.
+  On one client crossing one capture the confirmation measured 3.321x over 72 cases.
+
 ### One column of Qwen4 PLE can advance its history without a grid rendezvous
 
 In a plain one-row call the 256-channel block that reads the three delayed taps owns every access to those channels of this sequence's nine planes. Today, following the first grid barrier for partial sums, it waits again to update state, and computes the same gate twice. Assign the move to the tap owner in the second phase. The elapsed cost should fall at least 15% for one to eight concurrent sequences, with possible pressure from nine extra registers. Require bit agreement on the output and all history planes, including untouched slots, plus an independent numerical oracle and at least 1.05x in aggregate across cards. Retain the general kernel for multi-token and verification calls.

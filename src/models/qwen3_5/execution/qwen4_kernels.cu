@@ -470,6 +470,107 @@ void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t st
 
 bool qwen4_qsa_available() noexcept { return true; }
 
+namespace {
+struct Qwen4TailGrid {
+    Qwen4TailPrompt prompts[8];
+    const std::int32_t* ranks;
+    const std::int32_t* positions;
+    const __nv_bfloat16* keys;
+    int columns;
+    int bound_layers;
+    std::int32_t* tokens;
+    std::byte* tails;
+    std::size_t layer_bytes;
+    std::size_t pos_offset;
+};
+
+// A block owns one layer of a single prompt. Each lane keeps its
+// fraction of a working pool member across the capture boundaries.
+template <class Word>
+__global__ void publish_tail_kernel(const __grid_constant__ Qwen4TailGrid a) {
+    const auto& prompt = a.prompts[blockIdx.y];
+    const int tid = threadIdx.x, layer = blockIdx.x, row = *prompt.row;
+    constexpr int width = 128 * 2 / sizeof(Word);
+    const int rank = tid / width, lane = tid % width;
+    auto* store           = a.tails + std::size_t(layer) * a.layer_bytes;
+    auto* dest            = reinterpret_cast<Word*>(store) + std::size_t(row) * 4 * width;
+    auto* stored_position = reinterpret_cast<std::int32_t*>(store + a.pos_offset) + row;
+    const auto* keys =
+        reinterpret_cast<const Word*>(a.keys) + std::size_t(layer) * a.columns * width;
+    Word key     = dest[tid];
+    int position = tid == 0 ? *stored_position : 0;
+    int begin    = prompt.begin;
+    for (int i = 0; i < 3; i++) {
+        const auto& cut = prompt.cuts[i];
+        if (!cut.aux) break;
+        const int first  = a.ranks[begin];
+        const int next   = first + (cut.end - begin);
+        const int head   = (next - 1) & ~3;
+        const int member = head + rank;
+        if (member >= first && member < next)
+            key = keys[std::size_t(begin + (member - first)) * width + lane];
+        if (tid == 0 && head >= first) position = a.positions[begin + (head - first)];
+        auto* image = reinterpret_cast<std::byte*>(cut.aux);
+        auto* out   = reinterpret_cast<Word*>(image + kAuxKeys + kTailKeyB * layer);
+        out[tid]    = key;
+        if (!tid) {
+            auto* positions =
+                reinterpret_cast<int*>(image + kAuxKeys + kTailKeyB * a.bound_layers) + 3 * layer;
+            positions[0] = positions[1] = positions[2] = position;
+        }
+        if (!layer && tid < 2) {
+            reinterpret_cast<int*>(image)[tid] = cut.tokens[tid];
+            if (i == 2 || !prompt.cuts[i + 1].aux)
+                a.tokens[2 * prompt.home + tid] = cut.tokens[tid];
+        }
+        begin = cut.end;
+    }
+    dest[tid] = key;
+    if (!tid) *stored_position = position;
+}
+} // namespace
+
+bool qwen4_publish_prompt_tails(Qwen4RuntimeState& state, const Tensor& keys, const Tensor& ranks,
+                                const Tensor& positions, std::span<const Qwen4TailPrompt> prompts,
+                                cudaStream_t stream) {
+    const int n = keys.ne[1], layers = state.trunk_layers;
+    if (prompts.empty() || prompts.size() > 8 || !state.tail_storage.p ||
+        !state.token_history.data || !keys.data || !ranks.data || !positions.data ||
+        keys.dtype != DType::BF16 || keys.ne[0] != 128 || keys.ne[2] != layers || keys.ne[3] != 1 ||
+        n < 1 || layers < 1 || layers > 16 || ranks.dtype != DType::I32 ||
+        positions.dtype != DType::I32 || ranks.numel() != n || positions.numel() != n ||
+        !keys.is_contiguous() || !ranks.is_contiguous() || !positions.is_contiguous() ||
+        reinterpret_cast<std::uintptr_t>(keys.data) % 8 != 0)
+        return false;
+    Qwen4TailGrid grid{};
+    int i = 0, at = 0;
+    for (const auto& p : prompts) {
+        if (!p.row || p.begin != at || !p.cuts[0].aux || p.home < 0 ||
+            p.home >= state.token_history.ne[1])
+            return false;
+        for (const auto& cut : p.cuts) {
+            if (!cut.aux) break;
+            if (cut.end <= at || cut.end > n || reinterpret_cast<std::uintptr_t>(cut.aux) % 8 != 0)
+                return false;
+            at = cut.end;
+        }
+        grid.prompts[i++] = p;
+    }
+    if (at != n) return false;
+    grid.ranks        = static_cast<const int*>(ranks.data);
+    grid.positions    = static_cast<const int*>(positions.data);
+    grid.keys         = static_cast<const __nv_bfloat16*>(keys.data);
+    grid.columns      = n;
+    grid.bound_layers = static_cast<int>(state.tail_keys.size());
+    grid.tokens       = static_cast<int*>(state.token_history.data);
+    grid.tails        = static_cast<std::byte*>(state.tail_storage.p);
+    grid.layer_bytes  = state.tail_layer_bytes;
+    grid.pos_offset   = static_cast<std::byte*>(state.tail_positions1.front().data) - grid.tails;
+    publish_tail_kernel<uint2><<<dim3(layers, i), 128, 0, stream>>>(grid);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
 Tensor qwen4_round_index_keys(const Qwen4RuntimeState& state, std::int32_t columns,
                               std::int32_t layers) {
     const Tensor& keys = state.round_index_keys;

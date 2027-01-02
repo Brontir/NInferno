@@ -10,6 +10,7 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace ninferno::models::qwen3_5::execution {
@@ -69,6 +70,30 @@ struct Qwen4RuntimeState {
 // table rows (again whenever the plane or the geometry differs from the bound one).
 void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_t conv_rows,
                       std::int32_t trunk_layers, std::int32_t mtp_layers, std::int32_t table_rows);
+
+// End-of-call state of a packed text prefill. Each prompt owns
+// one disjoint working table row and token history slot. All cuts
+// target distinct auxiliary rows. end is exclusive in packed columns.
+struct Qwen4TailCut {
+    float* aux;
+    int end;
+    int tokens[2];
+};
+
+struct Qwen4TailPrompt {
+    const std::int32_t* row;
+    int home;
+    int begin;
+    Qwen4TailCut cuts[3];
+};
+
+// Publish complete prompt pieces only. Every piece retains its own
+// image. Working tokens and trunk tails end at the last cut. The
+// MTP layer, if bound, is not part of this operation.
+[[nodiscard]] bool qwen4_publish_prompt_tails(Qwen4RuntimeState& state, const Tensor& keys,
+                                              const Tensor& ranks, const Tensor& positions,
+                                              std::span<const Qwen4TailPrompt> prompts,
+                                              cudaStream_t stream);
 
 // Slots of a plane with the layout of Qwen4RuntimeState::conv_history: a state the sequence takes
 // later (PrefillAheadLayout::history).

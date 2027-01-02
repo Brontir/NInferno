@@ -2419,6 +2419,45 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
     if (qsa_committed != nullptr && qwen4_qsa_available() && q4_pieces_.empty()) {
         qwen4_qsa_commit(T, *qsa_committed, ops::Qwen4QsaCount::Rows);
     }
+    const auto publish_tails = [&] {
+        if (!prefill || q4_pieces_.size() < 2 || !qwen4_qsa_available() ||
+            !active_cache_positions_ || !active_rope_positions_)
+            return false;
+        auto& state         = q4_state();
+        const auto channels = std::int64_t(state.conv_history.ne[0]);
+        Qwen4TailPrompt prompts[8]{};
+        int count = 0, stop = 0, at = 0;
+        for (const auto& piece : q4_pieces_) {
+            if (piece.begin != at || piece.slot < 0 || !piece.plane || !piece.table_row.data ||
+                piece.table_row.dtype != DType::I32)
+                return false;
+            if (piece.first) {
+                if (count >= 8) return false;
+                for (int i = 0; i < count; i++)
+                    if (prompts[i].home == piece.home) return false;
+                auto& row = prompts[count++];
+                row.row   = static_cast<const std::int32_t*>(piece.table_row.data);
+                row.home  = piece.home;
+                row.begin = piece.begin;
+                stop      = 0;
+            }
+            if (count == 0 || stop >= 3) return false;
+            auto& row = prompts[count - 1];
+            if (row.row != piece.table_row.data || row.home != piece.home) return false;
+            auto* aux =
+                piece.plane +
+                (std::int64_t(piece.slot) * state.conv_history.ne[1] + state.conv_rows) * channels;
+            row.cuts[stop++] = {aux, piece.end, {piece.tokens[0], piece.tokens[1]}};
+            at               = piece.end;
+        }
+        return qwen4_publish_prompt_tails(state, q4_index_keys_, *active_cache_positions_,
+                                          *active_rope_positions_,
+                                          {prompts, static_cast<std::size_t>(count)}, s);
+    };
+    if (publish_tails()) {
+        q4_index_keys_ = Tensor{};
+        return;
+    }
     auto* history = static_cast<std::int32_t*>(q4_state().token_history.data);
     for (const Qwen4Piece& piece : q4_pieces_) {
         if (qwen4_qsa_available()) {
