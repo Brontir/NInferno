@@ -1311,8 +1311,8 @@ void selection_chunks(cudaStream_t stream, int stripe = 0) {
     auto valid = to_device_i32({live}), table_row = to_device_i32({0});
     DeviceBuffer tail(128 * 4 * sizeof(std::uint16_t)), tail_pos(sizeof(int));
     // Both sides of the register-tile and streaming capacity boundaries.
-    for (int pools :
-         {513, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16384, 16385, 33337, 66067}) {
+    for (int pools : {513, 514, 543, 544, 545, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193,
+                      16384, 16385, 33337, 66067}) {
         if (stripe && pools != 2049 && pools != 4096) continue;
         const int max_keys = 4 * pools + 3;
         const int pages = (pools + 16) / 16, words = (pools + 32) / 32;
