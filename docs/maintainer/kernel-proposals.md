@@ -5414,6 +5414,32 @@ The first confirmation found a 0.66x minimum on 170 SMs. Where the old grid has 
 
 Measured against 4f786813b on generated inputs. All / 6.068 / 2.786 / 2.178× / 912/912 / 0 / 1.318× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). An unrestricted screen lost at 9–12 tokens and the initial 25–32 test reached only 0.66× on a 4098-channel RTX 5090 case. The channel-wave guard keeps such cases on master. The table covers only the new dispatch. An earlier harness saw inconsistent state or output twice on a 4070 Ti. Its pageable uploads on the default stream could race a nonblocking test stream. After ordering and synchronizing the uploads, both original seeds passed the replay on 4070 Ti. Only synchronized runs are counted.
 
+### Evaluate only terminal columns of the Qwen4 live prompt head
+
+- **Regime.** Qwen4-35B-A3B finalizing text prefill, SM120, Q8 head and
+  FP16 residuals, no feature tap. Keep at least one real output. Single
+  and joint calls of 512–4,096 tokens, 1–8 requested head columns. The
+  existing unfinished-head path does not apply because logits are due.
+- **Law.** The Q8 HC form preserves per-column arithmetic over changes
+  in width. Compact the selected residual, block and logit columns,
+  evaluate the normal Q8 head at compact width and scatter only the
+  requested BF16 rows. Fuse one transfer with the export of every
+  full-width BF16 residual, keeping the intermediate FP16 rounding.
+  Preserve the selected original indices, including ragged finalizers.
+- **Prediction.** 3–9× on the final HC and its residual export versus
+  the complete Q8 head, with an extra transfer for nonuniform indices.
+- **Acceptance.** Use the actual Q8 head tensors, current full mix and
+  carry as baseline. Every requested output byte must match and every
+  carried byte must match both the baseline and an independent scalar
+  oracle. Protect unused output columns. Include counts 1–8, both edges,
+  interior subsets and smaller controls. Require 1.05× or better paired
+  geometric mean on the entire target grid and investigate every loss.
+
+- **Result.** RTX 5090, CUDA 12.8. Over 160 target cases 165.5967 to
+  37.5252 µs, paired 4.4129×, strict 4.4113×. 160 met
+  1.05×, 0 lost and the weakest reached 3.3389×. See the draft
+  for controls and caveats.
+
 ### Stage scores only once for standalone prompt selection
 
 - **Regime.** The standalone prompt selector currently gathers each

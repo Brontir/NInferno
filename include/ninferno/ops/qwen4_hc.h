@@ -20,6 +20,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace ninferno::ops {
 
@@ -133,6 +134,15 @@ struct Qwen4HcMixOutputs {
 void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights, float eps,
                   LinearPolicy policy, Qwen4HcMixOutputs& out, WorkspaceArena& workspace,
                   cudaStream_t stream);
+
+/// The Q8 prompt head, FP16 Combine over four streams of 2,048 elements.
+/// Write only the requested 1..8 columns in hidden [2048,T] and every
+/// column in carried [8192,T]. Both are disjoint BF16 outputs. Requires
+/// 512..4096 tokens and the full-width mix workspace.
+void qwen4_hc_terminal_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights,
+                           float eps, LinearPolicy policy, std::span<const std::int32_t> columns,
+                           Tensor& hidden, Tensor& carried, WorkspaceArena& workspace,
+                           cudaStream_t stream);
 
 /**
  * Op: combine alone (build_hc_combine), for a residual update no mix follows directly (the one

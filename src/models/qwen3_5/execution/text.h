@@ -441,6 +441,7 @@ private:
         Tensor table_row; // I32 [1]
         ops::CausalAttentionExecutionEnvelope envelope;
         std::int32_t dense = 0; // of them, those the dense kernels take (qwen4_dense_rows)
+        bool finalizes     = false;
     };
 
     // Columns of a Qwen4 prompt call that leave one state: a sequence's up to its first capture

@@ -464,6 +464,37 @@ int half_residual_case(const Pair& w, int T, std::uint32_t seed) {
         check(run(first.residual, DType::FP16, DType::FP16, {1, 2, 3, 5, 8, 9, 17, T - 45}), full,
               "calls of several widths");
     }
+    if (!inject && H == 2048 && T == 513) {
+        DeviceBuffer carry(n * 2), mixed(std::size_t(H) * T * 2);
+        Tensor dst(carry.p, DType::BF16, {K, T}), out(mixed.p, DType::BF16, {H, T});
+        const ops::Qwen4HcEntryInputs entry{
+            Qwen4HcEntry::Combine, Tensor(first.residual.p, DType::FP16, {K, T}),
+            Tensor(d_block.p, DType::BF16, {H, T}), Tensor(d_inj.p, DType::FP32, {S, T})};
+        const auto expected =
+            half_values(run(first.residual, DType::FP16, DType::FP16, {T}).residual, n);
+        for (int count : {1, 8}) {
+            const int columns[] = {0, 7, 48, 57, 79, 148, 340, T - 1};
+            const std::span<const int> ending(columns + 8 - count, count);
+            ops::qwen4_hc_terminal_mix(entry, weights, kEps, policy, ending, out, dst, arena,
+                                       nullptr);
+            cuda_synchronize();
+            const auto carry_bits = from_device<std::uint16_t>(carry, n);
+            const auto live       = from_device_bf16(mixed, std::size_t(H) * T);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (carry_bits[i] != f32_to_bf16(expected[i])) {
+                    std::cerr << "FAIL: " << label << " terminal carry at " << i << '\n';
+                    ++failures;
+                    break;
+                }
+            }
+            for (int col : ending)
+                if (!std::equal(live.begin() + col * H, live.begin() + (col + 1) * H,
+                                full.mixed.begin() + col * H)) {
+                    std::cerr << "FAIL: " << label << " terminal head at " << col << '\n';
+                    ++failures;
+                }
+        }
+    }
     return failures;
 }
 
@@ -919,6 +950,7 @@ int main() {
         for (int t : {1, 4, 17}) { failures += mix_case(head, Qwen4HcEntry::Combine, t, 7000 + t); }
         failures += mix_case(head, Qwen4HcEntry::Combine, 20, 7050, true, Form::Prompt);
         failures += half_residual_case(head, 70, 7060);
+        failures += half_residual_case(head, 513, 7061);
         const Pair mtp = pair(QType::GGML_Q5_K, QType::GGML_Q5_K, Lr);
         for (int t : {1, 8}) { failures += mix_case(mtp, Qwen4HcEntry::Combine, t, 7100 + t); }
     }

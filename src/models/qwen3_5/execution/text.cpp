@@ -2293,7 +2293,34 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
                       });
     bool past_ple = q.ple_layer < 0;
 
+    // Prompt completions read only their own terminal columns. Taps need
+    // all columns. Every token still contributes a carried residual.
+    const auto terminal_head = [&] {
+        if (Tap::enabled || !prefill || !half || !carried || h != 2048 || T < 512 || T > 4096 ||
+            ctx_.compute_capability() != 120 || entry.kind != ops::Qwen4HcEntry::Combine ||
+            entry.residual.dtype != DType::FP16 ||
+            q.head.weights.down.qtype != QType::Q8_G32_FP16 ||
+            q.head.weights.up.qtype != QType::Q8_G32_FP16)
+            return false;
+        int columns[8]{}, count = 0;
+        if (attended_rows_.empty()) columns[count++] = T - 1;
+        for (const auto& row : attended_rows_) {
+            if (!row.finalizes) continue;
+            if (count == 8) return false;
+            columns[count++] = row.begin + row.count - 1;
+        }
+        if (!count) return false;
+        ops::qwen4_hc_terminal_mix(entry, q.head.weights, eps, q.head.policy,
+                                   {columns, static_cast<std::size_t>(count)}, hidden, *carried,
+                                   work_, s);
+        return true;
+    };
     const auto mix = [&](const Qwen4HcMixParameters& m, bool head, Tensor& out_mixed) {
+        if (head && terminal_head()) {
+            // This local pointer also controls the ordinary residual export.
+            carried = nullptr;
+            return;
+        }
         auto scope     = work_.scope();
         const int next = entry.kind == ops::Qwen4HcEntry::Plain ? cur : 1 - cur;
         if (half && past_ple && entry.kind == ops::Qwen4HcEntry::Combine) {
@@ -2927,7 +2954,8 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
                                   .count     = static_cast<std::int32_t>(rows[r].tokens),
                                   .table_row = table_rows.slice(0, static_cast<std::int32_t>(r), 1),
                                   .envelope  = {keys, keys},
-                                  .dense     = 0});
+                                  .dense     = 0,
+                                  .finalizes = rows[r].finalizes()});
     }
     ScopedPositions scoped_cache(active_cache_positions_, positions);
     ScopedPositions scoped_rope(active_rope_positions_, rope_positions);

@@ -1199,10 +1199,118 @@ void launch(const Params& a, cudaStream_t stream) {
     launch<Fmt::Q8, F>(a, stream);
 }
 
+// The last trunk head only needs one column per prompt ending. The
+// carried residual still feeds MTP and checkpoint consumers at every
+// token. Gather the live inputs in extra blocks of its export.
+struct TerminalRows {
+    int col[8];
+};
+
+__global__ void hc_terminal_pack(const __half2* res, const __nv_bfloat162* block,
+                                 const float* inject, __nv_bfloat162* out, int pairs,
+                                 TerminalRows rows, __half* compact_res,
+                                 __nv_bfloat16* compact_block, float* compact_inject) {
+    constexpr int width = 2048 / 2;
+    const int i         = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= pairs) {
+        const int rel = i - pairs, dst = rel / 1280, src = rows.col[dst], offset = rel % 1280;
+        if (offset < 1024)
+            reinterpret_cast<uint4*>(compact_res)[1024 * dst + offset] =
+                reinterpret_cast<const uint4*>(res)[1024 * src + offset];
+        else {
+            const int k = offset - 1024;
+            reinterpret_cast<uint4*>(compact_block)[256 * dst + k] =
+                reinterpret_cast<const uint4*>(block)[256 * src + k];
+            if (k < S) compact_inject[S * dst + k] = inject[S * src + k];
+        }
+        return;
+    }
+    constexpr float u = kQwen4HcHalfUnit;
+    const int row     = i / width;
+    const float h     = 2.f * sigmoid_approx(inject[row]);
+    const float2 b    = __bfloat1622float2(block[(row / S) * width + i % width]);
+    const float2 a    = __half22float2(res[i]);
+    const float2 r =
+        __half22float2(__floats2half2_rn(fmaf(h, b.x, a.x * u) / u, fmaf(h, b.y, a.y * u) / u));
+    out[i] = __floats2bfloat162_rn(r.x * u, r.y * u);
+}
+
+__global__ void hc_terminal_scatter(TerminalRows rows, const uint4* in, uint4* out) {
+    out[rows.col[blockIdx.x] * 256 + threadIdx.x] = in[blockIdx.x * 256 + threadIdx.x];
+}
+
 std::size_t round256(std::size_t bytes) { return (bytes + 255) / 256 * 256; }
 
 } // namespace
 
+} // namespace ninferno::ops::hc
+
+namespace ninferno::ops {
+void qwen4_hc_terminal_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights,
+                           float eps, LinearPolicy policy, std::span<const std::int32_t> columns,
+                           Tensor& hidden, Tensor& carried, WorkspaceArena& workspace,
+                           cudaStream_t stream) {
+    constexpr int width = 2048, streams = kQwen4HcStreams, wide = streams * width;
+    const auto& r     = entry.residual;
+    const auto& x     = entry.block_out;
+    const auto& j     = entry.inject;
+    const int tokens  = r.ne[1];
+    const auto matrix = [&](const Tensor& tensor, DType type, int rows) {
+        return tensor.data && tensor.dtype == type && tensor.ne[0] == rows &&
+               tensor.ne[1] == tokens && tensor.ne[2] == 1 && tensor.ne[3] == 1 &&
+               tensor.is_contiguous() && (reinterpret_cast<std::uintptr_t>(tensor.data) & 15u) == 0;
+    };
+    if (entry.kind != Qwen4HcEntry::Combine || tokens < 512 || tokens > 4096 || columns.empty() ||
+        columns.size() > 8 || !matrix(r, DType::FP16, wide) || !matrix(x, DType::BF16, width) ||
+        !matrix(j, DType::FP32, streams) || !matrix(hidden, DType::BF16, width) ||
+        !matrix(carried, DType::BF16, wide) || weights.down.qtype != QType::Q8_G32_FP16 ||
+        weights.up.qtype != QType::Q8_G32_FP16 || weights.down.n != kQwen4HcRank ||
+        weights.inject.data || !qwen4_hc_half_residual(weights, policy))
+        throw std::invalid_argument("Qwen4 terminal mix needs a contiguous Q8 half prompt head");
+    hc::TerminalRows picked{};
+    const int n = static_cast<int>(columns.size());
+    for (int i = 0; i < n; ++i) {
+        if (columns[i] < 0 || columns[i] >= tokens || (i && columns[i] <= columns[i - 1]))
+            throw std::invalid_argument("Qwen4 terminal columns must be ordered and in range");
+        picked.col[i] = columns[i];
+    }
+    const auto overlap = [](const Tensor& a, const Tensor& b) {
+        auto x = reinterpret_cast<std::uintptr_t>(a.data);
+        auto y = reinterpret_cast<std::uintptr_t>(b.data);
+        return x < y ? y - x < a.bytes() : x - y < b.bytes();
+    };
+    for (const Tensor* in : {&r, &x, &j})
+        if (overlap(*in, hidden) || overlap(*in, carried))
+            throw std::invalid_argument("Qwen4 terminal outputs must not overlap inputs");
+    if (overlap(hidden, carried))
+        throw std::invalid_argument("Qwen4 terminal outputs must not overlap");
+    // T >= 512 reserves over 8 MiB for the full-width Q8 projection
+    // partials alone. Packed columns plus their projection use < 1 MiB.
+    auto scope        = workspace.scope();
+    const auto column = [&](const Tensor& in) {
+        return n == 1 ? in.slice(1, picked.col[0], 1) : workspace.alloc(in.dtype, {in.ne[0], n});
+    };
+    const Qwen4HcEntryInputs compact{Qwen4HcEntry::Combine, column(r), column(x), column(j)};
+    Qwen4HcMixOutputs result{workspace.alloc(DType::FP16, {wide, n}), column(hidden), Tensor{}};
+    const int pairs = tokens * wide / 2;
+    hc::hc_terminal_pack<<<pairs / 256 + (n == 1 ? 0 : 5 * n), 256, 0, stream>>>(
+        static_cast<const __half2*>(r.data), static_cast<const __nv_bfloat162*>(x.data),
+        static_cast<const float*>(j.data), static_cast<__nv_bfloat162*>(carried.data), pairs,
+        picked, static_cast<__half*>(compact.residual.data),
+        static_cast<__nv_bfloat16*>(compact.block_out.data),
+        static_cast<float*>(compact.inject.data));
+    CUDA_CHECK(cudaGetLastError());
+    qwen4_hc_mix(compact, weights, eps, policy, result, workspace, stream);
+    if (n > 1) {
+        hc::hc_terminal_scatter<<<n, 256, 0, stream>>>(
+            picked, static_cast<const uint4*>(result.mixed.data), static_cast<uint4*>(hidden.data));
+        CUDA_CHECK(cudaGetLastError());
+    }
+}
+
+} // namespace ninferno::ops
+
+namespace ninferno::ops::hc {
 bool int8_mix_takes(Fmt down, Fmt up) {
     const DeviceFeatures& f = device_class().features;
     const bool bf16         = down == Fmt::Bf16 || up == Fmt::Bf16;
