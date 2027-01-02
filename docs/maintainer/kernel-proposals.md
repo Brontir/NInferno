@@ -13245,6 +13245,32 @@ The full parent walk runs even on wide chains above 32768 channel-sequences. Mov
 
 Measured against 4f786813b on generated inputs. All / 4.488 / 3.768 / 1.191× / 1641/1656 / 0 / 1.000× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). A new schedule with early token loads was also evaluated. It helps on some Ampere and Ada cases and loses to the existing chain kernel on both Blackwell boards. The simpler dispatch won the engineering tradeoff. The extra arm remains in the raw logs. The L2 bound protects streaming cases where the unrestricted screen lost on the RTX 3060. These measurements cover the commit operation only.
 
+### Merge bounded victim lists for short cache misses
+
+- **Regime.** Cache admission in offloaded decoding and prefetch.
+  The planner compares each unprotected slot against every slot
+  even for one cold expert. The full rank costs quadratic work
+  in cache size even after the existing tiled tie optimization.
+- **Prediction.** For up to 16 misses, keep at most that many
+  candidates from each 64-slot stripe, then rank at most 256 of
+  them. Expect at least 30% savings above 384 cache slots for
+  one to eight misses. Check concentrated ties, empty slots, hits
+  and a fully resident control. Restore mutable cache state
+  before every graph so all eight calls actually replace victims.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Confirmation.** At exactly one CTA of slots, a full
+  sixteen-way merge could be slower. Use stripes only above
+  the CTA size. Include the first value over that boundary,
+  coprime widths, held slots across the entire cache and ties.
+  Preserve the old ranking above sixteen misses.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  1.531x, 2464/2464 at 1.05x or better, 0 below 1.0x, minimum 1.056x. The weakest cell was RTX 4060 Ti slots257p6s0a24f0 K=512, rows=16.
+- **Scope.** The routed calls gave 1.510x, 1232/1232 at 1.05x or better, 0 below 1.0x, minimum 1.056x.
+  Above 512 slots the result was 2.063x, 896/896 at 1.05x or better, 0 below 1.0x, minimum 1.265x.
+
 ### Commit short Inkling 2 BF16 cache rows during preparation
 
 - **Count.** Each K/V stripe already holds four BF16 values per lane.

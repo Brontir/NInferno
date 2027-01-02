@@ -102,6 +102,49 @@ __device__ __forceinline__ void count_call(const StageArgs& a, float heat) {
     if (threadIdx.x == 0) { *a.cache.routed = a.assignments + (scale ? 0 : *a.cache.routed); }
 }
 
+// Only the first missing-count candidates in a 64-slot stripe
+// can reach the global answer. Keep them already in tie order,
+// which makes stripe order sufficient for equal heat across stripes.
+__device__ __forceinline__ void stripe_cold(const int* heat, int slots, int quota, short* cold,
+                                            int& count, int* scan) {
+    constexpr int stripe = 64;
+    static_assert(kStageMaxExperts <= 16 * stripe && kStageMaxExperts % stripe == 0);
+    const int tid     = threadIdx.x;
+    const int width   = ((slots + stripe - 1) / stripe) * quota;
+    const float taken = CUDART_INF_F;
+    if (tid < width) cold[tid] = -1;
+    __syncthreads();
+    int mine = 0;
+    for (int sl = tid; sl < slots; sl += kStageThreads) {
+        const int base  = sl & ~(stripe - 1);
+        const float own = __int_as_float(heat[sl]);
+        if (own == taken) continue;
+        ++mine;
+        int rank = 0;
+#pragma unroll
+        for (int i = 0; i < stripe; ++i) {
+            const float other = __int_as_float(heat[base + i]);
+            rank += other < own || (other == own && base + i < sl);
+        }
+        if (rank < quota) cold[(sl / stripe) * quota + rank] = static_cast<short>(sl);
+    }
+    const int free = stage_prefix(mine, scan);
+    if (tid == kStageThreads - 1) count = free;
+    const int sl = tid < width ? cold[tid] : -1;
+    int rank     = 0;
+    if (sl >= 0) {
+        const float own = __int_as_float(heat[sl]);
+#pragma unroll 8
+        for (int i = 0; i < width; ++i) {
+            const int s       = cold[i];
+            const float other = s >= 0 ? __int_as_float(heat[s]) : taken;
+            rank += other < own || (other == own && i < tid);
+        }
+    }
+    __syncthreads();
+    if (sl >= 0 && rank < quota) cold[rank] = static_cast<short>(sl);
+}
+
 // A call of few assignments whose experts the cache holds, every one: nothing to place, nothing to
 // copy. A thread an assignment reads its expert's entries, all planes at once, and the CTA agrees;
 // an expert routed twice has two threads that write the same words. False, with nothing written,
@@ -331,42 +374,47 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
                 const int e = c.expert_of[sl];
                 heat_of[sl] = __float_as_int(e < 0 ? -1.0F : s_pos[e] >= 0 ? kTaken : c.heat[e]);
             }
-            // At most one partial tile. The padding cannot outrank any free slot.
-            constexpr int kTile = 16;
-            static_assert(kStageMaxExperts % kTile == 0);
-            if (tid < ((-c.slots) & (kTile - 1))) {
-                heat_of[c.slots + tid] = __float_as_int(kTaken);
-            }
-            __syncthreads();
-            int mine = 0;
-            for (int sl = tid; sl < c.slots; sl += kStageThreads) {
-                const float own = __int_as_float(heat_of[sl]);
-                if (own == kTaken) continue;
-                ++mine;
-                // Only our tile straddles the boundary between the two tie rules.
-                const int base = sl & ~(kTile - 1);
-                int rank = 0;
-                for (int o = 0; o < base; o += kTile) {
+            if (c.slots > kStageThreads && s_missed <= 16) {
+                if (tid < ((-c.slots) & 63)) heat_of[c.slots + tid] = __float_as_int(kTaken);
+                stripe_cold(heat_of, c.slots, s_missed, s_cold, s_free, s_scan);
+            } else {
+                // At most one partial tile. The padding cannot outrank any free slot.
+                constexpr int kTile = 16;
+                static_assert(kStageMaxExperts % kTile == 0);
+                if (tid < ((-c.slots) & (kTile - 1))) {
+                    heat_of[c.slots + tid] = __float_as_int(kTaken);
+                }
+                __syncthreads();
+                int mine = 0;
+                for (int sl = tid; sl < c.slots; sl += kStageThreads) {
+                    const float own = __int_as_float(heat_of[sl]);
+                    if (own == kTaken) continue;
+                    ++mine;
+                    // Only our tile straddles the boundary between the two tie rules.
+                    const int base = sl & ~(kTile - 1);
+                    int rank       = 0;
+                    for (int o = 0; o < base; o += kTile) {
+#pragma unroll
+                        for (int i = 0; i < kTile; ++i) {
+                            rank += __int_as_float(heat_of[o + i]) <= own;
+                        }
+                    }
 #pragma unroll
                     for (int i = 0; i < kTile; ++i) {
-                        rank += __int_as_float(heat_of[o + i]) <= own;
+                        const float other = __int_as_float(heat_of[base + i]);
+                        rank += other < own || (other == own && base + i < sl);
                     }
-                }
+                    for (int o = base + kTile; o < c.slots; o += kTile) {
 #pragma unroll
-                for (int i = 0; i < kTile; ++i) {
-                    const float other = __int_as_float(heat_of[base + i]);
-                    rank += other < own || (other == own && base + i < sl);
-                }
-                for (int o = base + kTile; o < c.slots; o += kTile) {
-#pragma unroll
-                    for (int i = 0; i < kTile; ++i) {
-                        rank += __int_as_float(heat_of[o + i]) < own;
+                        for (int i = 0; i < kTile; ++i) {
+                            rank += __int_as_float(heat_of[o + i]) < own;
+                        }
                     }
+                    if (rank < s_missed) { s_cold[rank] = static_cast<short>(sl); }
                 }
-                if (rank < s_missed) { s_cold[rank] = static_cast<short>(sl); }
+                const int up_to = stage_prefix(mine, s_scan);
+                if (tid == kStageThreads - 1) { s_free = up_to; }
             }
-            const int up_to = stage_prefix(mine, s_scan);
-            if (tid == kStageThreads - 1) { s_free = up_to; }
         }
         __syncthreads(); // every thread has read the count
         if (routed) { count_call(a, heat); }
