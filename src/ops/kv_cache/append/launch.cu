@@ -298,9 +298,14 @@ void kv_cache_append_batch_launch(const Tensor& k, const Tensor& v, const Tensor
         if (cache.storage == KvCacheStorage::BFloat16 && k.ne[3] > 1) {
             const auto append = [&]<class Geometry>() {
                 // One warp per head, one independent input and block table per sequence.
-                const dim3 grid(div_up(k.ne[2] * Geometry::KVHeads, 8), 1, k.ne[3]);
+                // Two-warp CTAs expose more parallelism on short requests.
+                // Keep the grid within half a wave before rounding each request.
+                const auto rows = k.ne[2] * Geometry::KVHeads;
+                const int warps =
+                    rows >= 8 && rows * k.ne[3] <= device_class().sms ? 2 : kBlock / 32;
+                const dim3 grid(div_up(rows, warps), 1, k.ne[3]);
                 kv_cache_append_full_bf16_kernel<Geometry, PagedKVBatchMetadata<Masked>, true>
-                    <<<grid, kBlock, 0, stream>>>(
+                    <<<grid, 32 * warps, 0, stream>>>(
                         static_cast<const __nv_bfloat16*>(k.data),
                         static_cast<const __nv_bfloat16*>(v.data),
                         static_cast<const std::int32_t*>(positions.data), metadata,
@@ -319,9 +324,19 @@ void kv_cache_append_batch_launch(const Tensor& k, const Tensor& v, const Tensor
                 const int rows  = k.ne[2] * Geometry::KVHeads;
                 const int warps = quantized_append_warps(rows, k.ne[3]);
                 const dim3 grid(div_up(rows, warps), 1, k.ne[3]);
-                const auto fn = warps == 2
-                                    ? kv_cache_append_full_fp8_batch_kernel<Geometry, Masked, 2>
-                                    : kv_cache_append_full_fp8_batch_kernel<Geometry, Masked>;
+                // Below SM89 E4M3 conversion is software. The two live
+                // packets increase pressure there without paired conversions.
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 89
+                const bool packets =
+                    k.ne[2] >= 128 && warps == 8 &&
+                    kv_cache_i8_packets(k.data, v.data, cache.k_pages.data, cache.v_pages.data);
+#else
+                constexpr bool packets = false;
+#endif
+                const auto fn =
+                    packets      ? kv_cache_append_full_fp8_batch_kernel<Geometry, Masked, 8, true>
+                    : warps == 2 ? kv_cache_append_full_fp8_batch_kernel<Geometry, Masked, 2>
+                                 : kv_cache_append_full_fp8_batch_kernel<Geometry, Masked>;
                 fn<<<grid, warps * 32, 0, stream>>>(
                     static_cast<const __nv_bfloat16*>(k.data),
                     static_cast<const __nv_bfloat16*>(v.data),

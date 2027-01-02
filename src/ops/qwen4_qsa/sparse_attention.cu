@@ -13,6 +13,7 @@
 #include "ninferno/ops/sigmoid_mul.h"
 
 #include "core/device.h"
+#include "core/device_class.h"
 #include "core/per_device.h"
 #include "ops/common/math.cuh"
 #include "ops/common/memory.cuh"
@@ -20,6 +21,7 @@
 #include "ops/common/tensor_checks.h"
 #include "ops/common/warp.cuh"
 #include "ops/kv_cache/append/launch.h"
+#include "ops/kv_cache/append/packet.cuh"
 #include "ops/qwen4_qsa/row_attention.h"
 #include "ops/qwen4_qsa/rows.h"
 #include "ops/qwen4_qsa/sparse_attention.h"
@@ -148,6 +150,47 @@ __global__ void __launch_bounds__(32)
 #pragma unroll
     for (int i = 0; i < 8; ++i)
         out[row * kHeadDim + i * 32 + lane] = __float2bfloat16_rn(x[i] * 0.0625F);
+}
+
+// Adjacent packets make the first three butterfly axes local. The other
+// five keep their order across lanes. The destination is workspace-aligned.
+__global__ void __launch_bounds__(128)
+    qsa_packet_query_kernel(const __nv_bfloat16* __restrict__ q, __nv_bfloat16* __restrict__ out) {
+    const std::int64_t row =
+        ((static_cast<std::int64_t>(blockIdx.z) * gridDim.y + blockIdx.y) * gridDim.x +
+         blockIdx.x) *
+            4 +
+        (threadIdx.x >> 5);
+    const int lane = threadIdx.x & 31;
+    float x[8];
+    load_cache_packet(q + row * kHeadDim, lane, x);
+#pragma unroll
+    for (int step = 1; step <= 4; step <<= 1) {
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            if ((i & step) == 0) {
+                const float a = x[i], b = x[i + step];
+                x[i]        = __fadd_rn(a, b);
+                x[i + step] = __fsub_rn(a, b);
+            }
+        }
+    }
+    // A sign flip is exact, so only the sum rounds in either form.
+#pragma unroll
+    for (int step = 1; step < 32; step <<= 1) {
+        const float side = (lane & step) ? -1.0F : 1.0F;
+#pragma unroll
+        for (float& a : x) {
+            const float peer = __shfl_xor_sync(kFullWarpMask, a, step);
+            a                = __fmaf_rn(side, a, peer);
+        }
+    }
+#pragma unroll
+    for (float& a : x) a = __fmul_rn(a, 0x1p-4f);
+    alignas(16) __nv_bfloat162 pairs[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) pairs[j] = __floats2bfloat162_rn(x[2 * j], x[2 * j + 1]);
+    store_vec(out + row * kHeadDim + 8 * lane, load_vec<uint4>(pairs));
 }
 
 // K/V tile stages: two on cp.async builds (the next tile lands while this one computes), one on
@@ -616,6 +659,63 @@ __global__ void __launch_bounds__(kHeadDim, 4)
     qsa_merge_partials<true>(partials, rows, uni, split_cap, gate, out);
 }
 
+// Invariant calls hold exactly one row per group, at most 16 partials.
+// Reproduce both sequential FP32 sums, including the rounding of the
+// weighted denominators before addition. Do not fetch an absent split.
+__global__ void __launch_bounds__(128)
+    qsa_invariant_merge_kernel(Partials partials, RowsView rows, UnionView uni,
+                               const __nv_bfloat16* __restrict__ gate,
+                               __nv_bfloat16* __restrict__ out) {
+    const int z = blockIdx.y, row = rows.first_group + z, h = blockIdx.x;
+    const int heads = gridDim.x, lane = threadIdx.x & 31;
+    const auto dst = (static_cast<std::int64_t>(row) * heads + h) * kHeadDim + 2 * threadIdx.x;
+    if (rows.valid && row % rows.width >= live_rows(rows, row / rows.width)) {
+        out[dst] = out[dst + 1] = __float2bfloat16_rn(0.0F);
+        return;
+    }
+    const int tiles  = (uni.count[z] + kTileBlocks - 1) / kTileBlocks;
+    const int per    = max(1, (tiles + kInvariantSplits - 1) / kInvariantSplits);
+    const auto first = static_cast<std::int64_t>(z) * kInvariantSplits * heads + h;
+    float den = 0.0F, x = 0.0F, y = 0.0F;
+    // A one-tile row already has its final weight. Preserve the signed-zero
+    // addition used in the short kernel.
+    if (tiles == 1) {
+        const auto v = load_vec<float2>(partials.acc + first * kHeadDim + 2 * threadIdx.x);
+        den          = isfinite(partials.maximum[first]) ? partials.sum[first] : 0.0F;
+        x            = 0.0F + v.x;
+        y            = 0.0F + v.y;
+    } else {
+        const auto idx  = first + lane * heads;
+        const bool live = lane < kInvariantSplits && lane * per < tiles;
+        const float l   = live ? partials.sum[idx] : 0.0F;
+        const float m   = l > 0.0F ? partials.maximum[idx] : -INFINITY;
+        float2 values[kInvariantSplits]{};
+#pragma unroll
+        for (int sp = 0; sp < kInvariantSplits; ++sp) {
+            if (sp * per < tiles) {
+                const auto o = (first + sp * heads) * kHeadDim + 2 * threadIdx.x;
+                values[sp]   = load_vec<float2>(partials.acc + o);
+            }
+        }
+        const float top  = warp_max(m);
+        const float wgt  = l > 0.0F ? exp2f(m - top) : 0.0F;
+        const float part = __fmul_rn(wgt, l);
+#pragma unroll
+        for (int sp = 0; sp < kInvariantSplits; ++sp) {
+            const float w = __shfl_sync(kFullWarpMask, wgt, sp);
+            den += __shfl_sync(kFullWarpMask, part, sp);
+            x += w != 0.0F ? w * values[sp].x : 0.0F;
+            y += w != 0.0F ? w * values[sp].y : 0.0F;
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        float a = den > 0.0F ? (j ? y : x) / den : 0.0F;
+        if (gate) a *= 1.0F / (1.0F + expf(-__bfloat162float(gate[dst + j])));
+        out[dst + j] = __float2bfloat16_rn(a);
+    }
+}
+
 int split_capacity(int max_keys, int batch, DeviceExecutionView execution) {
     if (invariant_routes_active()) return kInvariantSplits;
     const auto extent   = selection_extent(max_keys);
@@ -759,6 +859,12 @@ void sparse_attention_cached(const __nv_bfloat16* q, int heads, RowsView r,
             if (direct) continue;
             const dim3 grid =
                 invariant ? dim3(kQueryHeads, count) : dim3(kQueryHeads, width, batch);
+            if (invariant && width > 8 && split_cap == kInvariantSplits) {
+                qsa_invariant_merge_kernel<<<grid, 128, 0, execution.stream>>>(partials, r, uni,
+                                                                               gate, out);
+                CUDA_CHECK(cudaGetLastError());
+                continue;
+            }
             // Keep the wide merge's register budget for prefill.
             const auto merge = width <= 8 ? qsa_short_merge_kernel : qsa_sparse_merge_kernel;
             merge<<<grid, kHeadDim, 0, execution.stream>>>(partials, r, uni, split_cap, gate, out);
@@ -768,8 +874,21 @@ void sparse_attention_cached(const __nv_bfloat16* q, int heads, RowsView r,
     // Quantized K rows hold R k: their scores take R q.
     const auto rotated_query = [&]() {
         Tensor rq = workspace.alloc(DType::BF16, {kHeadDim, kQueryHeads, width * batch});
-        qsa_rotate_query_kernel<<<dim3(kQueryHeads, width, batch), 32, 0, execution.stream>>>(
-            q, static_cast<__nv_bfloat16*>(rq.data));
+        // The supported query head counts (16 and 24) are multiples of four.
+        // One BF16 source plus the rotated destination. Above L2, DRAM
+        // traffic erases the gain from the packed butterfly.
+        const std::size_t working =
+            std::size_t(width) * batch * kQueryHeads * kHeadDim * (2 * sizeof(__nv_bfloat16));
+        // Four heads per CTA. Keep four or more CTAs per SM available.
+        const auto heads_total = std::int64_t(width) * batch * kQueryHeads;
+        if (width >= 32 && heads_total >= 16LL * execution.multiprocessor_count &&
+            working <= class_l2_bytes(device_class())) {
+            qsa_packet_query_kernel<<<dim3(kQueryHeads / 4, width, batch), 128, 0,
+                                      execution.stream>>>(q, static_cast<__nv_bfloat16*>(rq.data));
+        } else {
+            qsa_rotate_query_kernel<<<dim3(kQueryHeads, width, batch), 32, 0, execution.stream>>>(
+                q, static_cast<__nv_bfloat16*>(rq.data));
+        }
         CUDA_CHECK(cudaGetLastError());
         return static_cast<const __nv_bfloat16*>(rq.data);
     };

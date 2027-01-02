@@ -2,8 +2,8 @@
 
 // Implements: ops::token_logprobs (include/ninferno/ops/sampling.h)
 // Match: contiguous BF16 logits [physical_rows,B], token domain <= 2^20.
-// One block per row. The online log-sum-exp also counts the first radix
-// digit. If the buckets covering top fit, rank just those keys directly.
+// One block per row. The online log-sum-exp also keeps the best three keys
+// per stripe. Try a short certified list, then the original radix path.
 // Otherwise narrow the threshold by two more digits and gather the top.
 // The ordered BF16 bits and inverted id together give each key a unique rank.
 
@@ -97,25 +97,41 @@ __device__ __forceinline__ void logprob_stripes(const __nv_bfloat16* x, int begi
 // first_id >= token_domain and cannot lower the initial bound.
 __device__ __noinline__ void logprob_single(const __nv_bfloat16* x, int token_domain,
                                             const int* sampled, TokenLogprobs* out, int row,
-                                            float* warp_m, float* warp_s, int& best) {
+                                            float* warp_m, float* warp_s, int& best,
+                                            bool identify) {
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
     int first_id   = threadIdx.x;
     float m        = -CUDART_INF_F;
     float s        = 0.0f;
     if (threadIdx.x == 0) best = token_domain;
-    logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
-        if (live) {
-            const float value = logprob_value(raw);
-            if (value > m) {
-                s        = s * expf(m - value) + 1.0f;
-                m        = value;
-                first_id = v;
-            } else if (value > -CUDART_INF_F) {
-                s += expf(value - m);
-            }
+    // The running maximum does not depend on the sum. Issue independent
+    // loads, then form all eight prefix maxima before the ordered additions.
+    constexpr int width = 8;
+    const auto add      = [&](float value, float before, int id) {
+        if (value == -CUDART_INF_F) return;
+        const float weight = expf(-fabsf(value - before));
+        const bool rises   = value > before;
+        s                  = rises ? s * weight + 1.0F : s + weight;
+        first_id           = rises ? id : first_id;
+    };
+    int id = threadIdx.x;
+    for (; id + (width - 1) * kLogprobBlock < token_domain; id += width * kLogprobBlock) {
+        float values[width], previous[width];
+#pragma unroll
+        for (int j = 0; j < width; ++j) {
+            values[j]   = logprob_value(x[id + j * kLogprobBlock]);
+            previous[j] = m;
+            m           = fmaxf(m, values[j]);
         }
-    });
+#pragma unroll
+        for (int j = 0; j < width; ++j) { add(values[j], previous[j], id + j * kLogprobBlock); }
+    }
+    for (; id < token_domain; id += kLogprobBlock) {
+        const float value = logprob_value(x[id]);
+        add(value, m, id);
+        m = fmaxf(m, value);
+    }
     const float local_max = m;
     for (int offset = 16; offset > 0; offset >>= 1) {
         logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, offset),
@@ -143,6 +159,10 @@ __device__ __noinline__ void logprob_single(const __nv_bfloat16* x, int token_do
         }
     }
     __syncthreads();
+    if (!identify) {
+        if (threadIdx.x == 0) out[row].count = 0;
+        return;
+    }
     if (local_max == warp_s[0]) atomicMin(&best, first_id);
     __syncthreads();
     if (threadIdx.x == 0) {
@@ -150,6 +170,20 @@ __device__ __noinline__ void logprob_single(const __nv_bfloat16* x, int token_do
         out[row].ids[0]    = best;
         out[row].values[0] = logprob_value(x[best]) - warp_m[0];
     }
+}
+
+// Each thread owns every 1024th id. The low ten bits need no storage while
+// a key stays in that thread. Restore them before comparing different lanes.
+__device__ __forceinline__ unsigned long long logprob_restore(unsigned part) {
+    if (part == 0) return 0;
+    return (static_cast<unsigned long long>(part) << 10) | (1023u - threadIdx.x);
+}
+
+__device__ __forceinline__ void logprob_raise(unsigned long long* high, unsigned long long key) {
+    for (int delta = 16; delta; delta /= 2) {
+        key = max(key, __shfl_down_sync(0xffffffffu, key, delta));
+    }
+    if ((threadIdx.x & 31u) == 0) atomicMax(high, key);
 }
 
 __launch_bounds__(kLogprobBlock) __global__
@@ -177,32 +211,21 @@ __launch_bounds__(kLogprobBlock) __global__
     __shared__ int picked_count;
     __shared__ unsigned long long picked[kMaximumTopLogprobs];
 
-    if (top == 1) {
-        logprob_single(x, token_domain, sampled, out, row, warp_m, warp_s, picked_count);
+    if (top <= 1) {
+        logprob_single(x, token_domain, sampled, out, row, warp_m, warp_s, picked_count, top == 1);
         return;
     }
-    if (top > 0) {
-        for (int i = static_cast<int>(threadIdx.x); i < kLogprobBins; i += kLogprobBlock) {
-            hist[i] = 0;
-        }
-        if (threadIdx.x == 0) {
-            prefix       = 0ull;
-            remaining    = top;
-            picked_count = 0;
-        }
-        __syncthreads();
+    __shared__ unsigned long long winners[32], floor_key, third;
+    if (threadIdx.x == 0) {
+        floor_key = third = 0;
+        picked_count      = 0;
     }
-
-    // Keep two distinct ids per stripe, ordered by coarse bucket and then
-    // inverted id. Only membership matters here. Rebuild all 36 bits from
-    // the selected logits before ranking, including the low four BF16 bits.
-    static_assert(logprob_width(0) + kLogprobIdBits == 32);
-    unsigned int local[2] = {};
-    // Pass 1: the online log-sum-exp and the top digit's histogram.
+    static_assert(kLogprobBlock == (1 << 10));
+    unsigned leaders[3] = {};
+    // Pass 1: the online log-sum-exp and each stripe's first three keys.
     float m = -CUDART_INF_F;
     float s = 0.0f;
     logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
-        int bin = -1;
         if (live) {
             const float value       = logprob_value(raw);
             if (value > m) {
@@ -212,25 +235,14 @@ __launch_bounds__(kLogprobBlock) __global__
                 s += expf(value - m);
             }
             if (top > 0) {
-                const auto key             = logprob_key(raw, v);
-                bin                        = static_cast<int>(key >> logprob_shift(0));
-                constexpr unsigned id_mask = (1u << kLogprobIdBits) - 1;
-                unsigned packed            = (static_cast<unsigned>(bin) << kLogprobIdBits) |
-                                  (id_mask - static_cast<unsigned>(v));
+                unsigned packed = static_cast<unsigned>(logprob_key(raw, v) >> 10);
 #pragma unroll
-                for (auto& kept : local) {
-                    const unsigned int next = min(packed, kept);
-                    kept                    = max(packed, kept);
-                    packed                  = next;
+                for (auto& kept : leaders) {
+                    const unsigned next = min(packed, kept);
+                    kept                = max(packed, kept);
+                    packed              = next;
                 }
             }
-        }
-        // Direct updates avoid a match for every distinct high digit. A flat warp is the
-        // opposite case and contributes its full count in one update.
-        if (top > 0) {
-            const int first = __shfl_sync(0xffffffffu, bin, 0);
-            const bool same = __all_sync(0xffffffffu, first == bin);
-            if (bin >= 0 && (!same || lane == 0)) { atomicAdd(&hist[bin], same ? 32 : 1); }
         }
     });
     for (int offset = 16; offset > 0; offset >>= 1) {
@@ -254,16 +266,78 @@ __launch_bounds__(kLogprobBlock) __global__
             const int token   = sampled[row];
             out[row].sampled  = token >= 0 && token < token_domain ? logprob_value(x[token]) - total
                                                                    : -CUDART_INF_F;
-            if (top == 0) {
-                out[row].count = 0;
-            } else {
-                warp_m[0] = total;
-            }
+            warp_m[0]         = total;
         }
     }
-    if (top == 0) { return; }
     __syncthreads();
     const float lse = warp_m[0];
+
+    // The top-th of the warp champions cannot exceed the true top-th
+    // key. A rank within any one warp is a valid lower bound as well,
+    // useful when equal logits keep all winners near one another.
+    const auto first  = logprob_restore(leaders[0]);
+    const auto second = logprob_restore(leaders[1]);
+    logprob_raise(&third, logprob_restore(leaders[2]));
+    const auto rank = [&](unsigned long long key) {
+        int ahead = 0;
+#pragma unroll
+        for (int j = 0; j < 32; ++j) ahead += __shfl_sync(0xffffffffu, key, j) > key;
+        return ahead;
+    };
+    const int local_rank = rank(first);
+    if (local_rank == 0 && first != 0) winners[warp] = first;
+    if (local_rank == top - 1 && first != 0) atomicMax(&floor_key, first);
+    __syncthreads();
+    if (warp == 0) {
+        const auto key = lane * 32 < token_domain ? winners[lane] : 0ull;
+        if (rank(key) == top - 1 && key != 0) atomicMax(&floor_key, key);
+    }
+    __syncthreads();
+    // A strict upper bound on anything omitted from the first two
+    // per thread comes from the strongest third-place key.
+    const auto cut         = max(floor_key, third + 1);
+    const bool have_first  = first >= cut;
+    const bool have_second = second >= cut;
+    const int count_first  = __syncthreads_count(have_first);
+    const int certified    = count_first + __syncthreads_count(have_second);
+    if (certified >= top && certified <= kLogprobShortlist) {
+        const auto append = [&](unsigned long long key) {
+            const int pos                 = atomicAdd(&picked_count, 1);
+            hist[pos]                     = static_cast<int>(key);
+            hist[pos + kLogprobShortlist] = static_cast<int>(key >> 32);
+        };
+        if (have_first) append(first);
+        if (have_second) append(second);
+        __syncthreads();
+        if (threadIdx.x == 0) out[row].count = top;
+        if (threadIdx.x >= certified) return;
+        const auto read = [&](int pos) {
+            return (static_cast<unsigned long long>(hist[pos + kLogprobShortlist]) << 32) |
+                   static_cast<unsigned>(hist[pos]);
+        };
+        const auto key = read(threadIdx.x);
+        int rank       = 0;
+        for (int i = 0; i < certified; ++i) rank += read(i) > key;
+        if (rank < top) {
+            const int id          = logprob_key_id(key);
+            out[row].ids[rank]    = id;
+            out[row].values[rank] = logprob_value(x[id]) - lse;
+        }
+        return;
+    }
+    // Too many or too few certified keys. Use the complete radix path.
+    for (int i = static_cast<int>(threadIdx.x); i < kLogprobBins; i += kLogprobBlock) hist[i] = 0;
+    if (threadIdx.x == 0) {
+        prefix    = 0ull;
+        remaining = top;
+    }
+    __syncthreads();
+    logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
+        const int bin   = live ? static_cast<int>(logprob_key(raw, v) >> logprob_shift(0)) : -1;
+        const bool same = __all_sync(0xffffffffu, __shfl_sync(0xffffffffu, bin, 0) == bin);
+        if (bin >= 0 && (!same || lane == 0)) atomicAdd(&hist[bin], same ? 32 : 1);
+    });
+    __syncthreads();
 
     // Each digit: find the bin where the count from the top reaches `remaining`, fix it in the
     // prefix, and keep what is still to take inside it.
@@ -276,38 +350,15 @@ __launch_bounds__(kLogprobBlock) __global__
             // coarse_count includes the threshold bucket and every higher
             // bucket. The histogram is dead. Store the low and high halves
             // separately so adjacent readers stay in adjacent banks.
-            const unsigned cut = static_cast<unsigned>(prefix >> logprob_shift(0));
-#pragma unroll
-            for (const auto packed : local) {
-                if (packed != 0 && (packed >> kLogprobIdBits) >= cut) {
-                    const unsigned id             = logprob_key_id(packed);
-                    const auto key                = logprob_key(x[id], id);
+            logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
+                const auto key = logprob_key(raw, v);
+                if (live && key >= prefix) {
                     const int pos                 = atomicAdd(&picked_count, 1);
                     hist[pos]                     = static_cast<int>(key);
                     hist[pos + kLogprobShortlist] = static_cast<int>(key >> 32);
                 }
-            }
+            });
             __syncthreads();
-            // The collected keys are a subset with unique ids. Equality
-            // proves coverage. If a third qualifying id occurred in any
-            // stripe, let every thread see the miss before resetting.
-            const bool missed = picked_count != coarse_count;
-            __syncthreads();
-            if (missed) {
-                if (threadIdx.x == 0) picked_count = 0;
-                __syncthreads();
-                logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
-                    if (live) {
-                        const auto key = logprob_key(raw, v);
-                        if (key >= prefix) {
-                            const int pos                 = atomicAdd(&picked_count, 1);
-                            hist[pos]                     = static_cast<int>(key);
-                            hist[pos + kLogprobShortlist] = static_cast<int>(key >> 32);
-                        }
-                    }
-                });
-                __syncthreads();
-            }
             if (threadIdx.x == 0) out[row].count = top;
             if (threadIdx.x >= coarse_count) return;
             const auto read_key = [&](int i) {

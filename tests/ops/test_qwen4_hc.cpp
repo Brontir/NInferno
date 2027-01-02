@@ -648,6 +648,14 @@ int standalone_cases(int tokens, std::uint32_t seed) {
     cuda_synchronize();
     failures += verify_reduction("qwen4_hc_combine_bf16" + t,
                                  from_device_bf16(carried, combined.size()), combined, kBf16Out);
+    DeviceBuffer separate(combined.size() * sizeof(float));
+    Tensor dest(separate.p, DType::FP32, {K, tokens});
+    ops::qwen4_hc_combine(res, Tensor(d_block.p, DType::BF16, {H, tokens}),
+                          Tensor(d_inj.p, DType::FP32, {S, tokens}), dest, nullptr);
+    cuda_synchronize();
+    failures += verify_pointwise("qwen4_hc_combine separate" + t,
+                                 from_device_f32(separate, combined.size()), combined,
+                                 fp32_out(max_abs(combined)));
     ops::qwen4_hc_combine(res, Tensor(d_block.p, DType::BF16, {H, tokens}),
                           Tensor(d_inj.p, DType::FP32, {S, tokens}), res, nullptr);
     cuda_synchronize();
@@ -820,8 +828,13 @@ int main() {
         for (int t : {1, 4, 17}) {
             failures += mix_case(flash, Qwen4HcEntry::Combine, t, 9000 + t);
         }
+        // The small-grid gate owns one channel instead of a pair.
+        const int boundary = std::max(1, device_class().sms * 256 / H);
+        for (int n : {boundary, boundary + 1})
+            failures += mix_case(flash, Qwen4HcEntry::Combine, n, 9500 + n);
         failures += tiled_inject_case(flash, 9101);
         failures += mix_case(flash, Qwen4HcEntry::Plain, 3, 9100);
+        failures += mix_case(flash, Qwen4HcEntry::Plain, 19, 9102);
         failures += mix_case(flash, Qwen4HcEntry::Init, 2, 9200);
         const Pair head{make_weight(QType::Q8_G32_FP16, R, K, seed + 2),
                         make_weight(QType::Q8_G32_FP16, K, R, seed + 3)};
@@ -829,6 +842,10 @@ int main() {
         Pair merged{make_weight(QType::Q8_G32_FP16, R + S, K, seed + 7),
                     make_weight(QType::Q8_G32_FP16, K, R, seed + 8)};
         failures += mix_case(merged, Qwen4HcEntry::Combine, 7, 9450, true, Form::Unfused);
+        // A joined rank-320 projection past two blocks an SM. Its inject rows are the projection's,
+        // whose kernel changes with the width, so they are held to the reference and not to bits.
+        failures += mix_case(merged, Qwen4HcEntry::Combine, 2 * device_class().sms + 3, 9451, true,
+                             Form::Unfused);
         Pair q8{make_weight(QType::Q8_G32_FP16, Lr, K, seed + 4),
                 make_weight(QType::Q8_G32_FP16, K, Lr, seed + 5), flash.apart};
         failures += refusal_cases(q8);
@@ -882,6 +899,11 @@ int main() {
         failures += verify_reduction("hc_group_norm H=" + std::to_string(hidden),
                                      from_device_bf16(y, n), ref, kBf16Out);
     }
+    // A wide standalone norm has no inverse-RMS output.
+    failures += standalone_cases(33, 7551);
+    // A wide MTP batch reaches the packed carry even on a large GPU.
+    failures += standalone_cases(48, 9355);
+    failures += standalone_cases(113, 9356);
     // The head mixes (no inject rows): the model's (Q8_0) and the MTP head's (Q5_K in UD-IQ3).
     {
         const Pair head = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr);
@@ -891,7 +913,7 @@ int main() {
         const Pair mtp = pair(QType::GGML_Q5_K, QType::GGML_Q5_K, Lr);
         for (int t : {1, 8}) { failures += mix_case(mtp, Qwen4HcEntry::Combine, t, 7100 + t); }
     }
-    for (int t : {1, 12, 17}) { failures += standalone_cases(t, 8000 + t); }
+    for (int t : {1, 12, 17, 65}) { failures += standalone_cases(t, 8000 + t); }
 
     if (failures != 0) {
         std::cerr << "qwen4_hc: " << failures << " failure(s)\n";

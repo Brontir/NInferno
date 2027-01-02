@@ -1347,6 +1347,19 @@ int main(int argc, char** argv) {
 
     std::vector<Case> cases;
     std::uint32_t seed = 11;
+    // All pools selected, on both sides of the eight-word boundary; the last CTA has one row to
+    // fill. A call of more than 16 columns takes one sequence (causal_domain_refusal), so the one
+    // that ends early is its own call.
+    for (const auto& [context, valid] :
+         {std::pair{1023, 129}, std::pair{1024, 129}, std::pair{383, 123}}) {
+        Case mask;
+        mask.name     = "pool_mask_ctx" + std::to_string(context);
+        mask.width    = 129;
+        mask.contexts = {context};
+        mask.valid    = {valid};
+        mask.seed     = 8200 + context;
+        cases.push_back(mask);
+    }
     for (const int context : {100, 2051, 2052, 5000, 33000})
         for (const int width : {1, 4, 8})
             for (const int batch : {1, 3}) {
@@ -1385,6 +1398,18 @@ int main(int argc, char** argv) {
             probe.gate     = true;
             probe.seed     = 4448;
             cases.push_back(probe);
+        }
+        // Eight D256 head rows per sequence enter the two-warp
+        // schedule. One request ends early, the other crosses a page.
+        for (const int width : {3, 4, 5}) {
+            Case pages;
+            pages.name     = "bf16_batch_append_" + std::to_string(width);
+            pages.width    = width;
+            pages.contexts = {width + 63, 126};
+            pages.valid    = {width, width - 1};
+            pages.storage  = KvCacheStorage::BFloat16;
+            pages.seed     = 7970 + width;
+            cases.push_back(pages);
         }
         c.name     = "ties_ctx6000_T4_B2";
         c.poison_pages = true;
@@ -1471,6 +1496,17 @@ int main(int argc, char** argv) {
                 cases.push_back(tail);
             }
         }
+        // A masked FP8 batch, immediately before and at the packet path.
+        for (const int width : {127, 128}) {
+            Case pages;
+            pages.name     = "fp8_batch_append_" + std::to_string(width);
+            pages.width    = width;
+            pages.contexts = {width + 63, 227};
+            pages.valid    = {width, width - 7};
+            pages.storage  = KvCacheStorage::Fp8E4M3Row256;
+            pages.seed     = 7850 + width;
+            cases.push_back(pages);
+        }
         // Quantized prefill through the masked op (16-row chunks): a partial last chunk, an inert
         // tail of the second sequence and the gate.
         for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64}) {
@@ -1501,6 +1537,20 @@ int main(int argc, char** argv) {
             tail.sms      = sms;
             tail.seed     = seed++;
             cases.push_back(tail);
+        }
+        // A 24-head union call uses FP8 keys at either side of the
+        // four-head packet threshold, with one partly active sequence.
+        for (const int width : {31, 32, 33, 64}) {
+            Case rotate;
+            rotate.name     = "rotate_fp8_H24_T" + std::to_string(width);
+            rotate.width    = width;
+            rotate.contexts = {4139, 2029};
+            rotate.valid    = {width, width - 3};
+            rotate.heads    = 24;
+            rotate.storage  = KvCacheStorage::Fp8E4M3Row256;
+            rotate.gate     = true;
+            rotate.seed     = 7200 + width;
+            cases.push_back(rotate);
         }
         // FP8 on both sides of masked_attention.cu's dense_masked_takes: the union-sparse kernel
         // has the first call of a pair, the dense prompt kernel with the key mask the second.
@@ -1725,6 +1775,21 @@ int main(int argc, char** argv) {
                 c.seed    = 7101 + seed++;
                 cases.push_back(c);
             }
+    // Invariant rows of two sequences cross the 64-row launch boundary.
+    // The short history has fewer than sixteen live splits and an inert suffix.
+    for (int heads : {16, 24}) {
+        Case c;
+        c.name     = "exact_partial_groups_H" + std::to_string(heads);
+        c.width    = 41;
+        c.contexts = {2157, 167};
+        c.valid    = {41, 32};
+        c.storage  = KvCacheStorage::Fp8E4M3Row256;
+        c.exact    = true;
+        c.gate     = heads == 24;
+        c.heads    = heads;
+        c.seed     = 3610 + heads;
+        cases.push_back(c);
+    }
     for (int heads : {16, 24})
         for (int width : {2, 8})
             for (int context : {16, 124, 251, 980, 1100}) {

@@ -136,7 +136,7 @@ __launch_bounds__(256) __global__
 // Small capacities need at most one warp to reduce their statistics. Every
 // stripe repeats that warp tree instead of waiting for a CTA exchange. The
 // block tree would only add seven zero warp totals to the denominator.
-template <class G, int Slots>
+template <class G, int Slots, bool EarlyGate = false>
 __global__ void causal_short_merge_kernel(CausalPartialView partial, const std::int32_t* positions,
                                           const std::int32_t* valid_columns, int width,
                                           CausalKvPartition partition, __nv_bfloat16* out,
@@ -156,6 +156,12 @@ __global__ void causal_short_merge_kernel(CausalPartialView partial, const std::
             out[idx]       = causal_gated_output(0.0f, gate ? gate + idx : nullptr);
         }
         return;
+    }
+    const auto dst = output + lane * Items;
+    __nv_bfloat16 ga{}, gb{};
+    if constexpr (EarlyGate) {
+        ga = gate[dst];
+        gb = gate[dst + 1];
     }
     const auto stride = static_cast<std::int64_t>(width) * G::QHeads;
     const auto base   = stride * partition.capacity * batch;
@@ -177,9 +183,12 @@ __global__ void causal_short_merge_kernel(CausalPartialView partial, const std::
         partition.aligned ? CausalKvPartition::aligned_active(window) : partition.active(window);
     const float m      = lane < n ? raw_m : -CUDART_INF_F;
     const float l      = lane < n ? raw_l : 0.f;
-    const float max_m  = warp_max(m);
+    // The short register tree first combines each live maximum with
+    // -inf in the full warp. The high lanes add only zeros to lane zero.
+    const float max_m  = EarlyGate ? warp_max<Slots>(fmaxf(m, -CUDART_INF_F)) : warp_max(m);
     const float weight = l > 0.f && max_m > -CUDART_INF_F ? expf(m - max_m) : 0.f;
-    const float total  = warp_sum(l * weight);
+    const float total  = EarlyGate ? __shfl_sync(kFullWarpMask, warp_sum<Slots>(l * weight), 0)
+                                   : warp_sum(l * weight);
     float sums[Items]{};
     const auto add = [&](int s, V v) {
         const float w = __shfl_sync(0xffffffffu, weight, s);
@@ -194,10 +203,21 @@ __global__ void causal_short_merge_kernel(CausalPartialView partial, const std::
 #pragma unroll
     for (float& x : sums) x = total > 0.f ? x / total : 0.f;
 
+    if constexpr (EarlyGate) {
+        const auto a = causal_gated_output(sums[0], true, ga);
+        const auto b = causal_gated_output(sums[1], true, gb);
+        if ((reinterpret_cast<std::uintptr_t>(out) & 3u) == 0) {
+            store_vec(out + dst, __halves2bfloat162(a, b));
+        } else {
+            out[dst]     = a;
+            out[dst + 1] = b;
+        }
+    } else {
 #pragma unroll
-    for (int i = 0; i < Items; i++) {
-        const auto idx = output + lane * Items + i;
-        out[idx]       = causal_gated_output(sums[i], gate ? gate + idx : nullptr);
+        for (int i = 0; i < Items; i++) {
+            const auto idx = output + lane * Items + i;
+            out[idx]       = causal_gated_output(sums[i], gate ? gate + idx : nullptr);
+        }
     }
 }
 
@@ -281,6 +301,60 @@ __global__ void causal_gated_panel_merge_kernel(CausalPartialView partial,
     }
 }
 
+// Four or fewer partials. Each lane retains the eight columns it
+// needs for the inverse H256 transform. No inter-warp row handoff.
+template <class G>
+__global__ void causal_short_rotated_kernel(CausalPartialView partial,
+                                            const std::int32_t* positions,
+                                            const std::int32_t* valid_columns, int width,
+                                            CausalKvPartition partition, __nv_bfloat16* out) {
+    constexpr int Slots = 4;
+    const int lane = threadIdx.x, head = blockIdx.x, t = blockIdx.y, b = blockIdx.z;
+    const int column = b * width + t;
+    const auto dst   = causal_q_index<G>(head, lane, column);
+    if (valid_columns && t >= valid_columns[b]) {
+#pragma unroll
+        for (int j = 0; j < 8; ++j) out[dst + 32 * j] = __float2bfloat16(0.f);
+        return;
+    }
+    const auto stride = static_cast<std::int64_t>(width) * G::QHeads;
+    const auto base   = stride * partition.capacity * b;
+    const auto idx    = base + causal_stat_index<G>(head, t, lane, width);
+    const float raw_m = lane < partition.capacity ? partial.maximum[idx] : -CUDART_INF_F;
+    const float raw_l = lane < partition.capacity ? partial.sum[idx] : 0.f;
+    const int window  = positions[b * width + (partition.aligned ? t : width - 1)] + 1;
+    const int active =
+        partition.aligned ? CausalKvPartition::aligned_active(window) : partition.active(window);
+    const auto start = partial.acc + base * 256 + causal_partial_index<G>(head, lane, t, 0, width);
+    float v[Slots][8]{};
+#pragma unroll
+    for (int i = 0; i < Slots; i++) {
+        if (i < active) {
+#pragma unroll
+            for (int j = 0; j < 8; j++) v[i][j] = start[i * stride * 256 + 32 * j];
+        }
+    }
+    const float m     = lane < active ? raw_m : -CUDART_INF_F;
+    const float l     = lane < active ? raw_l : 0.f;
+    const float max_m = warp_max<Slots>(fmaxf(m, -CUDART_INF_F));
+    const float w     = l > 0.f && max_m > -CUDART_INF_F ? expf(m - max_m) : 0.f;
+    const float total = __shfl_sync(kFullWarpMask, warp_reduce_sum<Slots>(l * w), 0);
+    float x[8]{};
+#pragma unroll
+    for (int i = 0; i < Slots; ++i) {
+        const float scale = __shfl_sync(kFullWarpMask, w, i);
+        if (scale != 0.f) {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) x[j] += v[i][j] * scale;
+        }
+    }
+#pragma unroll
+    for (float& a : x) a = total > 0.f ? a / total : 0.f;
+    normalized_hadamard_d256_inplace(x, lane);
+#pragma unroll
+    for (int j = 0; j < 8; ++j) causal_store_output(out + dst + 32 * j, x[j]);
+}
+
 // AlignedCapable: the call site may pass an aligned partition (the parallel tiles of the invariant
 // route profile); only those sites build the aligned merge.
 template <class G, class S, bool MultiBatch, bool Masked, bool InverseRotation,
@@ -309,14 +383,27 @@ void launch_causal_natural_merge(const CausalAttentionOperands& p,
                         p.out, p.gate);
                     return;
                 }
-                causal_short_merge_kernel<G, Slots><<<grid, 32, 0, stream>>>(
-                    partial, p.positions, Masked ? valid_columns : nullptr, p.width, partition,
-                    p.out, p.gate);
+                const auto fn = p.gate ? causal_short_merge_kernel<G, Slots, true>
+                                       : causal_short_merge_kernel<G, Slots>;
+                fn<<<grid, 32, 0, stream>>>(partial, p.positions, Masked ? valid_columns : nullptr,
+                                            p.width, partition, p.out, p.gate);
             };
             if (partition.capacity <= 4)
                 fold.template operator()<4>();
             else
                 fold.template operator()<8>();
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
+    }
+    if constexpr (InverseRotation) {
+        // Below three CTAs per SM a single warp does not hide the
+        // eight column loads. Leave sparse grids on the staged merge.
+        if (partition.capacity <= 4 && (AlignedCapable || !partition.aligned) &&
+            static_cast<std::int64_t>(G::QHeads) * columns >= 3LL * device_class().sms) {
+            const dim3 grid(G::QHeads, p.width, p.batch);
+            causal_short_rotated_kernel<G><<<grid, 32, 0, stream>>>(
+                partial, p.positions, Masked ? valid_columns : nullptr, p.width, partition, p.out);
             CUDA_CHECK(cudaGetLastError());
             return;
         }

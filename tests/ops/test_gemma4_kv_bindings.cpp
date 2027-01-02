@@ -677,6 +677,10 @@ int run_move(std::uint32_t seed) {
         constexpr int kWidths[] = {256, 512, 128, 64};
         layers.push_back({kWidths[i % 4], 1 + i % 3 * 3, i % 5 == 1, i % 2 == 1, {}, {}, {}});
     }
+    // Cross the 128-packet boundary with an odd number of heads.
+    // The ninth head's codes and scales appear on the second loop turn.
+    layers.push_back({256, 9, true, true, {}, {}, {}});
+    layers.push_back({512, 3, false, false, {}, {}, {}});
     std::vector<ops::Gemma4KvLayer> bound;
     for (Layer& layer : layers) {
         const int rows           = layer.paged ? kPage * kPages : kRing * kImages;

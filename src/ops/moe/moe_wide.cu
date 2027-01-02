@@ -254,6 +254,79 @@ __global__ void __launch_bounds__(32 * kPrepareWarps)
     }
 }
 
+// One warp per 256 inputs keeps eight values per lane across the token's peak.
+// The four values of a step are contiguous. Adjacent steps in a pair can share a load.
+template <class C>
+constexpr bool adjacent_quartets() {
+    for (int c = 0; c < 4; ++c) {
+        for (int step = 0; step < 16; step += 2) {
+            const int a = value_of<C>(c, step);
+            if ((a & 7) != 0 || value_of<C>(c, step + 1) != a + 4) return false;
+        }
+    }
+    return true;
+}
+
+template <class C>
+inline constexpr bool kAdjacentQuartets = adjacent_quartets<C>();
+
+template <class C>
+__global__ void prepare_superblocks(const __nv_bfloat16* x, int ldx, int k, std::uint8_t* values,
+                                    float* scales) {
+    static_assert(kMoeWideMostK <= 32 * generic::kWideStageK);
+    constexpr int block = generic::kWideStageK;
+    const int row = blockIdx.x, lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int steps  = blockDim.x / 32;
+    const int first  = value_of<C>(lane & 3, 2 * (lane >> 2));
+    const int second = value_of<C>(lane & 3, 2 * (lane >> 2) + 1);
+    const auto* from = x + static_cast<std::int64_t>(row) * ldx + block * warp;
+    const int live   = k - block * warp;
+    uint4 v;
+    if constexpr (!kAdjacentQuartets<C>) {
+        const auto read = [&](int pos) {
+            return pos < live ? *reinterpret_cast<const uint2*>(from + pos) : make_uint2(0, 0);
+        };
+        const uint2 a = read(first), b = read(second);
+        v = make_uint4(a.x, a.y, b.x, b.y);
+    } else {
+        v = first < live ? *reinterpret_cast<const uint4*>(from + first) : make_uint4(0, 0, 0, 0);
+    }
+    const unsigned words[] = {v.x, v.y, v.z, v.w};
+    float most             = 0.0F;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        most = fmaxf(
+            most, fmaxf(fabsf(wide::first_value(words[i])), fabsf(wide::second_value(words[i]))));
+    }
+    __shared__ unsigned peaks[kMoeWideMostK / block];
+    const unsigned here = __reduce_max_sync(0xffffffffU, __float_as_uint(most));
+    if (lane == 0) peaks[warp] = here;
+    // The destination may be the source. Finish all reads before any store.
+    __syncthreads();
+    const unsigned peak = __reduce_max_sync(0xffffffffU, lane < steps ? peaks[lane] : 0U);
+    const float power   = wide::power_below(fmaxf(__uint_as_float(peak), wide::kLeast));
+    // The bound halves once for every doubling of the padded width.
+    const int shift      = 32 - __clz(steps - 1);
+    constexpr float base = 0.5F * generic::wide_activation_bound(block);
+    const float half     = __uint_as_float(__float_as_uint(base) - (shift << 23));
+    const float by       = half * wide::inverse_power(power);
+    if (threadIdx.x == 0) scales[row] = power * wide::inverse_power(half);
+    const auto pair = [&](unsigned a) {
+        return wide::two_halves(wide::first_value(a) * by, wide::second_value(a) * by);
+    };
+    const uint4 r    = make_uint4(pair(v.x), pair(v.y), pair(v.z), pair(v.w));
+    const auto index = static_cast<std::size_t>(row) * blockDim.x + threadIdx.x;
+    reinterpret_cast<uint4*>(values)[index] = r;
+}
+
+// At eight superblocks the four-row staging buffer reaches 16 KiB. Keep that copy
+// for shorter rows and streaming transfers. Budget the input and output, one
+// float scale per token and one activation buffer of cache headroom.
+bool use_superblock_pack(int steps, int tokens, std::size_t cache) {
+    const std::size_t row = steps * generic::kWideStageK * sizeof(__nv_bfloat16);
+    return steps >= 8 && static_cast<std::size_t>(tokens) * (3 * row + sizeof(float)) <= cache;
+}
+
 // The token whose copy a slot multiplies.
 __device__ __forceinline__ int copy_of(const GemmArgs& a, int slot) {
     return a.packed_token != nullptr ? a.packed_token[slot] : slot;
@@ -728,13 +801,21 @@ void launch_stage(Stage stage, const GemmArgs& a, const std::uint8_t* values, co
 template <class C>
 void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* values,
             float* scales, cudaStream_t stream) {
-    CUDA_CHECK(
-        pdl::launch({dim3((tokens + kPrepareWarps - 1) / kPrepareWarps), dim3(32 * kPrepareWarps),
-                     static_cast<unsigned>(kPrepareWarps * 2 * generic::kWideStageK *
-                                           generic::wide_superblocks(a.w.k)),
-                     stream},
-                    false, false, moe_wide_prepare<C>, static_cast<const __nv_bfloat16*>(a.x),
-                    a.ldx, a.w.k, tokens, values, scales));
+    const int steps = generic::wide_superblocks(a.w.k);
+    if (stage != Stage::Down &&
+        use_superblock_pack(steps, tokens, class_l2_bytes(device_class()))) {
+        CUDA_CHECK(pdl::launch({dim3(tokens), dim3(32 * steps), 0, stream}, false, false,
+                               prepare_superblocks<C>, static_cast<const __nv_bfloat16*>(a.x),
+                               a.ldx, a.w.k, values, scales));
+    } else {
+        CUDA_CHECK(pdl::launch(
+            {dim3((tokens + kPrepareWarps - 1) / kPrepareWarps), dim3(32 * kPrepareWarps),
+             static_cast<unsigned>(kPrepareWarps * 2 * generic::kWideStageK *
+                                   generic::wide_superblocks(a.w.k)),
+             stream},
+            false, false, moe_wide_prepare<C>, static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.w.k,
+            tokens, values, scales));
+    }
     const int rows = stage == Stage::GateUp ? 2 * a.rows : a.rows;
     const dim3 grid((rows + generic::kWideRows - 1) / generic::kWideRows, jobs);
     const auto with = [&]<bool kFew>() {

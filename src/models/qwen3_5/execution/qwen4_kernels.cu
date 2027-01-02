@@ -105,6 +105,19 @@ __global__ void gdn_gating_kernel(const __nv_bfloat16* ba, const float* a_log, c
     beta[i]              = 1.0F / (1.0F + expf(-b));
 }
 
+// One float4 per lane while 16 stripes per sequence would leave the device
+// below two CTAs per SM. Keep the strided loop for larger grids and guard
+// the conversion to dim3 (at most 65536 stripes of 1024 floats).
+dim3 slot_grid(std::int64_t stride, std::int32_t sequences) {
+    constexpr int stripes = 16;
+    constexpr int words   = 256 * 4;
+    if (stride > stripes * words && stride <= 65536 * words &&
+        std::int64_t(stripes) * sequences < device_class().wave(2)) {
+        return dim3(static_cast<unsigned>((stride + words - 1) / words), sequences);
+    }
+    return dim3(stripes, sequences);
+}
+
 // `kept` (or null): row b's source slot goes there too.
 __global__ void move_slots_kernel(const std::int32_t* source, const std::int32_t* destination,
                                   float* conv, std::int64_t conv_stride, std::int32_t* tokens,
@@ -529,7 +542,7 @@ void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
         throw std::logic_error("Qwen4 verify round exceeds its kept slots");
     }
     const std::int64_t stride = std::int64_t(state.conv_history.ne[0]) * state.conv_history.ne[1];
-    move_slots_kernel<<<dim3(16, sequences), 256, 0, stream>>>(
+    move_slots_kernel<<<slot_grid(stride, sequences), 256, 0, stream>>>(
         source, destination, static_cast<float*>(state.conv_history.data), stride,
         static_cast<std::int32_t*>(state.token_history.data),
         keep ? static_cast<float*>(state.round_slots.data) : nullptr);
@@ -541,10 +554,10 @@ void qwen4_return_slots(Qwen4RuntimeState& state, const std::int32_t* destinatio
     if (state.conv_history.data == nullptr || sequences > state.round_slots.ne[2]) {
         throw std::logic_error("Qwen4 keeps no slots of this round");
     }
-    return_slots_kernel<<<dim3(16, sequences), 256, 0, stream>>>(
+    const std::int64_t stride = std::int64_t(state.conv_history.ne[0]) * state.conv_history.ne[1];
+    return_slots_kernel<<<slot_grid(stride, sequences), 256, 0, stream>>>(
         static_cast<const float*>(state.round_slots.data), destination,
-        static_cast<float*>(state.conv_history.data),
-        std::int64_t(state.conv_history.ne[0]) * state.conv_history.ne[1]);
+        static_cast<float*>(state.conv_history.data), stride);
     CUDA_CHECK(cudaGetLastError());
 }
 

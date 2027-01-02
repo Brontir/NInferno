@@ -228,10 +228,14 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
 
     // The column's last block: a thread holds a tile's list, its keys' places now the tile and the
     // rank in it, so that equal values still fall to the lower row.
+    // A row's full id survives the merge in shared memory. Only the eight
+    // winning ranks need to look it up, all within the final warp.
+    __shared__ int row_ids[kBlock][kBest + 1];
     Keys tile_keys;
 #pragma unroll
     for (int i = 0; i < kBest; ++i) {
         tile_keys[i] = tid < tiles ? records[tid].keys[i] : 0U;
+        row_ids[tid][i] = tid * kDraftChoiceTile + place_of(tile_keys[i]);
         best[i]      = tile_keys[i] == 0 ? 0U
                                          : (tile_keys[i] & 0xffff0000u) |
                                           (0xffffu - static_cast<std::uint32_t>(tid * kBest + i));
@@ -248,33 +252,28 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     sum = sum_block(tid < tiles ? tile_sum * expf(value_of(tile_keys[0]) - peak) : 0.0F, sums);
     if (tid == 0) { shared_value = sum; }
     __syncthreads();
+    if (tid >= kWarpSize) { return; }
     const int row_of        = configs != nullptr ? column / steps : 0; // DraftNoise::steps
     const float temperature = configs != nullptr ? configs[row_of].temperature : 0.0F;
     const bool adjusts      = configs != nullptr && sampling_has_penalties(configs[row_of]);
     const bool weighed      = (temperature > 0.0F || adjusts) && fabsf(peak) < CUDART_INF_F;
-#pragma unroll
-    for (int rank = 0; rank < kBest; ++rank) {
-        const int place = place_of(winners[rank]);
-        if (place / kBest != tid) { continue; }
-        const int row                 = tid * kDraftChoiceTile + place_of(tile_keys[place % kBest]);
-        const int token               = id_map != nullptr ? id_map[row] : row;
-        if (weighed) {
-            lists[0][rank] = static_cast<std::uint32_t>(token);
-            continue;
-        }
-        tokens[column * kBest + rank] = token;
-        probabilities[column * kBest + rank] = expf(value_of(winners[rank]) - peak) / shared_value;
-        if (rank == 0) { next[column] = token; }
-    }
-    if (!weighed) { return; }
-    __syncthreads();
-    if (tid >= kWarpSize) { return; }
-    int token         = 0;
+    int token               = 0;
     float probability = 0.0F, factor = 0.0F, adjustment = 0.0F;
     if (tid < kBest) {
+        const int place   = place_of(winners[tid]);
+        const int row     = row_ids[place / kBest][place % kBest];
+        token             = id_map != nullptr ? id_map[row] : row;
         const float value = value_of(winners[tid]);
-        token             = static_cast<int>(lists[0][tid]);
         probability       = expf(value - peak) / shared_value;
+        if (!weighed) {
+            tokens[column * kBest + tid]        = token;
+            probabilities[column * kBest + tid] = probability;
+            if (tid == 0) { next[column] = token; }
+        }
+    }
+    if (!weighed) { return; }
+    if (tid < kBest) {
+        const float value = value_of(winners[tid]);
         if (temperature > 0.0F) {
             factor = -weight * temperature *
                      logf(sampling_noise(configs[row_of].seed,

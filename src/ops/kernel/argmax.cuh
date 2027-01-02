@@ -13,7 +13,7 @@
 
 namespace ninferno::ops {
 
-// Keep the number of contenders per output independent of the number of columns.
+// Default tile width for small grids and columns without vector alignment.
 inline constexpr int kArgmaxBlock = 512;
 
 // A ranked BF16 is distinguished by the high half alone: float conversion appends 16 zeros,
@@ -61,13 +61,13 @@ struct alignas(2 * Items) ArgmaxPack {
     __nv_bfloat16 values[Items];
 };
 
-template <int Items, bool Striped = false>
-__launch_bounds__(kArgmaxBlock / Items) __global__
+template <int Items, bool Striped = false, int Tile = kArgmaxBlock>
+__launch_bounds__(Tile / Items) __global__
     void argmax_tiled_atomic_kernel(const __nv_bfloat16* logits, std::int32_t* out,
                                     std::int32_t valid_rows, std::int32_t physical_rows) {
     const std::int32_t t          = static_cast<std::int32_t>(blockIdx.y);
     const std::int64_t base       = static_cast<std::int64_t>(t) * physical_rows;
-    const std::int32_t tile_start = static_cast<std::int32_t>(blockIdx.x) * kArgmaxBlock;
+    const std::int32_t tile_start = static_cast<std::int32_t>(blockIdx.x) * Tile;
 
     // Issue the incumbent load before reducing the tile. A newer winner
     // either already beats this tile or is observed by compare_exchange.
@@ -75,7 +75,7 @@ __launch_bounds__(kArgmaxBlock / Items) __global__
     int current = threadIdx.x == 0 ? winner.load(cuda::memory_order_relaxed) : 0;
 
     // Inside a tile, an inverted offset in the low half breaks ties by the lowest id.
-    static_assert(kArgmaxBlock <= 65536);
+    static_assert(Tile <= 65536);
     const int offset = Items * threadIdx.x;
     const int v      = tile_start + offset;
     unsigned packed  = 0;
@@ -84,7 +84,7 @@ __launch_bounds__(kArgmaxBlock / Items) __global__
         // physical column stride and start address need no vector alignment.
 #pragma unroll
         for (int i = 0; i < Items; ++i) {
-            const int pos = threadIdx.x + i * (kArgmaxBlock / Items);
+            const int pos = threadIdx.x + i * (Tile / Items);
             if (tile_start + pos < valid_rows) {
                 packed =
                     max(packed, argmax_score(logits[base + tile_start + pos]) | (0xffffU - pos));
@@ -103,7 +103,7 @@ __launch_bounds__(kArgmaxBlock / Items) __global__
                 packed = max(packed, argmax_score(logits[base + v + i]) | (0xffffU - offset - i));
         }
     }
-    const unsigned key = argmax_block_max<kArgmaxBlock / Items>(packed);
+    const unsigned key = argmax_block_max<Tile / Items>(packed);
     if (threadIdx.x != 0 || key == 0) return;
     const unsigned best_score     = key & 0xffff0000U;
     const std::int32_t best_index = tile_start + static_cast<int>(~key & 0xffffU);

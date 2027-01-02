@@ -806,7 +806,7 @@ __device__ __forceinline__ void context_query_split_partial_body(
     }
 }
 
-template <int Tokens, int KeyBlock, class Geo = ContextQueryD128>
+template <int Tokens, int KeyBlock, class Geo = ContextQueryD128, bool Panel = false>
 __device__ __forceinline__ void
 context_query_reduce_body(const __nv_bfloat16* __restrict__ partial_acc,
                           const float* __restrict__ partial_m, const float* __restrict__ partial_l,
@@ -833,6 +833,29 @@ context_query_reduce_body(const __nv_bfloat16* __restrict__ partial_acc,
 
     const int context_tiles = (context_count + KeyBlock - 1) / KeyBlock;
     const int active_splits = context_tiles > 0 ? min(context_tiles, split_capacity) : 1;
+    // One whole panel: issue the 32 BF16 loads with constant
+    // offsets before the split weights. Every output warp has the
+    // same statistics, so the CTA needs no exchange.
+    if (Panel && active_splits == 32) {
+        if (tid >= Geo::D) return;
+        const int lane  = tid & 31;
+        const auto stat = context_query_stat_index<Tokens, Geo>(q_head, token, lane);
+        const float m = partial_m[stat], l = partial_l[stat];
+        __nv_bfloat16 x[32];
+#pragma unroll
+        for (int i = 0; i < 32; ++i)
+            x[i] = partial_acc[context_query_partial_index<Tokens, Geo>(q_head, tid, token, i)];
+        const float peak   = warp_max(fmaxf(m, -CUDART_INF_F));
+        const float weight = expf(m - peak);
+        const float total  = warp_sum(__fmul_rn(l, weight) + 0.f);
+        float numerator    = 0.f;
+#pragma unroll
+        for (int i = 0; i < 32; ++i)
+            numerator += __bfloat162float(x[i]) * __shfl_sync(kFullWarpMask, weight, i);
+        const float value                                   = total > 0.f ? numerator / total : 0.f;
+        out[context_query_q_index<Geo>(q_head, tid, token)] = __float2bfloat16(value);
+        return;
+    }
     // The plan uses at most two panels. Pair split i with i+32 before
     // the warp tree, matching the original denominator addition order.
     // The numerator FMAs still visit splits in ascending order.
