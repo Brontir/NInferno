@@ -245,6 +245,27 @@ length, so the sliding gain alone would overstate the benefit.
   Every Q and K field matched. These are isolated operation timings.
   The fitted constant is recorded in fitted_holdouts.h.
 
+### Bound the candidate count with the weakest qualifying warp champion
+
+- **Regime.** Two to twenty raw log probabilities over 131072 to 262144 BF16 values.
+- **Counted law.** Each of 32 warps exports an exact best key. The requested rank among these is
+  a lower bound for that rank in the block. The strongest third key in any thread bounds every
+  missing key from above. Rank just the two leading entries of each thread above both cuts once
+  coverage is proven.
+- **Prediction.** Expect 10 to 25% off the full kernel at five and twenty alternatives. Ties and
+  a single dominant stripe may fall back to a full radix scan.
+- **Check.** Check exact ids, values and sampled probability bits, with a CPU FP64 oracle.
+  Include forced fallback, tails, all equal logits and non-finite controls. Compare to the
+  unbounded two-leader list. Require exact results and at least 5% paired speedup on multiple
+  GPUs in the stated regime. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 48.046 to 39.651 us, 1.212x paired and 1.209x
+  against the faster stock repeat. 120/120 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.089x on RTX 3080 at `131072_131072_16_0_20`. Other confirmation
+  groups include signed zeros 2.639x (0/80 slower, minimum 2.457x), rising 2.561x (0/80
+  slower, minimum 2.398x), stride collisions 0.854x (80/80 slower, minimum 0.781x), sparse
+  peaks 1.209x (0/80 slower, minimum 1.093x), other widths on Gaussian inputs 1.016x (61/120
+  slower, minimum 0.980x). The evidence includes every width and mode.
+
 ### Bound Inkling 2 depth mixes by live state count
 
 - **Regime.** The two-launch BF16 depth mix on RTX 3090, RTX 4060 Ti, RTX 4080 SUPER, RTX 5080. For
