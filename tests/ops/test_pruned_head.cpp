@@ -120,6 +120,7 @@ struct Reading {
     std::vector<int> ids;
     float softcap = 0.0F;
     std::vector<TokenId> suppressed;
+    int domain = kDomain;
 };
 
 Bits pruned_logits(const Head& head, const Bits& hidden, const Reading& reading,
@@ -139,7 +140,7 @@ Bits pruned_logits(const Head& head, const Bits& hidden, const Reading& reading,
         lanes.copy_from_host(reading.lanes.data(),
                              reading.lanes.size() * sizeof(ops::SamplingConfig));
     }
-    ops::HeadReading read{.token_domain = kDomain,
+    ops::HeadReading read{.token_domain = reading.domain,
                           .configs      = reading.lanes.empty()
                                               ? nullptr
                                               : static_cast<const ops::SamplingConfig*>(lanes.p),
@@ -725,6 +726,29 @@ int adjusted(const Head& head) {
         reading.lanes[2] = config;
         failures += report("whole lane " + std::to_string(which),
                            compare(full, pruned_logits(head, hidden, reading), 1), kRows, kRows);
+    }
+    // A single unbounded first lane forces the union, even with greedy
+    // neighbors. Below the full-product cutoff the kept list is still used.
+    constexpr int edge = 2 * kRows / 3;
+    for (const int domain : {edge, edge + 1, kDomain}) {
+        for (const bool mask_first : {false, true}) {
+            Reading reading{.lanes        = std::vector<ops::SamplingConfig>(kLanes, lane(0.0F, 1)),
+                            .lane_columns = kColumns,
+                            .ids          = best,
+                            .domain       = domain};
+            if (mask_first)
+                reading.lanes.front().token_mask = device_mask;
+            else
+                reading.lanes.front().logprobs = 0;
+            // Each width has its own rest, pause and credit.
+            cuda_check(
+                cudaMemsetAsync(head.bound.scratch.data, 0, 9 * sizeof(std::int32_t), nullptr),
+                "reset full-product test");
+            const int expected = domain == edge ? domain : kRows;
+            failures +=
+                report("mandatory union " + std::to_string(domain),
+                       compare(full, pruned_logits(head, hidden, reading), 0), expected, expected);
+        }
     }
     return failures;
 }

@@ -172,6 +172,20 @@ __device__ __forceinline__ bool suppressed(const HeadReading& reading, int token
     return false;
 }
 
+__device__ __forceinline__ bool needs_every_row(const SamplingConfig& cfg) {
+    return cfg.logprobs >= 0 || cfg.token_mask != nullptr || cfg.repetition_penalty < 1.0F ||
+           cfg.presence_penalty < 0.0F || cfg.frequency_penalty < 0.0F;
+}
+
+// One unbounded column marks the entire token domain. Check just the first
+// request. Above the existing full-head threshold the list is never read.
+// Publish the count nonetheless, so that credit and rest evolve as before.
+__device__ __forceinline__ bool forced_head(const PrunedHeadCall& a) {
+    return a.reading.configs && needs_every_row(a.reading.configs[0]) &&
+           kLoneRow * static_cast<float>(a.reading.token_domain) / static_cast<float>(a.rows) >
+               1.0F;
+}
+
 // One CTA a column: of each thread's rows the best few by the copy, of these the best `cap`, and
 // the least of those rows' products with the head. Any rows give a bar; the nearer they are to the
 // column's `cap` best, the higher it is. A lane that reports log probabilities or has a token
@@ -191,6 +205,10 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
         }
         return;
     }
+    if (forced_head(a)) {
+        if (tid == 0 && column == 0) *a.count = a.reading.token_domain;
+        return;
+    }
     if (tid == 0) {
         unsafe = 0;
         if (column == 0) *a.count = 0;
@@ -201,10 +219,7 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     const int cap =
         cfg.temperature > 0.0F ? sampling_candidate_cap(cfg, a.reading.token_domain) : 1;
     __syncthreads();
-    if (cfg.logprobs >= 0 || cfg.token_mask != nullptr || cfg.repetition_penalty < 1.0F ||
-        cfg.presence_penalty < 0.0F || cfg.frequency_penalty < 0.0F) {
-        unsafe = 1;
-    }
+    if (needs_every_row(cfg)) { unsafe = 1; }
     if (cfg.logit_bias != nullptr) {
         for (int token = tid; token < a.reading.token_domain; token += kBarThreads)
             if (cfg.logit_bias[token] > 0.0F) unsafe = 1;
@@ -368,7 +383,7 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
 // head_rows_kernel computes, and writes the lowest finite value over all.
 __global__ __launch_bounds__(kMarkThreads) void head_mark_kernel(PrunedHeadCall a) {
     __shared__ int before[kMarkThreads / 32 + 1];
-    if (*a.count < 0) return;
+    if (*a.count < 0 || forced_head(a)) return;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int first = (static_cast<int>(blockIdx.x) * kMarkThreads + tid) * kMarkRows;
     unsigned mask   = 0;
@@ -517,7 +532,7 @@ __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadC
     // turn, and no row is missing.
     static_assert(!Whole || (kCopy && NT == 4));
     __shared__ float partial[WK > 1 ? WK - 1 : 1][NT][4][32];
-    if (kCopy && *a.rest > 0) return;
+    if (kCopy && (*a.rest > 0 || forced_head(a))) return;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int quad = lane & 3, group = lane >> 2;
     const int token0 = static_cast<int>(blockIdx.y) * NT * 8;
