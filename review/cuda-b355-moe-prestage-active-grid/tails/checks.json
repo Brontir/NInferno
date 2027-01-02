@@ -1,0 +1,17 @@
+{
+  "RTX_4060_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4060 Ti sm89 sms 34",
+    "check": "PASS scalar prestage plan, slot order, call tables, counters, guards, held and missed."
+  },
+  "RTX_5080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5080 sm120 sms 84",
+    "check": "PASS scalar prestage plan, slot order, call tables, counters, guards, held and missed."
+  },
+  "RTX_5090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5090 sm120 sms 170",
+    "check": "PASS scalar prestage plan, slot order, call tables, counters, guards, held and missed."
+  }
+}
