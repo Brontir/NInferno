@@ -243,8 +243,8 @@ void run_case(int keys, int width, int top_k, std::uint32_t seed, bool coded = f
                 coded ? " (one-byte KV rows)" : "", failures == 0 ? "ok" : "FAILED");
 }
 
-void test_paired_index() {
-    constexpr int h = 2688, t = 6, batch = 2;
+void test_paired_index(int h) {
+    constexpr int t = 6, batch = 2;
     const auto x = randoms(h * t, 821, -1, 1), k = randoms(kIx * t, 822, -1, 1);
     const auto w = randoms(h, 823, 0.5F, 1.5F), b = randoms(h, 824, -0.25F, 0.25F);
     auto dx = to_device_bf16(x), dk = to_device_bf16(k), dw = to_device_bf16(w),
@@ -568,7 +568,8 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
-    test_paired_index();
+    // Equal and ragged first merges in each bounded tree.
+    for (int width : {2048, 2688, 4096, 4224, 6144, 8064, 8192}) test_paired_index(width);
     test_split_law();
     test_exact_sets();
     run_case(40, 3, 64, 11U);       // every column sees at most top_k keys: all of them

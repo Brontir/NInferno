@@ -64,15 +64,21 @@ struct QueryNorm {
     int dimension;
 };
 
-template <bool Joint = false>
+template <bool Joint = false, int Values = 0>
 __global__ __launch_bounds__(Joint ? 256 : kDim) void index_keys_kernel(
     const __nv_bfloat16* k_raw, const __nv_bfloat16* weight, const __nv_bfloat16* bias, float eps,
     const std::int32_t* positions, int width, Gemma4KvAddress a, __nv_bfloat16* keys,
     QueryNorm query = {}) {
     if constexpr (Joint) {
         if (blockIdx.y != 0) {
-            layer_norm_row<256>(query.input, query.weight, query.bias, query.out, query.dimension,
-                                gridDim.x, eps);
+            if constexpr (Values == 0) {
+                layer_norm_row<256>(query.input, query.weight, query.bias, query.out,
+                                    query.dimension, gridDim.x, eps);
+            } else {
+                // try_dsa_prepare_index checks H % 128 == 0 and H <= 8192.
+                layer_norm_bounded_row<256, Values, true>(query.input, query.weight, query.out,
+                                                          query.dimension, eps, query.bias);
+            }
             return;
         }
     }
@@ -1199,12 +1205,17 @@ bool try_dsa_prepare_index(const Tensor& k_raw, const Tensor& norm_weight, const
                       static_cast<const __nv_bfloat16*>(query.weight.data),
                       static_cast<const __nv_bfloat16*>(query.bias.data),
                       static_cast<__nv_bfloat16*>(query.output.data), h};
-    index_keys_kernel<true><<<dim3(t, 2), 256, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(k_raw.data),
-        static_cast<const __nv_bfloat16*>(norm_weight.data),
-        static_cast<const __nv_bfloat16*>(norm_bias.data), eps,
-        static_cast<const std::int32_t*>(positions.data), t / batch, binding.address,
-        static_cast<__nv_bfloat16*>(cache.keys.data), q);
+    // The unrolled tree keeps the input and the gain in registers.
+    // Avoid the second wave of query CTAs at that register count.
+    const auto kernel = t > device_sms() ? index_keys_kernel<true>
+                        : h <= 4096      ? index_keys_kernel<true, 16>
+                                         : index_keys_kernel<true, 32>;
+    kernel<<<dim3(t, 2), 256, 0, stream>>>(static_cast<const __nv_bfloat16*>(k_raw.data),
+                                           static_cast<const __nv_bfloat16*>(norm_weight.data),
+                                           static_cast<const __nv_bfloat16*>(norm_bias.data), eps,
+                                           static_cast<const std::int32_t*>(positions.data),
+                                           t / batch, binding.address,
+                                           static_cast<__nv_bfloat16*>(cache.keys.data), q);
     CUDA_CHECK(cudaGetLastError());
     return true;
 }
