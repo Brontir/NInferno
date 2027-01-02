@@ -358,8 +358,20 @@ std::string_view relative_feature_digest() {
     return identity;
 }
 
+namespace {
+
+// The format whose races open the ranking to one that had none. U4 with a zero point for 32 or 64
+// values is ranked like that for 128: the inputs hold a format's own bits and its own kernels'
+// instructions. Scored on calls of seven boards that no fit has seen (DECISIONS 516).
+constexpr QType raced_format(QType qtype) {
+    return qtype == QType::U4_G32_ZP_FP16 || qtype == QType::U4_G64_ZP_FP16 ? QType::U4_G128_ZP_FP16
+                                                                            : qtype;
+}
+
+} // namespace
+
 int relative_fit_tokens(QType qtype) {
-    const auto format = format_facts(qtype).route;
+    const auto format = format_facts(raced_format(qtype)).route;
     if (format.empty()) return 0;
     for (const auto& cell : kFitCells)
         if (cell.arch == NINFERNO_BUILD_ARCH && cell.format == format) return cell.tokens;

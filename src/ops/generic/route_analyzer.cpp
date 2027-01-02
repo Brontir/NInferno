@@ -157,6 +157,8 @@ constexpr FormatRow kFormats[] = {
     {QType::Q6_G64_FP16, "q6", 6.25},
     {QType::MXFP4, "mxfp4", 4.25, false},
     {QType::U4_G128_ZP_FP16, "u4zp", 4.1875, false},
+    {QType::U4_G64_ZP_FP16, "u4zp64", 4.375, false},
+    {QType::U4_G32_ZP_FP16, "u4zp32", 4.75, false},
 };
 
 const FormatRow* format_row(QType q) {
