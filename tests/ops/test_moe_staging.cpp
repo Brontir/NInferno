@@ -26,7 +26,8 @@ using Byte          = std::uint8_t;
 using Entry         = const Byte*;
 constexpr int kSlot = 64;
 
-void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
+void check(DeviceContext& device, int experts, bool pre, bool cached = false,
+           bool with_jobs = false) {
     const int slots = experts / 3;
     std::vector<Byte> source(kSlot * experts);
     for (std::size_t i = 0; i < source.size(); ++i) { source[i] = (i * 13 + i / kSlot) & 255; }
@@ -43,6 +44,14 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
         tables[3 * experts + e] = base + 32;
         count[e]                = (7 * e + 2) % 5;
         ids.insert(ids.end(), count[e], e);
+    }
+    if (with_jobs) {
+        const auto pattern = ids;
+        while (ids.size() < 32768 || ids.size() <= 64U * experts) {
+            ids.insert(ids.end(), pattern.begin(), pattern.end());
+        }
+        std::fill(count.begin(), count.end(), 0);
+        for (int id : ids) ++count[id];
     }
     DeviceBuffer input = to_device(ids), table = to_device(tables);
     DeviceBuffer output(6 * experts * sizeof(Entry)), map(experts * sizeof(int));
@@ -83,6 +92,25 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
     }
     if (pre) {
         moe::launch_prestage(a, static_cast<int*>(map.p), 4, device.stream);
+    } else if (with_jobs) {
+        // Publish the job list on the same stream as a real untiled call.
+        const int n = a.assignments;
+        DeviceBuffer scratch_jobs((5 * n + 1) * sizeof(int));
+        auto* p = static_cast<int*>(scratch_jobs.p);
+        moe::PlanArgs jobs;
+        jobs.ids          = a.ids;
+        jobs.experts      = experts;
+        jobs.top_k        = 1;
+        jobs.assignments  = n;
+        jobs.packed_token = p;
+        jobs.slot_of      = p + n;
+        jobs.job_expert   = p + 2 * n;
+        jobs.job_begin    = p + 3 * n;
+        jobs.job_count    = p + 4 * n;
+        jobs.job_total    = p + 5 * n;
+        moe::launch_plan(jobs, device.stream);
+        moe::launch_stage(a, 4, false, device.stream, &jobs);
+        device.synchronize();
     } else {
         moe::launch_stage(a, 4, false, device.stream);
     }
@@ -423,6 +451,10 @@ int main() {
         // Publish the partially prestaged bank after a real copy.
         // Include both sides of the larger one-owner CTA boundary.
         for (int e : {257, 511, 512, 513, 1023, 1024}) check(device, e, true, true);
+        for (int e : {128, 256, 511, 512}) {
+            check(device, e, false, false, true);
+            check(device, e, false, true, true);
+        }
         check_heat(device);
         for (int slots : {127, 255, 256, 257, 319, 511, 513, 896}) { check_heat(device, slots); }
         check_mailbox(device, 1, 8);

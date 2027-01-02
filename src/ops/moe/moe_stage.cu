@@ -63,6 +63,76 @@ __device__ const std::uint8_t* bank_plane(const StageArgs& a, int q, int e) {
                : a.tables[q / 3][(q % 3) * a.experts + e];
 }
 
+struct PackedJobs {
+    const int* ids;
+    const int* rows;
+    const int* count;
+};
+
+__global__ __launch_bounds__(512) void plan_from_jobs(StageArgs a, PackedJobs jobs) {
+    pdl::trigger_dependents();
+    __shared__ int score[512];
+    const int tid = threadIdx.x;
+    score[tid]    = 0;
+    pdl::wait_for_dependencies();
+    const int count = *jobs.count;
+    __syncthreads();
+#pragma unroll 4
+    for (int j = tid; j < count; j += 512) atomicAdd(&score[jobs.ids[j]], jobs.rows[j]);
+    __syncthreads();
+    const int own    = score[tid];
+    const auto* code = own ? a.tables[0][tid] : nullptr;
+    const bool miss  = own && !(code >= a.arena_begin && code < a.arena_end);
+    // A positive priority unique to each missed expert, larger first.
+    // The host caps the assignment count so the shift fits a signed int.
+    score[tid]        = miss ? (own << 10) + (1023 - tid) : 0;
+    const int touched = __syncthreads_count(own > 0);
+    const int missing = __syncthreads_count(miss);
+    auto* plan        = static_cast<StagePlan*>(a.plan);
+    if (!tid) {
+        plan->count = min(missing, a.staging_slots);
+        if (a.stats) {
+            auto* s = a.stats + (a.admits ? 0 : 4);
+            ++s[0];
+            s[1] += touched;
+            s[2] += missing;
+        }
+    }
+    const int lane = tid % 4;
+    __shared__ int ranks[512];
+    if (missing) {
+        for (int base = 0; base < a.experts; base += 512 / 4) {
+            const int e   = base + tid / 4;
+            const int key = e < a.experts ? score[e] : 0;
+            int rank      = 0;
+#pragma unroll 8
+            for (int j = lane; j < a.experts; j += 4) rank += score[j] > key;
+#pragma unroll
+            for (int d = 4 / 2; d; d /= 2) rank += __shfl_xor_sync(0xffffffffu, rank, d);
+            if (e < a.experts && !lane) ranks[e] = rank;
+        }
+        __syncthreads();
+    }
+    // All ranks are visible before inactive experts can exit.
+    if (!own) return;
+    const int rank  = miss ? ranks[tid] : a.staging_slots;
+    const bool copy = rank < a.staging_slots;
+    auto* dst       = copy ? a.staging + static_cast<std::size_t>(rank) * a.slot_bytes : nullptr;
+    if (copy) plan->dst[rank] = dst;
+#pragma unroll
+    for (int q = 0; q < kExpertPlanes; q++) {
+        if (q >= a.planes) continue;
+        const int row   = q % 3 * a.experts + tid;
+        const auto* ptr = a.tables[q / 3][row];
+        if (copy) {
+            const auto* src    = bank_plane(a, q, tid);
+            plan->src[rank][q] = src;
+            ptr                = src ? dst + a.at[q] : nullptr;
+        }
+        a.out[q / 3][row] = ptr;
+    }
+}
+
 // Inclusive stable prefix of per-thread expert counts. The eight warp totals are
 // read only after the exchange and remain live until each plan has finished using them.
 __device__ __forceinline__ int stage_prefix(int count, int* totals) {
@@ -1042,7 +1112,8 @@ void launch_padded_input(const void* x, int live, int k, int rows, void* out, cu
         cudaMemset2DAsync(static_cast<char*>(out) + bytes, pitch, 0, pitch - bytes, rows, stream));
 }
 
-void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream) {
+void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream,
+                  const PlanArgs* jobs) {
     // One 16-byte load a thread in flight, 128 KiB over the grid. A round trip takes 0.7 us, so
     // PCIe 4.0 x16 is full from 32 KiB on (RTX 3060, 3090, 4070 Ti); the rest is for a link twice
     // as fast and for a host that is slow to look up pages of 4 KiB. With more in flight the reads
@@ -1069,6 +1140,21 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
                                  : args.experts > kStageThreads ? 512
                                                                 : kStageThreads;
         CUDA_CHECK(pdl::launch({dim3(1), dim3(threads), 0, stream}, pdl, false, consume, args));
+        return;
+    }
+    // Only the untiled producer has already published row counts. Avoid
+    // competing with compact schedules up to 64 assignments per expert.
+    if (independent && jobs && !args.prestage && !args.prestage_slot_of && !args.fetch &&
+        args.experts > 0 && args.experts <= 512 && args.assignments >= 32768 &&
+        args.assignments > 64 * args.experts && args.assignments <= kMaxTopK * kMoeOffloadTile &&
+        args.ids == jobs->ids && args.assignments == jobs->assignments &&
+        args.experts == jobs->experts && jobs->job_count && jobs->job_expert && jobs->job_total &&
+        args.out[0] && args.out[1] && (args.planes == 6 || (args.planes == 9 && args.out[2]))) {
+        const PackedJobs work{jobs->job_expert, jobs->job_count, jobs->job_total};
+        CUDA_CHECK(
+            pdl::launch({dim3(1), dim3(512), 0, stream}, pdl, false, plan_from_jobs, args, work));
+        CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
+                               stage_copy_kernel, args));
         return;
     }
     const bool admit = args.cache.slots > 0 && args.admits;
