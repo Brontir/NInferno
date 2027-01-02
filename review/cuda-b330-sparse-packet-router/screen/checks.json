@@ -1,0 +1,27 @@
+{
+  "RTX_3060": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3060 sm86 sms 28",
+    "check": "PASS stock FP32 logits, dyadic CPU reference, row guards."
+  },
+  "RTX_3070": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3070 sm86 sms 46",
+    "check": "PASS stock FP32 logits, dyadic CPU reference, row guards."
+  },
+  "RTX_3090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3090 sm86 sms 82",
+    "check": "PASS stock FP32 logits, dyadic CPU reference, row guards."
+  },
+  "RTX_5080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5080 sm120 sms 84",
+    "check": "PASS stock FP32 logits, dyadic CPU reference, row guards."
+  },
+  "RTX_5090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5090 sm120 sms 170",
+    "check": "PASS stock FP32 logits, dyadic CPU reference, row guards."
+  }
+}
