@@ -1918,6 +1918,29 @@ kernel applies on this capture under both guards.
 - **Measured.** Final operator comparison across 2 boards in the selected regime,
   1.159x, 106/145 at 1.05x or better, 18 below 1.0x, minimum 0.963x. The weakest cell was RTX 5080 MX K=704, rows=1793.
 
+### Unpack host MXFP4 rows with two nibble interleaves
+
+- **Regime.** CPU expert offload accepts native MXFP4.
+  Each stored block has sixteen adjacent-nibble pairs and
+  an exponent in another plane. The GGML consumer needs
+  the exponent and sixteen pairs separated by 16 positions.
+- **Prediction.** Split and interleave nibbles in SSE2 on x86-64.
+  Preserve the 17-byte stride. Target 3× shorter conversion
+  and a positive gain through GGML's MXFP4 by Q8_0 dot.
+  Check all bytes and real CPU dot results independently.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean of at least 1.05x on multiple CPU hosts and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+
+- **Confirmation.** Recheck adjacent and long strides with new
+  bytes and real AVX2 dots. Include K not divisible by 256.
+  Keep all rows and controls in the full matrix.
+- **Measured.** Across 5 x86-64 hosts, full host row materialization yielded
+  4.948x, 80/80 at 1.05x or better, 0 below 1.0x, minimum 3.337x.
+  Including one real GGML dot per row, 2.347x, 80/80 at 1.05x or better, 0 below 1.0x, minimum 1.652x.
+  CPU-offload stage only. CUDA identifies hosts in the probe.
+
 ### Merge the CPU expert sums into packed BF16 outputs
 
 - **Regime.** The post-combine waits for the mapped CPU mailbox,
