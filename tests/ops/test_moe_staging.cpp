@@ -157,6 +157,12 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false,
         do {
             wide.insert(wide.end(), ids.begin(), ids.end());
         } while (wide.size() < (prompt ? 131073u : 6 * ids.size()));
+        if (experts == 256) {
+            // Existing and missing experts, including several jobs of a hot expert.
+            while (wide.size() < 32768) wide.insert(wide.end(), ids.begin(), ids.end());
+            wide.resize(32768);
+        }
+
         DeviceBuffer routes = to_device_i32(wide), stats(8 * sizeof(unsigned long long));
         stats.fill();
         a.ids              = static_cast<int*>(routes.p);
@@ -165,8 +171,28 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false,
         a.prestage         = copies;
         a.prestage_slot_of = static_cast<int*>(map.p);
         a.stats            = static_cast<unsigned long long*>(stats.p);
-        moe::launch_stage(a, 4, false, device.stream);
-        device.synchronize();
+        if (experts == 256) {
+            const int n = a.assignments;
+            DeviceBuffer scratch_jobs((5 * n + 1) * sizeof(int));
+            auto* p = static_cast<int*>(scratch_jobs.p);
+            moe::PlanArgs jobs;
+            jobs.ids          = a.ids;
+            jobs.experts      = experts;
+            jobs.top_k        = 8;
+            jobs.assignments  = n;
+            jobs.packed_token = p;
+            jobs.slot_of      = p + n;
+            jobs.job_expert   = p + 2 * n;
+            jobs.job_begin    = p + 3 * n;
+            jobs.job_count    = p + 4 * n;
+            jobs.job_total    = p + 5 * n;
+            moe::launch_plan(jobs, device.stream);
+            moe::launch_stage(a, 4, false, device.stream, &jobs);
+            device.synchronize();
+        } else {
+            moe::launch_stage(a, 4, false, device.stream);
+            device.synchronize();
+        }
         std::vector<unsigned long long> counters(8);
         const int offset = a.admits ? 0 : 4;
         ++counters[offset];

@@ -4619,6 +4619,29 @@ cases, floor 1.835x, 48 at or above 1.05x, 0 slower. The pageable result clears 
   slower, minimum 0.933x), greedy 1.094x (12/126 slower, minimum 0.941x), raw 0.991x (161/210
   slower, minimum 0.907x), short-prefix 1.003x (76/196 slower, minimum 0.959x).
 
+### Consume a prestaged layer from its job identities alone
+
+- **Regime.** After the first offloaded layer, the next prompt call
+  normally inherits a prestaged bank. The untiled path already holds
+  job identities. The old consumer reads every assignment a second
+  time to mark active experts. A bank with no staging slots left needs
+  no priority order, row counts or copy destinations.
+- **Prediction.** One shared flag per expert, set by the positive jobs
+  in an existing plan on the same stream. A Qwen4 35B-A3B call of
+  1024–4096 tokens at top eight and 32 or 64 columns reads under
+  16% of its old integer traffic. Expect 2–5× over the current
+  single-CTA consumer for 256 experts, and an advantage over forcing
+  the two-kernel grid used on longer prompts.
+- **Acceptance.** Compare all published pointers, plan header, counters,
+  guard slots and unchanged inputs to a CPU oracle. Include sparse and
+  late hits, full and partial caches, both table counts and job widths.
+  Require strict confirmation improvement of at least 1.05× on RTX 5090
+  and report the long-path control. Leave admission, copy planning and
+  tiled calls unchanged. This measures only prestage consumption.
+- **Measured.** RTX 5090 at SM120a, CUDA 12.8.93, 216 held-out
+  cells, 4.660 → 3.353 µs, strict 1.387×, 216/216 reached 1.05×,
+  0 slower, floor 1.077×. The exact oracle passed.
+
 ### Delay global expert offsets until sparse MoE index publication
 
 - **Regime.** Q4 and NVFP4 prefill maps above eight route tiles.

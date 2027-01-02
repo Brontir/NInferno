@@ -1141,6 +1141,23 @@ __global__ __launch_bounds__(512) void consume_parallel(StageArgs a) {
     publish_prestaged(a, used);
 }
 
+// Every emitted job covers a positive run of one expert. Repeated
+// jobs are idempotent and a prestaged lookup only needs membership.
+__global__ __launch_bounds__(kStageThreads) void consume_job_set(StageArgs a, const int* jobs,
+                                                                 const int* total) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int tid = threadIdx.x;
+    const int n   = *total;
+    __shared__ int used[kStageThreads];
+    used[tid] = 0;
+    __syncthreads();
+#pragma unroll 4
+    for (int j = tid; j < n; j += kStageThreads) atomicExch(used + jobs[j], 1);
+    __syncthreads();
+    publish_prestaged(a, used[tid] != 0);
+}
+
 // Wide call consuming a previously prestaged bank. With no staging destination
 // or admission left, an uncovered expert stays at its original address.
 __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageArgs a) {
@@ -1753,6 +1770,18 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream,
                 pdl::launch({dim3(1), dim3(512), 0, stream}, pdl, false, consume_parallel, args));
             return;
         }
+        // The producer has already compacted positive jobs for this
+        // exact call. Keep the ID scan for tiled calls without jobs.
+        if (jobs && args.experts == kStageThreads && jobs->top_k == 8 && jobs->job_columns >= 32 &&
+            jobs->ids == args.ids && jobs->assignments == args.assignments &&
+            jobs->experts == args.experts && args.assignments >= 8192 &&
+            args.assignments <= 32768 && jobs->job_expert && jobs->job_total &&
+            (args.planes == 6 || (args.planes == 9 && args.out[2]))) {
+            CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false,
+                                   consume_job_set, args, jobs->job_expert, jobs->job_total));
+            return;
+        }
+
         static_assert(kStageMaxExperts == 1024);
         const auto consume     = args.experts > 512             ? consume_direct_kernel<1024>
                                  : args.experts > kStageThreads ? consume_direct_kernel<512>
