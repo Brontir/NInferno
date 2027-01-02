@@ -729,6 +729,25 @@ int adjusted(const Head& head) {
         failures += report("whole lane " + std::to_string(which),
                            compare(full, pruned_logits(head, hidden, reading), 1), kRows, kRows);
     }
+    // A positive bias anywhere in the visible domain invalidates
+    // this column's lower bound, even with no other adjustment.
+    // Test all displacements around the vector and 32768-token edges.
+    for (int skip : {0, 1, 2, 3}) {
+        for (int pos : {0, kDomain / 2, kDomain - 1}) {
+            std::vector<float> table(kDomain + skip, -0.0F);
+            table[skip + 1234] = std::numeric_limits<float>::quiet_NaN();
+            table[skip + pos]  = 1.0F;
+            auto stored        = to_device_f32(table);
+            Reading reading{.lanes = std::vector<ops::SamplingConfig>(kLanes, lane(0.7F, 20)),
+                            .lane_columns = kColumns,
+                            .ids          = best};
+            reading.lanes.back().logit_bias = static_cast<const float*>(stored.p) + skip;
+            failures +=
+                report("offset positive bias " + std::to_string(skip) + "/" + std::to_string(pos),
+                       compare(full, pruned_logits(head, hidden, reading), 1), kRows, kRows);
+        }
+    }
+
     // A single unbounded first lane forces the union, even with greedy
     // neighbors. Below the full-product cutoff the kept list is still used.
     constexpr int edge = 2 * kRows / 3;
