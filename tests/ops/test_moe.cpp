@@ -4288,8 +4288,8 @@ int check_expert_filter() {
     dw.copy_from_host(taps.data(), dw.bytes);
     const Tensor weight(dw.p, DType::FP32, {4, h});
     int failures = 0;
-    for (int t : {1, 2, 4, 7, 8, 9}) {
-        const int rows     = t == 4 ? 8 : 4;
+    for (int t : {1, 2, 4, 7, 8, 9, 12, 16, 17}) {
+        const int rows     = t == 12 ? 16 : t == 4 ? 8 : 4;
         const int keep     = t - 1;
         const auto x       = random_bf16(t * h, 1420U + t, -1, 1);
         const auto skip    = random_bf16(x.size(), 1430U + t, -1, 1);
@@ -4306,7 +4306,7 @@ int check_expert_filter() {
                                   .stride    = h,
                                   .rows      = rows,
                                   .positions = static_cast<int*>(pos.p),
-                                  .stored    = t == 4 ? static_cast<int*>(stored.p) : nullptr};
+                                  .stored    = rows > 4 ? static_cast<int*>(stored.p) : nullptr};
         const Tensor input(dx.p, DType::BF16, {h, t});
         const Tensor residual(dr.p, DType::BF16, {h, t, 1});
         Tensor tmp(dy.p, DType::BF16, {h, t}), out(dz.p, DType::BF16, {h, t, 1});
@@ -4329,7 +4329,7 @@ int check_expert_filter() {
         const auto values = read(dy);
         const bool kept =
             std::all_of(values.begin(), values.end(), [](auto v) { return v == 0xffffU; });
-        if (read(dz) != expected || read(ring) != state || kept != (t <= 8)) {
+        if (read(dz) != expected || read(ring) != state || kept != (t <= 16)) {
             std::cerr << c.label << " at T=" << t << " consumed=" << kept << '\n';
             ++failures;
         }
