@@ -75,10 +75,50 @@ bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp) {
     }
     return true;
 }
+
+bool check_slot_transfer(DeviceContext& device, int channels, bool keep) {
+    constexpr int slots = 4;
+    const int stride    = channels * 10;
+    std::vector<float> expected(stride * slots);
+    std::iota(expected.begin(), expected.end(), 1.0F);
+    DeviceBuffer plane(expected.size() * sizeof(float)), saved(2 * stride * sizeof(float));
+    auto tokens   = to_device_i32({2, 3, 5, 7, 11, 13, 17, 19});
+    auto src      = to_device_i32({1, 2});
+    auto dst      = to_device_i32({3, 2});
+    auto rollback = to_device_i32({0, 1});
+    ex::Qwen4RuntimeState state;
+    state.conv_history  = Tensor(plane.p, DType::FP32, {channels, 10, slots});
+    state.token_history = Tensor(tokens.p, DType::I32, {2, slots});
+    state.round_slots   = Tensor(saved.p, DType::FP32, {channels, 10, 2});
+    CUDA_CHECK(cudaMemcpyAsync(plane.p, expected.data(), expected.size() * sizeof(float),
+                               cudaMemcpyHostToDevice, device.stream));
+    ex::qwen4_ple_move_slots(state, static_cast<const std::int32_t*>(src.p),
+                             static_cast<const std::int32_t*>(dst.p), 2, device.stream, keep);
+    if (keep) {
+        ex::qwen4_return_slots(state, static_cast<const std::int32_t*>(rollback.p), 2,
+                               device.stream);
+    }
+    device.synchronize();
+    std::copy_n(expected.begin() + stride, stride, expected.begin() + 3 * stride);
+    if (keep) {
+        std::copy_n(expected.begin() + stride, stride, expected.begin());
+        std::copy_n(expected.begin() + 2 * stride, stride, expected.begin() + stride);
+    }
+    const std::vector<std::int32_t> history{2, 3, 5, 7, 11, 13, 5, 7};
+    return from_device<float>(plane.p, expected.size()) == expected &&
+           from_device<std::int32_t>(tokens.p, history.size()) == history;
+}
 } // namespace
 
 int main() {
     DeviceContext device;
+    for (int channels : {1024, 8192, 8196})
+        for (bool keep : {false, true})
+            if (!check_slot_transfer(device, channels, keep)) {
+                std::cerr << "Slot transfer mismatch for " << channels << " channels, keep=" << keep
+                          << '\n';
+                return 1;
+            }
     for (int trunk : {0, 1, 10, 16})
         for (int axes : {1, 3})
             for (bool mtp : {false, true}) {

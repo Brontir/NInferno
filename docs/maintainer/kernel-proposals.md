@@ -361,6 +361,12 @@ length, so the sliding gain alone would overstate the benefit.
   This measures generated data and standalone writes. Grouped attention
   can fuse the write at short widths. No end-to-end speedup is implied.
 
+### Fill spare SMs during Qwen4 PLE slot moves and rollback
+
+The incumbent launches 16 CTAs per sequence. At 81920 FP32 words each lane makes five float4 transfers. Screening also tried two smaller CTAs and a wave cap. Pick one transfer per lane while the original grid has fewer than two CTAs per SM. Keep the 16-stripe grid for busy launches and strides outside 16385..67108864. Predict 10 to 30% on small batches across generations. Count self moves even though a pure no-op gets slower. Check move, move plus keep and rollback byte-for-byte against a host oracle. Require >=5% at operation level on at least two generations including misses. Report stock-against-stock controls separately.
+
+Measured against 4f786813b on generated inputs. All / 2.967 / 2.393 / 1.240× / 632/760 / 37 / 0.857× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Move alone 1.249x, move plus keep 1.217x, return 1.271x. A single same-slot move without keep exits immediately. Extra empty blocks cost up to 14.3% in speed in that regime. Those no-ops count against the primary result. Host dispatch and a full decode step are outside these numbers.
+
 ### Mixed IQ2 experts on the eight-slot exact tile
 
 **Regime.** Decision 313 splits mixed experts into two A16 launches. At K2048, T1–32,
