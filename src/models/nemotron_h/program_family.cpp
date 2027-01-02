@@ -73,7 +73,7 @@ public:
                   .suppressed_tokens = std::move(suppressed_tokens),
                   .weight_bytes      = model.device_bytes(),
                   .max_positions     = static_cast<std::uint64_t>(c_.max_positions),
-                  .copy_rounds = qwen3_5::detail::family_copy_rounds(StateFamily::NemotronH),
+                  .copy_rounds       = qwen3_5::detail::family_copy_rounds(StateFamily::NemotronH),
                   // NemoChonk's layers have states and an indexer of their own, one text a call.
                   .joint_prompts = c_.variant != Variant::NemoChonk} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
@@ -626,9 +626,9 @@ void NemotronExecution::prefill_joint(std::span<program::JointPrefillRow> rows) 
             core.state_images.linear().copy_slot(state.state_source_slot,
                                                  state.state_destination_slot, s);
         }
-        parts.push_back({.attention        = bindings(cache, tables, call.table_rows.slice(0, at, 1)),
-                         .slots            = call.state_slots.slice(0, at, 1),
-                         .columns          = static_cast<std::int32_t>(rows[r].tokens),
+        parts.push_back({.attention = bindings(cache, tables, call.table_rows.slice(0, at, 1)),
+                         .slots     = call.state_slots.slice(0, at, 1),
+                         .columns   = static_cast<std::int32_t>(rows[r].tokens),
                          .max_visible_keys = state.text_kv_base + rows[r].tokens});
     }
     const std::int32_t t = call.ids.ne[0];
@@ -636,10 +636,10 @@ void NemotronExecution::prefill_joint(std::span<program::JointPrefillRow> rows) 
                                                 .max_tokens       = t};
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
     {
-        auto scope          = core.work.scope();
-        const Tensor normed = pass_.forward(
-            core.work, call.ids, call.positions,
-            {.mamba = &core.state_images.linear(), .parts = parts}, envelope);
+        auto scope = core.work.scope();
+        const Tensor normed =
+            pass_.forward(core.work, call.ids, call.positions,
+                          {.mamba = &core.state_images.linear(), .parts = parts}, envelope);
         CUDA_CHECK(
             cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
     }

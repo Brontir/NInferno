@@ -18,7 +18,7 @@
 namespace ninferno::test::engine_exact {
 
 inline void check_joint_prompts(const char* artifact, const std::string& label,
-                                SpeculativeBackend drafter = SpeculativeBackend::None,
+                                SpeculativeBackend drafter   = SpeculativeBackend::None,
                                 const char* drafter_artifact = nullptr) {
     EngineOptions options       = ninferno::test::engine_options();
     options.artifact_path       = artifact;

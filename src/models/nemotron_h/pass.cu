@@ -444,8 +444,8 @@ std::size_t MtpPass::workspace_bytes(const Model& target, const MtpWeights& mtp,
     return bytes + op + 4096;
 }
 
-void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden,
-                      const Tensor& pos, const ops::Gemma4KvLayer& kv, std::int32_t batch,
+void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden, const Tensor& pos,
+                      const ops::Gemma4KvLayer& kv, std::int32_t batch,
                       ops::Gemma4AttentionEnvelope envelope, Tensor& out,
                       std::span<const AttentionPart> parts) const {
     const cudaStream_t s = device_.stream;

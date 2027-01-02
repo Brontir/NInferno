@@ -64,8 +64,8 @@ struct Bindings {
 // With `indexer` and `index` (NemoChonk's DSA, ninferno/ops/dsa.h): the call's indexer keys are
 // written, and a call whose queries may see more than the indexer's top_k keys attends to each
 // query's top_k keys only (the dense form is exact up to top_k). `store`: residual is the output
-// alone, written and not read. With `parts` the columns are theirs, and `kv`, `batch` and `envelope`
-// are not read.
+// alone, written and not read. With `parts` the columns are theirs, and `kv`, `batch` and
+// `envelope` are not read.
 void attention_block(DeviceArena& work, const Config& c, const AttentionWeights& a,
                      const Tensor& input, const Tensor& pos, const ops::Gemma4KvLayer& kv,
                      std::int32_t batch, ops::Gemma4AttentionEnvelope envelope, Tensor& residual,
@@ -114,9 +114,10 @@ private:
  *   u  += moe(rmsnorm(u, post_attention_norm))
  *
  * `hidden` is the previous position's hidden: the target's final-normed hidden for the first step,
- * the head's own u after that. `parts`: the prompts of several requests, as in attention_block. propose() then takes LayerNorm(u, final_norm) through the target's
- * LM head to the argmax token. The RMSNorms take the drafter's rms_norm_eps, the LayerNorm its
- * layer_norm_epsilon (MtpWeights), as llama.cpp does.
+ * the head's own u after that. `parts`: the prompts of several requests, as in attention_block.
+ * propose() then takes LayerNorm(u, final_norm) through the target's LM head to the argmax token.
+ * The RMSNorms take the drafter's rms_norm_eps, the LayerNorm its layer_norm_epsilon (MtpWeights),
+ * as llama.cpp does.
  */
 class MtpPass {
 public:

@@ -20,8 +20,8 @@ int main() {
     try {
         check_joint_prompts(artifact, "nemotron_h");
         if (head != nullptr && *head != 0) {
-            check_joint_prompts(artifact, "nemotron_h with MTP",
-                                ninferno::SpeculativeBackend::Mtp, head);
+            check_joint_prompts(artifact, "nemotron_h with MTP", ninferno::SpeculativeBackend::Mtp,
+                                head);
         }
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
