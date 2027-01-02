@@ -337,7 +337,7 @@ qwen27b_on(const char* board,
 }
 
 // A choice may take another activation mode than was asked, and its drafter is then the one
-// resolved for that mode (SpeculationSubject::at_activations; test_plan_dry_run checks that the
+// resolved for that mode (SpeculationSubject::at_key; test_plan_dry_run checks that the
 // plan asks for it): the rounds are priced by the kernels of the mode.
 void test_subject_in_another_mode() {
     using Mode        = ninferno::ActivationMode;
@@ -1393,6 +1393,28 @@ std::filesystem::path without_dflash2() {
     return path;
 }
 
+// A start that took one drafter plans with its subject alone, for another output head or other
+// activations too.
+void test_a_mode_outlives_its_key() {
+    using ninferno::spec::Mode;
+    const auto drafts = [](const pr::SpeculationSubject& subject) {
+        return ninferno::spec::drafting_modes(subject.resolved->profile);
+    };
+    const auto whole = qwen27b_on("RTX 4090");
+    int others       = 0;
+    for (const Mode mode : {Mode::Mtp, Mode::DFlash, Mode::DFlash2}) {
+        const auto one = pr::subject_of_mode(whole, mode);
+        if (drafts(one) != std::set<Mode>{mode}) { continue; } // not a drafter of this model
+        others += drafts(one) != drafts(whole) ? 1 : 0;
+        const auto heads = pr::subject_of_heads(one, ninferno::spec::ModeSet::every());
+        check(drafts(heads) == drafts(one) &&
+                  drafts(pr::subject_at(one, ninferno::ActivationMode::Exact)) == drafts(one) &&
+                  drafts(pr::subject_at(heads, ninferno::ActivationMode::Exact)) == drafts(one),
+              "the chosen drafter's subject at another key drafts with it alone");
+    }
+    check(others > 0, "a drafter other than the profile's");
+}
+
 // A plan that does not find the token ranking the drafters' short output head is made by says so,
 // and that they then read the full one; one that finds it says neither.
 void test_a_missing_ranking_is_said() {
@@ -1469,6 +1491,7 @@ int main() {
     test_drafting_file_is_read();
     test_a_file_is_judged_by_its_start();
     test_a_missing_ranking_is_said();
+    test_a_mode_outlives_its_key();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

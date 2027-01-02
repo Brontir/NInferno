@@ -37,7 +37,7 @@ enum class CopyRounds : std::uint8_t {
 
 // Whether the family's prefill calls join (ModelTraits::joined_prefill): one runs over the prompt's
 // execution boundaries and the captures of a turn. Elsewhere each of them ends a call, the
-// boundaries behind the last message too (a plan's tail calls). Not NemoChonk (joins_prefill).
+// boundaries behind the last message too (a plan's tail calls).
 [[nodiscard]] constexpr bool family_joins_prefill(StateFamily family) noexcept {
     return family == StateFamily::Qwen35 || family == StateFamily::Qwen4 ||
            family == StateFamily::DenseDecoder || family == StateFamily::Gemma4 ||
@@ -140,12 +140,5 @@ struct StateShape {
 
     friend bool operator==(const StateShape&, const StateShape&) = default;
 };
-
-// The same of a model: not NemoChonk, which shares Nemotron-H's family and whose recurrence and
-// indexer run in one piece a call.
-[[nodiscard]] constexpr bool joins_prefill(const StateShape& shape) noexcept {
-    return family_joins_prefill(shape.family) &&
-           (shape.family != StateFamily::NemotronH || shape.indexer_width == 0);
-}
 
 } // namespace ninferno::models

@@ -841,6 +841,8 @@ struct DryRunPlan {
     std::uint64_t free_after_weights = 0; // less head_bound_bytes
     // What the start gives the output head's bound (LoadSummary::head_bound_bytes).
     std::uint64_t head_bound_bytes = 0;
+    // The head could have a bound, and the plan has no memory for it (plan_gives).
+    bool head_bound_refused = false;
     // The model's host table (PlanModelFacts::host_table_bytes): "host" (pinned, read through its
     // device mapping; not in weight_bytes, its bytes in host_table_bytes), "device" only under
     // --host-table device or where the host cannot pin it (host_ram_short); "" without one.

@@ -1239,6 +1239,29 @@ int inkling2() {
     failures += same(g.model.state.sliding_layers, 40U, "inkling2 gguf sliding visits");
     failures += same(g.model.state.conv_channels, 6656, "inkling2 gguf convolution channels");
     failures += same(g.shape.revisit_share, 1.0, "inkling2 gguf revisits over its layers");
+    // The matrices a round reads count once a run of their layer (#2700); the experts' bytes are
+    // the stored ones, by which a cache holds its share, their runs beside them.
+    GgufFile file;
+    file.metadata                                        = md;
+    file.metadata["inkling2.expert_count"]               = 128;
+    file.metadata["inkling2.expert_used_count"]          = 8;
+    file.metadata["inkling2.expert_feed_forward_length"] = 512;
+    namespace gg                                         = ninferno::convert::ggml;
+    file.tensors = {tensor("token_embd.weight", {2304, 1000}, gg::Q6_K, 1000)};
+    for (const char* block : {"blk.0.", "blk.6.", "blk.17."}) {
+        const std::string b = block;
+        file.tensors.push_back(tensor(b + "attn_q.weight", {2304, 2048}, gg::Q4_K, 100));
+        file.tensors.push_back(tensor(b + "ffn_up_exps.weight", {2304, 512, 128}, gg::Q4_K, 300));
+    }
+    const auto rounds = pr::plan_facts_of_gguf(file, 999999).round_facts;
+    int attention     = 0;
+    if (rounds) {
+        for (const auto& l : rounds->target.linears) { attention += l.n == 2048 ? l.count : 0; }
+    }
+    failures += check(rounds && attention == 7 && rounds->target.bytes == 1000 + 7 * 100 &&
+                          rounds->target.expert_bytes == 900 &&
+                          std::abs(rounds->target.expert_runs - 7.0 / 3) < 1e-12,
+                      "a looped layer's matrices once a run, its experts stored once");
     return failures;
 }
 

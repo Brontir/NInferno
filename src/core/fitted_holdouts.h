@@ -680,6 +680,14 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kHeadCopy, "kHeadCopyOneTile", h_head_copy},
     {kHeadCopy, "kHeadCopyTwoTiles", h_head_copy},
     {kHeadCopy, "kHeadCopyFourTiles", h_head_copy},
+    {kHeadCopy, "kLoneHeadRow",
+     Holdout::none(
+         "the op's own estimate since DECISIONS 507: a kept row among rows left out takes "
+         "half as much again as in the whole head",
+         "a rounded figure whose timings were not kept: nothing to leave out. It weighs "
+         "whether a round gained by its bound and prices sampled Gemma 4 rounds, never a "
+         "token",
+         "ninferno/ops/head_copy_price.h at kLoneHeadRow; DECISIONS 506")},
     {kMoeSpread, "kMoePopularity", h_moe_spread},
     {kMoeSpread, "kMoeRowPower", h_moe_spread},
     {kMoeSpread, "kMoeSideRow", h_moe_sides},

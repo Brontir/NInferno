@@ -1350,6 +1350,7 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
                            plan_ladder_inputs(out.axes, out.axes.concurrency, true, chunk_pinned),
                            out.margins, graphs, true, !out.axes.kv_automatic, family_planner);
         const std::uint64_t bound = head_bound_bytes_of(model, options);
+        out.head_bound_refused    = bound != 0;
         if (bound != 0 && bound < out.free_after_weights) {
             const auto rung_in = [&](std::uint64_t bytes) {
                 const auto picked = served->select(bytes);
@@ -1361,7 +1362,8 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
             const auto with    = rung_in(out.free_after_weights - bound);
             if (plan_gives(bound, out.free_after_weights, without ? &*without : nullptr,
                            with ? &*with : nullptr)) {
-                out.head_bound_bytes = bound;
+                out.head_bound_bytes   = bound;
+                out.head_bound_refused = false;
                 out.free_after_weights -= bound;
             }
         }
