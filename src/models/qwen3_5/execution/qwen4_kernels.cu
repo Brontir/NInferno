@@ -87,6 +87,25 @@ __global__ void state_sync_kernel(SyncArgs a) {
     sync_layer<Store, Split>(a, blockIdx.x, blockIdx.y, gridDim.y);
 }
 
+// Each row reads the old slot, including its auxiliary history. The caller
+// checked that no written slot is an input to any other row in this grid.
+__global__ void bring_histories(SyncArgs a, Qwen4Sources sources, int stripes) {
+    const int b    = blockIdx.y;
+    const int dest = a.slots[b];
+    const int src  = sources.from[b];
+    if (src < 0 || dest < 0) return;
+    auto* input = a.plane + src * a.slot_stride;
+    if (blockIdx.x < stripes) {
+        if (src == dest) return;
+        auto* output = a.plane + dest * a.slot_stride;
+        for (auto k = blockIdx.x * blockDim.x + threadIdx.x; k < a.slot_stride / 4;
+             k += stripes * blockDim.x)
+            reinterpret_cast<float4*>(output)[k] = reinterpret_cast<const float4*>(input)[k];
+    } else {
+        sync_layer<false, true>(a, b, blockIdx.x - stripes, gridDim.x - stripes, input);
+    }
+}
+
 template <bool Rows>
 __global__ void gdn_gating_kernel(const __nv_bfloat16* ba, const float* a_log, const float* dt_bias,
                                   float* g, float* beta, int heads, int tokens) {
@@ -564,7 +583,7 @@ namespace {
 template <bool Store, bool Restore = false>
 void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
                 std::int32_t sequences, std::int32_t axes, bool mtp, cudaStream_t stream,
-                const Qwen4StatePlace& place = {}) {
+                const Qwen4StatePlace& place = {}, const Qwen4Sources* sources = nullptr) {
     if (state.conv_history.data == nullptr || state.token_history.data == nullptr) {
         throw std::logic_error("Qwen4 state is unbound");
     }
@@ -593,7 +612,13 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
     // Distinct layers occupy disjoint key and position ranges. Block
     // zero also handles the token history, even without any tails.
     const int layers = std::clamp(a.layer_end - a.layer_begin, 1, 65535);
-    if constexpr (Restore) {
+    if (sources) {
+        if (Store || Restore || mtp || sequences > 8 || a.slot_stride != 81920)
+            throw std::invalid_argument("invalid Qwen4 prompt history transfer");
+        constexpr int stripes = 80;
+        bring_histories<<<dim3(stripes + layers, sequences), 256, 0, stream>>>(a, *sources,
+                                                                               stripes);
+    } else if constexpr (Restore) {
         static_assert(!Store);
         const int stripes = slot_grid(a.slot_stride, sequences).x;
         restore_parallel<<<dim3(stripes + layers, sequences), 256, 0, stream>>>(
@@ -609,8 +634,9 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
 } // namespace
 
 void qwen4_state_load(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
-                      std::int32_t sequences, cudaStream_t stream, bool mtp) {
-    state_sync<false>(state, slots, rows, sequences, 3, mtp, stream);
+                      std::int32_t sequences, cudaStream_t stream, bool mtp,
+                      const Qwen4Sources* sources) {
+    state_sync<false>(state, slots, rows, sequences, 3, mtp, stream, {}, sources);
 }
 
 void qwen4_state_store(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
