@@ -1914,14 +1914,27 @@ __global__ void lo_inject_kernel(const __nv_bfloat16* y, int n, int rank, int to
 
 // inject[t, r] = 1/4 <w[r], xn[:, t]> for inject rows stored apart from down (FP32 [S, K]): a CTA
 // a (row, column). The same dot the merged rows take through linear(down), in FP32.
+template <bool Low>
 __global__ void __launch_bounds__(kNormThreads)
-    inject_rows_kernel(const float* w, const __nv_bfloat16* xn, int K, float* inject) {
+    inject_rows_kernel(const float* w, const __nv_bfloat16* xn, int K, float* inject,
+                       const __nv_bfloat16* y, int rank, __nv_bfloat16* lo) {
     __shared__ float part[kNormThreads / 32];
     pdl::trigger_dependents();
     pdl::wait_for_dependencies();
     const int r = blockIdx.x, t = blockIdx.y, tid = threadIdx.x;
     const float* row       = w + static_cast<long long>(r) * K;
     const __nv_bfloat16* x = xn + static_cast<long long>(t) * K;
+    if constexpr (Low) {
+        // A quartet of dot blocks owns one low column. Split at warp
+        // boundaries so default rank 320 takes three warps per block.
+        const int width = ((rank - 1) / (32 * S) + 1) * 32;
+        const int i     = r * width + tid;
+        if (tid < width && i < rank) {
+            const auto at = static_cast<long long>(t) * rank + i;
+            const float v = __bfloat162float(y[at]) * (1.0F / S);
+            lo[at]        = __float2bfloat16(v * sigmoidf_(v));
+        }
+    }
     float acc              = 0.0F;
     for (int k = tid; k < K; k += kNormThreads) { acc = fmaf(row[k], __bfloat162float(x[k]), acc); }
     acc = warp_sum(acc);
@@ -2800,22 +2813,35 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
                                                    : lo_inject_kernel;
     const auto lo_blocks  = joined ? unsigned(tokens) : unsigned((ny + 255) / 256);
     const auto lo_threads = joined ? (weights.down.n + 31) / 32 * 32 : 256;
-    CUDA_CHECK(
-        pdl::launch_dependent({dim3(lo_blocks), dim3(lo_threads), 0, stream}, lo_kernel,
-                              static_cast<const __nv_bfloat16*>(y.data), weights.down.n, rank,
-                              tokens, static_cast<__nv_bfloat16*>(lo.data),
-                              inject_rows > 0 ? static_cast<float*>(out.inject.data) : nullptr));
-    if (weights.inject.data != nullptr) {
-        auto* w      = static_cast<const float*>(weights.inject.data);
-        auto* x      = static_cast<const __nv_bfloat16*>(xn.data);
-        auto* inject = static_cast<float*>(out.inject.data);
-        if (tile_inject(K, tokens, device_class().sms)) {
-            CUDA_CHECK(pdl::launch_dependent(
-                {dim3(S / 2, 1 + (tokens - 1) / 4), dim3(kNormThreads), 0, stream},
-                inject_tokens_kernel, w, x, K, inject, tokens));
-        } else {
-            CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
-                                             inject_rows_kernel, w, x, K, inject));
+    // Short separate-inject calls. Each inject row also handles
+    // one stripe of the Lo activation before publishing its dot.
+    if (weights.inject.data && rank <= 512 && K >= 8192 && tokens <= 16 &&
+        tokens <= device_class().sms / S) {
+        CUDA_CHECK(pdl::launch_dependent(
+            {dim3(S, tokens), dim3(kNormThreads), 0, stream}, inject_rows_kernel<true>,
+            static_cast<const float*>(weights.inject.data),
+            static_cast<const __nv_bfloat16*>(xn.data), K, static_cast<float*>(out.inject.data),
+            static_cast<const __nv_bfloat16*>(y.data), rank, static_cast<__nv_bfloat16*>(lo.data)));
+    } else {
+        CUDA_CHECK(pdl::launch_dependent({dim3(lo_blocks), dim3(lo_threads), 0, stream}, lo_kernel,
+                                         static_cast<const __nv_bfloat16*>(y.data), weights.down.n,
+                                         rank, tokens, static_cast<__nv_bfloat16*>(lo.data),
+                                         inject_rows > 0 ? static_cast<float*>(out.inject.data)
+                                                         : nullptr));
+        if (weights.inject.data != nullptr) {
+            auto* w      = static_cast<const float*>(weights.inject.data);
+            auto* x      = static_cast<const __nv_bfloat16*>(xn.data);
+            auto* inject = static_cast<float*>(out.inject.data);
+            if (tile_inject(K, tokens, device_class().sms)) {
+                CUDA_CHECK(pdl::launch_dependent(
+                    {dim3(S / 2, 1 + (tokens - 1) / 4), dim3(kNormThreads), 0, stream},
+                    inject_tokens_kernel, w, x, K, inject, tokens));
+            } else {
+                CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream},
+                                                 inject_rows_kernel<false>, w, x, K, inject,
+                                                 static_cast<const __nv_bfloat16*>(nullptr), 0,
+                                                 static_cast<__nv_bfloat16*>(nullptr)));
+            }
         }
     }
     linear(lo, weights.up, gate, policy, workspace, stream);

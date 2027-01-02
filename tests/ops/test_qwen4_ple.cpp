@@ -988,6 +988,9 @@ int main(int argc, char** argv) {
     failures += post_chain_case({3, 1, 8}, 3, true, true, 67u);
     failures += post_chain_case({64}, 1, true, false, 71u);
     failures += post_chain_case({64, 1}, 3, false, true, 73u);
+    // Cross the oldest tap twice with distinct live slots, then consume
+    // all nine saved planes through a multi-row continuation.
+    failures += post_chain_case({3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 9}, 6, true, true, 14635u);
     failures += post_layout_case(77u);
     failures += post_chunked_case({5, 16, 1, 42}, 79u);
     failures += post_chunked_case({7, 9, 2, 30, 1}, 83u);
@@ -1008,6 +1011,10 @@ int main(int argc, char** argv) {
     failures += post_beside_companion();
     // The full call shares row factors, its chunks sum them at each tap.
     failures += post_chunked_case({63, 64, 1}, 111u);
+    // Each residue reads a different part of nonzero history. Use an
+    // incomplete final tile and consume the resulting state in a new call.
+    failures += post_chain_case({8, 133, 2, 11}, 2, true, true, 19532u);
+    failures += post_chunked_case({37, 7, 85}, 19533u);
     // Qwen3.8-Flash-Next: H 2560 (10 chunks a stream), 160-value table rows (a second pass of 8
     // lanes).
     kHidden   = 2560;

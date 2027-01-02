@@ -83,6 +83,156 @@ __device__ __forceinline__ int stage_prefix(int count, int* totals) {
     return count;
 }
 
+// An independent prompt does not evict residents. Give each expert
+// one thread and replace the quadratic priority comparison with a
+// histogram. One warp contributes at most 32 votes to its own byte.
+template <int Threads>
+__global__ __launch_bounds__(Threads) void frequency_plan(StageArgs a) {
+    static_assert(Threads == 512 || Threads == 1024);
+    constexpr int high = 127, groups = Threads / 128;
+    __shared__ int rows[Threads], prefix[128], totals[4];
+    __shared__ unsigned histogram[groups][128];
+    // Each saturated expert consumes at least 127 of at most
+    // 64*Threads assignments. They are the only ones which must
+    // compare full counts to one another.
+    __shared__ int hot[64 * Threads / high], nhot;
+    pdl::trigger_dependents();
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    rows[tid]                       = 0;
+    histogram[tid / 128][tid % 128] = 0;
+    if (!tid) nhot = 0;
+    pdl::wait_for_dependencies();
+    __syncthreads();
+    for (int i = tid; i < a.assignments; i += Threads) atomicAdd(rows + a.ids[i], 1);
+    __syncthreads();
+    const int n       = rows[tid];
+    const int touched = __syncthreads_count(n != 0);
+    const auto* p     = n ? a.tables[0][tid] : nullptr;
+    const bool miss   = n && !(p >= a.arena_begin && p < a.arena_end);
+    const int misses  = __syncthreads_count(miss);
+    auto* plan        = static_cast<StagePlan*>(a.plan);
+    if (!tid) {
+        plan->count = min(misses, a.staging_slots);
+        if (a.stats) {
+            auto* s = a.stats + (a.admits ? 0 : 4);
+            ++s[0];
+            s[1] += touched;
+            s[2] += misses;
+        }
+    }
+    if (touched < kStageThreads / 2) {
+        // Below the existing plane-parallel crossover, gather
+        // live IDs by warp. Their order does not matter here.
+        // Ties are settled by expert ID during the subgroup rank.
+        rows[tid]       = miss ? n : misses ? 0 : a.staging_slots;
+        unsigned active = __ballot_sync(0xffffffffu, n > 0);
+        const int base  = __shfl_sync(0xffffffffu, lane ? 0 : atomicAdd(&nhot, __popc(active)), 0);
+        if (n) hot[base + __popc(active & ((1u << lane) - 1u))] = tid;
+        __syncthreads();
+        // A fully resident list only needs its table gather.
+        if (misses) {
+            const int j = tid / 4;
+            const int e = j < touched ? hot[j] : 0;
+            const int c = j < touched ? rows[e] : 0;
+            int rank    = 0;
+#pragma unroll 4
+            for (int i = tid % 4; i < touched; i += 4) {
+                const int next = hot[i];
+                rank += rows[next] > c || (rows[next] == c && next < e);
+            }
+            rank += __shfl_xor_sync(0xffffffffu, rank, 1);
+            rank += __shfl_xor_sync(0xffffffffu, rank, 2);
+            // All comparisons read the old counts before scratch reuse.
+            __syncthreads();
+            if (tid % 4 == 0 && j < touched) rows[e] = c ? rank : a.staging_slots;
+            __syncthreads();
+        }
+        for (int i = tid; i < touched * a.planes; i += Threads) {
+            const int expert = hot[i / a.planes], q = i % a.planes;
+            const int at      = (q % 3) * a.experts + expert;
+            const auto* entry = a.tables[q / 3][at];
+            const int k       = rows[expert];
+            if (k < a.staging_slots) {
+                auto* slot      = a.staging + static_cast<std::size_t>(k) * a.slot_bytes;
+                const auto* src = bank_plane(a, q, expert);
+                plan->src[k][q] = src;
+                if (q == 0) plan->dst[k] = slot;
+                entry = src ? slot + a.at[q] : nullptr;
+            }
+            a.out[q / 3][at] = entry;
+        }
+        return;
+    }
+    const int score     = miss ? min(n, high) : 0;
+    const unsigned same = __match_any_sync(0xffffffffu, score);
+    const int lower     = __popc(same & ((1u << lane) - 1u));
+    if (score == high) hot[atomicAdd(&nhot, 1)] = tid;
+    if (miss && !lower)
+        atomicAdd(&histogram[warp / 4][score], unsigned(__popc(same)) << (8 * (warp % 4)));
+    __syncthreads();
+    // Exclusive offsets in descending frequency order. The
+    // unsigned dot sums four independent warp counts at once.
+    unsigned before = 0;
+    if (tid < 128) {
+        unsigned amount = 0;
+#pragma unroll
+        for (int i = 0; i < groups; ++i)
+            amount = __dp4a(histogram[i][high - tid], 0x01010101u, amount);
+        unsigned sum = amount;
+#pragma unroll
+        for (int d = 1; d < 32; d *= 2) {
+            unsigned prev = __shfl_up_sync(0xffffffffu, sum, d);
+            if (lane >= d) sum += prev;
+        }
+        if (lane == 31) totals[warp] = sum;
+        before = sum - amount;
+    }
+    __syncthreads();
+    if (tid < 128) {
+#pragma unroll
+        for (int w = 0; w < 3; ++w)
+            if (w < warp) before += totals[w];
+        prefix[high - tid] = before;
+    }
+    __syncthreads();
+    if (!n) return;
+    int rank = a.staging_slots;
+    if (score == high) {
+        rank = 0;
+#pragma unroll 4
+        for (int i = 0; i < nhot; ++i) {
+            const int e = hot[i];
+            rank += rows[e] > n || (rows[e] == n && e < tid);
+        }
+    } else if (miss) {
+        // Earlier warps and earlier lanes resolve ties by expert ID.
+        unsigned prior = lower;
+#pragma unroll
+        for (int i = 0; i < groups; ++i) {
+            const unsigned v = histogram[i][score];
+            if (i < warp / 4) prior = __dp4a(v, 0x01010101u, prior);
+            if (i == warp / 4)
+                prior = __dp4a(v & ((1u << (8 * (warp % 4))) - 1u), 0x01010101u, prior);
+        }
+        rank = prefix[score] + prior;
+    }
+    const bool copy = rank < a.staging_slots;
+    auto* slot      = copy ? a.staging + static_cast<std::size_t>(rank) * a.slot_bytes : nullptr;
+    if (copy) plan->dst[rank] = slot;
+#pragma unroll
+    for (int q = 0; q < kExpertPlanes; q++) {
+        if (q >= a.planes) continue;
+        const int at      = (q % 3) * a.experts + tid;
+        const auto* entry = a.tables[q / 3][at];
+        if (copy) {
+            const auto* src    = bank_plane(a, q, tid);
+            plan->src[rank][q] = src;
+            entry              = src ? slot + a.at[q] : nullptr;
+        }
+        a.out[q / 3][at] = entry;
+    }
+}
+
 // What being routed by the cache's next call adds to an expert's heat: twice as much every
 // kExpertHeatHalf assignments, for the heats of all to fall by half against it.
 __device__ __forceinline__ float call_heat(const MoeDeviceCache& c) {
@@ -148,7 +298,7 @@ __device__ __forceinline__ bool stage_held(const StageArgs& a, bool first) {
 // One CTA: which routed experts are held, copied (into the device cache's slot or a staging
 // slot) or the CPU's; the call's tables, the device cache's tables and state, the CPU's mailbox,
 // and the copy plan.
-template <bool Independent, bool Admit = !Independent>
+template <bool Independent, bool Admit = !Independent, bool Parallel = false>
 __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) {
     // In all under 32 KiB: a launch above it makes the SM share its memory out anew, which cost the
     // calls around this one more than fewer copies saved (DECISIONS 344).
@@ -415,10 +565,76 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             __syncthreads();
         }
     }
+    const bool split = Parallel && s_missed >= 32 && s_missed <= kStageThreads;
+    if constexpr (Parallel) {
+        static_assert(!Independent && host_moe::kMaxEntries < 65536);
+        if (split) {
+            const int bus =
+                s_missed < a.cpu_min_misses ? s_missed : s_missed * a.pcie_share256 / 256;
+            if (tid < 32) {
+                int free = host_moe::kMaxEntries, handed = 0;
+                // Each miss is an indivisible run. Skip a run too
+                // large even at the start of the batch. At the first
+                // failing prefix, skip that run and retry the suffix.
+                // Its smaller entries can still fit.
+                for (int base = bus; base < s_missed && free;) {
+                    const int rank = base + tid;
+                    const int j    = rank < s_missed ? order[rank] : -1;
+                    const int n    = j >= 0 ? rows[j] : 0;
+                    const int take = n <= free ? n : 0;
+                    int sum        = take;
+#pragma unroll
+                    for (int d = 1; d < 32; d *= 2) {
+                        const int x = __shfl_up_sync(0xffffffffu, sum, d);
+                        if (tid >= d) sum += x;
+                    }
+                    const unsigned votes = __ballot_sync(0xffffffffu, sum > free);
+                    const bool fits      = take > 0 && sum <= free;
+                    if (fits) s_miss[j] = -2;
+                    const int stop     = votes ? __ffs(votes) - 1 : 32;
+                    const int accepted = __shfl_sync(0xffffffffu, sum, (stop - 1) & 31);
+                    free -= accepted;
+                    handed += __popc(__ballot_sync(0xffffffffu, fits));
+                    base += votes ? stop + 1 : 32;
+                }
+                // The low half holds at most 64 entries. The
+                // high half counts the handed-off experts.
+                if (!tid) s_cpu_entries = (handed << 16) | (host_moe::kMaxEntries - free);
+            }
+            __syncthreads();
+            const int j    = tid < s_missed ? order[tid] : -1;
+            const bool gpu = j >= 0 && s_miss[j] != -2;
+            // A stable prefix of the remaining ranks preserves
+            // cold-slot priority ahead of the staging area.
+            const int placement = stage_prefix(int(gpu), s_scan) - 1;
+            if (gpu) {
+                const int free = Admit ? s_free : 0;
+                if (placement < free) {
+                    const int slot = s_cold[placement];
+                    victim_of[j]   = slot;
+                    s_dst[j]       = c.slot_base + static_cast<std::size_t>(slot) * c.slot_bytes;
+                    s_miss[j]      = static_cast<short>(placement);
+                } else if (placement - free < a.staging_slots) {
+                    s_dst[j] =
+                        a.staging + static_cast<std::size_t>(placement - free) * a.slot_bytes;
+                    s_miss[j] = static_cast<short>(placement);
+                } else {
+                    s_miss[j] = -3;
+                }
+            }
+        }
+    }
+
     if (tid == 0) {
         const int n = s_count, missed = s_missed;
         int cpu = 0, m = 0, cpu_rows = 0;
-        if constexpr (Independent) {
+        if (split) {
+            cpu                 = s_cpu_entries >> 16;
+            cpu_rows            = s_cpu_entries & 65535;
+            const int available = Admit ? s_free : 0;
+            m                   = min(available, missed - cpu) +
+                min(max(0, missed - cpu - available), a.staging_slots);
+        } else if constexpr (Independent) {
             if (a.fetch != nullptr && missed > a.staging_slots) {
                 printf("moe: a file-resident call misses more experts than %d slots\n",
                        a.staging_slots);
@@ -1053,6 +1269,20 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     const unsigned grid = static_cast<unsigned>(std::min(sms > 0 ? sms : kCtas, kCtas));
     if (args.plan == nullptr)
         throw std::invalid_argument("moe: miss staging needs its plan scratch");
+    // Independent wide calls can map the full bank to one CTA
+    // and publish the same stable plan without compacting it.
+    if (!args.mailbox && (!args.cache.slots || !args.admits) && !args.fetch &&
+        !args.prestage_slot_of && !args.prestage && args.out[0] && args.out[1] &&
+        (args.planes == 6 || (args.planes == 9 && args.out[2])) && args.experts > kStageThreads &&
+        args.experts <= 1024 && args.assignments >= 4 * args.experts &&
+        args.assignments <= 64 * args.experts) {
+        const auto threads = args.experts <= 512 ? 512u : 1024u;
+        const auto plan    = threads == 512 ? frequency_plan<512> : frequency_plan<1024>;
+        CUDA_CHECK(pdl::launch({dim3(1), dim3(threads), 0, stream}, pdl, false, plan, args));
+        CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
+                               stage_copy_kernel, args));
+        return;
+    }
     // Programmatic dependents where the device has them (sm_90+): each kernel lets its consumer
     // be scheduled at its start, so the plan, the copy and the expert GEMM after them do not each
     // wait out a launch (#1572).
@@ -1072,9 +1302,13 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
         return;
     }
     const bool admit = args.cache.slots > 0 && args.admits;
-    const auto plan  = independent ? stage_plan_kernel<true>
-                       : admit     ? stage_plan_kernel<false, true>
-                                   : stage_plan_kernel<false, false>;
+    const bool mailbox = args.mailbox && !args.fetch && args.assignments >= 32;
+    const auto plan =
+        independent ? stage_plan_kernel<true>
+        : mailbox
+            ? (admit ? stage_plan_kernel<false, true, true> : stage_plan_kernel<false, false, true>)
+        : admit ? stage_plan_kernel<false, true>
+                : stage_plan_kernel<false, false>;
     CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false, plan, args));
     CUDA_CHECK(pdl::launch({dim3(grid), dim3(kStageThreads), 0, stream}, pdl, false,
                            args.fetch ? stage_fetch_kernel : stage_copy_kernel, args));

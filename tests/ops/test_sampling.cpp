@@ -662,7 +662,7 @@ int tied_shortlist_contract() {
     column[vocab - 1] = 1.0f;
     column[vocab]     = 99.0f;
     int failures      = 0;
-    for (int cap : {1, 2, 8, 9, 15, 16, 17, 20, 31, 32, 33, kMaximumTopK}) {
+    for (int cap : {1, 2, 3, 4, 5, 8, 9, 15, 16, 17, 20, 31, 32, 33, kMaximumTopK}) {
         ops::SamplingConfig config;
         config.temperature = 1.0f;
         config.top_k       = cap;
@@ -974,6 +974,34 @@ int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_w
         std::cerr << "token_logprobs(" << what << ")\n";
         ++failures;
     };
+    // Two requests with two columns each. The first request emitted one token from
+    // column 1. Its sampled id still comes from slot 0. Request 1 is disabled.
+    ops::TokenLogprobWindow window{};
+    window.count       = 2;
+    window.requests[0] = {1, 1, 1};
+    window.requests[1] = {2, 1, -1};
+    DeviceBuffer side  = to_device(sentinel);
+    ops::token_logprobs(logits_tensor, sampled_tensor, token_domain, window,
+                        static_cast<ops::TokenLogprobs*>(side.p), nullptr);
+    cuda_synchronize();
+    const auto mapped = from_device<ops::TokenLogprobs>(side, batch);
+    const auto begin  = logits.begin() + physical_rows;
+    const auto best   = std::max_element(begin, begin + token_domain);
+    double mass       = 0.0;
+    for (int j = 0; j < token_domain; j++) mass += std::exp(double(begin[j]) - double(*best));
+    const auto lse = double(*best) + std::log(mass);
+    if (mapped[0].count != 1 || mapped[0].ids[0] != best - begin ||
+        !(std::abs(mapped[0].sampled - (begin[sampled[0]] - lse)) <= 1e-3) ||
+        !(std::abs(mapped[0].values[0] - (*best - lse)) <= 1e-3))
+        fail("mapped terminal record");
+    for (int j = 1; j < batch; ++j)
+        if (mapped[j].count != -7) fail("wrote an unused verification column");
+    window.requests[0].last_column = 2;
+    try {
+        ops::token_logprobs(logits_tensor, sampled_tensor, token_domain, window,
+                            static_cast<ops::TokenLogprobs*>(side.p), nullptr);
+        fail("accepted a terminal column beyond the width");
+    } catch (const std::invalid_argument&) {}
     // The same row as a request's own columns, without its settings on the device.
     for (int row = 0; row < batch; ++row) {
         if (wanted[row] < 0) { continue; }

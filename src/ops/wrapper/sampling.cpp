@@ -123,6 +123,26 @@ void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t to
                                   stream);
 }
 
+void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
+                    const TokenLogprobWindow& window, TokenLogprobs* out, cudaStream_t stream) {
+    check_logprobs(logits, sampled, token_domain, out);
+    if (window.count <= 0 || window.count > TokenLogprobWindow::kCapacity ||
+        logits.ne[1] % window.count != 0) {
+        throw std::invalid_argument("token_logprobs: invalid verification window");
+    }
+    const auto width = logits.ne[1] / window.count;
+    for (int i = 0; i < window.count; i++) {
+        const auto& row = window.requests[i];
+        if (row.alternatives < 0) continue;
+        if (row.produced < 0 || row.produced > width ||
+            (row.produced > 0 && (row.last_column < 0 || row.last_column >= width))) {
+            throw std::invalid_argument(
+                "token_logprobs: invalid produced count or terminal column");
+        }
+    }
+    detail::token_logprobs_launch(logits, sampled, token_domain, window, out, stream);
+}
+
 void increment_token_counts(const Tensor& token_ids, Tensor& token_counts, cudaStream_t stream) {
     if (token_ids.dtype != DType::I32 || token_ids.ne[0] <= 0 || token_ids.ne[1] != 1 ||
         token_ids.ne[2] != 1 || token_ids.ne[3] != 1 || !token_ids.is_contiguous() ||

@@ -42,6 +42,11 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
         tables[e]               = base;
         tables[3 * experts + e] = base + 32;
         count[e]                = (7 * e + 2) % 5;
+        // Mix distinct and equal priorities around the saturated
+        // bucket. The full copy order still comes from the CPU sort.
+        if (cached && !pre && experts >= 512) {
+            count[e] = e < 12 ? 126 + (e % 4) : (7 * e + 2) % 17;
+        }
         ids.insert(ids.end(), count[e], e);
     }
     DeviceBuffer input = to_device(ids), table = to_device(tables);
@@ -158,7 +163,7 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
 
 // Fixed expert frequencies make the mailbox cutoff exact. The assignment permutation
 // forces a compacted range to span several warps, including holes and a partial warp.
-void check_mailbox(DeviceContext& device, int tokens, int top_k) {
+void check_mailbox(DeviceContext& device, int tokens, int top_k, bool skew = false) {
     constexpr int experts = 64, hidden = 256;
     const int count = tokens * top_k;
     std::vector<int> ids(count);
@@ -166,7 +171,8 @@ void check_mailbox(DeviceContext& device, int tokens, int top_k) {
     std::vector<std::uint16_t> x(tokens * hidden);
     std::iota(x.begin(), x.end(), 0);
     for (int i = 0; i < count; ++i) {
-        ids[i]     = (i * 17 + 3) % experts;
+        const int lane = i % top_k;
+        ids[i]         = skew ? (lane < 6 ? lane : 2 * (i / top_k) + lane) : (i * 17 + 3) % experts;
         weights[i] = (i + 1) * 0.001F;
     }
     DeviceBuffer input = to_device_i32(ids), gain = to_device(weights), hidden_data = to_device(x);
@@ -213,7 +219,13 @@ void check_mailbox(DeviceContext& device, int tokens, int top_k) {
         }
         int rank = 0;
         for (int i = 0; i < count; ++i) {
-            if (count > experts && ids[i] >= experts / (count / experts)) continue;
+            // Six experts each have 13 assignments. Four fit. Skip
+            // two and use the final 12 entries for singletons.
+            if (skew) {
+                if (ids[i] == 4 || ids[i] == 5 || ids[i] >= 18) continue;
+            } else if (count > experts && ids[i] >= experts / (count / experts)) {
+                continue;
+            }
             if (rank >= header->entries || header->expert[rank] != ids[i] ||
                 header->token[rank] != i / top_k || header->weight[rank] != weights[i]) {
                 throw std::runtime_error("incorrect CPU assignment list");
@@ -428,6 +440,7 @@ int main() {
         check_mailbox(device, 1, 8);
         check_mailbox(device, 5, 8);
         check_mailbox(device, 16, 8);
+        check_mailbox(device, 13, 8, true);
         check_mailbox(device, 16, 32);
         for (int e : {31, 128, 255, 256, 257, 384, 513, 1024}) {
             check(device, e, false);

@@ -70,6 +70,14 @@ int main() {
         std::cout << "SKIP: no usable CUDA device\n";
         return 77;
     }
+    {
+        int errors = 0;
+        errors += gather(QType::GGML_Q6_K, 4096, 255);
+        errors += gather(QType::GGML_Q6_K, 4096, 256);
+        errors += gather(QType::GGML_Q6_K, 4352, 257);
+        errors += gather(QType::GGML_Q6_K, 4096, 256, 2);
+        if (errors) return 1;
+    }
     int errors = 0;
     for (QType q : {QType::GGML_IQ4_NL, QType::GGML_IQ4_XS}) {
         errors += gather(q, 2048, 127);
@@ -78,6 +86,12 @@ int main() {
         errors += gather(q, 4096, 128, 2);
     }
     for (const auto& f : kFormatFacts) {
+        if (f.q == QType::GGML_IQ1_S || f.q == QType::GGML_IQ1_M) {
+            errors += gather(f.q, 4096, 255);
+            errors += gather(f.q, 4096, 256);
+            errors += gather(f.q, 4352, 257);
+            errors += gather(f.q, 4096, 256, 2);
+        }
         // BF16, Q6, Q8 and row-BF16 FP8 have dedicated embedding routes.
         if (!f.codec || f.q == QType::BF16 || f.q == QType::Q6_G64_FP16 ||
             f.q == QType::Q8_G32_FP16 || f.q == QType::FP8_E4M3FN_ROW_BF16)
@@ -90,6 +104,12 @@ int main() {
             errors += gather(f.q, 4096, boundary, 2);
         }
         errors += gather(f.q, 768, 1);
+        if (f.q == QType::GGML_Q4_K || f.q == QType::GGML_Q5_K) {
+            errors += gather(f.q, 4096, 255);
+            errors += gather(f.q, 4096, 256);
+            errors += gather(f.q, 4352, 257);
+            errors += gather(f.q, 4096, 256, 2);
+        }
         errors += gather(f.q, 768, 342);
         if (f.q == QType::FP8_E4M3FN_ROW_F32 || f.q == QType::FP8_E4M3FN_B128_F32) {
             // Pair and quartet code paths on opposite sides of the launch boundary.
