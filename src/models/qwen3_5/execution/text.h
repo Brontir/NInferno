@@ -12,6 +12,7 @@
 #include "core/weight.h"
 #include "ninferno/ops/draft_choices.h"
 #include "ninferno/ops/gated_delta_net.h"
+#include "ninferno/ops/pruned_head.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ninferno/ops/qwen4_ple.h"
@@ -201,7 +202,7 @@ public:
                                const Tensor& linear_state_source_slots,
                                const Tensor& linear_state_destination_slots,
                                ops::CausalAttentionExecutionEnvelope envelope, Tensor& hidden,
-                               Tensor& logits);
+                               Tensor& logits, const ops::SamplingConfig* sampling);
     // `sampling`: the rows' on the device, the acceptance's; null: every row is greedy.
     // `sides`: columns beside the rows' chains (side drafts), their places counted as
     // cache_positions are.
@@ -264,6 +265,12 @@ private:
         return config_.qwen4 ? dimension(config_.qwen4->hc.residual_width(config_.hidden_size))
                              : dimension(config_.hidden_size);
     }
+
+    // The output head over `input` for a caller that reads of its logits what `reading` says (the
+    // token domain and the suppressed tokens are the model's).
+    void project_read(const Tensor& input, Tensor& logits, ops::HeadReading reading,
+                      cudaStream_t stream);
+
     [[nodiscard]] bool mtp_enabled() const noexcept {
         return mtp_kv_.valid() || batch_mtp_kv_ != nullptr;
     }

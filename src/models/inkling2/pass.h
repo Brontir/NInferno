@@ -8,6 +8,7 @@
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/tensor.h"
+#include "models/common/verify_head.h"
 #include "models/inkling2/model.h"
 #include "models/speculation/draft_target.h"
 #include "ninferno/ops/gemma4_attention.h"
@@ -52,7 +53,9 @@ public:
                    const speculation::FeatureTap* tap = nullptr);
 
     // logits = softcap(output_head(hidden)): BF16 [vocab_rows, columns].
-    void head(DeviceArena& work, const Tensor& hidden, Tensor& logits, cudaStream_t s) const;
+    // `read`: what is read of the logits, where that is known.
+    void head(DeviceArena& work, const Tensor& hidden, Tensor& logits, cudaStream_t s,
+              const HeadRead& read = {}) const;
 
     [[nodiscard]] const std::vector<Visit>& visits() const noexcept { return visits_; }
 

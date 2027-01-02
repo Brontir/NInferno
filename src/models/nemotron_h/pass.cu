@@ -417,8 +417,10 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, co
     return h;
 }
 
-void Pass::head(DeviceArena& work, const Tensor& normed, Tensor& out) const {
-    project(work, normed, model_.weights().output_head, out);
+void Pass::head(DeviceArena& work, const Tensor& normed, Tensor& out, const HeadRead& read) const {
+    if (!read.project(normed, out, 0.0F, work, device_.stream)) {
+        project(work, normed, model_.weights().output_head, out);
+    }
 }
 
 MtpPass::MtpPass(const Model& target, const MtpWeights& mtp, DeviceContext& device)
