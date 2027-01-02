@@ -84,13 +84,13 @@ const std::optional<kernel_facts::KernelFacts>& facts_of(const Instance& in, con
                                                          Variant variant) {
     static const std::optional<kernel_facts::KernelFacts> none;
     if (in.memo == nullptr || !in.memo->arch) return none;
-    const std::uint64_t key = (((static_cast<std::uint64_t>(in.codec) * 2 + (in.quad ? 1 : 0)) * 6 +
-                                static_cast<std::uint64_t>(variant)) *
-                                   4096 +
-                               static_cast<std::uint64_t>(in.schedule) * 16 +
-                               static_cast<std::uint64_t>(in.s.n_tiles)) *
-                                  8 +
-                              static_cast<std::uint64_t>(in.epilogue);
+    const std::uint64_t key =
+        (((static_cast<std::uint64_t>(in.codec) * 2 + (in.quad ? 1 : 0)) * 6 +
+          static_cast<std::uint64_t>(variant)) *
+             4096 +
+         static_cast<std::uint64_t>(in.schedule) * 16 + static_cast<std::uint64_t>(in.s.n_tiles)) *
+            8 +
+        static_cast<std::uint64_t>(in.epilogue);
     const std::lock_guard lock(in.memo->mutex);
     auto it = in.memo->facts.find(key);
     if (it == in.memo->facts.end()) {

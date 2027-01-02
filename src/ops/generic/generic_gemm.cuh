@@ -3373,14 +3373,14 @@ inline constexpr bool kRmmaTwoBlocks =
     std::is_same_v<Decoder, Nvfp4Decoder> && E == Epilogue::SwiGlu && Schedule::kWarpsM == 1 &&
     Schedule::kWarpsK == 8 && Schedule::kMTiles == 1 && Schedule::kNTiles >= 3;
 template <class Decoder, class Schedule, Epilogue E, bool Latency = false>
-inline constexpr int kRmmaMinBlocks =
-    kRmmaTwoBlocks<Decoder, Schedule, E> ? 2
-    : (FinishOf<Decoder>::value || kRmmaAhead<Decoder, Schedule, E, Latency> ||
-     (Schedule::kWarpsM == 1 && Schedule::kNTiles == 1)) &&
-            Schedule::kMTiles == 1 &&
-            E != Epilogue::SwiGlu && 65536 / (Schedule::kThreads * 128) > Schedule::kMinBlocks
-        ? 65536 / (Schedule::kThreads * 128)
-        : Schedule::kMinBlocks;
+inline constexpr int
+    kRmmaMinBlocks = kRmmaTwoBlocks<Decoder, Schedule, E> ? 2
+                     : (FinishOf<Decoder>::value || kRmmaAhead<Decoder, Schedule, E, Latency> ||
+                        (Schedule::kWarpsM == 1 && Schedule::kNTiles == 1)) &&
+                             Schedule::kMTiles == 1 && E != Epilogue::SwiGlu &&
+                             65536 / (Schedule::kThreads * 128) > Schedule::kMinBlocks
+                         ? 65536 / (Schedule::kThreads * 128)
+                         : Schedule::kMinBlocks;
 
 // The schedules and decoders with an add-sums instance (rmma_kernel's AddSums). Host-side too, so
 // no architecture condition: the sm_70 and sm_75 passes compile it as their plain kernel (Volta's
