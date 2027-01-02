@@ -1993,6 +1993,25 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
 - Decision: run the kit first. Build only if the loss is above 3 % and #606's rule holds on the
   3090.
 
+### Retain one group of four partials for DFlash ring attention
+
+- **Regime.** A split envelope of at most four records on the 2K and 4K sliding-window paths. Require 16-byte aligned FP32 partials and 8-byte aligned BF16 output. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/softmax_attention/sliding_window/kernel.cuh at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Larger eight-split experiments occasionally lost with all packets in flight. Limit each lane to four float4 records, issue them before the maximum and use 128 threads. D64 uses two rows per warp and omits the null upper half of the sum. D128 retains one complete warp per row. Keep the same increasing order and final division.
+- **Prediction.** 0.59 to 0.86 of the current DFlash split fold. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 8140 target cases, median stage time moved from
+  3.0720 to 2.3040 us. The geometric mean paired speedup was 1.431x.
+  The confirmation ranged from 1.373x to 1.507x per GPU.
+  8081 cases cleared 1.05x, 3 lost and the weakest reached 0.965x.
+  Both arms passed the independent reference and byte checks.
+
 ### Keep four BF16 causal partials in each stripe warp
 
 - **Regime.** D256 BF16 grouped merge, at most four split slots, both aligned and live partitions, with and without a gate. The gap map has no isolated row for this attention-side
