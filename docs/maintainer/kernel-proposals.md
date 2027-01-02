@@ -2159,6 +2159,27 @@ Measured against 09c65fda6 on generated inputs. All / 4.985 / 3.991 / 1.249× / 
   planes and eight independent sets of gains. This measures a vision
   encoder operation only.
 
+### Filter packed Inkling keys and values across ragged prompt boundaries
+
+- **Regime.** Decision 518 joint prefill with four to eight prompt segments, 8 through 128 columns each. Target 3x on static K/V (40 sliding visits of 48). Include all eight full-layer KV visits with dynamic taps as a separate check and in the unweighted total. Test groups of two and three, long segments, unevenness and storage ring boundaries. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Retain the packed input order while matching each prompt to its own history. Each warp gathers an eight-token strip and its three previous inputs in registers. Use four-token strips for shorter frames and one barrier per channel group before overwriting either input. Group only frames where at least half the columns are live on average. Handle up to eight independent histories as grid-constant metadata. Avoid the intermediate history copies of a split prompt by leaving that distinct case to the existing code.
+- **Prediction.** 0.13 to 0.45 of the serialized static sequence, 0.22 to 0.75 of the dynamic counterpart including the newer neighbor specialization. Particularly short or skewed frames may prefer the original launch. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1530 target cases, median stage time moved from
+  16.2928 to 4.0960 us. The geometric mean paired speedup was 3.641x.
+  The confirmation ranged from 3.062x to 4.224x per GPU.
+  1530 cases cleared 1.05x, 0 lost and the weakest reached 1.118x.
+  Both arms passed the independent reference and byte checks.
+  On static sliding visits the confirmation measured 4.662x over 525 cases.
+  On dynamic full visits the confirmation measured 2.842x over 525 cases.
+
 ### Pair keys and values in Gemma 4 state moves
 
 - **Regime.** Gemma 4 paged moves and ring moves, 4 to 8 concurrent active requests. The gap map has no isolated row for this attention-side

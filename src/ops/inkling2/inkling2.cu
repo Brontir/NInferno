@@ -2212,6 +2212,103 @@ void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key
     CUDA_CHECK(cudaGetLastError());
 }
 
+namespace {
+struct JointConvRow {
+    Inkling2ConvState state;
+    int first, columns;
+};
+
+struct JointConvArgs {
+    JointConvRow row[8];
+};
+
+template <int Step, bool Dynamic>
+__global__ void joint_kv_kernel(ConvPlane key, ConvPlane value, float scale,
+                                const __grid_constant__ JointConvArgs rows) {
+    const auto& row = rows.row[blockIdx.y];
+    const auto p    = blockIdx.z ? value : key;
+    const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, c = blockIdx.x * 32 + lane;
+    const int n = row.columns;
+    const ConvRing ring(row.state, 0, n);
+    const int h     = blockIdx.z * 1024 + c;
+    const int first = row.first;
+    const float w0 = p.weight[4 * c], w1 = p.weight[4 * c + 1], w2 = p.weight[4 * c + 2],
+                w3 = p.weight[4 * c + 3];
+    const int base = warp * Step;
+    float x[Step + 3];
+    // Load every local strip including the three-column halo. A
+    // short prompt can have idle warps but all meet at the barrier.
+#pragma unroll
+    for (int i = 0; i < Step + 3; i++) {
+        const int t = base + i - 3;
+        x[i]        = t < 0 ? ring.read(t, h) : t < n ? bf(p.data, (first + t) * 1024 + c) : 0.f;
+    }
+    __syncthreads();
+#pragma unroll
+    for (int i = 0; i < Step; i++) {
+        const int t = base + i;
+        if (t >= n) break;
+        const int col  = first + t;
+        const float u0 = x[i], u1 = x[i + 1], u2 = x[i + 2], xt = x[i + 3];
+        float y = xt + w0 * u0 + w1 * u1 + w2 * u2 + w3 * xt;
+        if constexpr (Dynamic) {
+            const int a = 4 * (col * 8 + c / 128);
+            y += bf(p.taps, a) * xt + bf(p.taps, a + 1) * u2 + bf(p.taps, a + 2) * u1 +
+                 bf(p.taps, a + 3) * u0;
+        }
+        p.data[col * 1024 + c] = __float2bfloat16(y * scale);
+        if (ring.whole || t >= n - 3) ring.write(t, h, xt);
+    }
+}
+} // namespace
+
+bool try_inkling2_joint_kv(Tensor& key, const Tensor& key_weight, const Tensor& key_taps,
+                           Tensor& value, const Tensor& value_weight, const Tensor& value_taps,
+                           std::span<const Inkling2KvPrompt> prompts, cudaStream_t stream) {
+    const bool dynamic = key_taps.data != nullptr;
+    if (prompts.size() < 4 || prompts.size() > 8 || key.ne[0] != 1024 || value.ne[0] != 1024 ||
+        key.ne[2] != 1 || value.ne[2] != 1 || key.ne[3] != 1 || value.ne[3] != 1 ||
+        dynamic != (value_taps.data != nullptr) || overlaps(key, value))
+        return false;
+    JointConvArgs args{};
+    int i = 0, total = 0, widest = 0;
+    for (const auto& prompt : prompts) {
+        const int n    = prompt.columns;
+        const auto& st = prompt.state;
+        if (n < 8 || n > 128 || st.stride < 2048 || !st.data || !st.positions || st.stored ||
+            st.rows < 4 || (st.rows & (st.rows - 1)) != 0)
+            return false;
+        args.row[i++] = {st, total, n};
+        total += n;
+        widest = std::max(widest, n);
+    }
+    if (2 * total < i * widest || key.ne[1] != total || value.ne[1] != total) return false;
+    const auto plane = [&](Tensor& x, const Tensor& w, const Tensor& taps, int offset) {
+        check_conv(x, w, taps, 8, args.row[0].state.from(offset), x, nullptr);
+        return ConvPlane{static_cast<__nv_bfloat16*>(x.data),
+                         static_cast<const float*>(w.data),
+                         static_cast<const __nv_bfloat16*>(taps.data),
+                         {}};
+    };
+    const ConvPlane k = plane(key, key_weight, key_taps, 0),
+                    v = plane(value, value_weight, value_taps, 1024);
+    const float scale = 1.f / std::sqrt(dynamic ? 9.f : 5.f);
+    const dim3 grid(32, i, 2);
+    const auto launch = [&]<int Step>() {
+        const int threads = ((widest + Step - 1) / Step) * 32;
+        if (dynamic)
+            joint_kv_kernel<Step, true><<<grid, threads, 0, stream>>>(k, v, scale, args);
+        else
+            joint_kv_kernel<Step, false><<<grid, threads, 0, stream>>>(k, v, scale, args);
+    };
+    if (widest <= 32)
+        launch.template operator()<4>();
+    else
+        launch.template operator()<8>();
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
 void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& gain,
                       const Tensor& forget, Tensor& out, cudaStream_t stream) {
     const char* op = "inkling2_control";
