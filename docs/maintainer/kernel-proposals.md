@@ -10266,6 +10266,31 @@ relocated banks, split K or the price model.
 - **Measured.** Final operator comparison across 4 boards in the selected regime,
   1.202x, 1834/1834 at 1.05x or better, 0 below 1.0x, minimum 1.091x. The weakest cell was RTX 4070 Ti active2 K=14336, rows=8.
 
+### Merge bounded per-group alternatives for a narrow speculative readback
+
+- **Regime.** Explicitly requested 2 to 5 alternative raw logprobs on 1 to 16 speculative
+  columns and finite BF16 vocabularies at 131072 through 262144. Include larger grids, larger
+  ranks, short vocabularies, ties, NaN and infinity controls.
+- **Counted law.** The present top-three-per-stripe approach has a certified fast path and
+  sometimes falls back to multiple 1024-thread passes. For K of 2..5 partition the warp tree
+  into 8 or 4 exact subtrees, each returning K ranked ids and two FP32 accumulators. The request
+  output can store those ids directly. A last warp merges the lists by id and score while
+  completing the original normalizer tree. Keep the prior zero and singleton routes.
+- **Prediction.** Aim at 3x for small alternate counts through more independent CTAs, especially
+  in difficult rank layouts. The second launch may offset this gain.
+- **Check.** Check every used id, value and sampled probability exactly across both routes.
+  Confirm all against an independent CPU FP64 oracle, test extreme and repeated scores,
+  clustered winners and dirty guards. Require exact results and a conservative gain of 5% across
+  the primary grid on at least two GPUs. Reject repeatable control regressions above 2% in the
+  aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 48.231 to 24.458 us, 1.973x paired and 1.968x
+  against the faster stock repeat. 685/700 primary cells reached 1.05x, 15 were slower. The
+  lowest primary ratio was 0.862x on RTX 3060 at `262144_3_16_0_0`. Other confirmation groups
+  include rank 1.000x paired and 0.998x strict (484/690 slower, minimum 0.990x), short 1.000x
+  paired and 0.994x strict (114/180 slower, minimum 0.964x), special 2.528x paired and 2.523x
+  strict (0/1800 slower, minimum 1.085x), wide 1.000x paired and 0.998x strict (152/200
+  slower, minimum 0.988x).
+
 ### Merge short speculative groups with eight-lane subgroups
 
 - **Regime.** BF16 speculative group finalization, WS23d geometry in the December register, 1 or
