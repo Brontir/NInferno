@@ -2481,6 +2481,27 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   - sm_120a, with no spill: 3 % fewer instructions and 8 % less time at 0.38 waves, a dependent-chain reading not counted here.
   - No measured term explains the classic tiles' losses on sm_86 / sm_120a. The entry claims no law for them, which is why the proposal is removed and not narrowed into a variant.
 
+### Read a complete Mamba2 convolution stencil before computing its outputs
+
+Short Nemotron convolutions read projected values in variable loops and channel weights in four scalar loads with stride four. Try loading each stencil in one packet, staging consecutive columns together and splitting work by time for verification. Keep the tap order, PDL release and wait, and BF16 conversion. Expect over 1.15x on 4–12 tokens per row. Gate on alignment, no split of mutable inputs and independent output, record and window checks. Test single-column decode and longer prompts as controls.
+
+Compare output bits against stock, check every element against a host four-tap FMA and exponential reference with 0.008 times max(1, absolute reference) tolerance, and compare the entire state and optional raw record bytewise against CPU copies. Test with and without bias, permuted slots, a padded projection and one to eight sequences. Each arm starts from a restored state for validation. Timed replay advances the rolling history. It measures the convolution alone with PDL helpers stubbed. PDL overlap with the neighboring projection and scan remains unmeasured.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 3.769 | 3.163 | 1.192× | 886/960 | 12 | 0.980× |
+| RTX 3080 | 2.750 | 2.229 | 1.234× | 947/960 | 1 | 0.981× |
+| RTX 4060 Ti | 2.566 | 2.121 | 1.210× | 943/960 | 0 | 1.014× |
+| RTX 5080 | 2.165 | 1.637 | 1.322× | 958/960 | 0 | 1.028× |
+| RTX 5090 | 2.150 | 1.596 | 1.347× | 959/960 | 0 | 1.042× |
+| All | 2.621 | 2.081 | 1.259× | 4693/4800 | 13 | 0.980× |
+
+Key fields are tokens per sequence, channels, batch, recording enabled and bias enabled. The harness uses the production kernel body with a renamed scalar conversion helper. All lengths in the proposed interval are included.
+
+CUDA 12.8.93. Isolated operators from `016320005cffdffbe23c87a0277f0f85c59404f3` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. CUDA events bracket graph replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 224711 and 11 pairs. The lowest primary ratio is on RTX 3060 at `12-10240-8-0-0`.
+
+My initial four-column split attempt on lengths 4–15 gave 2.443 to 2.236 µs, 1.092×, 424/720 at 1.05× or better, 191 slower, minimum 0.670×. An eight-column alternative at 16+ gave 5.400 to 4.894 µs, 1.103×, 215/400 at 1.05× or better, 65 slower, minimum 0.812×. Splitting already short rows showed regressions. Instead the one-stencil version tested on lengths 1–15 gave 2.489 to 1.971 µs, 1.263×, 952/960 at 1.05× or better, 0 slower, minimum 1.016×. The larger five-GPU confirmation above uses a separate seed and the final template. It includes the slower cases, especially at larger batches.
+
 ### S. The vector family's few-row int8 MMA tile, `ggml_vec.mma` (#1162): built before its entry
 - **Process breach, stated first.** The kernel (PR #1188) was built and timed before this entry
   existed (codex review of #1188, AGENTS.md). No time prediction was frozen before its grids, so
