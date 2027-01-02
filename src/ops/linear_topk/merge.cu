@@ -69,6 +69,50 @@ __launch_bounds__(Wide ? kMergeThreads * 2 : kMergeThreads, 2) void linear_topk_
     }
 }
 
+// Every projected group contains descending BF16 scores over a
+// separate row range. Equal scores are in id order across the
+// concatenated lists. The input position is a lossless tie break.
+__global__ __launch_bounds__(512) void projected_shortlist(const std::uint64_t* input, int* ids,
+                                                           float* scores, int groups,
+                                                           const int* id_map, int rows) {
+    static_assert(kLinearTopK == 16);
+    constexpr int threads = 512;
+    constexpr int pairs   = 2048 / threads;
+    __shared__ unsigned scratch[2 * threads];
+
+    const auto column = static_cast<std::int64_t>(blockIdx.x);
+    const auto* src   = input + column * groups * kLinearTopK;
+    const int tid     = threadIdx.x;
+    const int rank    = tid & 15;
+    auto read         = [&](int g, int r) {
+        if (g >= groups) return 0u;
+        const int pos  = g * kLinearTopK + r;
+        const auto key = src[pos];
+
+        return key == 0 ? 0u : (static_cast<unsigned>(key >> 32) & 0xffff0000u) | (0xffffu - pos);
+    };
+    unsigned lists[pairs];
+#pragma unroll
+    for (int p = 0; p < pairs; p++) {
+        const int g      = (tid / 16 + p * (threads / 16)) * 2;
+        const unsigned a = read(g, rank), b = read(g + 1, 15 - rank);
+        lists[p] = max(a, b);
+    }
+    const auto combine = [](unsigned first, unsigned second) {
+        const auto a = top16::finish(first), b = top16::finish<true>(second);
+        return max(a, b);
+    };
+    auto v = combine(lists[0], lists[1]);
+    if constexpr (pairs == 4) v = combine(v, combine(lists[2], lists[3]));
+    v = top16::reduce<threads / 16>(top16::finish(v), scratch);
+    if (tid >= 16) return;
+    const auto index = column * 16 + tid;
+    const auto key   = src[~v & 4095u];
+    const int id     = id_from_order_key(key);
+    ids[index]       = id_map && id >= 0 && id < rows ? id_map[id] : id;
+    scores[index]    = score_from_order_key(key);
+}
+
 } // namespace
 
 void linear_topk_merge_launch(const LinearTopKWorkspace& workspace, Tensor& candidate_ids,
@@ -78,6 +122,14 @@ void linear_topk_merge_launch(const LinearTopKWorkspace& workspace, Tensor& cand
     auto* alternate = static_cast<std::uint64_t*>(workspace.secondary_keys.data);
     int groups      = workspace.producer_groups;
     bool sorted     = workspace.rows_per_producer != kLinearTopKDirectRows;
+    if (workspace.rows_per_producer == kLinearTopKProjectedRows && groups > 64 && groups <= 256) {
+        projected_shortlist<<<workspace.columns, 512, 0, stream>>>(
+            input, static_cast<int*>(candidate_ids.data),
+            static_cast<float*>(candidate_scores.data), groups,
+            id_map ? static_cast<const int*>(id_map->data) : nullptr, id_map ? id_map->ne[0] : 0);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     // The stream orders the levels. Once a level has consumed its input that
     // storage is free for the following level, including for very wide heads.
     // With 33..64 lists left, two 256-thread blocks and a final merge
