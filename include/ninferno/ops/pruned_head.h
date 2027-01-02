@@ -73,8 +73,8 @@ struct HeadBoundBytes {
     const std::size_t each = aligned(static_cast<std::size_t>(rows) * 4); // FP32 or int32 a row
     return {.copy   = aligned(head_copy_geometry(rows, k).bytes),
             .errors = each,
-            // Three numbers for each of three widths and a count; |h| and the bar of a column; the rows kept; the turns'
-            // best rows.
+            // Three numbers for each of three widths, and a count; |h| and the bar of a column; the
+            // rows kept; the turns' best rows.
             .scratch = 256 + kPrunedHeadColumns * 8 + each +
                        static_cast<std::size_t>(head_bound_turns(rows)) * kPrunedHeadColumns * 4};
 }
