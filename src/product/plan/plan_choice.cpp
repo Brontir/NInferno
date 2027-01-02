@@ -867,7 +867,7 @@ std::string offload_for_price(const StartPlan& whole, const StartPlan& offloaded
 }
 
 std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
-                                              const DryRunInputs& asked, const ChoicePins& pins,
+                                              const DryRunInputs& weighed, const ChoicePins& pins,
                                               const std::string& label, OwnContext memory,
                                               bool row_tier) {
     if (!facts.model.known()) { return std::nullopt; }
@@ -877,7 +877,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     // The KV codec, activations and state change the output bytes: the choice reads an idle card of
     // the device's class, never the free memory now (another process's share); the start's ladder
     // still takes the rung the free memory allows (docs/maintainer/deterministic-decisions.md).
-    DryRunInputs inputs = asked;
+    DryRunInputs inputs = weighed;
     std::optional<SpeculationSubject> bounded;
     if (inputs.subject != nullptr) {
         bounded = subject_by_memory(*inputs.subject, facts.model, inputs.device, inputs.options,
