@@ -313,6 +313,45 @@ int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed, bool in
     return failures;
 }
 
+int capture_conv_case(int a, int b, int rows) {
+    constexpr int first = 43, c = 2304;
+    const int tokens = first + a + b, n = c * tokens;
+    const auto values = bf16_values(n, 819u, -1.f, 1.f);
+    auto x = to_device_bf16(values), residual = to_device_bf16(bf16_values(n, 820u, -1.f, 1.f));
+    std::vector<float> gains(4 * c);
+    fill_uniform(gains, 821u, -0.5f, 0.5f);
+    auto w = to_device_f32(gains);
+    Tensor input(x.p, DType::BF16, {c, tokens}), r(residual.p, DType::BF16, {c, tokens}),
+        weight(w.p, DType::FP32, {4, c});
+    DeviceBuffer result(2 * n), baseline(2 * n);
+    Tensor y(result.p, DType::BF16, {c, tokens}), z(baseline.p, DType::BF16, {c, tokens});
+    const auto pos = conv_positions({61}, tokens);
+    ConvRings sa(c, rows, 3, 822u), sb(c, rows, 3, 822u);
+    ops::Inkling2Capture cuts[3]{};
+    int offset = 0, i = 0;
+    for (int width : {first, a, b}) {
+        if (!width) break;
+        auto st = sa.state(pos).from(i * c * rows);
+        st.positions += offset;
+        cuts[i] = {st, width};
+        if (i > 0)
+            std::copy_n(sa.values.begin() + (i - 1) * c * rows, c * rows,
+                        sa.values.begin() + i * c * rows);
+        sa.advance(i, 61 + offset, width, width, values.data() + c * offset);
+        offset += width;
+        ++i;
+    }
+    // Full-span arithmetic is independent of the stops.
+    auto all = sb.state(pos);
+    ops::inkling2_conv(input, weight, {}, 1, all, z, nullptr, &r);
+    const std::span<const ops::Inkling2Capture> pieces(cuts, static_cast<std::size_t>(i));
+    if (ops::try_inkling2_capture_conv(input, weight, r, pieces, input, nullptr)) return 1;
+    if (!ops::try_inkling2_capture_conv(input, weight, r, pieces, y, nullptr)) return 1;
+    cuda_synchronize();
+    return int(from_device<std::uint16_t>(result, n) != from_device<std::uint16_t>(baseline, n)) +
+           sa.verify("inkling2 retained histories");
+}
+
 int conv_add_case(int tokens, bool in_place, int rows) {
     constexpr int channels = 2304;
     const int count        = tokens * channels;
@@ -1240,6 +1279,10 @@ int main() {
     failures += depth_mix_case(2304, 385, 3, 1, 92u);
     failures += depth_mix_case(3072, 385, 8, 1, 93u);
     for (int t = 1; t <= 9; ++t) failures += controller_down_case(4608, 64, t);
+    for (int rows : {4, 8, 16, 32}) {
+        failures += capture_conv_case(1, 2, rows);
+        failures += capture_conv_case(13, 0, rows);
+    }
     failures += controller_down_case(4576, 64, 4);
     failures += controller_down_case(4640, 64, 3);
     failures += controller_down_case(4608, 48, 2);

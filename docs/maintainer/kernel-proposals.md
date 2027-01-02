@@ -6557,6 +6557,26 @@ Mistral 5 Nano entry repeats BF16 embeddings across FP32 streams. The flattened 
 
 Measured against 09c65fda6 on generated inputs. All / 2.045 / 1.780 / 1.149× / 2738/3168 / 19 / 0.958× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The paired load screen slowed some small grids on Blackwell. Single-element lanes keep the original conversion. This entry kernel runs once per input call. Its isolated gain carries less weight than a per-layer improvement.
 
+### Reconstruct Inkling residual histories at capture boundaries in one pass
+
+- **Regime.** Joined Inkling 2 prefill with a 2304-wide out-of-place residual filter and one or two capture frontiers. First piece at least eight tokens and at least the ring length, ring 4 to 32 rows, span at most 2048 tokens. Aim at 3x on two frontiers for short prompts through 256 columns, keep every shape including longer tails and controls. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The floor for three pieces is three wide filters plus two strided copies. Replace these by independent eight-column strips on the immutable projection and one CTA per 128 channels and ring row reconstructing both later histories. Keep the first ring in the first strip as in the original tiled branch. Preserve the BF16 boundary before adding the residual.
+- **Prediction.** 0.3 to 0.6 of the short three-piece sequence and 0.5 to 0.95 across all active spans. Test shorter initial pieces, larger rings and longer spans on fallback. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1328 target cases, median stage time moved from
+  10.0053 to 4.7787 us. The geometric mean paired speedup was 1.875x.
+  The confirmation ranged from 1.519x to 2.124x per GPU.
+  1307 cases cleared 1.05x, 0 lost and the weakest reached 1.019x.
+  Both arms passed the independent reference and byte checks.
+  On short prompts across two capture frontiers the confirmation measured 2.565x over 264 cases.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.

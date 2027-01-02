@@ -221,6 +221,28 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     const auto filter = [&](const Tensor& x, const Tensor& weight, std::int32_t slot,
                             std::int32_t offset, const Tensor& to, const Tensor* residual) {
         for (const Span& span : spans) {
+            if (residual && span.pieces.size() >= 2 && span.pieces.size() <= 3) {
+                ops::Inkling2Capture cuts[3]{};
+                int count = 0;
+                for (const Piece& piece : span.pieces) {
+                    auto state = conv_at(piece, slot, offset);
+                    if (!state.data || piece.slot < 0) {
+                        count = 0;
+                        break;
+                    }
+                    // The host and the device slot select the same ring.
+                    state.data =
+                        static_cast<__nv_bfloat16*>(state.data) + state.slot_stride * piece.slot;
+                    state.slots   = nullptr;
+                    cuts[count++] = {state, piece.columns};
+                }
+                Tensor result = columns_of(to, H, span.first, span.columns);
+                if (ops::try_inkling2_capture_conv(
+                        columns_of(x, H, span.first, span.columns), weight,
+                        columns_of(*residual, H, span.first, span.columns),
+                        {cuts, static_cast<std::size_t>(count)}, result, s))
+                    continue;
+            }
             by_piece(span, slot, offset, H, [&](const Piece& piece) {
                 const std::int32_t T = whole ? span.row_tokens : piece.columns;
                 const Tensor in      = columns_of(x, H, piece.first, T);
