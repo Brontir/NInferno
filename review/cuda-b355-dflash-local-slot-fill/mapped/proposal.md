@@ -1,0 +1,16 @@
+### Move short DFlash host checkpoints as complete layer groups
+
+- **Regime.** Qwen device StateImage save and restore of the DFlash
+  local context, five sliding layers with two or eight D128 heads.
+  A short prefix asks for K/V × layers × boxes small pitched DMA
+  transfers. The full planes and GDN state have different costs.
+- **Prediction.** Retain all layouts, read or write mapped prefixes
+  in one grid, leave larger transfers on the copy engine. Include
+  the host mapping query in time. Target 3× on prefixes of up to
+  128 rows, with latency to completion at the stream boundary.
+  Measure the DFlash local component alone in both directions with
+  registered and driver-allocated pins. No change to planning.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean of at least 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
