@@ -319,9 +319,7 @@ public:
         const auto settle = [&] {
             gain_left = 0;
             for (const IdentityRoot& root : roots) {
-                if (!root.expandable || root.lower_bound_ns >= incumbent.cost.total_ns) {
-                    continue;
-                }
+                if (!root.expandable || root.lower_bound_ns > incumbent.cost.total_ns) { continue; }
                 const auto& least = least_loss[root.candidate_index];
                 if (!least || incumbent.cost.future_loss_ns > *least) {
                     gain_left = std::numeric_limits<std::uint64_t>::max();
@@ -726,7 +724,7 @@ public:
             for (auto& path : paths) {
                 if (!path.cursor && next_path < 2U * order.size() && !scanning()) {
                     const auto candidate = order[next_path / 2];
-                    if (identity_costs_[candidate].lower_bound_ns >= incumbent.cost.total_ns) {
+                    if (identity_costs_[candidate].lower_bound_ns > incumbent.cost.total_ns) {
                         ++next_path;
                         continue;
                     }
