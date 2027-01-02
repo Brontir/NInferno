@@ -49,6 +49,7 @@
 #include "spec/moe_spread.h"
 #include "spec/proposal_rows.h"
 
+#include <algorithm>
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
@@ -103,7 +104,18 @@ struct LinearGroup {
 // name this build does not know.
 [[nodiscard]] std::optional<QType> format_of_facts(std::string_view format);
 
-// One pass's weights: its dense part (read once whatever the rows) and its routed experts.
+// The layers a looped model's pass runs more than once (Inkling 2's core).
+struct LayerLoop {
+    std::int64_t first = 0, end = 0;
+    std::int32_t passes = 1;
+
+    [[nodiscard]] std::int32_t runs(std::int64_t layer) const noexcept {
+        return layer >= first && layer < end ? std::max(1, passes) : 1;
+    }
+};
+
+// One pass's weights: its dense part (read once whatever the rows) and its routed experts. A looped
+// layer's dense weights and matrices count once a run of it.
 struct PassFacts {
     double bytes              = 0; // dense weights' bytes (layers, output head), as stored
     double params             = 0; // their parameters
@@ -115,6 +127,9 @@ struct PassFacts {
     // columns of each one's output projection.
     double recurrent = 0;
     std::vector<LinearGroup> linears; // its linears (empty: facts written before they were listed)
+    // The runs of the layers with experts over those layers, 1 without a loop. The experts' bytes
+    // and parameters here are the stored ones, by which a cache holds its share of them.
+    double expert_runs = 1;
 
     friend bool operator==(const PassFacts&, const PassFacts&) = default;
 };
