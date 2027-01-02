@@ -1906,8 +1906,8 @@ private:
         }
         if (read_alone != 0 && read_alone <= kShortPromptTokens &&
             instance_.program->prompt_states_on_host()) {
-            joint_prompts_pay_ = joint_prompts_pay(resources_.cost_model(),
-                                                   instance_.program->state_copy_work(), unit_ns);
+            joint_prompts_pay_ = joint_prompts_pay(
+                resources_.state_copy_ns(instance_.program->state_copy_work()), unit_ns);
         }
         // A call's fixed cost hides what the few tokens of a prompt's tail take.
         constexpr std::uint64_t kTailTokens = 64;

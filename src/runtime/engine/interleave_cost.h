@@ -178,15 +178,12 @@ inline constexpr std::uint64_t kJointPromptWaitNs = 5'000'000;
 
 // Whether prompts whose states are kept on the host wait to be read together. Each fetches one and
 // leaves one. A call of one prompt hides the next one's copies behind its own work, and prompts
-// that wait for one another's do not. `call_ns`: what a short prompt's own call last took (0: none
-// was timed), nearly all of it the read of the weights that sharing saves. Twice the copies, for
-// they are a price and the call is a time.
-[[nodiscard]] inline bool joint_prompts_pay(const ContextMachineCostModel& model,
-                                            TransferWork state, std::uint64_t call_ns) noexcept {
-    const std::uint64_t copies =
-        interleave_detail::add(model.transfer_ns(ContextTransferDirection::HostToDevice, state),
-                               model.transfer_ns(ContextTransferDirection::DeviceToHost, state));
-    return interleave_detail::mul(copies, 2) <= call_ns;
+// that wait for one another's do not. `copy_ns`: one such copy. `call_ns`: what a short prompt's
+// own call last took (0: none was timed), nearly all of it the read of the weights that sharing
+// saves. With a call of 1.2 to 1.6 times the two copies apart was still 8 % faster, with one of 6
+// times together 68 % (decision 498), so a call has to be worth them twice.
+[[nodiscard]] inline bool joint_prompts_pay(std::uint64_t copy_ns, std::uint64_t call_ns) noexcept {
+    return interleave_detail::mul(copy_ns, 4) <= call_ns;
 }
 
 // The widest call that tells it, in tokens.
