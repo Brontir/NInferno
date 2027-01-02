@@ -467,6 +467,42 @@ sampling_store_group_topk(unsigned long long (&keys)[kSamplerGroupItemsPerThread
     }
 }
 
+// With only a token mask the sole replacement score is minus infinity,
+// exactly representable in BF16. Keep padding separate from all real ids.
+__device__ __forceinline__ void sampling_store_masked_tile(const __nv_bfloat16* logits, int vocab,
+                                                           int start, int cap,
+                                                           const std::uint32_t* stage,
+                                                           SamplingWorkspace workspace, int col,
+                                                           int partial, bool packed_singleton,
+                                                           SamplingPartialTopKStorage& storage) {
+    unsigned keys[kSamplerItemsPerThread];
+#pragma unroll
+    for (int i = 0; i < kSamplerItemsPerThread; ++i) {
+        const int local = threadIdx.x + i * kSamplerBlock;
+        const int v     = start + local;
+        keys[i]         = 0u;
+        if (v < vocab) {
+            const bool live  = (stage[local >> 5] & (1u << (local & 31))) != 0;
+            const auto raw   = live ? logits[v] : __ushort_as_bfloat16(0xff80u);
+            const auto score = (__bfloat16_as_ushort(raw) & 0x7fffu) > 0x7f80u
+                                   ? __ushort_as_bfloat16(0xff80u)
+                                   : raw;
+            keys[i]          = sampling_bf16_tile_sort_key(score, local);
+        }
+    }
+    if (cap == 1) {
+        const auto best = sampling_tile_max(max(keys[0], keys[1]), storage.bf16);
+        if (threadIdx.x == 0) {
+            const int off               = packed_singleton
+                                              ? sampling_partial_offset(workspace, col, 0, 0) + partial
+                                              : sampling_partial_offset(workspace, col, partial, 0);
+            workspace.partial_keys[off] = sampling_expand_bf16_tile_sort_key(best, start);
+        }
+        return;
+    }
+    sampling_store_tile(keys, cap, start, workspace, col, partial, storage.bf16);
+}
+
 __device__ __forceinline__ int sampling_dist_offset(int col, int j) {
     return col * kSamplerCandidateCap + j;
 }

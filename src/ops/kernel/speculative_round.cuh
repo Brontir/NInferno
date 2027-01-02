@@ -663,6 +663,11 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
         }
         stage = mask_stage;
     }
+    if (stage != nullptr && !sampling_has_penalties(cfg)) {
+        sampling_store_masked_tile(logits + base, token_domain, tile_start, cap, stage, workspace,
+                                   col, partial, false, topk_storage);
+        return;
+    }
     // The round's tokens before column col are the first `col` drafts (see accept loop), and in a
     // side column the chain through its parent and its own token; applying the penalties before
     // top-k selection lets them change the candidate set, not just the post-truncation
