@@ -141,6 +141,25 @@ void inkling2_moe_conv(const Tensor& x, const MoeWeights& weights, const MoeConf
                        const Inkling2ConvState& state, const Tensor& residual, Tensor& out,
                        cudaStream_t stream);
 
+/// A complete prompt split by one or two cache captures. Each state
+/// names one distinct, preselected ring (data already addresses its
+/// selected slot, no slots or stored pointers). Positions follow each
+/// other through all pieces. Piece 0 reads its original state and each
+/// next piece starts with the entire preceding result, including rows
+/// that neither piece updates.
+struct Inkling2Capture {
+    Inkling2ConvState state;
+    std::int32_t columns;
+};
+
+/// One static residual convolution on disjoint BF16 [C,T] planes,
+/// producing the same history at every cut as serial inkling2_conv
+/// calls. On refusal neither output nor any history is written.
+[[nodiscard]] bool try_inkling2_capture_conv(const Tensor& x, const Tensor& weight,
+                                             const Tensor& residual,
+                                             std::span<const Inkling2Capture> cuts, Tensor& out,
+                                             cudaStream_t stream);
+
 // Two in-place convolutions with the same shape and tap mode. The K and V
 // planes, including their histories, must be disjoint.
 void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key_taps,

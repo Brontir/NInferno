@@ -2243,6 +2243,96 @@ void inkling2_control(const Tensor& cur, const Tensor& message, const Tensor& ga
     CUDA_CHECK(cudaGetLastError());
 }
 
+namespace {
+struct CaptureGrid {
+    Inkling2ConvState initial;
+    __nv_bfloat16* ring[2];
+    std::int64_t stride[2];
+    int end[3];
+    int tokens;
+};
+
+// The first tile both reads and commits the initial ring. Later
+// tiles read only the source projection, even across a checkpoint.
+// Each extra CTA owns one physical ring row for both later stops.
+template <int Step>
+__global__ void capture_conv_kernel(const __nv_bfloat16* x, const float* w,
+                                    const __nv_bfloat16* skip, __nv_bfloat16* out, int channels,
+                                    float scale, const __grid_constant__ CaptureGrid p) {
+    const int tiles = (p.tokens + Step - 1) / Step;
+    if (int(blockIdx.z) < tiles) {
+        // The first piece and the full span both wrap. Only tile
+        // zero can write history. Keep its tail at the first cut.
+        const int stop = blockIdx.z ? p.tokens : p.end[0];
+        apply_conv<Step, false, true, true>(x, w, nullptr, 1, p.initial, out, channels, stop, scale,
+                                            skip);
+        return;
+    }
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= channels) return;
+    const int r = blockIdx.z - tiles, mask = p.initial.rows - 1, origin = p.initial.positions[0];
+    const auto lag   = [&](int end) { return ((origin - r) + (end - 1)) & mask; };
+    const auto input = [&](int t) {
+        return __float2bfloat16(bf(x, std::int64_t(t) * channels + c));
+    };
+    // Rows changed concurrently by tile zero come from x. Do not
+    // touch their ring cells, even when forwarding them unchanged.
+    const int tail = lag(p.end[0]);
+    __nv_bfloat16 value;
+    if (tail < 3)
+        value = input(p.end[0] - 1 - tail);
+    else
+        value = static_cast<const __nv_bfloat16*>(p.initial.data)[r * p.initial.stride + c];
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        if (!p.ring[j]) break;
+        const int end = p.end[j + 1], length = end - p.end[j];
+        const int row = lag(end);
+        if (row < (length + 3 <= p.initial.rows ? length : 3)) value = input(end - 1 - row);
+        p.ring[j][r * p.stride[j] + c] = value;
+    }
+}
+
+} // namespace
+
+bool try_inkling2_capture_conv(const Tensor& x, const Tensor& weight, const Tensor& residual,
+                               std::span<const Inkling2Capture> cuts, Tensor& out,
+                               cudaStream_t stream) {
+    constexpr int step = 8, threads = 128;
+    const int tokens = x.ne[1], channels = x.ne[0];
+    if (cuts.size() < 2 || cuts.size() > 3 || channels != 2304 || tokens < 1 || tokens > 2048 ||
+        x.ne[2] != 1 || overlaps(x, out) || overlaps(residual, out))
+        return false;
+    CaptureGrid grid{};
+    grid.tokens    = tokens;
+    grid.initial   = cuts.front().state;
+    const int rows = grid.initial.rows;
+    if (rows > 32 || cuts.front().columns < rows || cuts.front().columns < step) return false;
+    int seen = 0, i = 0;
+    for (const auto& part : cuts) {
+        const auto& st = part.state;
+        if (st.slots || st.stored || st.rows != rows || part.columns <= 0 ||
+            part.columns > tokens - seen)
+            return false;
+        check_conv(x, weight, {}, 1, st, out, &residual);
+        seen += part.columns;
+        grid.end[i] = seen;
+        if (i > 0) {
+            grid.ring[i - 1]   = static_cast<__nv_bfloat16*>(st.data);
+            grid.stride[i - 1] = st.stride;
+        }
+        ++i;
+    }
+    if (seen != tokens) return false;
+    const dim3 blocks((channels - 1) / threads + 1, 1, (tokens + step - 1) / step + rows);
+    capture_conv_kernel<step><<<blocks, threads, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(x.data), static_cast<const float*>(weight.data),
+        static_cast<const __nv_bfloat16*>(residual.data), static_cast<__nv_bfloat16*>(out.data),
+        channels, 1.0F / std::sqrt(5.0F), grid);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
 void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStream_t stream) {
     const char* op = "inkling2_norm_pair";
     need_bf16(a, op, "a");
