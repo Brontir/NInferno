@@ -6439,6 +6439,13 @@ shapes per board plus 100 correctness cases.
   paired and 1.081x strict (134/576 slower, minimum 0.857x), sparse 1.781x paired and 1.775x
   strict (0/810 slower, minimum 1.325x).
 
+### Qwen4 MTP prefix reuse bridge packet
+
+Before measuring on RTX 5090. The private endpoint, rewrite and shared-prefix paths feed one bridge column with a position, three rotary axes, one committed column and the state destination. Supply all six integers by value in one CUDA launch. Predict 3–6× for that complete eager metadata handoff over the existing three scalar launches and short host upload. Compare normal pageable triples and pinned triples with independent position, axes and slot values. Also compare using an already resident one. Reject any word or guard mismatch and report slower cases. The bridge runs at a prefix handoff, not on normal decode iterations. No projection speed prediction.
+
+Measured with two RTX 5090 hosts. 4.520 to 1.136 µs, strict 3.974x across 80
+cases, floor 3.812x, 80 at or above 1.05x, 0 slower.
+
 ### Publish rounded DFlash2 prefix keys and FP16 values directly to a BF16 ring
 
 In Qwen3.8 27B traces on five boards, the per-layer context path for

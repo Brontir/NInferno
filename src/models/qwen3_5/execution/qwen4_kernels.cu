@@ -399,6 +399,25 @@ __global__ void mtp_pack_kernel(const __nv_bfloat16* embedding, const __nv_bfloa
 
 } // namespace
 
+namespace {
+__global__ void bridge_inputs(int position, int x, int y, int z, int slot, int* at, int* axes,
+                              int* count, int* destination) {
+    *at          = position;
+    axes[0]      = x;
+    axes[1]      = y;
+    axes[2]      = z;
+    *count       = 1;
+    *destination = slot;
+}
+} // namespace
+
+void qwen4_bridge_inputs(int position, const int* rope, int slot, int* at, int* axes, int* count,
+                         int* destination, cudaStream_t stream) {
+    bridge_inputs<<<1, 1, 0, stream>>>(position, rope[0], rope[1], rope[2], slot, at, axes, count,
+                                       destination);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor& enorm,
                     const Tensor& hnorm, float eps, Tensor& out, cudaStream_t stream) {
     const int H = embedding.ne[0];

@@ -870,7 +870,7 @@ void TextContext::mtp_forward_batch(const Tensor& ids, const Tensor& hidden,
                                     ops::CausalAttentionExecutionEnvelope envelope,
                                     Tensor& mtp_hidden, int logits_column, Tensor* logits,
                                     Tensor* draft_token, const Tensor* explicit_rope_positions,
-                                    const Tensor* input_embeddings) {
+                                    const Tensor* input_embeddings, const BridgeInput* bridge) {
     if (batch_mtp_kv_ == nullptr) { throw std::runtime_error("MTP forward is not enabled"); }
     const int T = ids.ne[0];
     if (T <= 0 || static_cast<std::uint32_t>(T) > prefill_chunk_) {
@@ -906,11 +906,22 @@ void TextContext::mtp_forward_batch(const Tensor& ids, const Tensor& hidden,
     // Qwen4: the bridge's columns are the prompt's last tokens, committed.
     Tensor committed;
     Tensor slot;
+    if (bridge && (!config_.qwen4 || T != 1 || !explicit_rope_positions ||
+                   explicit_rope_positions->ne[1] != 3 || !bridge->axes)) {
+        throw std::invalid_argument("Qwen4 bridge requires one column and three axes");
+    }
     if (config_.qwen4) {
         committed = work_.alloc(DType::I32, {1});
-        ops::set_i32_scalar(committed, T, ctx_.stream);
         slot = work_.alloc(DType::I32, {1});
-        ops::set_i32_scalar(slot, linear_state_destination_slot_, ctx_.stream);
+        if (bridge) {
+            qwen4_bridge_inputs(
+                bridge->position, bridge->axes, linear_state_destination_slot_,
+                static_cast<int*>(positions.data), static_cast<int*>(rope_positions->data),
+                static_cast<int*>(committed.data), static_cast<int*>(slot.data), ctx_.stream);
+        } else {
+            ops::set_i32_scalar(committed, T, ctx_.stream);
+            ops::set_i32_scalar(slot, linear_state_destination_slot_, ctx_.stream);
+        }
     }
     ScopedValue<const Tensor*> commit_binding(q4_mtp_committed_,
                                               config_.qwen4 ? &committed : nullptr);
