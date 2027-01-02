@@ -6697,6 +6697,32 @@ control is excluded from all D256 speedup counts.
 - **Measured.** Final operator comparison across 4 boards in the selected regime,
   1.359x, 4057/4144 at 1.05x or better, 1 below 1.0x, minimum 0.987x. The weakest cell was RTX 4060 Ti top2f0 K=3584, rows=13.
 
+### Feed the sparse 257-row router from a private rotating K32 ring
+
+- **Regime.** The short BF16 MMA route (Qwen sparse prefill)
+  uses 48 KiB to double-buffer K256. Four warps share the
+  columns. Even a one-token tail pays for all 32 columns.
+- **Prediction.** Decouple the warp schedules with four, six or
+  eight K32 stages in 6–12 KiB, aligned for the paired activation
+  matrix load introduced by the prior router. Rotate each eight-
+  value sector to avoid bank conflicts. Expect at least 20% shorter
+  on underfilled grids. Test all three stock regions. Preserve the
+  contiguous K16 accumulation order, 257th gate score and padding.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Confirmation.** Keep eight K32 stages while all 17×ceil(T/8)
+  warp tiles fit on distinct SMs and within the first original
+  32-column block. Repeated reads past that point lost throughput.
+  Wider asynchronous slabs lost on a 4060 Ti. Check every width
+  through the cap using the original narrow and both long grids as
+  controls. The 4060 Ti has not yet run the K32 screen.
+- **Measured.** Final operator comparison across 7 boards in the selected regime,
+  1.398x, 160/160 at 1.05x or better, 0 below 1.0x, minimum 1.058x. The weakest cell was RTX 3090 activen1 K=2048, rows=25.
+- **Scope.** Selected widths from the ordinary Q8 prompt threshold
+  of 20 tokens gave 1.303x, 44/44 at 1.05x or better, 0 below 1.0x, minimum 1.058x. Preserve the short NVFP4 SIMT path.
+
 ### Split generic R64 rotation into eight-head tiles on short grids
 
 - **Regime.** Qwen3.8-Flash-Next uses 24 Q and 2 K heads at D256.
