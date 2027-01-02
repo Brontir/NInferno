@@ -3,7 +3,10 @@
 // made-up numbers; the facts themselves as a file states them. What the law is worth against the
 // stands' steps and rounds: tests/test_spec_step_exam.cpp. No GPU.
 #include "artifact/schema.h"
+#include "core/format_facts.h"
 #include "core/launch_facts.h"
+#include "ninferno/ops/head_copy_price.h"
+#include "ninferno/ops/pruned_head_rule.h"
 #include "spec/artifact_round_facts.h"
 #include "spec/manifest.h"
 #include "spec/moe_spread.h"
@@ -132,6 +135,86 @@ int main() {
         expect(near(*prices.matrices(1), one->matrices), "the matrices alone");
         expect(!prices.plain(0) && prices.plain(64) && !prices.plain(65),
                "priced to the widest token column");
+    }
+    // A BF16 output head (ops::head_call): a step of up to kPrunedHeadColumns rows reads the head's
+    // copy, a wider one and a drafter the head. So does a start without memory for the copy, in the
+    // modes it says, and an architecture without BF16 products.
+    {
+        sp::LinearGroup big{
+            .format = "bf16", .n = 128000, .k = 1024, .count = 1, .head = true, .a16 = true};
+        const auto step = [&](const sp::SpecConfig& runs, const sp::CardRates& on,
+                              std::int32_t streams) {
+            sp::RoundFacts own        = facts;
+            own.target.linears.back() = own.drafters["mtp"].head->linears.back() = big;
+            asked.clear();
+            return sp::StepPrices(own, on).terms(runs, {}, streams).value();
+        };
+        const auto read = [&](const char* format, std::int32_t rows) {
+            return std::ranges::find(asked, Asked{format, big.n, big.k, rows}) != asked.end();
+        };
+        constexpr std::int32_t kWidest = ninferno::ops::kPrunedHeadColumns;
+        static_assert(kWidest % 4 == 0);
+        step(config("mtp:3"), card, kWidest / 4);
+        expect(!read("bf16", kWidest) && read("bf16", kWidest / 4),
+               "the widest verify that leaves rows out reads the copy, its drafts the head");
+        step(config("mtp:3"), card, kWidest / 4 + 1);
+        expect(read("bf16", kWidest + 4), "a wider round reads the head");
+        const auto bounded = step(sp::SpecConfig{}, card, 2);
+        expect(!read("bf16", 2), "a plain step reads the copy");
+        for (const auto mode : {ninferno::ActivationMode::Fast, ninferno::ActivationMode::Exact}) {
+            sp::GpuKey start;
+            start.activations = mode;
+            expect((sp::card_rates(start).whole_heads == sp::ModeSet::every()) ==
+                       (mode == ninferno::ActivationMode::Exact),
+                   "a start under exact is priced with the whole head (#2721)");
+        }
+        sp::CardRates full = card;
+        full.whole_heads.add(sp::Mode::Mtp);
+        step(config("mtp:3"), full, 1);
+        expect(read("bf16", 4), "a start without memory for the copy");
+        step(sp::SpecConfig{}, full, 1);
+        expect(!read("bf16", 1), "which has it in another mode");
+        full.whole_heads.add(sp::Mode::None);
+        const auto whole  = step(sp::SpecConfig{}, full, 2);
+        const double head = toy_ns(big, 2) * 1e-9;
+        const double copy = ninferno::ops::head_copy_seconds(
+            ninferno::ops::head_copy_law(2), double(big.n), double(big.k), 2, card.sms,
+            card.clock_hz, card.dram_bytes_per_s);
+        expect(near(whole.matrices - bounded.matrices, head - copy) &&
+                   near(whole.launches, bounded.launches) && near(whole.row_work, bounded.row_work),
+               "the copy's seconds stand in the head's place");
+        // Sampled chats of a family whose bound keeps rows pay for them, and for no more than the
+        // whole head.
+        const auto keeping = [&](double keeps) {
+            sp::RoundFacts own        = facts;
+            own.target.linears.back() = big;
+            own.head_keeps            = keeps;
+            return sp::StepPrices(own, card).terms({}, {}, 2)->matrices - bounded.matrices;
+        };
+        const double lone = 1.5 * sp::head_kept_share(0.03, 2, 2) * head;
+        expect(near(keeping(0.03), lone, 1e-6) && near(keeping(10), head - copy, 1e-6),
+               "the rows a bound keeps, and the whole head at most");
+        expect(near(sp::head_kept_share(0.03, 4, 16), 1 - std::exp(-0.03 * 8)) &&
+                   sp::head_kept_share(0, 4, 16) == 0,
+               "requests read other rows, one request's rows much the same");
+        step(config("mtp:3"), sp::card_rates(75, 10, 1000000, 100), 1);
+        expect(read("bf16", 4), "an RTX 20 has no BF16 products");
+        // What the engine keeps beside a head holds what the rule says a call reads, and no less.
+        namespace ops     = ninferno::ops;
+        const auto verify = ops::head_call(ops::HeadPhase::Verify, ninferno::QType::BF16, big.n,
+                                           big.k, kWidest, true);
+        expect(verify.bound && verify.bytes == 128000ULL * (1024 / 64 * 50 + 4),
+               "the bytes of the copy and the rows' errors");
+        const auto drafts = ops::head_call(ops::HeadPhase::Drafter, ninferno::QType::BF16, big.n,
+                                           big.k, kWidest, true);
+        expect(!drafts.bound && drafts.bytes == 128000ULL * 1024 * 2, "a drafter's head");
+        big.format = "gguf:Q6_K";
+        step(config("mtp:3"), card, 1);
+        expect(read("gguf:Q6_K", 4), "a head that is no BF16");
+        big.format = "bf16";
+        big.n      = 8000;
+        step(config("mtp:3"), card, 1);
+        expect(read("bf16", 4), "a head of 16 MB");
     }
     // The control of a recurrent layer, two matrices of a row a head: one of the small kernels
     // beside the matrices up to kControlRows rows, two matrices past them and in the exact mode.
@@ -570,7 +653,8 @@ int main() {
         fp8.id     = "head";
         fp8.layout = "row_scale_v1";
         dir.objects.push_back(fp8);
-        dir.bindings["proposal/head"].parts.push_back({.object = {.index = 0}, .begin = 0, .end = 1});
+        dir.bindings["proposal/head"].parts.push_back(
+            {.object = {.index = 0}, .begin = 0, .end = 1});
         expect(sp::artifact_proposal_rows(dir).of("mtp") == 147456 &&
                    !sp::artifact_proposal_rows(dir).q4,
                "a head with no row views: MTP reads all its rows");
@@ -584,7 +668,8 @@ int main() {
         dir.bindings.clear();
         dir.objects.clear();
         dir.uses.erase({"proposal/head", "mtp/final_hidden"});
-        expect(sp::artifact_proposal_rows(dir).of("mtp") == 0, "a head not bound to MTP: its full head");
+        expect(sp::artifact_proposal_rows(dir).of("mtp") == 0,
+               "a head not bound to MTP: its full head");
         dir.components["text"].proposal.reset();
         expect(sp::artifact_proposal_rows(dir).empty(), "no proposal head: the full head");
     }
@@ -721,6 +806,18 @@ int main() {
                    "a gated attention's queries and gates are one matrix, its keys another");
             expect(held(t, "gguf:IQ4_XS") == Rows{{6, 2}}, "a SwiGLU's two matrices are two");
             expect(held(t, "gguf:IQ3_S") == Rows{{4, 2}}, "a delta net's two rates are two");
+            // A looped core (Inkling 2): a pass runs layer 0 three times, layer 1 once (#2700).
+            art::Directory looped                           = dir;
+            looped.components["text"].config["loop_config"] = {
+                {"core_start", 0}, {"core_end", 1}, {"num_passes", 3}};
+            const auto again = sp::artifact_round_facts(looped, separate);
+            expect(again && again->target.expert_runs == 3 && t.expert_runs == 1 &&
+                       again->target.expert_bytes == t.expert_bytes &&
+                       held(again->target, "gguf:IQ4_XS") == Rows{{6, 6}} &&
+                       held(again->target, "gguf:Q5_K") == Rows{{12, 1}} &&
+                       again->target.bytes > t.bytes && again->head == facts->head &&
+                       again->drafters == facts->drafters,
+                   "a looped layer's matrices count once a run, its experts are stored once");
             expect(held(t, "bf16") == Rows{{4, 1}},
                    "the one row that scores a shared expert is a vector");
             const auto parts = [](const sp::PassFacts& pass, sp::MoePart part) {

@@ -305,14 +305,20 @@ def linears(table: dict, wanted: tuple[str, ...], quant: str = "", head_rows: in
 
 # The output projection of a recurrent layer (gated delta net, Mamba2), whose input columns are the
 # layer's (round_cost.h PassFacts::recurrent).
-RECURRENT_OUT = re.compile(r"(\.ssm_out|\.linear_attn\.out_proj|\.mixer\.out_proj)\.weight$")
+RECURRENT_OUT = re.compile(r"(\.ssm_out|\.linear_attn\.out_proj|\.mixer\.out_proj)"
+                           r"\.(weight|qweight|weight_packed)$")
 
 
 def recurrent(table: dict, wanted: tuple[str, ...]) -> int:
     """The columns of the recurrent layers of a table's classes in `wanted`, summed over them."""
     gguf, nextn, blocks, _, _ = _layout(table)
-    return sum(int(dims[0] if gguf else dims[-1]) for name, (_, dims) in (table.get("shapes") or {}).items()
-               if RECURRENT_OUT.search(name) and tensor_class(name, gguf, nextn, blocks) in wanted)
+    method, columns = qweight_method(table.get("meta", {})), 0
+    for name, (fmt, dims) in (table.get("shapes") or {}).items():
+        if RECURRENT_OUT.search(name) and tensor_class(name, gguf, nextn, blocks) in wanted:
+            # Of the values: a packed weight's own shape counts its words or bytes.
+            shape = linear_shape(name, fmt, dims, table["elems"][name], method)
+            columns += shape[1] if shape else 0
+    return columns
 
 
 def pass_of(b, n, dense, routed, experts, used) -> dict:
@@ -376,6 +382,9 @@ def round_facts(pair: dict, tables: dict, registry: dict) -> dict | None:
     target = tables.get(pair["target_repo"])
     if target is None:
         return None
+    meta = target.get("meta", {})
+    if int(meta.get(f"{meta.get('general.architecture', '')}.loop.count", 1) or 1) > 1:
+        return None  # counts each layer once: a looped model's start reads its own file (#2700)
     b, n, experts, used = classes(target)
     out = {"target": with_linears(pass_of(b, n, ["body", "head"], ["experts"], experts, used),
                                   linears(target, ("body", "head", "experts")),

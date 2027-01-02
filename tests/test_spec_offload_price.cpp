@@ -11,6 +11,7 @@
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -441,6 +442,8 @@ int main() {
             {
                 Profile published = profile_of();
                 published.measurements.clear();
+                Profile said      = published; // its choices with what they gained
+                published.overall = published.thinking = published.non_thinking = {};
                 OffloadPrice all{.cache_fraction = 1, .plain_fraction = 1, .streams = 8};
                 OffloadPrice some   = price;
                 some.streams        = 8;
@@ -453,6 +456,54 @@ int main() {
                 expect(whole && tenth && half && std::abs(*whole - 1) < 1e-9 && *tenth < *half &&
                            *half < 1,
                        "a start of a profile without a plain measurement has a price");
+                // One that says what its choices gained is weighed with the misses (#2700).
+                for (Choice* c : {&said.overall, &said.thinking, &said.non_thinking}) {
+                    *c = {.config           = SpecConfig::parse("mtp:3"),
+                          .drafter          = "mtp",
+                          .tok_s            = 180,
+                          .plain_tok_s      = 100,
+                          .tokens_per_round = 2.9};
+                }
+                Profile few = said, most = said;
+                OffloadPrice nearly   = some;
+                nearly.cache_fraction = nearly.plain_fraction = 0.99;
+                nearly.streams = some.streams = 1;
+                expect(price_expert_offload(few, listed, card, some) &&
+                           !few.thinking.config.enabled() && !few.non_thinking.config.enabled(),
+                       "a published drafter whose rounds miss too many experts is left out");
+                expect(price_expert_offload(most, listed, card, nearly) &&
+                           most.thinking.config.label() == "mtp:3" &&
+                           most.non_thinking.config.label() == "mtp:3",
+                       "and kept where the cache holds nearly all of them");
+                expect(most.thinking.floor_tokens_per_round > 2.9 / 1.8,
+                       "the watchdog's floor has the misses of a round in it");
+                // The depths nobody published are compared by the card's price of their rounds.
+                said.round_price_one = {{"mtp:1", 1.25}, {"mtp:2", 1.45}, {"mtp:3", 1.61}};
+                std::set<std::int32_t> depths;
+                std::int32_t last = 3;
+                bool falls        = true;
+                for (int held = 99; held > 10; held -= 2) {
+                    Profile p         = said;
+                    OffloadPrice at   = nearly;
+                    at.cache_fraction = at.plain_fraction = held / 100.0;
+                    falls                = falls && price_expert_offload(p, listed, card, at);
+                    const std::int32_t k = p.thinking.config.k;
+                    falls                = falls && k <= last;
+                    last                 = k;
+                    depths.insert(k);
+                }
+                expect(falls && depths.contains(3) && depths.contains(0) && depths.size() > 2,
+                       "fewer experts in the cache, fewer drafts, and none in the end");
+                // Its answers drafted two where three had lost: no start gives them three.
+                Profile two      = said;
+                two.non_thinking = {.config           = SpecConfig::parse("mtp:2"),
+                                    .drafter          = "mtp",
+                                    .tok_s            = 160,
+                                    .plain_tok_s      = 100,
+                                    .tokens_per_round = 2.3};
+                expect(price_expert_offload(two, listed, card, nearly) &&
+                           two.non_thinking.config.k <= 2 && two.overall.config.k <= 2,
+                       "no kind of text drafts deeper than its own published depth");
             }
             const auto plain  = [](const Profile& p) {
                 double s = 0;
