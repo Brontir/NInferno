@@ -14,6 +14,32 @@
 
 namespace ninferno::models::qwen3_5::execution {
 namespace {
+__global__ void prompt_windows(const __grid_constant__ Qwen4PromptBorders borders, int count,
+                               int columns, const int* ids, int* context, int* slots) {
+    const int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i < count) slots[i] = borders.rows[i].slot;
+    if (i >= columns) return;
+    int b = 0;
+    while (b + 1 < count && i >= borders.rows[b].end) ++b;
+    const auto row = borders.rows[b];
+    const int n    = i - row.begin;
+    auto* out      = context + std::size_t(i) * 3;
+    out[0]         = ids[i];
+    out[1]         = n ? ids[i - 1] : row.previous;
+    out[2]         = n >= 2 ? ids[i - 2] : n ? row.previous : row.older;
+}
+} // namespace
+
+void qwen4_prompt_windows(const Qwen4PromptBorders& borders, int count, int columns, const int* ids,
+                          int* context, int* slots, cudaStream_t stream) {
+    if (count < 1 || count > 8 || columns < count)
+        throw std::invalid_argument("Qwen4: invalid prompt shape");
+    prompt_windows<<<(columns + 255) / 256, 256, 0, stream>>>(borders, count, columns, ids, context,
+                                                              slots);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+namespace {
 
 // The aux row of a slot (bytes from its start): the token history (2 I32), then from byte 256 the
 // tails' keys (layer l: 128 x 4 BF16 at 256 + 1024 l), then their positions (layer l: 3 I32 at

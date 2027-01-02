@@ -398,7 +398,8 @@ void TextContext::append_row_parts(const PrefillRow& row, std::int32_t column) {
     }
 }
 
-void TextContext::cut_qwen4_pieces(std::span<const std::int32_t> context) {
+void TextContext::cut_qwen4_pieces(std::span<const std::int32_t> context,
+                                   std::span<const PrefillRow> prompts) {
     q4_pieces_.clear();
     cudaStream_t s         = ctx_.stream;
     const auto& state      = q4_state();
@@ -440,8 +441,19 @@ void TextContext::cut_qwen4_pieces(std::span<const std::int32_t> context) {
                           : active_kv_table_rows_ != nullptr
                               ? active_kv_table_rows_->view({1})
                               : Tensor(io_.text_kv_table_row).view({1});
-        for (std::size_t back = 0; back < std::min<std::size_t>(ngram, 2); ++back) {
-            piece.tokens[back] = context[ngram * (static_cast<std::size_t>(piece.end) - 1) + back];
+        if (!prompts.empty()) {
+            // The cut may be inside the row. Its last two raw IDs are relative to
+            // that row's start in the joint call and may precede the resumed span.
+            const auto& input = prompts[row - 1];
+            const std::size_t end =
+                std::size_t(input.begin) + (piece.end - attended_rows_[row - 1].begin);
+            piece.tokens[0] = input.token_ids[end - 1];
+            piece.tokens[1] = end > 1 ? input.token_ids[end - 2] : -1;
+        } else {
+            for (std::size_t back = 0; back < std::min<std::size_t>(ngram, 2); ++back) {
+                piece.tokens[back] =
+                    context[ngram * (static_cast<std::size_t>(piece.end) - 1) + back];
+            }
         }
         q4_pieces_.push_back(piece);
         begin = part.end;
@@ -2817,7 +2829,8 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
 // slot and go back into it, as in a call for it alone.
 template <class Tap>
 void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x, Tap& tap,
-                                     Tensor& hidden, Tensor& carried, const Tensor& table_rows) {
+                                     Tensor& hidden, Tensor& carried, const Tensor& table_rows,
+                                     const Tensor& ids) {
     cudaStream_t s = ctx_.stream;
     auto& state    = q4_state();
     if (state.conv_history.data == nullptr || state.engram != nullptr) {
@@ -2825,24 +2838,40 @@ void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x
     }
     const int len   = x.ne[1];
     const int ngram = parameters_.qwen4->ple_hash.ngram;
-    std::vector<std::int32_t> tokens; // each column's n-gram: itself, then those before it
-    std::vector<std::int32_t> slots;
-    tokens.reserve(static_cast<std::size_t>(ngram) * len);
-    for (const PrefillRow& row : rows) {
-        for (std::uint32_t at = row.begin; at < row.begin + row.tokens; ++at) {
-            for (int back = 0; back < ngram; ++back) {
-                tokens.push_back(at >= static_cast<std::uint32_t>(back)
-                                     ? row.token_ids[at - static_cast<std::uint32_t>(back)]
-                                     : -1);
-            }
-        }
-        slots.push_back(row.state_destination_slot);
-    }
     const auto count = static_cast<std::int32_t>(rows.size());
     Tensor context   = work_.alloc(DType::I32, {ngram * len});
     Tensor slot_ids  = work_.alloc(DType::I32, {count});
-    copy_from_host(tokens.data(), context, s);
-    copy_from_host(slots.data(), slot_ids, s);
+    std::vector<std::int32_t> tokens;
+    const bool resident = ngram == 3 && count >= 2 && count <= 8;
+    if (resident) {
+        Qwen4PromptBorders borders{};
+        int column = 0;
+        for (int i = 0; i < count; ++i) {
+            const auto& row = rows[i];
+            const int end   = column + static_cast<int>(row.tokens);
+            borders.rows[i] = {column, end, row.begin ? row.token_ids[row.begin - 1] : -1,
+                               row.begin > 1 ? row.token_ids[row.begin - 2] : -1,
+                               row.state_destination_slot};
+            column          = end;
+        }
+        qwen4_prompt_windows(borders, count, len, static_cast<const int*>(ids.data),
+                             static_cast<int*>(context.data), static_cast<int*>(slot_ids.data), s);
+    } else {
+        std::vector<std::int32_t> slots;
+        tokens.reserve(static_cast<std::size_t>(ngram) * len);
+        for (const PrefillRow& row : rows) {
+            for (std::uint32_t at = row.begin; at < row.begin + row.tokens; ++at) {
+                for (int back = 0; back < ngram; ++back) {
+                    tokens.push_back(at >= static_cast<std::uint32_t>(back)
+                                         ? row.token_ids[at - static_cast<std::uint32_t>(back)]
+                                         : -1);
+                }
+            }
+            slots.push_back(row.state_destination_slot);
+        }
+        copy_from_host(tokens.data(), context, s);
+        copy_from_host(slots.data(), slot_ids, s);
+    }
     const auto stride =
         static_cast<std::int64_t>(state.conv_history.ne[0]) * state.conv_history.ne[1];
     auto* conv = static_cast<float*>(state.conv_history.data);
@@ -2853,7 +2882,7 @@ void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x
             static_cast<std::size_t>(stride) * sizeof(float), cudaMemcpyDeviceToDevice, s));
     }
     qwen4_state_load(state, static_cast<const std::int32_t*>(slot_ids.data), table_rows, count, s);
-    cut_qwen4_pieces(tokens);
+    cut_qwen4_pieces(tokens, resident ? rows : std::span<const PrefillRow>{});
     Qwen4PleCall call;
     call.tokens.context    = static_cast<const std::int32_t*>(context.data);
     call.state.data        = conv;
@@ -2943,7 +2972,7 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
     Tensor xh =
         config_.qwen4 ? work_.alloc(DType::BF16, {dimension(config_.hidden_size), len}) : xf;
     if (config_.qwen4) {
-        qwen4_prefill_rows(rows, x, tap, xh, xf, table_rows);
+        qwen4_prefill_rows(rows, x, tap, xh, xf, table_rows, ids_device);
     } else {
         run_layers(x, Phase::Prefill, tap);
         ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, xf, s);
