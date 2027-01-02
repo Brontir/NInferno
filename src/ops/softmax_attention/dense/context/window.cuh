@@ -62,7 +62,7 @@ __launch_bounds__(WarpsPerCta * 32, 2) __global__ void context_window_partial_ke
                                             static_cast<__nv_bfloat16*>(nullptr));
 }
 
-template <class Geo, int Tokens, int KeyBlock>
+template <class Geo, int Tokens, int KeyBlock, bool Panel = false>
 __launch_bounds__(128, 2) __global__
     void context_window_reduce_kernel(const __nv_bfloat16* __restrict__ partial_acc,
                                       const float* __restrict__ partial_m,
@@ -75,9 +75,9 @@ __launch_bounds__(128, 2) __global__
     // ContextWindowPolicy::context_count: the window's tiles start at a multiple of the tile
     // height.
     const int count = length - (max(length - window, 0) / KeyBlock) * KeyBlock;
-    context_query_reduce_body<Tokens, KeyBlock, Geo>(partial_acc, partial_m, partial_l, length,
-                                                     count, valid_columns, max_context,
-                                                     split_capacity, out);
+    context_query_reduce_body<Tokens, KeyBlock, Geo, Panel>(partial_acc, partial_m, partial_l,
+                                                            length, count, valid_columns,
+                                                            max_context, split_capacity, out);
 }
 
 } // namespace ninferno::ops

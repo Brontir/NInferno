@@ -1007,6 +1007,10 @@ int run_window_cases() {
     failures += run_window_case(8, {{1000, 5}}, 130); // inert columns
     failures += run_window_case(16, {{700, 16}}, 256);
     failures += run_window_case(2, {{5000, 2}}, 2048);
+    // A one-token grid with 31 and 32 live 32-key splits
+    // and a long window whose tiles straddle a page.
+    for (int length : {992, 993, 3071})
+        failures += run_window_case(1, {{length, 1}}, 1024, MappingPattern::Fragmented);
     failures += run_window_case(8, {{4097, 8}}, 1);
     // A batch whose rows straddle the window: the first window row is per row.
     failures += run_window_case(4, {{300, 4}, {40, 4}, {64, 4}, {65, 3}}, 64);

@@ -106,7 +106,7 @@ __launch_bounds__(WarpsPerCta * 32, 2) __global__ void context_attention_split_p
         max_context, split_capacity, scale, partial_acc, partial_m, partial_l, out);
 }
 
-template <class Geo, int Tokens, int KeyBlock>
+template <class Geo, int Tokens, int KeyBlock, bool Panel = false>
 __launch_bounds__(128, 2) __global__
     void context_attention_reduce_kernel(const __nv_bfloat16* __restrict__ partial_acc,
                                          const float* __restrict__ partial_m,
@@ -116,8 +116,9 @@ __launch_bounds__(128, 2) __global__
                                          int max_context, int split_capacity,
                                          __nv_bfloat16* __restrict__ out) {
     const int length = context_length[static_cast<int>(blockIdx.z)];
-    context_query_reduce_body<Tokens, KeyBlock, Geo>(partial_acc, partial_m, partial_l, length, length,
-                                                valid_columns, max_context, split_capacity, out);
+    context_query_reduce_body<Tokens, KeyBlock, Geo, Panel>(partial_acc, partial_m, partial_l,
+                                                            length, length, valid_columns,
+                                                            max_context, split_capacity, out);
 }
 
 } // namespace ninferno::ops
