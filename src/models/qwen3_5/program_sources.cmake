@@ -14,6 +14,7 @@ target_sources(ninferno_model_runtime PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/program/planning/pressure.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/planning/checkpoint_recovery.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/transactions/materialization.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/program/mtp_prompt.cu"
   "${CMAKE_CURRENT_LIST_DIR}/program/storage/context.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/transactions/commit.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/transactions/capture.cpp"
