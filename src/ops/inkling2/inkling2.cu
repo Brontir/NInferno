@@ -744,6 +744,48 @@ __global__ void norm_pair_resident_kernel(const __nv_bfloat16* a, const __nv_bfl
     }
 }
 
+// Each lane represents two adjacent scalar lanes. XOR 16..2 becomes
+// XOR 8..1, then the channels meet for the last addition.
+template <int Items>
+__global__ void norm_pair_packets_kernel(const __nv_bfloat16* a, const __nv_bfloat16* b,
+                                         __nv_bfloat16* dest, int hidden) {
+    const std::int64_t t = blockIdx.y;
+    const int half       = blockIdx.x;
+    const auto* in       = reinterpret_cast<const __nv_bfloat162*>((half ? b : a) + t * hidden);
+    auto* out            = reinterpret_cast<__nv_bfloat162*>(dest + (2 * t + half) * hidden);
+    __shared__ float sums[8];
+    float2 values[Items];
+    float lo = 0, hi = 0;
+#pragma unroll
+    for (int j = 0; j < Items; ++j) {
+        const int c = threadIdx.x + 128 * j;
+        float2 v    = make_float2(0, 0);
+        if (c < hidden / 2) v = __bfloat1622float2(in[c]);
+        values[j] = v;
+        lo += v.x * v.x;
+        hi += v.y * v.y;
+    }
+#pragma unroll
+    for (int d = 8; d > 0; d >>= 1) {
+        lo += __shfl_xor_sync(0xffffffffU, lo, d, 16);
+        hi += __shfl_xor_sync(0xffffffffU, hi, d, 16);
+    }
+    if (threadIdx.x % 16 == 0) sums[threadIdx.x / 16] = lo + hi;
+    __syncthreads();
+    float sq = 0;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) sq += sums[j];
+    const float inv = rsqrtf(sq / hidden + 1e-6F);
+#pragma unroll
+    for (int j = 0; j < Items; ++j) {
+        const int c = threadIdx.x + 128 * j;
+        if (c >= hidden / 2) continue;
+        const auto v = __floats2bfloat162_rn(values[j].x * inv, values[j].y * inv);
+        out[c]       = v;
+    }
+}
+
+
 struct ControllerNorm {
     const __nv_bfloat162 *cur, *msg, *gain, *forget, *weight;
     __nv_bfloat162* out;
@@ -1874,11 +1916,26 @@ void inkling2_norm_pair(const Tensor& a, const Tensor& b, Tensor& out, cudaStrea
         const auto* y = static_cast<const __nv_bfloat16*>(b.data);
         auto* z       = static_cast<__nv_bfloat16*>(out.data);
         const dim3 grid(2, a.ne[1]);
-        if (a.ne[0] <= kNormThreads * 8) {
-            norm_pair_resident_kernel<8><<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
-        } else if (a.ne[0] == kNormThreads * kFullPairItems && a.ne[1] <= 8) {
+        const auto address = reinterpret_cast<std::uintptr_t>(x) |
+                             reinterpret_cast<std::uintptr_t>(y) |
+                             reinterpret_cast<std::uintptr_t>(z);
+        if (a.ne[0] == kNormThreads * kFullPairItems && a.ne[1] <= 8) {
             norm_pair_resident_kernel<kFullPairItems>
                 <<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
+        } else if (a.ne[0] % 2 == 0 && address % alignof(__nv_bfloat162) == 0) {
+            const auto launch = [&](auto kernel) {
+                kernel<<<grid, kNormThreads / 2, 0, stream>>>(x, y, z, static_cast<int>(a.ne[0]));
+            };
+            if (a.ne[0] <= kNormThreads * 8)
+                launch(norm_pair_packets_kernel<8>);
+            else if (a.ne[0] <= kNormThreads * 10)
+                launch(norm_pair_packets_kernel<10>);
+            else if (a.ne[0] <= kNormThreads * 12)
+                launch(norm_pair_packets_kernel<12>);
+            else
+                launch(norm_pair_packets_kernel<16>);
+        } else if (a.ne[0] <= kNormThreads * 8) {
+            norm_pair_resident_kernel<8><<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
         } else {
             norm_pair_resident_kernel<16><<<grid, kNormThreads, 0, stream>>>(x, y, z, a.ne[0]);
         }
