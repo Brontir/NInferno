@@ -47,10 +47,10 @@ inline constexpr std::int32_t kRingMinTokens = 2;
 // the ranking; past it the tile takes the formats of the rule and no others.
 inline constexpr std::int32_t kRingContestedTokens = 8;
 
-// The first width at which the tile takes the int4 weights with zero points on RTX 40 and 50, where
-// it is no candidate below either, until #2685: a 12288x4096 SwiGLU, the shape of Qwen3.5 9B and
-// Qwen3 8B, has its gate and up rows 24 MiB apart, and the tile of 32 rows reads them a third
-// slower on an RTX 4090. Ampere, which does not show it, goes by the rule (DECISIONS 497).
+// The first width at which the tile takes the int4 weights with zero points on RTX 40, where it is
+// no candidate below either, until #2685: a 12288x4096 SwiGLU, the shape of Qwen3.5 9B and Qwen3
+// 8B, has its gate and up rows 24 MiB apart, and the tile of 32 rows reads them a third slower on
+// an RTX 4090. An RTX 3090 and an RTX 5070 Ti do not show it and go by the rule (DECISIONS 497).
 inline constexpr std::int32_t kRingU4ZpTokens = 17;
 
 // The next launch of a call with `tokens` tokens to go into `rows` output rows on the current

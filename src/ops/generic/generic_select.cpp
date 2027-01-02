@@ -347,7 +347,7 @@ namespace {
 
 // Whether the tile waits for kRingU4ZpTokens with the format on the board.
 bool ring_u4_zp_held(const DeviceClass& board, QType qtype) {
-    return format_facts(qtype).u4_zp_group != 0 && board.compute_capability() >= 89;
+    return format_facts(qtype).u4_zp_group != 0 && board.compute_capability() == 89;
 }
 
 } // namespace
