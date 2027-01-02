@@ -16,7 +16,9 @@
 namespace ninferno::models::gemma4 {
 
 // One image as the encoder takes it: BF16 patches [3 p^2, width * rows] in raster order (row by
-// row), each patch's values in (y, x, channel) order; width and rows multiples of the pooling.
+// row), each patch's values in (y, x, channel) order; width and rows multiples of the pooling. For
+// VisionConfig::unified the k x k patches of a soft token are one raster of their pixels in [0, 1],
+// those rasters row by row.
 struct VisionImage {
     std::span<const std::uint16_t> patches;
     std::int32_t width = 0; // patches per row
@@ -39,6 +41,9 @@ public:
                 cudaStream_t stream) const;
 
 private:
+    void encode_unified(const VisionImage& image, Tensor& output, DeviceSpan workspace,
+                        cudaStream_t stream) const;
+
     const VisionConfig& config_;
     const VisionWeights& weights_;
 };

@@ -66,7 +66,7 @@ FamilyLoad load_gemma4(const EngineOptions& options, DeviceContext& device) {
     FamilyLoad out;
     const std::int32_t vocabulary = attach_hf_text_frontend(
         out, loaded->text, options, static_cast<std::size_t>(config.vocab_size), "Gemma 4",
-        model.vision_config().has_value());
+        model.vision_config().has_value(), model.vision_config() && model.vision_config()->unified);
     const ExpertFacts experts = expert_facts(model.config()); // family_experts.h
     out.routed_experts        = experts.routed;
     out.experts_per_token     = experts.per_token;
