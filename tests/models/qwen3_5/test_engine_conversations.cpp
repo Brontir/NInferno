@@ -421,6 +421,39 @@ void test_copied_while_idle(bool keyed) {
     }
 }
 
+// Four long chats, two at a time, take all four Device images, and the state of a system prompt
+// goes to Host. The people who come after them, one at a time, all go on from it: the first copies
+// it from there, and then it is on the card again.
+void test_back_on_the_card(bool keyed) {
+    constexpr std::uint32_t kPeople = 12;
+    Server server(with("back on the card", keyed), small_server(4, 0, 16), 4);
+    std::uint32_t id = 0;
+    const auto visit = [&](std::uint32_t known) {
+        Chat chat{.id = ++id, .keyed = keyed, .system = 600};
+        chat.question_of(60 + 5 * id);
+        server.ask(chat, known, "a question behind the system prompt");
+    };
+    visit(0);
+    visit(600);
+    std::array<Chat, 4> chats;
+    for (Chat& chat : chats) {
+        chat.id    = ++id;
+        chat.keyed = keyed;
+    }
+    for (const std::uint32_t tokens : {400U, 300U, 500U}) {
+        server.next_or_question_again(chats[0], tokens, chats[1], tokens + 50U);
+        server.next_or_question_again(chats[2], tokens + 20U, chats[3], tokens + 70U);
+    }
+    const std::uint64_t before = server.stats().state_h2d_count;
+    for (std::uint32_t person = 0; person < kPeople; ++person) { visit(600); }
+    const std::uint64_t copies = server.stats().state_h2d_count - before;
+    if (copies == 0 || copies > kPeople / 4) {
+        throw std::runtime_error(with("back on the card", keyed) + ": " + std::to_string(copies) +
+                                 " of " + std::to_string(kPeople) +
+                                 " requests copied the system prompt's state from Host");
+    }
+}
+
 // One person whose chat outgrows what a server keeps, its states or its places for shared prefixes.
 // A turn gives up one end of a turn, not every one there is (#2307) and not the newest, and those
 // that are left lie further apart the older they are. So the question `back` turns ago can be put
@@ -769,6 +802,7 @@ int main() {
     test(test_page_on_the_host);
     test(test_copied_ahead);
     test(test_copied_while_idle);
+    test(test_back_on_the_card);
     test(test_long_chat);
     test(test_edits_in_a_long_chat);
     test(test_silent_beside_others);
