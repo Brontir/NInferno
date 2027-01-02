@@ -1,4 +1,5 @@
 #include "models/gemma4/target.h"
+#include "models/gemma4/output_columns.h"
 #include "models/gemma4/workspace.h"
 
 #include "core/debug_poison.h"
@@ -488,10 +489,33 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
                                       ops::Gemma4AttentionMask::Causal, nullptr, places);
             }
             if (narrows && i == last_owner) {
+                // All five views have independent allocations. Keep the singleton
+                // view and the general serial fallback without allocating staging.
+                const bool compacted = [&] {
+                    if (outputs <= 1 || outputs > 8) return false;
+                    NarrowColumns plan{};
+                    int n            = 0;
+                    const auto plane = [&](const Tensor& tensor, int dim) {
+                        if (!tensor.is_contiguous() || tensor.ne[dim] != t) return false;
+                        const auto bytes = tensor.slice(dim, 0, 1).bytes();
+                        if (bytes % 4 || bytes > 0x7fffffffu) return false;
+                        plan.plane[n++] = {tensor.data, static_cast<unsigned>(bytes / 4)};
+                        return true;
+                    };
+                    if (!plane(context, 2) || !plane(x, 1) || !plane(h, 1) || !plane(pos, 0) ||
+                        (ple && !plane(ple_rows, 1)))
+                        return false;
+                    std::copy(kv.outputs.begin(), kv.outputs.end(), plan.source);
+                    return narrow_columns(plan, n, outputs, t, s);
+                }();
                 const auto keep = [&](Tensor& columns, int dim) {
                     const Tensor all = columns;
                     if (outputs == 1) {
                         columns = all.slice(dim, kv.outputs[0], 1);
+                        return;
+                    }
+                    if (compacted) {
+                        columns = all.slice(dim, 0, outputs);
                         return;
                     }
                     // In place: a column moves toward the front, past none that is still to move.

@@ -4723,6 +4723,29 @@ permutations, the owning expert and a rank-ordered endpoint. The
 old map grants ranks via atomics and does not guarantee their raw
 order. Keep the 17–128 forced route and the PDL handoff unchanged.
 
+### Compact Gemma 4 shared-tail inputs in place at the final KV owner
+
+When joint prefill narrows at the last layer that owns its keys, it issues a D2D transfer per moved column for context, x, h, positions and optional PLE. A destination can alias a source for an earlier output, so a plain parallel gather is unsafe. Give the same thread all moves for a fixed word in ascending destination order and parallelize across words and planes. No scratch. Predict 5x for four to eight prompt ends with at least two moves and 1.05x across all nonidentity cases. Include singleton prefixes, overlapping chains, sparse rows, and planes with or without PLE. Require the complete buffers to match a snapshot oracle.
+
+Build the expected result from a pristine snapshot and check every word, including unused columns, guard gaps, positions and optional PLE. Keys give BF16 hidden width, attention width, optional PLE width, request count and pattern. Pattern 1 moves only the last column. Pattern 2 forces a complete chain of overlaps. Patterns 3 and 4 cover ragged and equal-length prompts. Identity is correctness-only and omitted from both time columns.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 2080 Ti | 47.594 | 3.006 | 15.823× | 140/140 | 0 | 4.864× |
+| RTX 3080 | 54.607 | 3.044 | 17.966× | 140/140 | 0 | 5.312× |
+| RTX 4060 Ti | 40.510 | 2.539 | 15.953× | 140/140 | 0 | 4.773× |
+| RTX 5080 | 23.651 | 1.753 | 13.509× | 140/140 | 0 | 4.868× |
+| RTX 5090 | 45.238 | 2.952 | 15.349× | 140/140 | 0 | 4.521× |
+| All | 40.770 | 2.606 | 15.655× | 700/700 | 0 | 4.521× |
+
+Every nonidentity plan in the confirmation grid, both with and without per-layer embeddings.
+
+CUDA 12.8.93. Isolated operators from `5860d1f0203847c7fbde28cd0f57d7e5bf802da5` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. Eager stream events bracket repeated submissions. The measured GPU interval includes idle bubbles due to CPU dispatch. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 433233 and 11 pairs. The lowest primary ratio is on RTX 5090 at `5376-8192-0-3-1`.
+
+For 4–8 rows in patterns 2–4 the result is 75.349 to 2.735 µs, 27.562×, 375/375 at 1.05× or better, 0 slower, minimum 15.312×. With only one moved column the result is 13.284 to 2.420 µs, 5.495×, 175/175 at 1.05× or better, 0 slower, minimum 4.521×. The code uses disjoint work allocations, not scratch for a snapshot. The timing covers submission and execution of all copies or the compacting kernel. Both use warm allocations, with the same indices on repeated passes. It excludes tensor-view plumbing and later layers. The measured scope is the narrowing step, not the complete prefill or a real checkpoint.
+
+The branch test `tests/models/gemma4/test_output_columns.cpp` passed as a standalone Linux CUDA executable linked with the production CUDA unit on RTX 3060, RTX 4060 Ti, RTX 5080, RTX 5090.
+
 ### Normalize Gemma 4 per-expert NVFP4 inputs with a split E4M3 inverse
 
 - **Regime.** The default A4 prompt on SM120a encodes a column per
