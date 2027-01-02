@@ -69,6 +69,11 @@ ninferno_add_test(ninferno_qwen3_5_runtime_mechanisms_test LABELS host
 
 # What the pressure planner gives up for a request that lacks room, against the best plan there is:
 # the pressure-resume scenario and random small caches, every target tried. No GPU, no files.
+ninferno_add_test(ninferno_mtp_final_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mtp_final.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_mtp_final_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_pressure_plan_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_pressure_plan.cpp"
   LIBRARIES ninferno_engine ninferno_core)
