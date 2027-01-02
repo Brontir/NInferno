@@ -7389,6 +7389,31 @@ control is excluded from all D256 speedup counts.
 - **Measured.** Final operator comparison across 4 boards in the selected regime,
   1.240x, 2213/2232 at 1.05x or better, 0 below 1.0x, minimum 1.000x. The weakest cell was RTX 3080 activetop12f0 K=2560, rows=54.
 
+### Gather MTP residual, normalized state and M-RoPE at the same final column
+
+A non-Qwen4 MTP prefill with a final proposal copies the last x and ah columns. A three-axis RoPE then gathers three more scalars after the bulk scope. Move the planned three words above the scope and replace all five transfers with one grid in this multimodal path. Expect at least 3x on the five eager copies, 1.05x as the acceptance floor. Check both vectors and all three position words exactly. No change to one-axis inference or to Qwen4.
+
+Compare all BF16 payload bits, the three independently randomized coordinates and untouched padding. Case keys give hidden width and prompt length. The linked test also uses an odd hidden width.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 11.274 | 1.695 | 6.648× | 100/100 | 0 | 6.067× |
+| RTX 3080 | 8.678 | 1.899 | 4.564× | 100/100 | 0 | 4.104× |
+| RTX 4060 Ti | 15.447 | 2.467 | 6.237× | 100/100 | 0 | 5.650× |
+| RTX 5080 | 17.989 | 3.019 | 5.961× | 100/100 | 0 | 5.840× |
+| RTX 5090 | 17.228 | 2.911 | 5.919× | 100/100 | 0 | 5.736× |
+| All | 13.618 | 2.337 | 5.820× | 500/500 | 0 | 4.104× |
+
+Five eager transfers versus one grid at all tested widths and lengths.
+
+CUDA 12.8.93. Isolated operators from `5860d1f0203847c7fbde28cd0f57d7e5bf802da5` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. Stream events bracket consecutive eager submissions. Eager time includes device idle bubbles due to host dispatch. This measures a warm stream on reused buffers, not cold DRAM bandwidth. Graph controls use one capture per arm and time replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 113359 and 11 pairs. The lowest primary ratio is on RTX 3080 at `1024-4096`.
+
+Production uses eager submission. Graph replay is a control for dispatch overhead only. Both arms use warm buffers holding only the two source columns and the actual three-axis position span. These times omit projections, embedding and attention. An initial harness variable shadowed the test helper, failed compilation and was renamed before timing.
+
+The branch test `tests/models/qwen3_5/test_mtp_final.cpp` passed as a standalone Linux CUDA executable linked with the production CUDA unit on RTX 2080 Ti, RTX 4060 Ti, RTX 5080, RTX 5090.
+
+Outside the primary interval, 4.158 to 1.199 µs, 3.468×, 500/500 at 1.05× or better, 0 slower, minimum 2.707×.
+
 ### Gather all ranks of a wide MoE combine in a single pass
 
 - **Regime.** The standalone generic MoE combine when the current
