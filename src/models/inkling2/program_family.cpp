@@ -12,10 +12,12 @@
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
+#include "ninferno/ops/scalar.h"
 #include "runtime/contract/timing.h"
 #include "spec/engine_support.h"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <optional>
 #include <span>
@@ -64,7 +66,9 @@ public:
                       drafter ? drafter->weights().feature_projection.weight.k : 0,
                   .max_positions      = static_cast<std::uint64_t>(c_.max_positions),
                   .dflash_block_width = drafter != nullptr,
-                  .copy_rounds = qwen3_5::detail::family_copy_rounds(StateFamily::Inkling2)} {
+                  .copy_rounds        = qwen3_5::detail::family_copy_rounds(StateFamily::Inkling2),
+                  .joined_prefill     = family_joins_prefill(StateFamily::Inkling2),
+                  .joint_prompts      = true} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_rows) {
             throw std::invalid_argument("Inkling 2 public token domain exceeds the head's rows");
         }
@@ -162,6 +166,8 @@ public:
                                                     std::uint32_t end) const override {
         return program::ungridded_call_tokens(chunk, end - cursor);
     }
+
+    void prefill_joint(std::span<program::JointPrefillRow> rows) const override;
 
     [[nodiscard]] program::PrefillChunkResult
     prefill_text_chunk(program::PrefillContext& state, std::span<const TokenId> ids,
@@ -282,7 +288,7 @@ private:
         const auto kv                = bindings(state.text_cache, core.state_images,
                                                 state.text_cache.batch_layer_view(0).block_tables, call.table_rows,
                                                 call.state_slots, call.stored);
-        const auto conv              = conv_bindings(core.state_images, call.state_slots);
+        const auto conv              = conv_bindings(core.state_images.linear(), call.state_slots);
         const Tensor normed          = pass_.forward(
             core.work, call.ids, call.positions,
             {.kv = kv, .conv = conv, .batch = call.batch, .stored = call.stored}, s, &tap);
@@ -317,8 +323,7 @@ private:
     // row's ring state slot `slots[b]` (BF16 [C, rows] a slot; the pool's slot axis is its
     // outermost).
     [[nodiscard]] std::vector<ops::Inkling2ConvState>
-    conv_bindings(const qwen3_5::StateImageDevicePool& images, const Tensor& slots) const {
-        const auto& linear = images.linear();
+    conv_bindings(const LinearAttentionStatePool& linear, const Tensor& slots) const {
         std::vector<ops::Inkling2ConvState> out;
         out.reserve(kinds_.size());
         for (std::size_t i = 0; i < kinds_.size(); ++i) {
@@ -328,6 +333,37 @@ private:
                            .rows        = static_cast<std::int32_t>(conv.ne[1]),
                            .slot_stride = static_cast<std::int64_t>(conv.ne[0]) * conv.ne[1],
                            .slots       = static_cast<const std::int32_t*>(slots.data)});
+        }
+        return out;
+    }
+
+    // Where the convolution states of a prompt's `tokens` in a call go: up to the first capture
+    // that the call runs past into the sequence's own slot, then into the slots set aside for what
+    // follows (PrefillContext::passed_frontiers).
+    [[nodiscard]] std::vector<ConvPiece> conv_pieces(program::PrefillContext& state,
+                                                     std::uint32_t tokens) const {
+        program::ExecutionCore& core = state.execution;
+        std::vector<ConvPiece> out;
+        std::uint32_t at  = state.text_kv_base;
+        const auto end_at = [&](std::uint32_t end, const LinearAttentionStatePool& pool,
+                                std::int32_t slot) {
+            Tensor slots = core.work.alloc(DType::I32, {1});
+            ops::set_i32_scalar(slots, slot, core.device.stream);
+            out.push_back({.conv    = conv_bindings(pool, slots),
+                           .slot    = slot,
+                           .columns = static_cast<std::int32_t>(end - at)});
+            at = end;
+        };
+        const std::uint32_t last = at + tokens;
+        const auto& passed       = state.passed_frontiers;
+        end_at(passed.empty() ? last : passed.front(), core.state_images.linear(),
+               state.state_destination_slot);
+        for (std::size_t i = 0; i < passed.size(); ++i) {
+            if (state.passed_states == nullptr) {
+                throw std::logic_error("an Inkling 2 call past a capture has no state for its end");
+            }
+            end_at(i + 1 < passed.size() ? passed[i + 1] : last, *state.passed_states,
+                   state.passed_slot + static_cast<std::int32_t>(i));
         }
         return out;
     }
@@ -342,7 +378,7 @@ private:
                 const auto kv   = bindings(state.text_cache, core.state_images,
                                            state.text_cache.batch_layer_view(0).block_tables,
                                            table_rows, destinations);
-                const auto conv = conv_bindings(core.state_images, destinations);
+                const auto conv = conv_bindings(core.state_images.linear(), destinations);
                 // One token a row: column b is batch row b.
                 return pass_.forward(core.work, tokens, positions,
                                      {.kv = kv, .conv = conv, .batch = batch_size},
@@ -397,7 +433,7 @@ program::PrefillChunkResult Inkling2Execution::prefill_text_chunk(
             const Tensor& rows_ring) {
             return bindings(cache, images, tables, rows_full, rows_ring);
         });
-    const auto conv = conv_bindings(core.state_images, rows.slice(0, 1, 1));
+    const std::array<PromptPart, 1> parts{{{.kv = kv, .pieces = conv_pieces(state, len)}}};
 
     std::optional<speculation::FeatureTap> tap;
     if (state.dflash != nullptr) {
@@ -406,9 +442,8 @@ program::PrefillChunkResult Inkling2Execution::prefill_text_chunk(
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
     {
         auto scope = core.work.scope();
-        const Tensor normed =
-            pass_.forward(core.work, device_ids, positions, {.kv = kv, .conv = conv, .batch = 1}, s,
-                          tap ? &*tap : nullptr);
+        const Tensor normed = pass_.forward(core.work, device_ids, positions, {.parts = parts}, s,
+                                            tap ? &*tap : nullptr);
         CUDA_CHECK(
             cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
     }
@@ -426,6 +461,53 @@ program::PrefillChunkResult Inkling2Execution::prefill_text_chunk(
     timing.end_wait();
     core.work.reset();
     return {.processed_tokens = len, .finalized = is_last, .timing = timing.finish()};
+}
+
+void Inkling2Execution::prefill_joint(std::span<program::JointPrefillRow> rows) const {
+    const ops::ScopedInvariantRoutes invariant_routes(invariant_);
+    const ops::ScopedPrefillRoutes prefill_routes(true);
+    const program::JointPrefillInputs call = program::begin_joint_prefill(rows);
+    program::ExecutionCore& core           = rows.front().state.execution;
+    const cudaStream_t s                   = core.device.stream;
+
+    const auto& cache    = rows.front().state.text_cache;
+    const Tensor& tables = cache.batch_layer_view(0).block_tables;
+    std::vector<PromptPart> parts;
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+        const auto at                  = static_cast<std::int32_t>(r);
+        program::PrefillContext& state = rows[r].state;
+        if (state.state_source_slot != state.state_destination_slot) { // the rings are copied
+            core.state_images.linear().copy_slot(state.state_source_slot,
+                                                 state.state_destination_slot, s);
+        }
+        parts.push_back(
+            {.kv     = bindings(cache, core.state_images, tables, call.table_rows.slice(0, at, 1),
+                                call.state_slots.slice(0, at, 1)),
+             .pieces = conv_pieces(state, rows[r].tokens)});
+    }
+    const std::int32_t t = call.ids.ne[0];
+    std::optional<speculation::FeatureTap> tap;
+    if (const auto& dflash = rows.front().state.dflash; dflash != nullptr) {
+        tap = rounds().prefill_tap(dflash->prefill_features.slice(1, 0, t), core.work, s);
+    }
+    Tensor hidden = core.prefill_hidden.slice(1, 0, t);
+    {
+        auto scope          = core.work.scope();
+        const Tensor normed = pass_.forward(core.work, call.ids, call.positions, {.parts = parts},
+                                            s, tap ? &*tap : nullptr);
+        CUDA_CHECK(
+            cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
+    }
+    if (tap) {
+        program::append_joint_prefill_context(
+            rows, tap->sink, call.positions,
+            [this](program::PrefillContext& state, const Tensor& features, const Tensor& at) {
+                append_prefill_context(state, features, at);
+            });
+    }
+    program::finish_joint_prefill(
+        rows, hidden, traits_.public_tokens,
+        [this, s](auto& work, const Tensor& x, Tensor& logits) { pass_.head(work, x, logits, s); });
 }
 
 } // namespace
