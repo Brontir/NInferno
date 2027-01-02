@@ -59,13 +59,14 @@ __launch_bounds__(D == 4096 ? 512 : 256) __global__
 // Even blocks produce the normalized embedding, odd blocks produce
 // the normalized hidden. Keep the offset RMSNorm pair order so the
 // projection consumes the same rounded BF16 inputs.
-template <int Block, int Passes>
+template <int Block, int Passes, bool Full>
 __launch_bounds__(Block) __global__
     void mtp_norm_pack_kernel(const __nv_bfloat162* embedding, const __nv_bfloat162* hidden,
                               const __nv_bfloat162* e_gain, const __nv_bfloat162* h_gain,
                               __nv_bfloat162* out, int d, float eps) {
     const bool second = blockIdx.x & 1;
     const auto row    = blockIdx.x / 2;
+    if constexpr (Full) d = 2 * Block * Passes;
     const int pairs   = d / 2;
     const auto* x     = (second ? hidden : embedding) + std::int64_t(row) * pairs;
     const auto* gain  = second ? h_gain : e_gain;
@@ -82,12 +83,25 @@ __launch_bounds__(Block) __global__
             sum += a.x * a.x + a.y * a.y;
         }
     }
-    __shared__ float warp_sums[Block / kWarpSize];
-    __shared__ float inv_shared;
-    const float block_sum = block_reduce_sum<Block>(sum, warp_sums);
-    if (threadIdx.x == 0) inv_shared = rsqrtf(block_sum / static_cast<float>(d) + eps);
-    __syncthreads();
-    const float inv = inv_shared;
+    float inv;
+    if constexpr (Full) {
+        // Each warp reads the same row of partial sums. The XOR tree pairs
+        // the same addends as lane zero of the original downward reduction.
+        constexpr int warps = Block / kWarpSize;
+        __shared__ float warp_sums[warps];
+        sum = warp_reduce_sum(sum);
+        if (threadIdx.x % kWarpSize == 0) warp_sums[threadIdx.x / kWarpSize] = sum;
+        __syncthreads();
+        const float block_sum = warp_sum<warps>(warp_sums[threadIdx.x % warps]);
+        inv                   = rsqrtf(block_sum / static_cast<float>(d) + eps);
+    } else {
+        __shared__ float warp_sums[Block / kWarpSize];
+        __shared__ float inv_shared;
+        const float block_sum = block_reduce_sum<Block>(sum, warp_sums);
+        if (threadIdx.x == 0) inv_shared = rsqrtf(block_sum / static_cast<float>(d) + eps);
+        __syncthreads();
+        inv = inv_shared;
+    }
 #pragma unroll
     for (int k = 0; k < Passes; ++k) {
         const int c = threadIdx.x + k * Block;

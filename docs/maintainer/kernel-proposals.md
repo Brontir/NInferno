@@ -63,6 +63,27 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Specialize short MTP input rows inside one device wave mtpower
+
+- **Regime.** BF16 embedding and hidden RMS pair for MTP decode, power-of-two widths with at
+  most one CTA per SM. Longer calls, tails and unselected widths retain their existing code.
+- **Counted law.** Data over all token counts showed that redundant warp reduction saves latency
+  on one wave but can lose throughput on multi-wave calls. Share first-stage sums directly,
+  specialize exact pass counts and keep the original reduction order. Power-of-two widths turn
+  division into exact binary scaling.
+- **Prediction.** Expect 6 to 13 percent lower dispatch time for short rows and no repeatable
+  change on the original longer path.
+- **Check.** Test 17 widths with multiple input and gain scales. Sweep the single-wave boundary
+  in addition to powers of two. Require BF16 word equality with the current packed path and a
+  CPU double reference within final rounding. Require exact results and a conservative gain of
+  5% across the primary grid on at least two GPUs. Reject repeatable control regressions above
+  2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 1.578 to 1.410 us, 1.119x paired and 1.111x
+  against the faster stock repeat. 202/240 primary cells reached 1.05x, 11 were slower. The
+  lowest primary ratio was 0.941x on RTX 5090 at `8192_170_1_1_18`. Other confirmation groups
+  include large 1.000x paired and 0.994x strict (602/850 slower, minimum 0.919x), tail 1.000x
+  paired and 0.993x strict (547/780 slower, minimum 0.926x).
+
 ### Spread short BF16 batch appends below half a wave
 
 - **Regime.** D256 BF16 batch append, >=8 token heads per sequence and <=1 per SM across the batch. The gap map has no isolated row for this attention-side
