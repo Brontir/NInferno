@@ -86,6 +86,12 @@ int main() {
         errors += gather(q, 4096, 128, 2);
     }
     for (const auto& f : kFormatFacts) {
+        if (f.q == QType::GGML_IQ1_S || f.q == QType::GGML_IQ1_M) {
+            errors += gather(f.q, 4096, 255);
+            errors += gather(f.q, 4096, 256);
+            errors += gather(f.q, 4352, 257);
+            errors += gather(f.q, 4096, 256, 2);
+        }
         // BF16, Q6, Q8 and row-BF16 FP8 have dedicated embedding routes.
         if (!f.codec || f.q == QType::BF16 || f.q == QType::Q6_G64_FP16 ||
             f.q == QType::Q8_G32_FP16 || f.q == QType::FP8_E4M3FN_ROW_BF16)

@@ -9,6 +9,7 @@
 #include "ops/launcher/embed_gather.h"
 #include "ops/kernel/embed_gather_ternary.cuh"
 #include "ops/common/arch_limits.h"
+#include "ops/kernel/embed_gather_iq1.cuh"
 
 #include <cuda_bf16.h>
 
@@ -447,6 +448,16 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
         return true;
     }
     const auto address = reinterpret_cast<std::uintptr_t>(out);
+    if (tokens <= kMaxGridYZ &&
+        (codec == WeightCodec::GgmlIq1S || codec == WeightCodec::GgmlIq1M) && a.k % 256 == 0 &&
+        address % 16 == 0 && static_cast<std::int64_t>(a.k / 1024) * tokens >= 1024) {
+        const dim3 grid((a.k / 256 + 3) / 4, tokens);
+        if (codec == WeightCodec::GgmlIq1S)
+            embed_gather_iq1<true><<<grid, 128, 0, stream>>>(ids, a, out);
+        else
+            embed_gather_iq1<false><<<grid, 128, 0, stream>>>(ids, a, out);
+        return true;
+    }
     if (tokens > kMaxGridYZ || a.k % 2 != 0 || address % alignof(__nv_bfloat162) != 0) return false;
     if ((codec == WeightCodec::Nvfp4 || codec == WeightCodec::Mxfp4) && a.k % 8 == 0 &&
         static_cast<std::int64_t>(a.k / 1024) * tokens >= 1024 && address % 16 == 0 &&
