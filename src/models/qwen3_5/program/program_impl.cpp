@@ -239,7 +239,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     // The room for copies ahead of need, beyond the tier: an image for each request served at once,
     // or as many as the host can spare too.
     const HostTierBytes tier{.states = host_state_total, .kv = host_kv_total};
-    std::uint32_t spare_states = max_concurrency;
+    std::uint32_t spare_states = std::max(max_concurrency, 2U);
     while (spare_states != 0 && host_memory &&
            !fits_beside_host_tier(host_image_bytes * spare_states, tier,
                                   tier.states + tier.kv - to_pin.states - to_pin.kv,
