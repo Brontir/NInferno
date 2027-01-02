@@ -10048,6 +10048,29 @@ All scratch, outputs and guards matched. No serving claim.
 - Withdrawn before testing. The layout check below ruled out this
   assumption for the default fragment-order bank. No W4A8 change.
 
+### Start short complete prompt folds with the first rounded mean
+
+- **Regime.** D256 parallel prompt merge of two to four blocks in a single pass, ordinary and rotated. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  dense/causal_cache/prompt/kernel.cuh at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** A loop-bound-only specialization did not clear the target on
+  Ampere. Specialize the exact panel size to issue its loads together.
+  The initial block already has half-precision means and needs only
+  the positive-zero addition of its empty predecessor. Keep the
+  original ordered rescaling and half roundings on every later block.
+- **Prediction.** 0.72 to 0.90 of the old stage time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 1440 target cases, median stage time moved from
+  1.9920 to 1.7746 us. The geometric mean paired speedup was 1.131x.
+  The confirmation ranged from 1.108x to 1.153x per GPU.
+  1326 cases cleared 1.05x, 26 lost and the weakest reached 0.919x.
+  Both arms passed the independent reference and byte checks.
+
 ### Complete IQ2_S GateUp steps for register-MMA prompt tiles
 
 - Route correction, before timing. The W4A8 proposal is relevant to
