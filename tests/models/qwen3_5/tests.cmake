@@ -421,6 +421,12 @@ set_tests_properties(
   ninferno_qwen3_5_determinism_real_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+ninferno_add_test(ninferno_long_bias_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_long_bias.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+target_include_directories(ninferno_long_bias_test PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests)
+set_tests_properties(ninferno_long_bias_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen4_gdn_gating_test LABELS gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_qwen4_gdn_gating.cpp"
   LIBRARIES ninferno_model_runtime ninferno_core)

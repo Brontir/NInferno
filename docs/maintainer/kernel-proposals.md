@@ -1478,6 +1478,56 @@ Outside the primary interval, 1.676 to 1.704 µs, 0.982×, 0/24 at 1.05× or bet
   830 cases cleared 1.05x, 11 lost and the weakest reached 0.995x.
   Both arms passed the independent reference and byte checks.
 
+### Resolve long Qwen4 logit-bias lists with an in-place winner index
+
+- **Regime.** Qwen4 request setup with long token exclusions or adjustments on
+  RTX 5090. The base aeca5ceaa and the pending short-list proposal both
+  transfer the full dense vocabulary above 256 entries. A literal extension
+  of the latter scans subsequent entries for each token, 32640 potential
+  comparisons in each full 256-entry block. There is no gap-map row.
+- **Law.** For V=248077 and 257..floor(V/8) entries the active list
+  consumes 2056..248072 bytes instead of 992308 bytes. Use the precleared
+  output table as one-based winner indices. Atomic max gives each token's
+  last writer regardless of CTA order. A second grid materializes actual
+  FP32 adjustments after the grid boundary, preserving signed zero.
+- **Prediction.** 0.08–0.40 of existing CPU build plus upload for the
+  whole active range. Require at least 1.05x aggregate without repeatable
+  >5% regression. Compare a stacked short-list extension and a transfer
+  of an already built table too. Test random, clustered, repeated and
+  all-equal IDs, bans, fractional values, both signed zeros and bounds.
+  Include both neighbours and the scratch guard in the byte checks.
+- **Second screen.** All 13 losses against the forced 256-entry transport
+  occurred with a single repeated ID in short lists. Collapse an initial run
+  of identical IDs before validation and transfer. Every discarded entry
+  has the same token as its retained successor. If there is a single
+  survivor, pass that adjustment by value. Predict no more than half
+  the time of forced repeated lists in the previously losing cells. Include
+  partial runs with a later winning rewrite and repeat the original grid.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 6791, 20087. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 44.368 | 7.901 | 5.619 | 5.610 | 300/300 | 0 | 1.602 |
+| Seed 6791 | 42.329 | 7.227 | 5.864 | 5.852 | 150/150 | 0 | 1.630 |
+| Seed 20087 | 46.504 | 8.638 | 5.385 | 5.378 | 150/150 | 0 | 1.602 |
+| V=248077 and 248320 | 52.607 | 8.309 | 6.335 | 6.326 | 260/260 | 0 | 2.240 |
+| V=65536 control | 14.662 | 5.696 | 2.578 | 2.571 | 40/40 | 0 | 1.602 |
+| N=257–1024 | 38.545 | 5.118 | 7.537 | 7.528 | 100/100 | 0 | 2.493 |
+| N>1024 | 47.601 | 9.817 | 4.852 | 4.843 | 200/200 | 0 | 1.602 |
+| parameter controls | 68.927 | 9.046 | 7.622 | 7.608 | 300/300 | 0 | 1.140 |
+| prebuilt controls | 35.589 | 7.900 | 4.507 | 4.498 | 300/300 | 0 | 1.270 |
+| outer controls | 54.427 | 9.723 | 5.612 | 5.593 | 40/40 | 0 | 2.354 |
+| Forced 256, one ID ≤ 517 | 5.321 | 3.923 | 1.357 | 1.353 | 14/14 | 0 | 1.158 |
+| Forced 256, partial run | 62.460 | 9.399 | 6.641 | 6.633 | 60/60 | 0 | 1.140 |
+| Forced 256, other patterns | 103.241 | 10.559 | 9.778 | 9.762 | 180/180 | 0 | 1.610 |
+| First screen, dense | 128.504 | 16.403 | 7.840 | 7.830 | 240/240 | 0 | 1.520 |
+| First screen, forced 256 | 93.074 | 17.959 | 5.185 | 5.178 | 222/240 | 13 | 0.676 |
+| First screen, prebuilt | 103.022 | 16.315 | 6.323 | 6.312 | 239/240 | 1 | 0.997 |
+| Lower per-cell gain across algorithms | 28.797 | 8.455 | 3.408 | 3.400 | 300/300 | 0 | 1.140 |
+
+The proposed path took 0.178 of the current time, inside the predicted 0.08–0.40 range. At 257–517 repeated entries the 1.353× gain over extended short lists was below the second forecast of 2×, though the confirmation had no slower cells. This is once-per-request bias setup. Host and PCIe costs are material and no model throughput gain is claimed.
+
 ### Publish DSA stable indices with two warp ballots
 
 - **Regime.** NemoChonk DSA top 2048, 2050 to 8192 visible keys, resident score rows. The gap map has no isolated row for this attention-side

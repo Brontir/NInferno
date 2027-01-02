@@ -10,6 +10,7 @@
 #include "models/qwen3_5/program/planning/graph_profiles.h"
 #include "models/qwen3_5/program/planning/copy_finder.h"
 #include "models/qwen3_5/program/penalty_counts.h"
+#include "models/qwen3_5/program/long_bias.h"
 #include "core/debug_poison.h"
 #include "core/nvtx.h"
 #include "core/device.h"
@@ -381,7 +382,9 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
         Tensor table = logit_bias_table.slice(1, static_cast<std::int32_t>(sequence.lane), 1)
                            .view({model.traits().public_tokens});
         if (!install_sparse_bias(static_cast<float*>(table.data), model.traits().public_tokens,
-                                 logit_bias, device.stream)) {
+                                 logit_bias, device.stream) &&
+            !try_long_bias(static_cast<float*>(table.data), model.traits().public_tokens,
+                           logit_bias, work, device.stream)) {
             logit_bias_host_.assign(static_cast<std::size_t>(model.traits().public_tokens), 0.0F);
             for (const LogitBias& entry : logit_bias) {
                 logit_bias_host_[static_cast<std::size_t>(entry.token)] = entry.bias;
