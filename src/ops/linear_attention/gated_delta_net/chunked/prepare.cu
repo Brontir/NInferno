@@ -166,6 +166,47 @@ __launch_bounds__(256, (NINFERNO_FMA_MMA || NINFERNO_SM75_MMA ? 4 : 5)) void pre
     if (tid < kChunkSize) solve_column(sm, packet, tid);
 }
 
+// Four warps stage two half tiles. Publish control fields from
+// their producers so only the Q/K and gate inputs cross warps.
+struct CompactShared {
+    QkChunk qk;
+    float prefix[kChunkSize];
+    float beta[kChunkSize];
+    float lower[kChunkSize * kChunkSize];
+};
+
+template <bool Normalize>
+__global__
+__launch_bounds__(128) void compact_kernel(Arguments args, QkChunk* __restrict__ qk_workspace,
+                                           ControlChunk* __restrict__ control_workspace) {
+    __shared__ CompactShared sm;
+    const int tid = threadIdx.x, lane = tid & 31;
+    const int head = blockIdx.x % args.value_heads, chunk = blockIdx.x / args.value_heads;
+    const int start = chunk * kChunkSize, length = min(kChunkSize, args.tokens - start);
+    const int group = args.value_heads / args.qk_heads, qh = head / group;
+    stage_qk<Normalize>(args, sm.qk, tid, start, length, qh);
+    stage_qk<Normalize>(args, sm.qk, tid + 128, start, length, qh);
+    const int chunks = chunk_count(args.tokens);
+    auto& packet     = control_workspace[static_cast<std::int64_t>(head) * chunks + chunk];
+    if (tid < 32) packet.padding[tid] = 0;
+    if (tid < kChunkSize) gate_prefix(args, sm, packet, tid, start, length, head);
+    __syncthreads();
+    if (tid < 64) score_tile(sm, sm.qk, packet, lane, tid < 32);
+    // The lower triangle is produced and read by warp zero only.
+    if (tid < 32) {
+        __syncwarp();
+        if (tid < kChunkSize) solve_column(sm, packet, tid);
+    }
+    // The following recurrence is the only consumer of either output.
+    if (tid >= 32 && head % group == 0) {
+        auto* dst =
+            reinterpret_cast<uint4*>(qk_workspace + static_cast<std::int64_t>(qh) * chunks + chunk);
+        const auto* data = reinterpret_cast<const uint4*>(&sm.qk);
+#pragma unroll
+        for (int i = tid - 32; i < sizeof(QkChunk) / 16; i += 96) dst[i] = data[i];
+    }
+}
+
 struct GateTile {
     float prefix[kChunkSize];
     float beta[kChunkSize];
@@ -224,6 +265,14 @@ void launch_prepare(const Arguments& args, QkChunk* qk, ControlChunk* control, b
         // A divisor keeps every block within a single Q/K group. Retain the single-head
         // schedule unless the smaller grid can still feed more than two full SM waves.
         const auto min_blocks = 2 * static_cast<std::int64_t>(execution.multiprocessor_count);
+        // Enough tiles for the four-warp form, without giving up
+        // cross-head reuse. Keep the synchronous MMA fallbacks intact.
+        if constexpr (NINFERNO_BUILD_ARCH >= 80) {
+            if (group == 1 && blocks > min_blocks) {
+                compact_kernel<Normalize><<<blocks, 128, 0, stream>>>(args, qk, control);
+                return;
+            }
+        }
         if (group % 3 == 0 && blocks / 3 > min_blocks)
             grouped_kernel<Normalize, 3><<<blocks / 3, 256, 0, stream>>>(args, qk, control);
         else if (group % 2 == 0 && blocks / 2 > min_blocks)
