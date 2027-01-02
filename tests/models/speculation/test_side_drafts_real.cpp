@@ -32,7 +32,8 @@
 // it in NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_DRAFTER; NINFERNO_TEST_QWEN3_5_DFLASH_SIDE_ARTIFACT and
 // _DRAFTER the same with a DFlash one (no copies); NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT a
 // Muse Glimmer 1.5, NINFERNO_TEST_DENSE_DFLASH2_SIDE_DRAFTER its DFlash2 drafter (one row's copy
-// alone without side drafts too). A model without its variables is left out, and
+// alone without side drafts too); NINFERNO_TEST_DENSE_DFLASH_SIDE_ARTIFACT and _DRAFTER a gpt-oss
+// and its DFlash one. A model without its variables is left out, and
 // with none the test skips.
 
 #include "ninferno/engine.h"
@@ -602,6 +603,7 @@ int main() {
     std::cout.setf(std::ios::unitbuf); // progress survives an abort
     const char* assistant    = std::getenv("NINFERNO_TEST_GEMMA4_SIDE_DRAFTER");
     const char* dense_drafter = std::getenv("NINFERNO_TEST_DENSE_DFLASH2_SIDE_DRAFTER");
+    const char* dflash_drafter = std::getenv("NINFERNO_TEST_DENSE_DFLASH_SIDE_DRAFTER");
     const Subject subjects[]  = {
         {.name     = "Gemma 4",
           .artifact = std::getenv("NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT"),
@@ -640,6 +642,14 @@ int main() {
           .backend      = ninferno::SpeculativeBackend::DFlash2,
           .depth        = 7,
           .copies_alone = true},
+        {.name     = "gpt-oss with DFlash",
+          .artifact = std::getenv("NINFERNO_TEST_DENSE_DFLASH_SIDE_ARTIFACT"),
+          .drafter  = dflash_drafter != nullptr ? dflash_drafter : "",
+          .user     = "<|start|>user<|message|>",
+          .answer   = "<|end|><|start|>assistant<|channel|>final<|message|>",
+          .turn     = "<|end|><|start|>user<|message|>",
+          .backend  = ninferno::SpeculativeBackend::DFlash,
+          .depth    = 3},
     };
     bool ran = false;
     try {
@@ -656,7 +666,8 @@ int main() {
         std::cout << "SKIP: set NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT and "
                      "NINFERNO_TEST_GEMMA4_SIDE_DRAFTER, NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT, "
                      "NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT, "
-                     "NINFERNO_TEST_QWEN3_5_DFLASH_SIDE_ARTIFACT, or "
+                     "NINFERNO_TEST_QWEN3_5_DFLASH_SIDE_ARTIFACT, "
+                     "NINFERNO_TEST_DENSE_DFLASH_SIDE_ARTIFACT, or "
                      "NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT and "
                      "NINFERNO_TEST_DENSE_DFLASH2_SIDE_DRAFTER\n";
         return 77;
