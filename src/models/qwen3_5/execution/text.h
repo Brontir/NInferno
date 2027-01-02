@@ -57,6 +57,11 @@ struct PrefillRow {
     std::uint32_t tokens = 0;
     // Ascending; its recurrence starts a new run of blocks at each (cut_prefill_parts).
     std::span<const std::uint32_t> execution_frontiers;
+    // The captures it runs past: its state at the first goes to its destination, those at the next
+    // ones and at its end to `passed_states` from `passed_slot` on.
+    std::span<const std::uint32_t> passed_frontiers;
+    LinearAttentionStatePool* passed_states = nullptr;
+    std::int32_t passed_slot                = 0;
     std::int32_t state_source_slot      = 0;
     std::int32_t state_destination_slot = 0;
     std::int32_t rope_delta             = 0;

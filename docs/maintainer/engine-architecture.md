@@ -374,7 +374,7 @@ This proof does not use a "borrower is expected to finish first" timing assumpti
 The Scheduler guarantees:
 
 - at most one staged-prefill request at a time; short prompts that wait together are the exception: admission goes on while a lane
-  is free and the prompts so far are short and under 512 tokens in all (`kJointPromptTokens`), one call reads them
+  is free and the prompts so far are short and under 1,024 tokens in all (`kJointPromptTokens`), one call reads them
   (`ModelExecution::prefill_joint`, [decision 498](decisions/498.md)), and each result waits for its own request's next step;
 - existing decode work is not starved by consecutive prefills; under `--concurrent-prefill` every active request gets an
   equal share of predicted GPU time (`interleave_cost.h`): a prefill unit, priced by the context machine cost model from

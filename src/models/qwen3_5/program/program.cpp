@@ -358,6 +358,14 @@ std::uint32_t Program::joint_prefill_tokens(SequenceHandle sequence) const {
     return impl_->joint_prefill_tokens(sequence);
 }
 
+JointPrefillCalls Program::joint_prefill_calls(SequenceHandle sequence) const {
+    return impl_->joint_prefill_calls(sequence);
+}
+
+bool Program::prefill_read_ahead(SequenceHandle sequence) const {
+    return impl_->prefill_read_ahead(sequence);
+}
+
 bool Program::joint_prefill_waits(SequenceHandle sequence) const {
     return impl_->joint_prefill_waits(sequence);
 }

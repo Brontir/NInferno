@@ -70,9 +70,9 @@ struct DFlashPersistentLayout {
 
 // What a prefill call computed past the first capture frontier it ran over, which the sequence
 // takes stop by stop, at the next captures and at the call's end, after each capture
-// (RequestControl::Prefill::ahead): one prompt's at a time.
+// (RequestControl::Prefill::ahead): one prompt's at a time, or those of one joint call.
 struct PrefillAheadLayout {
-    // The hidden of the token before each stop, [hidden, runtime_support::kPassedCaptures].
+    // The hidden of the token before each stop, [hidden, stops].
     TensorLayout hidden;
     // The recurrent state at each stop, a slot a stop (none: no recurrent layer).
     std::optional<LinearAttentionStatePoolLayout> recurrent;
