@@ -1007,6 +1007,13 @@ void weigh_loads(SelectOptions& options, const Profile& p, std::int32_t asked_fo
     options.load_tie = kDepthTie;
 }
 
+void select_over_loads(Profile& p, SelectOptions options, std::int32_t streams) {
+    p.depth_loads = streams;
+    weigh_loads(options, p, streams, options.thinking_share.value_or(p.thinking_share) > 0);
+    p.served.reset();
+    select(p, options);
+}
+
 Profile runnable_of(const Profile& profile, const RoundFacts& facts) {
     Profile runnable = profile;
     const auto keep  = [&](Choice& c) {
@@ -1085,16 +1092,10 @@ Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
                           options.served && options.served->stops_chains && gpu->stop_chains);
             price_joint(p, prices, rows, all.tune.proposal_rows);
             if (gpu->streams > 1) {
-                // One depth serves every load of the start: chosen again over them, now that the
-                // rounds of several requests have a price.
-                SelectOptions loads   = options;
-                loads.portable_within = 0;
-                weigh_loads(loads, p,
-                            static_cast<std::int32_t>(
-                                std::min<std::uint32_t>(gpu->streams, kPricedStreams)),
-                            p.thinking_share > 0);
-                p.served.reset();
-                select(p, loads);
+                SelectOptions again   = options;
+                again.portable_within = 0;
+                select_over_loads(p, std::move(again), static_cast<std::int32_t>(std::min<std::uint32_t>(
+                                                           gpu->streams, kPricedStreams)));
             }
             p.load       = facts_load(p);
             p.load_basis = "facts";

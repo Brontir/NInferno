@@ -163,6 +163,11 @@ facts_load_one(const Profile& profile, const Choice& runs, bool thinking);
 void weigh_loads(SelectOptions& options, const Profile& profile, std::int32_t streams,
                  bool thinking);
 
+// select() for a server of `streams` requests: one depth serves every load of the start, so each is
+// weighed over all of them (weigh_loads), once the profile holds the price of several requests'
+// rounds (joint_scale). Up to one: select() as it is.
+void select_over_loads(Profile& profile, SelectOptions options, std::int32_t streams);
+
 // The choices facts_load bounds: those the Engine runs (the served ones where the profile has
 // them, else its own).
 [[nodiscard]] ServedChoices engine_runs(const Profile& profile);

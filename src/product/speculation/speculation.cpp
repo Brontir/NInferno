@@ -885,7 +885,7 @@ SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) 
         spec::SelectOptions options;
         options.portable_within = 0;
         options.served          = subject.support; // the choices the Engine runs
-        spec::select(p, options);
+        spec::select_over_loads(p, std::move(options), p.depth_loads);
         if (others > 0) {
             auto& kinds = subject.resolved->other_kinds;
             kinds.insert(kinds.begin(), std::move(whole));

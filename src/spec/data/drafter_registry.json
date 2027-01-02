@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 470,
+  "version": 472,
   "published": "2027-01-02",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -17019,19 +17019,19 @@
             "tokens_per_round": 2.1705756929637525
           },
           {
-            "acceptance": 0.45100308641975306,
-            "accepted": 1169,
+            "acceptance": 0.3569815121214301,
+            "accepted": 49624,
             "config": "dflash:3",
-            "drafted": 2592,
+            "drafted": 139010,
             "family": "thinking",
-            "graph_kernels": 338795,
-            "graph_rounds": 871,
-            "prompts": 8,
-            "rounds": 869,
-            "seconds": 19.684099888,
-            "tok_s": 103.6369461447228,
-            "tokens": 2040,
-            "tokens_per_round": 2.3452243958573074
+            "graph_kernels": 18137423,
+            "graph_rounds": 46629,
+            "prompts": 192,
+            "rounds": 46522,
+            "seconds": 1053.790212876336,
+            "tok_s": 91.23827382830599,
+            "tokens": 96146,
+            "tokens_per_round": 2.066678130776837
           },
           {
             "acceptance": 0.5113755687784389,
@@ -17079,19 +17079,19 @@
             "tokens_per_round": 2.1164241164241164
           },
           {
-            "acceptance": 0.3001723713371091,
-            "accepted": 1219,
+            "acceptance": 0.25104493824828206,
+            "accepted": 53155,
             "config": "dflash:5",
-            "drafted": 4061,
+            "drafted": 211735,
             "family": "thinking",
-            "graph_kernels": 339057,
-            "graph_rounds": 821,
-            "prompts": 8,
-            "rounds": 817,
-            "seconds": 20.638607435999997,
-            "tok_s": 98.84387821833467,
-            "tokens": 2040,
-            "tokens_per_round": 2.4920440636474908
+            "graph_kernels": 17675784,
+            "graph_rounds": 42801,
+            "prompts": 192,
+            "rounds": 42592,
+            "seconds": 1075.9358236402838,
+            "tok_s": 88.98950838540995,
+            "tokens": 95747,
+            "tokens_per_round": 2.248004320060105
           },
           {
             "acceptance": 0.4073170731707317,
@@ -17139,19 +17139,19 @@
             "tokens_per_round": 2.153276955602537
           },
           {
-            "acceptance": 0.2430939226519337,
-            "accepted": 1276,
+            "acceptance": 0.18471764912316918,
+            "accepted": 53688,
             "config": "dflash:7",
-            "drafted": 5249,
+            "drafted": 290649,
             "family": "thinking",
-            "graph_kernels": 315516,
-            "graph_rounds": 764,
-            "prompts": 8,
-            "rounds": 760,
-            "seconds": 20.726023914000006,
-            "tok_s": 98.42698283398302,
-            "tokens": 2040,
-            "tokens_per_round": 2.6789473684210527
+            "graph_kernels": 17375798,
+            "graph_rounds": 42074,
+            "prompts": 192,
+            "rounds": 41854,
+            "seconds": 1141.4039538112584,
+            "tok_s": 83.70568516166078,
+            "tokens": 95542,
+            "tokens_per_round": 2.2827447794714963
           }
         ],
         "non_thinking": {
@@ -26029,19 +26029,19 @@
             "tokens_per_round": 2.038038038038038
           },
           {
-            "acceptance": 0.7413056741915802,
-            "accepted": 1215,
+            "acceptance": 0.6690315563485913,
+            "accepted": 94112,
             "config": "mtp:2",
-            "drafted": 1639,
+            "drafted": 140669,
             "family": "thinking",
-            "graph_kernels": 319275,
-            "graph_rounds": 825,
-            "prompts": 8,
-            "rounds": 820,
-            "seconds": 3.473634736,
-            "tok_s": 587.2810917215563,
-            "tokens": 2040,
-            "tokens_per_round": 2.481707317073171
+            "graph_kernels": 27434288,
+            "graph_rounds": 70890,
+            "prompts": 192,
+            "rounds": 70460,
+            "seconds": 298.4784189006829,
+            "tok_s": 551.3698464570078,
+            "tokens": 164572,
+            "tokens_per_round": 2.335679818336645
           },
           {
             "acceptance": 0.739061676331049,
@@ -26089,19 +26089,19 @@
             "tokens_per_round": 2.2524916943521593
           },
           {
-            "acceptance": 0.6332541567695962,
-            "accepted": 1333,
+            "acceptance": 0.55723626427247,
+            "accepted": 102780,
             "config": "mtp:3",
-            "drafted": 2105,
+            "drafted": 184446,
             "family": "thinking",
-            "graph_kernels": 287749,
-            "graph_rounds": 707,
-            "prompts": 8,
-            "rounds": 704,
-            "seconds": 3.477214814,
-            "tok_s": 586.6764376438666,
-            "tokens": 2040,
-            "tokens_per_round": 2.893465909090909
+            "graph_kernels": 25185395,
+            "graph_rounds": 61881,
+            "prompts": 192,
+            "rounds": 61618,
+            "seconds": 304.34520228558523,
+            "tok_s": 540.1695139775378,
+            "tokens": 164398,
+            "tokens_per_round": 2.668019085332208
           },
           {
             "acceptance": 0.6468253968253969,
@@ -26149,19 +26149,19 @@
             "tokens_per_round": 2.3379310344827586
           },
           {
-            "acceptance": 0.5723524656426839,
-            "accepted": 1416,
+            "acceptance": 0.4627115920058727,
+            "accepted": 106525,
             "config": "mtp:4",
-            "drafted": 2474,
+            "drafted": 230219,
             "family": "thinking",
-            "graph_kernels": 282048,
-            "graph_rounds": 624,
-            "prompts": 8,
-            "rounds": 622,
-            "seconds": 3.5065785549999995,
-            "tok_s": 581.7636673478146,
-            "tokens": 2040,
-            "tokens_per_round": 3.2765273311897105
+            "graph_kernels": 26176957,
+            "graph_rounds": 57914,
+            "prompts": 192,
+            "rounds": 57728,
+            "seconds": 325.4465704550482,
+            "tok_s": 504.70035609942676,
+            "tokens": 164253,
+            "tokens_per_round": 2.8452917128603104
           },
           {
             "acceptance": 0.5770992366412214,
@@ -26209,19 +26209,19 @@
             "tokens_per_round": 2.4135071090047395
           },
           {
-            "acceptance": 0.485984464707869,
-            "accepted": 1439,
+            "acceptance": 0.3917192749954084,
+            "accepted": 108773,
             "config": "mtp:5",
-            "drafted": 2961,
+            "drafted": 277681,
             "family": "thinking",
-            "graph_kernels": 283672,
-            "graph_rounds": 601,
-            "prompts": 8,
-            "rounds": 600,
-            "seconds": 3.7951909000000006,
-            "tok_s": 537.5223681106528,
-            "tokens": 2040,
-            "tokens_per_round": 3.3983333333333334
+            "graph_kernels": 26361639,
+            "graph_rounds": 55851,
+            "prompts": 192,
+            "rounds": 55758,
+            "seconds": 352.6870903370001,
+            "tok_s": 466.50701006035433,
+            "tokens": 164531,
+            "tokens_per_round": 2.9508052656121095
           }
         ],
         "non_thinking": {
