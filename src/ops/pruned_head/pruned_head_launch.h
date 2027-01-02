@@ -53,7 +53,8 @@ struct PrunedHeadCall {
     float leaves = 0.0F;
     // The bound's scratch: the rounds still to sit out, those the next rest has and the credit,
     // for calls of this width, which outlive the call; the count of the rows kept (below zero: all,
-    // unlisted) and their list; a column's |h| and bar; the best row of each turn of sixteen in each column.
+    // unlisted) and their list; a column's |h| and bar; the best row of each turn of sixteen in
+    // each column.
     std::int32_t* rest  = nullptr;
     std::int32_t* pause = nullptr;
     float* credit       = nullptr;
