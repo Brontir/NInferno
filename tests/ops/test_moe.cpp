@@ -3795,13 +3795,14 @@ int check_expert_filter() {
 
 // With both experts selected each token, force one or two subtiles of the same K split.
 // Both calls use A16 and the same weights. The wider job uses the original decoder.
-int check_nvfp4_down_shift(int inter, int down, bool split, bool bias = false) {
+int check_nvfp4_down_shift(int inter, int down, bool split, bool bias = false, int hidden = 512) {
     Case c{};
     c.label = "NVFP4 Down shift F" + std::to_string(inter) + " schedule " + std::to_string(down) +
-              (split ? " split" : " global") + (bias ? " biased" : "");
+              (split ? " split" : " global") + (bias ? " biased" : "") +
+              (hidden != 512 ? " H" + std::to_string(hidden) : "");
     if (filtered_out(c.label)) return 0;
     c.experts = c.top_k = c.config.top_k = 2;
-    c.hidden                             = 512;
+    c.hidden                             = hidden;
     c.inter                              = inter;
     c.gate_up = c.down  = QType::NVFP4;
     c.config.activation = ops::MoeActivation::SwiGlu;
@@ -4475,6 +4476,11 @@ int main(int argc, char** argv) {
             failures += check_nvfp4_down_shift(832, 2, false);
             failures += check_nvfp4_down_shift(704, 2, true, true);
             failures += check_nvfp4_down_shift(704, 1, false);
+            // The step tile with the packed signs, every stage of it, under both divisor layouts. The
+            // two-subtile control always uses the ordinary NVFP4 decoder.
+            failures += check_nvfp4_down_shift(1152, 1, true, false, 2304);
+            failures += check_nvfp4_down_shift(1152, 0, true, false, 2048);
+            failures += check_nvfp4_down_shift(1024, 0, false, true);
             // 2. Shipped-class geometries (oss_like, qwen3_like) on the default routes.
             // 1b. A gate/up bank zero-padded past H (Nemotron-H's padded GGUF: H 2688, K 2816): the
             //     Op widens x with zeros, at decode (R8 and A16) and prefill widths.
