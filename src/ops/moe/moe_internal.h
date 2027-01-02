@@ -923,6 +923,10 @@ void launch_plan(const PlanArgs& args, cudaStream_t stream);
 void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStream_t stream,
                         bool pdl = false);
 
+// The same direct projected plan with sibling CTAs packing the R8 input.
+[[nodiscard]] bool try_packed_plan(const SelectArgs& select, const PlanArgs& plan,
+                                   const GemmArgs& a, cudaStream_t stream, bool pdl);
+
 // A short sigmoid route can widen its BF16 logits during selection. False leaves the
 // projection, selection and plan to their existing launches.
 [[nodiscard]] bool try_projected_plan(const SelectArgs& select, const PlanArgs& plan,
