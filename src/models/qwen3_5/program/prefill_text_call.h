@@ -183,7 +183,7 @@ void append_joint_prefill_context(std::span<JointPrefillRow> rows, const Tensor&
 // The first tokens of the rows whose prompts end in the call, in their order, where a round leaves
 // its rows': `hidden` are the call's normed columns. Returns how many there are.
 template <class Head>
-std::int32_t finish_joint_prefill(std::span<const JointPrefillRow> rows, const Tensor& hidden,
+std::int32_t finish_joint_prefill(std::span<JointPrefillRow> rows, const Tensor& hidden,
                                   std::int32_t public_tokens, Head head) {
     ExecutionCore& core  = rows.front().state.execution;
     const cudaStream_t s = core.device.stream;
