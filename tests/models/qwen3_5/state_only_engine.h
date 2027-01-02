@@ -487,8 +487,8 @@ public:
               stream);
         // The features are the hidden columns.
         if (const auto* dflash = rows.front().state.dflash; dflash != nullptr) {
-            write(dflash->prefill_features.data, columns.data(), columns.size() * sizeof(columns[0]),
-                  stream);
+            write(dflash->prefill_features.data, columns.data(),
+                  columns.size() * sizeof(columns[0]), stream);
         }
         ++joint_calls;
         joint_rows += rows.size();

@@ -376,7 +376,8 @@ void TextContext::append_row_parts(const PrefillRow& row, std::int32_t column) {
     cut_at(row.passed_frontiers);
     if (ends.size() > 1) {
         if (row.passed_states == nullptr) {
-            throw std::logic_error("a joint prefill row past a checkpoint has no state for its end");
+            throw std::logic_error(
+                "a joint prefill row past a checkpoint has no state for its end");
         }
         passed_states_ = row.passed_states;
     }
@@ -385,13 +386,11 @@ void TextContext::append_row_parts(const PrefillRow& row, std::int32_t column) {
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
     std::int32_t source = row.state_source_slot;
     for (const std::uint32_t at : ends) {
-        const auto passed =
-            std::count_if(row.passed_frontiers.begin(), row.passed_frontiers.end(),
-                          [&](std::uint32_t f) { return f > row.begin && f < at; });
+        const auto passed = std::count_if(row.passed_frontiers.begin(), row.passed_frontiers.end(),
+                                          [&](std::uint32_t f) { return f > row.begin && f < at; });
         prefill_parts_.push_back(
             {.end    = column + static_cast<std::int32_t>(at - row.begin),
-             .state  = passed == 0 ? -1
-                                   : row.passed_slot + static_cast<std::int32_t>(passed) - 1,
+             .state  = passed == 0 ? -1 : row.passed_slot + static_cast<std::int32_t>(passed) - 1,
              .source = source,
              .destination = row.state_destination_slot});
         source = -1;

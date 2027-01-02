@@ -1374,11 +1374,11 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
         std::vector<RequestControl::Prefill::Ahead> ahead(lanes.size());
         std::vector<std::array<std::uint32_t, runtime_support::kPassedCaptures>> passed(
             lanes.size());
-        const bool slots = prefill_ahead &&
-                           std::none_of(requests.begin(), requests.end(),
-                                        [](const RequestControl& other) {
-                                            return other.prefill && other.prefill->ahead;
-                                        });
+        const bool slots =
+            prefill_ahead &&
+            std::none_of(requests.begin(), requests.end(), [](const RequestControl& other) {
+                return other.prefill && other.prefill->ahead;
+            });
         std::int32_t slot = 0, feature = 0; // the next free of its slots and columns
         runtime::PrefillWork work_done{.chunks = 1};
         runtime::MaskedUnit masks(token_masks.get(), active_masks, lanes);
@@ -1505,10 +1505,10 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
             RequestControl& request         = requests[lanes[r]];
             RequestControl::Prefill& staged = *request.prefill;
             staged.elapsed_seconds += seconds;
-            RequestControl::Prefill::Joint joint{
-                .tokens = ahead[r].count != 0
-                              ? ahead[r].first + rows[r].tokens - staged.prompt_tokens
-                              : rows[r].tokens};
+            RequestControl::Prefill::Joint joint{.tokens = ahead[r].count != 0
+                                                               ? ahead[r].first + rows[r].tokens -
+                                                                     staged.prompt_tokens
+                                                               : rows[r].tokens};
             if (rows[r].finalizes()) {
                 RequestControl::Prefill::Begin begin;
                 begin.token     = ordinary_host_egress->sampled_tokens[out];
@@ -1712,7 +1712,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
     // there is over.
     const auto take_stop = [&] {
         RequestControl::Prefill::Ahead& ahead = *staged.ahead;
-        const auto slot = ahead.slot + static_cast<std::int32_t>(ahead.next);
+        const auto slot                       = ahead.slot + static_cast<std::int32_t>(ahead.next);
         const std::uint32_t stop              = ahead.stops[ahead.next];
         if (stop <= staged.cursor || sequence.text_kv_valid != staged.cursor) {
             throw std::logic_error("a prefill's next stop does not follow the sequence's frontier");

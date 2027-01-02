@@ -130,10 +130,9 @@ void plan_prefill_ahead(LayoutBuilder& builder, const StateShape& shape,
     if (!family_joins_prefill(shape.family)) { return; }
     // A prompt's call passes so many; a joint call one a request, where the states kept for other
     // texts are twice as many as that takes.
-    const auto stops = static_cast<std::int32_t>(
-        std::max(runtime_support::kPassedCaptures,
-                 std::min(plan.max_concurrency,
-                          plan.context_cache.device_state_slots.value_or(0) / 2)));
+    const auto stops = static_cast<std::int32_t>(std::max(
+        runtime_support::kPassedCaptures,
+        std::min(plan.max_concurrency, plan.context_cache.device_state_slots.value_or(0) / 2)));
     PrefillAheadLayout ahead{.hidden = add_tensor(builder, DType::BF16, {shape.hidden, stops},
                                                   "prefill past a capture: hidden")};
     if (recurrent != nullptr) {
