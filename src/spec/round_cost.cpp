@@ -500,8 +500,8 @@ struct StepPrices::Impl {
                joint_seconds(chain, router.work + routed.work, shared.seconds, shared.work);
     }
 
-    // Whether the experts run on the kernels of Gemma 4 26B, which are made for these shapes in NVFP4
-    // (ops/gemma4_moe). They read an expert once for all of its rows in the call.
+    // Whether the experts run on the kernels of Gemma 4 26B, which are made for these shapes in
+    // NVFP4 (ops/gemma4_moe). They read an expert once for all of its rows in the call.
     [[nodiscard]] static bool gemma4_experts(const PassFacts& pass) {
         if (pass.experts != 128 || pass.experts_used != 8) { return false; }
         bool any = false;
