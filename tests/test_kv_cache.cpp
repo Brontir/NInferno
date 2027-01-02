@@ -572,6 +572,22 @@ int main() {
                     },
             },
             "K8V4 asymmetric PageMajor");
+        // A fork can span multiple descriptor batches with asymmetric payload and scale planes.
+        for (auto order :
+             {ninferno::PagedKVPlaneOrder::PageMajor, ninferno::PagedKVPlaneOrder::HeadMajor}) {
+            ninferno::KVPageGeometry geometry;
+            geometry.device_plane_order = order;
+            for (int i = 0; i < 25; ++i) {
+                geometry.planes.push_back({ninferno::DType::I8, 128, 2, 256});
+                geometry.planes.push_back({ninferno::DType::U8, 64, 2, 256});
+                geometry.planes.push_back({ninferno::DType::FP16, 1, 2, 256});
+                geometry.planes.push_back({ninferno::DType::FP16, 1, 2, 256});
+            }
+            failures += exercise_layout_and_transfer(context, geometry,
+                                                     order == ninferno::PagedKVPlaneOrder::PageMajor
+                                                         ? "wide PageMajor"
+                                                         : "wide HeadMajor");
+        }
         if (failures != 0) {
             std::cerr << failures << " Paged KV physical-container checks failed\n";
             return 1;

@@ -87,6 +87,7 @@ add_library(ninferno_core STATIC
   host_kv_arena.cpp
   host_pages.cpp
   paged_kv_cache.cpp
+  kv_page_copy.cu
   linear_attention_state.cpp
   decode_graph.cpp
   weight_peak.cu

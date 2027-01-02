@@ -7795,6 +7795,30 @@ The gdn_gating_proj correctness test passed on 4070 Ti, 4070 Ti Super, 4090, Qua
 - **Decision.** Kept, under the prefill profile, for BF16 and Q8_0 rows.
 - **Open.** NVFP4 and FP8 rows keep the four launches, 19 us at 27 tokens on an RTX 4090 for this kernel's 5.
 
+### Copy the live page of a fork across the physical KV planes in one grid
+
+Regime: 64-token KV tails at snapshot capture and prefix fork, at least 16 planes. DeviceKVPagePool::copy_page submits P separate CUDA copies and, for HeadMajor, P separate pitched descriptors. Each page of a scale plane can be as small as 128 bytes per head. Replace P submissions by ceil(P/96) ordinary launches using at most 3 KiB of descriptors per launch. Expect over 3x on eager small KV planes (at most 64 KiB per plane), with a bandwidth floor on wide rows. Also report graph replay and wider controls. Require 1.05x or better across the predeclared small eager grid and unchanged bytes everywhere, with independent confirmation on three or more cards. Do not change H2D, D2H or page ownership.
+
+For each arm, compare the entire byte allocation with independent host copies including adjacent slots, source, padding and sentinel gaps. The confirmation harness runs the kernel and its dispatch checks with compact tensor metadata. The baseline uses the original CUDA runtime copy sequence. The integration test adds a 100-plane asymmetric page in both orders. It exercises crossing the descriptor boundary and validates the host records.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 2080 Ti | 157.014 | 6.243 | 25.168× | 120/120 | 0 | 8.231× |
+| RTX 3060 | 205.327 | 8.466 | 24.239× | 120/120 | 0 | 5.610× |
+| RTX 4060 Ti | 244.439 | 5.176 | 46.957× | 120/120 | 0 | 16.082× |
+| RTX 5090 | 114.497 | 2.338 | 49.003× | 120/120 | 0 | 16.304× |
+| All | 173.316 | 5.029 | 34.421× | 480/480 | 0 | 5.610× |
+
+Cases encode layers, KV heads, head width, order (0 page, 1 head) and byte format (0 two 16-bit planes, 1 two byte planes and two FP16 scales, 2 byte K, nibble V and two scales). Confirmation uses five pages, copying 1 to 4, with up to 208 separate planes.
+
+CUDA 12.8.93. Isolated operators from `5860d1f0203847c7fbde28cd0f57d7e5bf802da5` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. Stream events bracket consecutive eager submissions. Eager time includes device idle bubbles due to host dispatch. This measures a warm stream on reused buffers, not cold DRAM bandwidth. Graph controls use one capture per arm and time replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 983711 and 11 pairs. The lowest primary ratio is on RTX 3060 at `16-2-256-0-0`.
+
+The prediction was 3× or more for small eager cases. Graph replay on the same active shapes gave 75.617 to 4.598 µs, 16.444×, 480/480 at 1.05× or better, 0 slower, minimum 3.737×. The unchanged fallback on both paths measured 78.334 to 78.175 µs, 1.002×, 1/96 at 1.05× or better, 35 slower, minimum 0.957×. The full control sweep below pools those two categories.
+
+The complete `tests/test_kv_cache.cpp` source in this branch also passed as a standalone Linux CUDA executable on RTX 5080, RTX 5090. Linked the production core and device detection with the project board data. The first two standalone link attempts omitted device support and then the board facts dependency. Added the missing production units for this run.
+
+Outside the primary interval, 76.063 to 7.373 µs, 10.315×, 481/576 at 1.05× or better, 35 slower, minimum 0.957×.
+
 ### Resolve paged KV moves in parallel and copy in batch order
 
 - **Regime.** Qwen side-draft verification moves accepted KV rows once
