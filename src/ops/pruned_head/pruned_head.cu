@@ -183,7 +183,7 @@ __device__ __forceinline__ bool needs_every_row(const SamplingConfig& cfg) {
 // Publish the count nonetheless, so that credit and rest evolve as before.
 __device__ __forceinline__ bool forced_head(const PrunedHeadCall& a) {
     return a.reading.configs && needs_every_row(a.reading.configs[0]) &&
-           kLoneRow * static_cast<float>(a.reading.token_domain) / static_cast<float>(a.rows) >
+           kLoneHeadRow * static_cast<float>(a.reading.token_domain) / static_cast<float>(a.rows) >
                1.0F;
 }
 
