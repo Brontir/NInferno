@@ -1,0 +1,7 @@
+phase,gpu,cuda,log
+screen,RTX 3070,12.8.93,rare audits passed
+screen,RTX 3090,12.8.93,rare audits passed
+screen,RTX 5090,12.8.93,rare audits passed
+confirm,RTX 3070,12.8.93,rare audits passed
+confirm,RTX 3090,12.8.93,rare audits passed
+confirm,RTX 5090,12.8.93,rare audits passed
