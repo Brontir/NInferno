@@ -14,6 +14,11 @@
 #include <utility>
 
 namespace ninferno::chat {
+
+// How a syntax writes an argument's text: Qwen XML frames it in newlines; ATEM writes a string
+// as is (its template: "spaces for string values are not stripped").
+enum class ValueFraming : std::uint8_t { NewlineFramed, AsIs };
+
 namespace {
 
 using Json                = nlohmann::json;
@@ -507,10 +512,6 @@ NormalizedParameter normalize_declared_parameter(std::string_view encoded_value,
             .json_value  = encode_json_string(framed)};
 }
 
-// How a syntax writes an argument's text: Qwen XML frames it in newlines; ATEM writes a string
-// as is (its template: "spaces for string values are not stripped").
-enum class ValueFraming : std::uint8_t { NewlineFramed, AsIs };
-
 NormalizedParameter normalize_parameter(std::string_view encoded_value,
                                         const Contract::Parameter* parameter,
                                         ValueFraming framing = ValueFraming::NewlineFramed) {
@@ -532,7 +533,9 @@ NormalizedParameter normalize_parameter(std::string_view encoded_value,
     return {.json_value = encode_json_string(framed)};
 }
 
-// The tags of an XML call syntax. None of them is escaped inside a value.
+} // namespace
+
+// None of the tags is escaped inside a value.
 struct CallTags {
     std::string_view call_open;  // up to the function's name
     std::string_view param_open; // up to the parameter's name
@@ -540,13 +543,22 @@ struct CallTags {
     std::string_view param_close;
     std::string_view call_close;
     std::string_view block_close = {}; // ends the calls; set where call_close may be left out
+    // What may end a value or the message around it: a value being written is read up to there.
+    std::span<const std::string_view> ends;
+    ValueFraming framing = ValueFraming::NewlineFramed;
 };
+
+namespace {
+
+constexpr std::array<std::string_view, 6> kQwenEnds = {kParamClose,   kParamOpen, kFunctionClose,
+                                                       kFunctionOpen, kToolOpen,  kToolClose};
 
 constexpr CallTags kQwenTags = {.call_open   = kFunctionOpen,
                                 .param_open  = kParamOpen,
                                 .name_end    = ">",
                                 .param_close = kParamClose,
-                                .call_close  = kFunctionClose};
+                                .call_close  = kFunctionClose,
+                                .ends        = kQwenEnds};
 
 // Where parameter values end. A value may hold the syntax's own tags (a file about tool calls, a
 // test of this parser), so a closing tag ends it only when what follows can follow a value, and a
@@ -1641,6 +1653,7 @@ bool WrittenToolCall::read_header(std::string_view region, const Contract& contr
                       : nullptr;
     // Without its types the call is read whole.
     at_    = tool_ != nullptr && tool_->unambiguous ? At::Parameter : At::End;
+    tags_  = &kQwenTags;
     pos_   = end + 1;
     ready_ = "{";
     return true;
@@ -1650,24 +1663,27 @@ bool WrittenToolCall::read_parameter(std::string_view region) {
     std::size_t pos = pos_;
     skip_format_whitespace(region, pos);
     const std::string_view rest = region.substr(pos);
-    if (rest.size() < kParamOpen.size() && kParamOpen.starts_with(rest)) { return false; }
+    const std::string_view open = tags_->param_open;
+    if (rest.size() < open.size() && open.starts_with(rest)) { return false; }
     at_ = At::End;
-    if (!rest.starts_with(kParamOpen)) { return true; }
-    const std::size_t end = region.find('>', pos);
+    if (!rest.starts_with(open)) { return true; }
+    const std::size_t end = region.find(tags_->name_end, pos + open.size());
     if (end == std::string_view::npos) {
         at_ = At::Parameter;
         return false;
     }
-    pos += kParamOpen.size();
-    const std::string name(trim_format_whitespace(region.substr(pos, end - pos)));
-    // Of a parameter written twice the last value counts.
-    if (name.empty() || std::find(names_.begin(), names_.end(), name) != names_.end()) {
-        return true;
+    pos += open.size();
+    std::string_view name = region.substr(pos, end - pos);
+    if (tags_->framing == ValueFraming::NewlineFramed) {
+        name = trim_format_whitespace(name);
+        if (name.empty()) { return true; }
     }
-    names_.push_back(name);
+    // Of a parameter written twice the last value counts.
+    if (std::find(names_.begin(), names_.end(), name) != names_.end()) { return true; }
+    names_.emplace_back(name);
     type_  = find_parameter_contract(*tool_, name);
     at_    = At::Value;
-    pos_   = end + 1;
+    pos_   = end + tags_->name_end.size();
     scan_  = pos_;
     given_ = 0;
     open_  = false;
@@ -1675,26 +1691,26 @@ bool WrittenToolCall::read_parameter(std::string_view region) {
 }
 
 bool WrittenToolCall::read_value(std::string_view region) {
-    static constexpr std::array<std::string_view, 6> kTags = {
-        kParamClose, kParamOpen, kFunctionClose, kFunctionOpen, kToolOpen, kToolClose};
     for (;; ++scan_) {
         scan_                        = std::min(region.find('<', scan_), region.size());
         const std::string_view rest  = region.substr(scan_);
         const std::string_view value = region.substr(pos_, scan_ - pos_);
-        const auto tag = std::find_if(kTags.begin(), kTags.end(), [&](std::string_view tag) {
-            return rest.starts_with(tag) || tag.starts_with(rest);
-        });
-        if (tag == kTags.end()) { continue; }
+        const auto tag =
+            std::find_if(tags_->ends.begin(), tags_->ends.end(), [&](std::string_view tag) {
+                return rest.starts_with(tag) || tag.starts_with(rest);
+            });
+        if (tag == tags_->ends.end()) { continue; }
         write_value(value, false);
         if (rest.size() < tag->size()) { return false; }
         std::size_t next = scan_ + tag->size();
         skip_format_whitespace(region, next);
         const std::string_view after = region.substr(next);
-        if (*tag == kParamClose && after.size() < kParamOpen.size() &&
-            kParamOpen.starts_with(after)) {
+        const bool closes            = *tag == tags_->param_close;
+        if (closes && after.size() < tags_->param_open.size() &&
+            tags_->param_open.starts_with(after)) {
             return false;
         }
-        if (*tag == kParamClose && after.starts_with(kParamOpen)) {
+        if (closes && after.starts_with(tags_->param_open)) {
             write_value(value, true);
             at_  = At::Parameter;
             pos_ = next;
@@ -1718,7 +1734,7 @@ void WrittenToolCall::write_value(std::string_view value, bool closed) {
     const bool declared = type_ != nullptr && type_->policy == NormalizationPolicy::DeclaredTypes;
     if (!declared || !admits_type(type_->types, SchemaType::String)) {
         if (!closed) { return; }
-        const NormalizedParameter normalized = normalize_parameter(value, type_);
+        const NormalizedParameter normalized = normalize_parameter(value, type_, tags_->framing);
         if (normalized.disposition == ParameterNormalization::Omitted) { return; }
         write_name();
         ready_ += normalized.json_value;
@@ -1726,17 +1742,18 @@ void WrittenToolCall::write_value(std::string_view value, bool closed) {
     }
     // A line break at the value's end so far may be the one that frames it.
     std::string_view text = value;
-    if (closed) {
+    const bool framed     = tags_->framing == ValueFraming::NewlineFramed;
+    if (framed && closed) {
         text = remove_parameter_framing_newlines(value);
-    } else {
+    } else if (framed) {
         text.remove_prefix(text.starts_with("\r\n") ? 2U : text.starts_with('\n') ? 1U : 0U);
         if (text.ends_with('\n')) { text.remove_suffix(1); }
         if (text.ends_with('\r')) { text.remove_suffix(1); }
-        if (!open_ && (text.empty() ||
-                       (admits_type(type_->types, SchemaType::Null) &&
-                        std::string_view("null").starts_with(trim_format_whitespace(text))))) {
-            return;
-        }
+    }
+    if (!closed && !open_ &&
+        (text.empty() || (admits_type(type_->types, SchemaType::Null) &&
+                          std::string_view("null").starts_with(trim_format_whitespace(text))))) {
+        return;
     }
     if (!open_) {
         write_name();
@@ -1753,13 +1770,21 @@ void WrittenToolCall::write_value(std::string_view value, bool closed) {
     if (closed) { ready_.push_back('"'); }
 }
 
-// The call of a syntax that writes its arguments as an object.
+// The call of a syntax whose head its own reader finds.
 bool WrittenToolCall::read_head(std::string_view region, const Contract& contract,
                                 const ToolCallSyntax& syntax) {
     const std::optional<ToolCallSyntax::WrittenHead> head = syntax.written_head(region);
     if (!head) { return false; }
     tool_ = find_tool_contract(contract, head->name);
-    at_   = tool_ != nullptr ? At::Object : At::End;
+    if (head->tags != nullptr) {
+        // Without its types the call is read whole.
+        at_    = tool_ != nullptr && tool_->unambiguous ? At::Parameter : At::End;
+        tags_  = head->tags;
+        pos_   = head->arguments;
+        ready_ = "{";
+        return true;
+    }
+    at_ = tool_ != nullptr ? At::Object : At::End;
     if (tool_ != nullptr) { object_.begin(head->arguments, head->gemma4); }
     return true;
 }
@@ -3523,6 +3548,32 @@ public:
                               : std::optional(std::string(region) + std::string(kEom));
     }
 
+    [[nodiscard]] std::optional<WrittenHead> written_head(std::string_view region) const override {
+        std::size_t pos = 0;
+        skip_format_whitespace(region, pos);
+        const Header header = match_header(region, pos);
+        if (header.state == ToolCallStart::Partial) { return std::nullopt; }
+        if (header.state == ToolCallStart::No) { return WrittenHead{}; }
+        pos              = header.end;
+        const auto comes = [&](std::string_view tag) {
+            skip_format_whitespace(region, pos);
+            const std::string_view rest = region.substr(pos);
+            return rest.size() < tag.size() && tag.starts_with(rest);
+        };
+        // The opening tags may be missing: the message's header names the function.
+        if (comes(kOpen)) { return std::nullopt; }
+        if (starts_with_at(region, pos, kOpen)) { pos += kOpen.size(); }
+        if (comes(kInvoke)) { return std::nullopt; }
+        if (starts_with_at(region, pos, kInvoke)) {
+            pos += kInvoke.size();
+            const std::size_t end = region.find(kNameEnd, pos);
+            if (end == std::string_view::npos) { return std::nullopt; }
+            if (region.substr(pos, end - pos) != header.recipient) { return WrittenHead{}; }
+            pos = end + kNameEnd.size();
+        }
+        return WrittenHead{.name = header.recipient, .arguments = pos, .tags = &kTags};
+    }
+
     [[nodiscard]] ParsedToolCallOutput parse(const std::string& text, std::size_t max_length,
                                              const Contract& contract) const override {
         ParsedToolCallOutput out;
@@ -3601,12 +3652,16 @@ private:
         std::string_view recipient;
     };
 
+    static constexpr std::array<std::string_view, 8> kEnds = {
+        kParamClose, kParam, kInvokeClose, kInvoke, kClose, kOpen, kEom, kStart};
     static constexpr CallTags kTags = {.call_open   = kInvoke,
                                        .param_open  = kParam,
                                        .name_end    = kNameEnd,
                                        .param_close = kParamClose,
                                        .call_close  = kInvokeClose,
-                                       .block_close = kClose};
+                                       .block_close = kClose,
+                                       .ends        = kEnds,
+                                       .framing     = ValueFraming::AsIs};
 
     static constexpr bool name_byte(char byte) { return tool_name_byte(byte); }
 
