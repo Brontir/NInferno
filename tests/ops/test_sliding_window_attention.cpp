@@ -735,6 +735,10 @@ int qualify() {
         for (int batch : {1, 6, 8})
             failures += run_case(narrow, 16, batch, 2048, 2048, Prefix::Mixed, false);
         failures += run_case(narrow, 3, 1, -1, 96, Prefix::Mixed, true);
+        // Two D64 rows per warp. Check full and partial validity, along
+        // with replay using fewer live splits than the envelope reserves.
+        failures += run_case(narrow, 7, 3, 97, 128, Prefix::Mixed, true);
+        failures += run_case(narrow, 11, 5, 337, 511, Prefix::Full, true);
         failures += narrow.verify();
         failures += append_bf16_case(4096, 16, 3, 4090);
         failures += append_bf16_case(2048, 7, 8, 0);

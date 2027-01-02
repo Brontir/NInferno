@@ -156,6 +156,21 @@ void launch_profile(const Tensor& q, const Tensor& query_k, const Tensor& query_
             return;
         }
         partial.template operator()<false>();
+        if (plan.split_capacity <= 4 &&
+            (reinterpret_cast<std::uintptr_t>(partial_acc.data) & 15U) == 0 &&
+            (reinterpret_cast<std::uintptr_t>(out.data) & 7U) == 0) {
+            constexpr int lanes = Geo::D / 4;
+            const dim3 grid(Geo::Hq * Tokens / (128 / lanes), 1, q.ne[3]);
+            ring_parallel_fold_kernel<Geo, Tokens, KeyBlock, lanes><<<grid, 128, 0, stream>>>(
+                static_cast<const float*>(partial_acc.data),
+                static_cast<const float*>(partial_m.data),
+                static_cast<const float*>(partial_l.data),
+                static_cast<const std::int32_t*>(positions.data),
+                static_cast<const std::int32_t*>(valid_columns.data), plan.window - 1,
+                plan.max_context, plan.split_capacity, static_cast<__nv_bfloat16*>(out.data));
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
         const auto reduce = [&]<int ReduceWarps>() {
             constexpr int Rows = Geo::Hq * Tokens;
             const dim3 grid((Rows + ReduceWarps - 1) / ReduceWarps, 1, q.ne[3]);
