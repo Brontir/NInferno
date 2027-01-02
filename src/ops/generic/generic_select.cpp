@@ -449,13 +449,16 @@ std::optional<Route> ring_prefill_route(const Problem& p, const Weight& w, std::
     return ring_route(ring_prefill_schedule(p, tokens), p, w);
 }
 
-bool ring_exact_profile(QType qtype) {
-    return qtype != QType::NVFP4 && format_facts(qtype).u4_zp_group == 0;
+bool ring_exact_profile(const DeviceClass& board, QType qtype) {
+    if (qtype == QType::NVFP4) return false;
+    const int arch = board.compute_capability();
+    return format_facts(qtype).u4_zp_group == 0 || arch == 86 || arch >= 120;
 }
 
 bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (!ring_on_device()) return false;
-    if (invariant_routes_active()) return schedule == kRingExact && ring_exact_profile(p.qtype);
+    if (invariant_routes_active())
+        return schedule == kRingExact && ring_exact_profile(device_class(), p.qtype);
     if (prefill_routes_active()) return schedule == ring_prefill_schedule(p, tokens);
     const bool followed = weight_walk_rule(device_class()).has_value();
     if (const auto whole = ring_verify_schedule(p, tokens, followed)) return schedule == *whole;

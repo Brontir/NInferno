@@ -72,7 +72,8 @@ std::optional<RouteAnswer> invariant_profile(const Ask& ask, const Problem& prob
                                              const Weight& weight) {
     if (ask.profile != Profile::Invariant) return std::nullopt;
     const Route ring{Family::RingMma, kRingExact};
-    if (ring_exact_profile(problem.qtype) && route_admits(ring, weight, problem.policy)) {
+    if (ring_exact_profile(device_class(), problem.qtype) &&
+        route_admits(ring, weight, problem.policy)) {
         return by_rule(ring, "invariant-profile");
     }
     return invariant_a16_answer(problem, weight, ask.tokens);
