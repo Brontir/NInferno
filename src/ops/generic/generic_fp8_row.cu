@@ -8,6 +8,7 @@
 
 #include "core/device.h"
 #include "ops/common/math.cuh"
+#include "ops/common/warp_magnitude.cuh"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_tile_finish.cuh"
@@ -60,6 +61,53 @@ __global__ __launch_bounds__(kQuantThreads,
     };
     for (int i = tid; i < quarter; i += kQuantThreads) {
         const uint2 v = load_ldg<uint2>(from + i);
+        to[i]         = encode(v.x) | (encode(v.y) << 16);
+    }
+    if (tid == 0) scales[token] = scale;
+}
+
+// Keep at most eight packets per lane across the peak reduction. Missing
+// packets contribute zero to the magnitude. Only live packets are stored.
+template <int Packets, int Threads>
+__global__ __launch_bounds__(Threads, 2) void fp8_band_kernel(const __nv_bfloat16* __restrict__ x,
+                                                              int ldx, int k,
+                                                              std::uint8_t* __restrict__ codes,
+                                                              float* __restrict__ scales) {
+    __shared__ float maxima[Threads / 32];
+    const int token   = static_cast<int>(blockIdx.x);
+    const int tid     = static_cast<int>(threadIdx.x);
+    const int lane    = tid & 31;
+    const auto* from  = reinterpret_cast<const uint2*>(x + static_cast<std::int64_t>(token) * ldx);
+    auto* to          = reinterpret_cast<unsigned*>(codes + static_cast<std::int64_t>(token) * k);
+    const int quarter = k / 4;
+
+    uint2 stash[Packets];
+    auto held = __float2bfloat162_rn(0.0F);
+#pragma unroll
+    for (int j = 0; j < Packets; ++j) {
+        const int i   = tid + j * Threads;
+        const uint2 v = i < quarter ? load_ldg<uint2>(from + i) : make_uint2(0, 0);
+        stash[j]      = v;
+        held          = __hmax2(held, __habs2(load_vec<__nv_bfloat162>(&v.x)));
+        held          = __hmax2(held, __habs2(load_vec<__nv_bfloat162>(&v.y)));
+    }
+    const float2 pair = __bfloat1622float2(held);
+    const float most  = warp_max_magnitude(fmaxf(pair.x, pair.y));
+    if (lane == 0) maxima[tid >> 5] = most;
+    __syncthreads();
+    const float largest = warp_max_magnitude(lane < Threads / 32 ? maxima[lane] : 0.0F);
+    const float scale   = largest > 0.0F ? largest / 448.0F : 0.0F;
+    const float inverse = scale > 0.0F ? 1.0F / scale : 0.0F;
+    const auto encode   = [&](unsigned bits) {
+        const float2 v = bf16x2_bits_to_float2(bits);
+        return static_cast<unsigned>(__nv_cvt_float2_to_fp8x2(
+            make_float2(v.x * inverse, v.y * inverse), __NV_SATFINITE, __NV_E4M3));
+    };
+#pragma unroll
+    for (int j = 0; j < Packets; ++j) {
+        const int i = tid + j * Threads;
+        if (i >= quarter) continue;
+        const uint2 v = stash[j];
         to[i]         = encode(v.x) | (encode(v.y) << 16);
     }
     if (tid == 0) scales[token] = scale;
@@ -161,8 +209,22 @@ void launch_fp8_row_a8(int schedule, Epilogue epilogue, const GemmArgs& a, bool 
     if (workspace == nullptr) throw std::invalid_argument("generic FP8 row tile: no workspace");
     auto scope   = workspace->scope();
     const auto x = allocate_fp8_a8_workspace(*workspace, a.tokens, a.k);
-    fp8_row_quantize_kernel<<<static_cast<unsigned>(a.tokens), kQuantThreads, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, x.codes, x.scales);
+    const auto pack = [&]<int Packets, int Threads>() {
+        fp8_band_kernel<Packets, Threads><<<static_cast<unsigned>(a.tokens), Threads, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, x.codes, x.scales);
+    };
+    if (a.k <= 2048)
+        pack.template operator()<2, 256>();
+    else if (a.k <= 4096)
+        pack.template operator()<4, 256>();
+    else if (a.k <= 8192)
+        pack.template operator()<4, 512>();
+    else if (a.k <= 16384)
+        pack.template operator()<8, 512>();
+    else {
+        fp8_row_quantize_kernel<<<static_cast<unsigned>(a.tokens), kQuantThreads, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, x.codes, x.scales);
+    }
     CUDA_CHECK(cudaGetLastError());
     note_fp8_block_a8_call();
     tile(x);

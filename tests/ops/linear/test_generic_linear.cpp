@@ -4132,6 +4132,10 @@ int main() {
             failures += check_fp8_a8(fp8, op, 256, 512, 32, false, 311U);
         }
     }
+    // Generic FP8 row packing at the first partial packet of each wider band.
+    for (const int k : {2176, 4224, 8320, 16512}) {
+        failures += check_fp8_a8(QType::FP8_E4M3FN_ROW_F32, Op::Linear, 256, k, 17, true, 320U);
+    }
     // Two terms: a width that ends inside eight tokens, and rows that end inside a tile.
     for (const QType fp8 : {QType::FP8_E4M3FN_ROW_F32, QType::FP8_E4M3FN_ROW_BF16}) {
         if (generic::fp8_row_terms(ops::LinearPolicy::A16Only) != 2) continue;
