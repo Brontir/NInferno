@@ -7028,6 +7028,23 @@ This retains the selector's existing price for GGML preparation.
   24 affected launches averaged 1.176× in 13 matched groups.
   The eight IQ2_S fragment and eight IQ2_XS gates remain unchanged.
 
+### Retain a row of NVFP4 residual quantization across the peak
+
+- **Regime.** On sm_120a the grouped two-term FP4 preparation reads a BF16 row twice.
+  Of the 256 threads per row only 32 have work at K=512, 72 at 1,152, 128 at 2,048.
+  Each of the two first scales requires a separate residual and two second terms.
+- **Prediction.** One row of at most 4,096 fits in as many warps as have groups, with one
+  load per group and one warp peak instruction rather than five shuffle pairs. Retaining
+  the values across the row peak should cut at least 15% for K of 512 and 1,152 and 5%
+  beyond. Compare with trying the two first scales in parallel instead. Keep every FMA of
+  the error fold and the earlier winner on ties.
+- **Acceptance.** A geometric mean of at least 1.05x against the faster of two stock repeats
+  on two or more sm_120a GPUs. Include all tested widths and lengths in reporting. Require
+  byte identity of both residuals, scales and factors, guard regions and a sampled finite
+  host oracle independent of the GPU encoders. Claim only the measured preparation.
+- **Measured.** Held-out operator comparisons across 3 boards, 1.504x, 134/144 at 1.05x or better, 2 below 1.0x, minimum 0.999x.
+  Worst cell on RTX 5080 A4 K=2048, rows=43. This includes all losses against the faster control.
+
 ### BX. Reuse expert divisors and load the scale plane by row groups
 
 - **Regime.** The Gemma 4 26B NVFP4 4090 trace with eight streams

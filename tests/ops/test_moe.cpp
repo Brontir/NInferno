@@ -4189,6 +4189,16 @@ int check_fp4() {
     c.epilogue                                                     = ops::MoeEpilogue::Store;
     std::uint32_t seed                                             = 400;
     int failures                                                   = 0;
+    // The last one-pass row and the first tiled row both cross a complete warp of groups.
+    for (int hidden : {4096, 4160}) {
+        Case edge    = c;
+        edge.label   = "fp4 expert pack H" + std::to_string(hidden);
+        edge.experts = edge.top_k = edge.config.top_k = 2;
+        edge.hidden                                   = hidden;
+        edge.inter                                    = 512;
+        edge.config.activation                        = ops::MoeActivation::SwiGlu;
+        failures += check_w4a8(edge, 4210U + hidden, {17});
+    }
     for (const auto activation : {ops::MoeActivation::SwiGlu, ops::MoeActivation::GeGluTanh,
                                   ops::MoeActivation::Situ, ops::MoeActivation::Relu2}) {
         c.config.activation = activation;
