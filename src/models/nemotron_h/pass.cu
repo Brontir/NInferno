@@ -129,9 +129,6 @@ void Pass::mamba(DeviceArena& work, const Layer& layer, const Tensor& input, con
     const Tensor z   = proj.slice(0, 0, inner);
     const Tensor xbc = proj.slice(0, inner, convc);
     const Tensor dt  = proj.slice(0, inner + convc, spec.geometry.heads);
-    const LinearAttentionStateLayerView pool = state.mamba->layer_view(layer.index);
-    Tensor conv_states = pool.conv;
-    Tensor recurrent   = pool.recurrent;
     Tensor conv_out, input_record, dt_record;
     if (state.records != nullptr) {
         // Verify: the conv writes its output into the records and records its inputs, the scan
@@ -148,11 +145,44 @@ void Pass::mamba(DeviceArena& work, const Layer& layer, const Tensor& input, con
         conv_out = work.alloc(DType::BF16, {convc, t});
     }
     const bool record = state.records != nullptr;
-    ops::mamba2_conv(xbc, m.conv_weight, m.conv_bias, conv_states, state.slots, state.batch,
-                     conv_out, s, record ? &input_record : nullptr, released);
     Tensor y = work.alloc(DType::BF16, {inner, t});
-    ops::mamba2_scan(conv_out, dt, m.dt_bias, m.a_log, m.d, recurrent, state.slots, state.batch,
-                     spec.geometry, y, s, !record, record ? &dt_record : nullptr, true);
+    if (state.parts.empty()) {
+        const LinearAttentionStateLayerView pool = state.mamba->layer_view(layer.index);
+        Tensor conv_states                       = pool.conv;
+        Tensor recurrent                         = pool.recurrent;
+        ops::mamba2_conv(xbc, m.conv_weight, m.conv_bias, conv_states, state.slots, state.batch,
+                         conv_out, s, record ? &input_record : nullptr, released);
+        ops::mamba2_scan(conv_out, dt, m.dt_bias, m.a_log, m.d, recurrent, state.slots, state.batch,
+                         spec.geometry, y, s, !record, record ? &dt_record : nullptr, true);
+    }
+    std::int32_t first = 0;
+    for (const PromptPart& part : state.parts) {
+        const MambaPiece* before = nullptr;
+        for (const MambaPiece& piece : part.pieces) {
+            if (before != nullptr) {
+                const auto copy = [&](const Tensor& from, const Tensor& to) {
+                    CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, from.bytes(),
+                                               cudaMemcpyDeviceToDevice, s));
+                };
+                copy(before->pool->conv_slot(layer.index, before->slot),
+                     piece.pool->conv_slot(layer.index, piece.slot));
+                copy(before->pool->recurrent_slot(layer.index, before->slot),
+                     piece.pool->recurrent_slot(layer.index, piece.slot));
+            }
+            const LinearAttentionStateLayerView pool = piece.pool->layer_view(layer.index);
+            Tensor conv_states                       = pool.conv;
+            Tensor recurrent                         = pool.recurrent;
+            const std::int32_t n                     = piece.columns;
+            Tensor piece_conv                        = conv_out.slice(1, first, n);
+            Tensor piece_y                           = y.slice(1, first, n);
+            ops::mamba2_conv(xbc.slice(1, first, n), m.conv_weight, m.conv_bias, conv_states,
+                             piece.slots, 1, piece_conv, s, nullptr, released && first == 0);
+            ops::mamba2_scan(piece_conv, dt.slice(1, first, n), m.dt_bias, m.a_log, m.d, recurrent,
+                             piece.slots, 1, spec.geometry, piece_y, s, true, nullptr, true);
+            first += n;
+            before = &piece;
+        }
+    }
     Tensor gated = work.alloc(DType::BF16, {inner, t});
     ops::mamba2_gated_norm(y, z, m.norm, spec.norm_group(), c_.rms_norm_eps, gated, s);
     project_add(work, gated, m.out_proj, residual, s);
@@ -162,8 +192,11 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
                      const Tensor& input, const Tensor& pos, const ops::Gemma4KvLayer& kv,
                      std::int32_t batch, ops::Gemma4AttentionEnvelope envelope, Tensor& residual,
                      cudaStream_t s, const IndexerWeights* indexer, const ops::DsaIndexCache* index,
-                     bool store) {
+                     bool store, std::span<const AttentionPart> parts) {
     const std::int32_t t   = input.ne[1];
+    if (!parts.empty() && indexer != nullptr) {
+        throw std::invalid_argument("nemotron_h attention: an indexer takes no parts");
+    }
     const std::int32_t d   = c.head_dim;
     const std::int32_t qr  = c.query_heads * d;
     const std::int32_t kvr = c.kv_heads * d;
@@ -233,15 +266,37 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
     prep.positions = pos;
     prep.q_out     = work.alloc(DType::BF16, {d, c.query_heads, t});
     prep.cache     = kv;
-    ops::dense_qkv_prepare(prep, s);
     Tensor context = work.alloc(DType::BF16, {d, c.query_heads, t});
+    if (parts.empty()) { ops::dense_qkv_prepare(prep, s); }
+    std::int32_t first = 0;
+    for (const AttentionPart& part : parts) {
+        const std::int32_t n     = part.columns;
+        ops::DenseQkvPrepare own = prep;
+        own.q_src                = prep.q_src.slice(1, first, n);
+        own.k_src                = prep.k_src.slice(1, first, n);
+        own.v_src                = prep.v_src.slice(1, first, n);
+        own.positions            = pos.slice(0, first, n);
+        own.q_out                = prep.q_out.slice(2, first, n);
+        own.cache                = part.kv;
+        ops::dense_qkv_prepare(own, s);
+        const ops::Gemma4AttentionEnvelope visible{part.max_visible_keys, n};
+        auto attention_scope = work.scope();
+        WorkspaceArena scratch(work.alloc_bytes(
+            std::max<std::size_t>(ops::gemma4_attention_batch_workspace_bytes(
+                                      work, 1, d, c.query_heads, c.kv_heads, visible, 0),
+                                  256)));
+        Tensor out = context.slice(2, first, n);
+        ops::gemma4_attention(own.q_out, own.positions, own.cache, c.attention_scale, visible,
+                              scratch, out, s);
+        first += n;
+    }
     if (selected.data != nullptr) {
         auto attention_scope = work.scope();
         WorkspaceArena scratch(work.alloc_bytes(std::max<std::size_t>(
             ops::dsa_sparse_attention_workspace_bytes(t, c.query_heads), 256)));
         ops::dsa_sparse_attention(prep.q_out, prep.cache, batch, selected, selected_count,
                                   c.attention_scale, scratch, context, s);
-    } else {
+    } else if (parts.empty()) {
         auto attention_scope = work.scope();
         WorkspaceArena scratch(work.alloc_bytes(
             std::max<std::size_t>(ops::gemma4_attention_batch_workspace_bytes(
@@ -269,16 +324,48 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
 void Pass::attention(DeviceArena& work, const Layer& layer, const Tensor& input, const Tensor& pos,
                      const Bindings& state, ops::Gemma4AttentionEnvelope envelope,
                      Tensor& residual) const {
-    attention_block(work, c_, *layer.attention, input, pos, state.attention[layer.index],
-                    state.batch, envelope, residual, device_.stream);
+    if (state.parts.empty()) {
+        attention_block(work, c_, *layer.attention, input, pos, state.attention[layer.index],
+                        state.batch, envelope, residual, device_.stream);
+        return;
+    }
+    std::vector<AttentionPart> parts;
+    for (const PromptPart& part : state.parts) {
+        parts.push_back({.kv               = part.attention[layer.index],
+                         .columns          = part.columns,
+                         .max_visible_keys = part.max_visible_keys});
+    }
+    attention_block(work, c_, *layer.attention, input, pos, {}, 1, envelope, residual,
+                    device_.stream, nullptr, nullptr, false, parts);
+}
+
+bool Pass::binds(const Bindings& state, std::int32_t tokens) const {
+    const auto layers = [&](std::size_t count) { return count == c_.count(Block::Attention); };
+    if (state.parts.empty()) {
+        return state.batch >= 1 && tokens % state.batch == 0 && state.mamba != nullptr &&
+               layers(state.attention.size());
+    }
+    std::int64_t columns = 0;
+    for (const PromptPart& part : state.parts) {
+        std::int64_t pieces = 0;
+        for (const MambaPiece& piece : part.pieces) {
+            if (piece.columns < 1 || piece.pool == nullptr) { return false; }
+            pieces += piece.columns;
+        }
+        if (pieces != part.columns || pieces == 0 || !layers(part.attention.size())) {
+            return false;
+        }
+        columns += pieces;
+    }
+    return columns == tokens && state.batch == 1 && state.records == nullptr &&
+           c_.variant != Variant::NemoChonk;
 }
 
 Tensor Pass::forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, const Bindings& state,
                      ops::Gemma4AttentionEnvelope envelope) const {
     const cudaStream_t s = device_.stream;
     const std::int32_t t = ids.ne[0];
-    if (state.batch < 1 || t % state.batch != 0 || state.mamba == nullptr ||
-        state.attention.size() != c_.count(Block::Attention)) {
+    if (!binds(state, t)) {
         throw std::invalid_argument("nemotron_h forward: bindings do not match the layers or T");
     }
     if (c_.variant == Variant::NemoChonk) {
@@ -385,9 +472,10 @@ std::size_t MtpPass::workspace_bytes(const Model& target, const MtpWeights& mtp,
     return bytes + op + 4096;
 }
 
-void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden,
-                      const Tensor& pos, const ops::Gemma4KvLayer& kv, std::int32_t batch,
-                      ops::Gemma4AttentionEnvelope envelope, Tensor& out) const {
+void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden, const Tensor& pos,
+                      const ops::Gemma4KvLayer& kv, std::int32_t batch,
+                      ops::Gemma4AttentionEnvelope envelope, Tensor& out,
+                      std::span<const AttentionPart> parts) const {
     const cudaStream_t s = device_.stream;
     const std::int32_t t = ids.ne[0];
     const std::int32_t H = c_.hidden_size;
@@ -447,7 +535,8 @@ void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden
     Tensor normed = work.alloc(DType::BF16, {H, t});
     ops::rmsnorm(out, mtp_.attn_norm, eps, false, normed, s);
     // u += attention (the output projection's epilogue); normed = rmsnorm(u, post_attention_norm)
-    attention_block(work, c_, mtp_.attention, normed, pos, kv, batch, envelope, out, s);
+    attention_block(work, c_, mtp_.attention, normed, pos, kv, batch, envelope, out, s, nullptr,
+                    nullptr, false, parts);
     ops::rmsnorm(out, mtp_.post_attention_norm, eps, false, normed, s);
     {
         auto moe_scope = work.scope();

@@ -50,6 +50,13 @@ void project(const Tensor& x, const Projection& p, Tensor& out, DeviceArena& wor
 // features).
 using speculation::FeatureTap;
 
+// One request's columns in a call that carries the prompts of several (KvBindings::parts).
+struct KvPart {
+    std::vector<ops::Gemma4KvLayer> layers;
+    std::int32_t columns           = 0;
+    std::uint32_t max_visible_keys = 0;
+};
+
 // The keys and values one forward reads and appends: one binding per target layer. batch > 1
 // runs B sequences at once: the T columns of the call are B consecutive runs of T/B tokens, run b
 // at the positions pos[b*T/B .. (b+1)*T/B) through each layer's binding rows[b] (see
@@ -69,6 +76,10 @@ struct KvBindings {
     // many rows of this same sequence.
     std::span<const std::int32_t> outputs;
     std::span<const ops::Gemma4KvLayer> output_layers;
+    // The prompts of several requests (batch 1, `layers` empty): their columns follow one another,
+    // and each part prepares, stores and attends over its own keys and values. `outputs` has one
+    // column of each, and output_layers binds them in that order.
+    std::span<const KvPart> parts;
 };
 
 // The forward pass over caches it does not own: the Program's paged pools and state-image rings,

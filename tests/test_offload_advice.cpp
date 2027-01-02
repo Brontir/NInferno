@@ -193,25 +193,46 @@ int main() {
     other.pinned_expert_bytes                        = std::uint64_t{18} << 30;
     whole_plan.seconds                               = [] { return 3.0; };
     other.seconds                                    = [] { return 2.4; };
+    const auto whole_start                           = [&] { return whole_plan; };
     check(!pr::offload_for_price(whole_plan, other).empty(), "the one priced much faster");
     other.seconds = [] { return 2.5; };
     check(pr::offload_for_price(whole_plan, other).empty(),
           "a gain within the price's error moves nothing");
-    check(pr::offload_for_room(whole_plan, other).empty(), "a model with room for its requests");
+    check(pr::offload_for_room(whole_plan, other, whole_start).empty(),
+          "a model with room for its requests");
     whole_plan.holds_requests = false;
-    check(!pr::offload_for_room(whole_plan, other).empty(), "one without that room");
+    check(!pr::offload_for_room(whole_plan, other, whole_start).empty(), "one without that room");
     other.holds_requests = false;
-    check(pr::offload_for_room(whole_plan, other).empty(), "where the offload has no more either");
+    check(pr::offload_for_room(whole_plan, other, whole_start).empty(),
+          "where the offload has no more either");
     other.holds_requests = true;
     whole_plan.fits      = false;
-    check(!pr::offload_for_room(whole_plan, other).empty() &&
+    check(!pr::offload_for_room(whole_plan, other, whole_start).empty() &&
               !pr::offload_for_price(whole_plan, other).empty(),
           "a model that does not fit");
     other.every_expert_held = true;
-    check(pr::offload_for_room(whole_plan, other).empty(), "a cache of every expert is no offload");
+    check(pr::offload_for_room(whole_plan, other, whole_start).empty(),
+          "a cache of every expert is no offload");
     other.every_expert_held   = false;
     other.pinned_expert_bytes = 0;
-    check(pr::offload_for_room(whole_plan, other).empty(), "a host that cannot pin the experts");
+    check(pr::offload_for_room(whole_plan, other, whole_start).empty(),
+          "a host that cannot pin the experts");
+    // One request's context held, 4 chats' of 8,192 tokens not: as many times slower as the offload
+    // holds more of the need, and no more (#2699).
+    whole_plan.fits = whole_plan.holds_one = true;
+    other.pinned_expert_bytes              = std::uint64_t{18} << 30;
+    whole_plan.need_pages                  = 512;
+    whole_plan.rung.kv_pages               = 256;
+    other.seconds                          = [] { return 5.9; };
+    check(!pr::offload_for_room(whole_plan, other, whole_start).empty(), "twice the need, 1.97 x");
+    other.seconds = [] { return 6.1; };
+    check(pr::offload_for_room(whole_plan, other, whole_start).empty(), "twice the need, 2.03 x");
+    whole_plan.holds_one = false;
+    check(!pr::offload_for_room(whole_plan, other, whole_start).empty(),
+          "a request the whole model cannot hold at any price");
+    whole_plan.holds_one = true;
+    other.seconds        = [] { return std::optional<double>(); };
+    check(!pr::offload_for_room(whole_plan, other, whole_start).empty(), "no price: room decides");
 
     // A plan from a repository's name knows a drafter in a file of its own by its size alone, and a
     // start uploads it beside the target: it takes its room from the cache (#2599).

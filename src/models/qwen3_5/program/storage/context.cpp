@@ -1059,8 +1059,8 @@ ProgramImpl::shared_prefix_summary(const SharedPrefixState& shared) const {
 
 PrefillProgress ProgramImpl::advance_prefill(SequenceHandle sequence,
                                              runtime::ExecutionTiming* failed_timing,
-                                             runtime::TokenMaskSource* masks,
-                                             std::uint32_t widest) {
+                                             runtime::TokenMaskSource* masks, std::uint32_t widest,
+                                             std::span<const SequenceHandle> beside) {
     if (pending_transaction_ || !valid_sequence(sequence)) {
         throw std::logic_error("prefill sequence capability is invalid");
     }
@@ -1073,11 +1073,24 @@ PrefillProgress ProgramImpl::advance_prefill(SequenceHandle sequence,
     if (requests[lane].lifecycle != Lifecycle::Prefilling) {
         throw std::logic_error("prefill advance requires a prefilling sequence");
     }
+    if (!beside.empty()) {
+        std::vector<std::uint32_t> lanes{lane};
+        for (const SequenceHandle other : beside) {
+            lanes.push_back(ContractAccess::lane(other).value);
+        }
+        if (joint_prefill_tokens(sequence) == 0 ||
+            std::any_of(beside.begin(), beside.end(), [&](const SequenceHandle other) {
+                return joint_prefill_tokens(other) == 0;
+            })) {
+            throw std::logic_error("a sequence cannot share its prefill call");
+        }
+        prefill_joint(lanes);
+    }
     try {
         const auto& prefill = requests[lane].prefill;
         // An image's units end where its encoder does.
-        const bool narrower =
-            widest != 0 && widest < prefill_chunk && prefill && !prefill->vision && !prefill->ahead;
+        const bool narrower = widest != 0 && widest < prefill_chunk && prefill &&
+                              !prefill->vision && !prefill->ahead && !prefill->joint;
         const std::uint64_t units = narrower ? prefill_units_left(*prefill, prefill->cursor) : 0;
         runtime::PrefillStepResult step =
             advance_prefill_raw(lane, narrower ? widest : prefill_chunk, failed_timing);
@@ -1920,7 +1933,7 @@ bool ProgramImpl::move_checkpoints_for_rings(std::uint32_t pages) {
     }
     if (moves.empty()) { return false; }
     CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
-    if (state_store->copying_ahead()) { end_copy_ahead(); }
+    end_copies_ahead();
     publish_checkpoint_moves(moves);
     advance_resource_revision();
     return true;

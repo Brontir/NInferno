@@ -7,6 +7,7 @@
 // NINFERNO_TEST_GEMMA4_EXACT_ARTIFACT names the artifact; without it the test skips.
 
 #include "../engine_exact_real.h"
+#include "../joint_prompts_real.h"
 
 #include "core/device.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -64,6 +65,7 @@ int main() {
                   << "equal for its first " << common_prefix(exact.tokens, session_fp8) << '\n';
         check(same_fp8 == fp8.tokens.size() && fp8.tokens.size() >= 8,
               "gemma4: the FP8 exact Engine's tokens differ from the FP8 Session's");
+        check_joint_prompts(artifact, "gemma4");
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;

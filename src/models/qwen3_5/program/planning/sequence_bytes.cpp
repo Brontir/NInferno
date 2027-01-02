@@ -126,15 +126,24 @@ DFlashPersistentLayout plan_drafter_state(LayoutBuilder& builder, const DrafterS
 // state pool, null without recurrent layers.
 void plan_prefill_ahead(LayoutBuilder& builder, const StateShape& shape,
                         const SequencePlanImpl& plan, const LinearAttentionStatePoolSpec* recurrent,
-                        PersistentLayout& out) {
-    if (!family_joins_prefill(shape.family)) { return; }
-    constexpr auto stops = static_cast<std::int32_t>(runtime_support::kPassedCaptures);
+                        PersistentLayout& out,
+                        const std::optional<qwen3_5::HistoryPlaneSpec>& history = std::nullopt) {
+    if (!joins_prefill(shape)) { return; }
+    // A prompt's call passes so many; a joint call one a request, where the states kept for other
+    // texts are twice as many as that takes.
+    const auto stops = static_cast<std::int32_t>(std::max(
+        runtime_support::kPassedCaptures,
+        std::min(plan.max_concurrency, plan.context_cache.device_state_slots.value_or(0) / 2)));
     PrefillAheadLayout ahead{.hidden = add_tensor(builder, DType::BF16, {shape.hidden, stops},
                                                   "prefill past a capture: hidden")};
     if (recurrent != nullptr) {
         LinearAttentionStatePoolSpec state = *recurrent;
         state.slot_count                   = stops;
         ahead.recurrent                    = plan_linear_attention_state_pool(builder, state);
+    }
+    if (history) {
+        ahead.history = add_tensor(builder, DType::FP32, {history->channels, history->rows, stops},
+                                   "prefill past a capture: Qwen4's state plane");
     }
     if (plan.features.masked_draft()) {
         const std::uint32_t columns =
@@ -267,7 +276,8 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
         };
     }
     out.state_images = qwen3_5::plan_state_image_device_pool(builder, state_image_spec);
-    plan_prefill_ahead(builder, shape, plan, &state_image_spec.linear, out);
+    plan_prefill_ahead(builder, shape, plan, &state_image_spec.linear, out,
+                       state_image_spec.history);
     if (plan.speculative_backend != SpeculativeBackend::None) {
         GdnReplayRecordSpec records{
             .layers          = dimension(shape.recurrent_layers),

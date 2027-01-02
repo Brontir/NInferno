@@ -171,6 +171,16 @@ set_tests_properties(
   ninferno_qwen3_5_engine_ahead_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+# Prompts of several requests read in one call: who is read with whom, the answers, and a request
+# that is dropped while its result waits. The same engine, no artifact.
+ninferno_add_test(ninferno_qwen3_5_engine_joint_prompts_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_joint_prompts.cpp"
+  LIBRARIES ninferno_engine ninferno_core)
+
+set_tests_properties(
+  ninferno_qwen3_5_engine_joint_prompts_test
+  PROPERTIES SKIP_RETURN_CODE 77)
+
 # This test and those of the tool output and of the conversations below run alone: a round of theirs
 # takes a millisecond, there are tens of thousands, and beside another process each waits for its time
 # slice. Side by side they took 151 seconds on an RTX 4070 Ti, one after another 89.

@@ -99,6 +99,8 @@ public:
             throw std::invalid_argument("Engine core bounds are invalid");
         }
         scheduler_.allow_concurrent_prefill(options.concurrent_prefill);
+        scheduler_.allow_joint_prefill(!options.concurrent_prefill && max_concurrency_ > 1);
+        joint_prompts_pay_ = !instance_.program->prompt_states_on_host();
         resources_.set_kept_tokens(options.context_cache.kept_tokens);
         if (!options.context_cache.max_private_continuations ||
             !options.context_cache.max_shared_prefixes) {
@@ -1722,6 +1724,74 @@ private:
                 .count());
     }
 
+    // The tokens one call may read of this prefilling request with those of others; 0: none.
+    [[nodiscard]] std::uint32_t joint_tokens(const Request& request) const {
+        if (!request.sequence || request.capture_pending) { return 0; }
+        return instance_.program->joint_prefill_tokens(*request.sequence);
+    }
+
+    // What waits of the prompts that hold the prefill together (Scheduler::allow_joint_prefill).
+    struct JointPrompts {
+        std::uint32_t lanes  = 0;
+        std::uint64_t tokens = 0;     // of them all up to where each stops next
+        bool open            = false; // one more may join them: each can share, a lane is free
+        bool read            = false; // one was read already, in another's call, and has to say so
+        bool copying         = false; // one waits for the copies of a capture
+    };
+
+    [[nodiscard]] JointPrompts joint_prompts() const {
+        JointPrompts out;
+        if (scheduler_.concurrent_prefill() || max_concurrency_ == 1 ||
+            !instance_.program->joins_prompts() || !joint_prompts_pay_) {
+            return out;
+        }
+        bool shared = false;
+        bool room   = false;
+        for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
+            room = room || !slots_[lane];
+            if (!scheduler_.owns_prefill_lane(lane) || !slots_[lane] || !slots_[lane]->sequence) {
+                continue;
+            }
+            const Request& request     = *slots_[lane];
+            const std::uint32_t tokens = joint_tokens(request);
+            shared                     = (out.lanes++ == 0 || shared) && tokens != 0;
+            out.tokens += tokens;
+            out.read = out.read || instance_.program->joint_prefill_waits(*request.sequence) ||
+                       instance_.program->prefill_read_ahead(*request.sequence);
+            out.copying = out.copying || request.capture_pending;
+        }
+        out.open =
+            shared && room && out.tokens < joint_prompt_limit() && !next_goes_on_from_prompt_;
+        return out;
+    }
+
+    // Whether a request that could join the prompts being read had better wait for them
+    // (kJointPromptShared).
+    [[nodiscard]] bool goes_on_from_prompt(const Request& request,
+                                           const RequestPlanSummary& plan) const {
+        if (scheduler_.concurrent_prefill() || !scheduler_.prefilling()) { return false; }
+        return instance_.program->shared_with_prefilling(request.prompt) >=
+               plan.reusable_prompt_tokens + kJointPromptShared;
+    }
+
+    [[nodiscard]] std::uint32_t joint_prompt_limit() const noexcept {
+        return std::min(kJointPromptTokens, instance_.program->prefill_chunk());
+    }
+
+    [[nodiscard]] bool have_waiting_requests() const {
+        std::lock_guard lock(queue_mutex_);
+        return !pending_.empty();
+    }
+
+    // Whether the admitted prompts wait for a request whose state is being copied in, to be read
+    // with it.
+    [[nodiscard]] bool prompts_wait_for_another() const noexcept {
+        if (!materializing_) { return false; }
+        const RequestPlanSummary& summary = materializing_->summary;
+        return summary.prompt_tokens - summary.reusable_prompt_tokens <= kJointPromptTokens &&
+               elapsed_ns(materializing_->started, Clock::now()) <= kJointPromptWaitNs;
+    }
+
     // Whether the round that is due waits for copies of a few milliseconds: those of the state a
     // joining prompt goes on from, or those that keep a state of a request which would miss the
     // round, in the middle of its prompt (`prompt_joins`) or at its end.
@@ -1750,10 +1820,31 @@ private:
         if (vision_handoff_lane_ && !scheduler_.owns_prefill_lane(*vision_handoff_lane_)) {
             vision_handoff_lane_.reset();
         }
-        const auto prefill_lane = scheduler_.next_prefill_lane([this](std::uint32_t l) {
+        const auto runnable = [this](std::uint32_t l) {
             return !slots_[l]->capture_pending &&
                    (!vision_handoff_lane_ || *vision_handoff_lane_ == l);
-        });
+        };
+        auto prefill_lane = scheduler_.next_prefill_lane(runnable);
+        if (!scheduler_.concurrent_prefill() && !vision_handoff_lane_) {
+            // First those whose tokens a call has read already, then the shortest.
+            std::uint64_t least = std::numeric_limits<std::uint64_t>::max();
+            for (std::uint32_t l = 0; l < max_concurrency_; ++l) {
+                if (!scheduler_.owns_prefill_lane(l) || !runnable(l) || !slots_[l]->sequence) {
+                    continue;
+                }
+                const std::uint32_t tokens = joint_tokens(*slots_[l]);
+                const std::uint64_t left =
+                    instance_.program->joint_prefill_waits(*slots_[l]->sequence) ||
+                            instance_.program->prefill_read_ahead(*slots_[l]->sequence)
+                        ? 0
+                    : tokens == 0 ? std::numeric_limits<std::uint64_t>::max() - 1
+                                  : tokens;
+                if (left < least) {
+                    least        = left;
+                    prefill_lane = l;
+                }
+            }
+        }
         if (!prefill_lane) { throw std::logic_error("no request owns staged prefill"); }
         const std::uint32_t lane = *prefill_lane;
         scheduler_.note_prefill_served(lane);
@@ -1774,16 +1865,49 @@ private:
             shares ? beside_chunk_tokens(instance_.program->prefill_chunk(), prompt_token_ns_) : 0;
         const auto unit_started = std::chrono::steady_clock::now();
         ProgramCallScope program_call(*this);
-        const std::array<std::uint32_t, 1> prefill_lanes{lane};
+        // The other short prompts that wait are read in the same call.
+        std::vector<std::uint32_t> prefill_lanes{lane};
+        std::vector<SequenceHandle> beside_it;
+        if (std::uint64_t tokens = joint_tokens(*request);
+            tokens != 0 && !shares && !scheduler_.concurrent_prefill()) {
+            for (std::uint32_t l = 0; l < max_concurrency_; ++l) {
+                if (l == lane || !scheduler_.owns_prefill_lane(l) || !runnable(l)) { continue; }
+                const std::uint32_t own = joint_tokens(*slots_[l]);
+                if (own == 0 || tokens + own > joint_prompt_limit()) { continue; }
+                tokens += own;
+                prefill_lanes.push_back(l);
+                beside_it.push_back(*slots_[l]->sequence);
+            }
+            // A joint call stops where each of them has to, a call of one runs past a capture: two
+            // such prompts are read in two calls either way.
+            std::uint32_t joint = 0, alone = 0;
+            for (const std::uint32_t l : prefill_lanes) {
+                const auto calls = instance_.program->joint_prefill_calls(*slots_[l]->sequence);
+                joint            = std::max(joint, calls.joint);
+                alone += calls.alone;
+            }
+            if (joint >= alone) {
+                prefill_lanes.resize(1);
+                beside_it.clear();
+            }
+        }
         UnitMasks masks(*this, prefill_lanes);
-        auto progress = instance_.program->advance_prefill(
-            *request->sequence, &program_call.failed_timing(), masks.source(), widest);
+        // What a call for this prompt alone is about to read; 0: it reads others too, or the step
+        // takes what an earlier call has read and runs nothing.
+        const std::uint32_t read_alone = beside_it.empty() ? joint_tokens(*request) : 0;
+        auto progress                  = instance_.program->advance_prefill(
+            *request->sequence, &program_call.failed_timing(), masks.source(), widest, beside_it);
         const auto unit_ns =
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                            std::chrono::steady_clock::now() - unit_started)
                                            .count());
         if (progress.work.tokens >= kBesideChunkTokens && progress.work.vision_items == 0) {
             prompt_token_ns_ = unit_ns / progress.work.tokens;
+        }
+        if (read_alone != 0 && read_alone <= kShortPromptTokens &&
+            instance_.program->prompt_states_on_host()) {
+            joint_prompts_pay_ = joint_prompts_pay(
+                resources_.state_copy_ns(instance_.program->state_copy_work()), unit_ns);
         }
         // A call's fixed cost hides what the few tokens of a prompt's tail take.
         constexpr std::uint64_t kTailTokens = 64;
@@ -2183,6 +2307,13 @@ private:
                 head_inspection.readiness == Readiness::NeedsTransfer) {
                 if (!head_inspection.choice) {
                     throw std::logic_error("ready resource inspection has no admission choice");
+                }
+                if (goes_on_from_prompt(*head, head_inspection.choice->summary())) {
+                    // It is planned again when no prompt is being read.
+                    next_goes_on_from_prompt_ = true;
+                    admission_check_pending_.store(true, std::memory_order_release);
+                    return control_progress ? AdmissionProgress::ControlProgress
+                                            : AdmissionProgress::None;
                 }
                 AdmissionGrant grant = scheduler_.grant_head(
                     head->id, head_inspection.choice->summary().service_work_quanta);
@@ -2814,11 +2945,15 @@ private:
         request_admission_check();
     }
 
-    // Lets the Program copy to Host what the next request would wait for. The copy ends on its
-    // own: nobody waits for it here, also not when the worker goes to sleep.
+    // Lets the Program copy to Host what the next requests would wait for: as many as are served
+    // now, each of which makes room for another. The copies end on their own: nobody waits for them
+    // here, also not when the worker goes to sleep.
     void copy_ahead() {
-        if constexpr (requires { instance_.program->copy_checkpoint_ahead(); }) {
-            instance_.program->copy_checkpoint_ahead();
+        if constexpr (requires { instance_.program->copy_checkpoints_ahead(1U); }) {
+            const auto served = static_cast<std::uint32_t>(
+                std::count_if(slots_.begin(), slots_.begin() + max_concurrency_,
+                              [](const auto& slot) { return slot != nullptr; }));
+            instance_.program->copy_checkpoints_ahead(std::max(served, 1U));
         }
     }
 
@@ -2867,16 +3002,31 @@ private:
                     admission_check_pending_.load(std::memory_order_acquire);
                 // An open StateImage Fork blocks planning like a resource transaction does. The
                 // check stays armed, so admission resumes at the boundary after the Fork settles.
+                if (!scheduler_.prefilling()) { next_goes_on_from_prompt_ = false; }
+                const bool prompts_open = have_pending && joint_prompts().open;
+                if (prompts_open && admission_check_pending &&
+                    !instance_.program->has_context_transaction()) {
+                    instance_.program->settle_forks_by_copy();
+                }
                 const bool planning_blocked = instance_.program->has_context_transaction() ||
                                               instance_.program->has_unsettled_state_fork();
                 // A request waiting on lease pages keeps them from newcomers, so it cannot wait
                 // forever behind a stream of admissions.
                 if (!any_lease_parked() &&
-                    scheduler_.should_attempt_admission(
-                        have_pending, admission_check_pending, !membership.empty(),
-                        previous_unit_was_decode, planning_blocked, prompt_joins_round(1)) &&
+                    scheduler_.should_attempt_admission(have_pending, admission_check_pending,
+                                                        !membership.empty(),
+                                                        previous_unit_was_decode, planning_blocked,
+                                                        prompt_joins_round(1), prompts_open) &&
                     consume_admission_check()) {
                     (void)try_admit_one();
+                    // One that had nothing to copy is there already: then the next.
+                    if (!materializing_ &&
+                        admission_check_pending_.load(std::memory_order_acquire) &&
+                        have_waiting_requests() && joint_prompts().open) {
+                        set_host_work_class(HostWorkClass::Control);
+                        finish_engine_phase(boundary, EngineHostPhase::Boundary);
+                        continue;
+                    }
                     membership = scheduler_.build_round_membership(slots_, max_concurrency_);
                 }
                 copy_ahead();
@@ -2909,6 +3059,17 @@ private:
                         prompt_joins =
                             prompt_joins_round(begin->prompt_tokens - begin->reused_prompt_tokens);
                     }
+                }
+                // A prompt that holds the prefill alone goes on as it did before there were joint
+                // calls.
+                if (const JointPrompts joint = joint_prompts(); joint.read && joint.lanes > 1) {
+                    // It costs the device nothing, but each keeps its state in turn.
+                    prefill_runnable = !instance_.program->has_context_transaction();
+                    prompt_joins     = true;
+                } else if (joint.copying || (joint.open && prompts_wait_for_another())) {
+                    prefill_runnable = false;
+                } else if (joint.lanes > 1 && joint.tokens != 0) {
+                    prompt_joins = prompt_joins_round(joint.tokens);
                 }
                 const ExecutionAction action =
                     !membership.empty() && !previous_unit_was_decode && !prefill_runnable &&
@@ -3077,6 +3238,7 @@ private:
     std::uint64_t last_unit_tokens_ = 0;
     std::uint64_t last_unit_ns_     = 0;
     std::optional<std::chrono::steady_clock::time_point> round_waits_since_;
+    bool joint_prompts_pay_ = false; // as the last short prompt read alone told (joint_prompts_pay)
     const std::size_t max_outstanding_;
     const std::chrono::milliseconds pending_timeout_;
     const bool kv_lease_;
@@ -3092,6 +3254,8 @@ private:
     std::uint64_t next_publication_order_ = 1;
     std::array<std::shared_ptr<Request>, kMaximumConcurrency> slots_{};
     std::optional<MaterializingRequest> materializing_;
+    // The request at the head of the queue waits for the prompts being read (goes_on_from_prompt).
+    bool next_goes_on_from_prompt_ = false;
     // try_admit_one's request under inspection (AdmissionSubject).
     std::shared_ptr<Request> admission_subject_;
     // The contained failures in a row and the committed decode tokens at the last one.

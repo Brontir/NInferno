@@ -304,9 +304,9 @@ void test_host_roundtrip(bool dflash, ninferno::DeviceContext& device, bool dfla
     expect(ninferno::pinned_host_bytes() == pinned_base, "the refused backing is freed");
 
     // Room for one image more than it counts.
-    expect(!host.has_spare() && !host.allocate_spare(),
+    expect(host.spares() == 0 && !host.allocate_spare(),
            "a HostStatePool has no spare slot unasked");
-    q36::HostStatePool spared(planned.layout.host, 1, std::nullopt, /*spare=*/true);
+    q36::HostStatePool spared(planned.layout.host, 1, std::nullopt, /*spares=*/1);
     const auto spare   = spared.allocate_spare();
     const auto counted = spared.allocate();
     expect(spare && counted && spared.capacity() == 1 && spared.occupied() == 1 &&

@@ -276,8 +276,20 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
     const cudaStream_t s     = device_.stream;
     std::int32_t t           = x.ne[1];
     std::int32_t batch       = kv.batch;
-    if (static_cast<std::int32_t>(kv.layers.size()) != c_.layers || batch < 1 || t % batch != 0) {
+    const auto bound         = [&](std::span<const ops::Gemma4KvLayer> bindings) {
+        return static_cast<std::int32_t>(bindings.size()) == c_.layers;
+    };
+    if (batch < 1 || t % batch != 0 || (kv.parts.empty() && !bound(kv.layers))) {
         throw std::invalid_argument("Gemma 4 forward: KV bindings do not match the layers or T");
+    }
+    if (!kv.parts.empty()) {
+        std::int64_t columns = 0;
+        for (const KvPart& part : kv.parts) {
+            columns = part.columns > 0 && bound(part.layers) ? columns + part.columns : t + 1LL;
+        }
+        if (columns != t || batch != 1 || kv.image_block || kv.outputs.size() != kv.parts.size()) {
+            throw std::invalid_argument("Gemma 4 forward: the parts do not make up the call");
+        }
     }
     // A batched call runs attention over [.., T/B, B]; every other step is per column.
     std::int32_t row_tokens = t / batch;
@@ -314,9 +326,9 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
     std::int32_t last_owner = c_.layers - 1;
     while (last_owner > 0 && !c_.owns_kv(last_owner)) { --last_owner; }
     const auto outputs = static_cast<std::int32_t>(kv.outputs.size());
-    const bool narrows = outputs != 0 && outputs < t;
+    const bool narrows = outputs != 0 && (outputs < t || !kv.parts.empty());
     if (narrows && (batch != 1 || tap != nullptr || final_output != nullptr || places != nullptr ||
-                    (outputs > 1 && kv.output_layers.size() != kv.layers.size()))) {
+                    ((outputs > 1 || !kv.parts.empty()) && !bound(kv.output_layers)))) {
         throw std::invalid_argument("Gemma 4 forward: only a prompt's call returns some of its "
                                     "outputs, and it taps no layer");
     }
@@ -404,53 +416,76 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
             // rings so short (Config::short_rings: a reader finds the source's last rows alone).
             // Pages take a call straight as long as it ends within their rows: nothing is
             // overwritten yet.
-            const bool turns =
-                kv.layers[i].ring_rows == 0 ||
-                envelope.max_visible_keys > static_cast<std::uint32_t>(kv.layers[i].ring_rows);
-            const bool apart =
-                batch == 1 && c_.short_rings() && turns && ring_short(kv.layers[i], t);
-            // The attention checks the ring against its envelope: this call's own width, where the
-            // ring does not hold the widest one.
-            const ops::Gemma4AttentionEnvelope promise{
-                envelope.max_visible_keys,
-                batch == 1 && ring_short(kv.layers[i], envelope.max_tokens) ? t
-                                                                            : envelope.max_tokens,
-                /*unit_values=*/true, /*coded_rows=*/kv.layers[i].k_scale.data != nullptr};
             Tensor context = work_.alloc(DType::BF16, {d, c_.query_heads, t});
-            {
+            // The columns [first, first + n) of a one-row call, over the keys and values of
+            // `binding`.
+            const auto attend = [&](const ops::Gemma4KvLayer& binding, std::int32_t first,
+                                    std::int32_t n, ops::Gemma4AttentionEnvelope own) {
+                const bool turns =
+                    binding.ring_rows == 0 ||
+                    own.max_visible_keys > static_cast<std::uint32_t>(binding.ring_rows);
+                const bool apart = c_.short_rings() && turns && ring_short(binding, n);
+                // The attention checks the ring against its envelope: this call's own width, where
+                // the ring does not hold the widest one.
+                own.max_tokens  = ring_short(binding, own.max_tokens) ? n : own.max_tokens;
+                own.unit_values = true;
+                own.coded_rows  = binding.k_scale.data != nullptr;
                 auto rows_scope = work_.scope();
                 const ops::Gemma4KvLayer rows =
-                    apart ? call_storage(work_, kv.layers[i], t) : ops::Gemma4KvLayer{};
+                    apart ? call_storage(work_, binding, n) : ops::Gemma4KvLayer{};
+                const Tensor at = pos.slice(0, first, n);
+                Tensor queries  = q.slice(2, first, n);
                 if (c_.owns_kv(i)) {
-                    ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, layer.query_norm,
-                                            layer.key_norm, eps, pos, g.rope_theta, g.rotary_pairs,
-                                            q, apart ? rows : kv.layers[i], s, qkv_released,
-                                            kv.places);
+                    ops::gemma4_qkv_prepare(q_src.slice(1, first, n), k_src.slice(1, first, n),
+                                            v_src.slice(1, first, n), d, layer.query_norm,
+                                            layer.key_norm, eps, at, g.rope_theta, g.rotary_pairs,
+                                            queries, apart ? rows : binding, s,
+                                            qkv_released && first == 0, kv.places);
                 }
                 {
                     // Ops that own a workspace see all of it as theirs; give them a carved span.
                     auto attention_scope = work_.scope();
                     WorkspaceArena scratch(work_.alloc_bytes(std::max<std::size_t>(
-                        ops::gemma4_attention_batch_workspace_bytes(work_, batch, d, c_.query_heads,
-                                                                    g.kv_heads, promise,
-                                                                    kv.layers[i].window),
+                        ops::gemma4_attention_batch_workspace_bytes(
+                            work_, 1, d, c_.query_heads, g.kv_heads, own, binding.window),
                         256)));
-                    if (batch == 1) {
-                        const auto mask = kv.image_block && kv.layers[i].window > 0
-                                              ? ops::Gemma4AttentionMask::Block
-                                              : ops::Gemma4AttentionMask::Causal;
-                        ops::gemma4_attention(q, pos, kv.layers[i], c_.attention_scale, promise,
-                                              scratch, context, s, mask, nullptr, places,
-                                              apart ? &rows : nullptr);
-                    } else {
-                        const Tensor q_rows = q.view({d, c_.query_heads, row_tokens, batch});
-                        Tensor context_rows = context.view({d, c_.query_heads, row_tokens, batch});
-                        ops::gemma4_attention(q_rows, attention_pos, kv.layers[i],
-                                              c_.attention_scale, promise, scratch, context_rows, s,
-                                              ops::Gemma4AttentionMask::Causal, nullptr, places);
-                    }
+                    Tensor out      = context.slice(2, first, n);
+                    const auto mask = kv.image_block && binding.window > 0
+                                          ? ops::Gemma4AttentionMask::Block
+                                          : ops::Gemma4AttentionMask::Causal;
+                    ops::gemma4_attention(queries, at, binding, c_.attention_scale, own, scratch,
+                                          out, s, mask, nullptr, places, apart ? &rows : nullptr);
                 }
-                if (apart) { ops::gemma4_kv_copy(rows, kv.layers[i], pos, s); }
+                if (apart) { ops::gemma4_kv_copy(rows, binding, at, s); }
+            };
+            if (!kv.parts.empty()) {
+                std::int32_t first = 0;
+                for (const KvPart& part : kv.parts) {
+                    attend(part.layers[i], first, part.columns,
+                           {part.max_visible_keys, part.columns});
+                    first += part.columns;
+                }
+            } else if (batch == 1) {
+                attend(kv.layers[i], 0, t, envelope);
+            } else {
+                ops::Gemma4AttentionEnvelope promise = envelope;
+                promise.unit_values                  = true;
+                promise.coded_rows                   = kv.layers[i].k_scale.data != nullptr;
+                if (c_.owns_kv(i)) {
+                    ops::gemma4_qkv_prepare(q_src, k_src, v_src, d, layer.query_norm,
+                                            layer.key_norm, eps, pos, g.rope_theta, g.rotary_pairs,
+                                            q, kv.layers[i], s, qkv_released, kv.places);
+                }
+                auto attention_scope = work_.scope();
+                WorkspaceArena scratch(work_.alloc_bytes(std::max<std::size_t>(
+                    ops::gemma4_attention_batch_workspace_bytes(
+                        work_, batch, d, c_.query_heads, g.kv_heads, promise, kv.layers[i].window),
+                    256)));
+                const Tensor q_rows = q.view({d, c_.query_heads, row_tokens, batch});
+                Tensor context_rows = context.view({d, c_.query_heads, row_tokens, batch});
+                ops::gemma4_attention(q_rows, attention_pos, kv.layers[i], c_.attention_scale,
+                                      promise, scratch, context_rows, s,
+                                      ops::Gemma4AttentionMask::Causal, nullptr, places);
             }
             if (narrows && i == last_owner) {
                 const auto keep = [&](Tensor& columns, int dim) {
@@ -478,7 +513,8 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
                 row_tokens          = 1;
                 envelope.max_tokens = 1;
                 attention_pos       = batch == 1 ? pos : pos.view({row_tokens, batch});
-                if (batch > 1) { kv.layers = kv.output_layers; }
+                if (batch > 1 || !kv.parts.empty()) { kv.layers = kv.output_layers; }
+                kv.parts = {};
             }
             if (dump) {
                 dump_tensor(q, t, p0, i, "q");

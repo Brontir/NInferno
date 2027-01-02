@@ -86,6 +86,13 @@ ninferno_add_test(ninferno_dense_engine_exact_real_test LABELS real gpu
   LIBRARIES ninferno_engine ninferno_dense)
 set_tests_properties(ninferno_dense_engine_exact_real_test PROPERTIES SKIP_RETURN_CODE 77)
 
+# The prompts of several requests in one call on a real NemotronH, with its MTP head too: each has
+# the answer that it has alone. GPU + artifacts.
+ninferno_add_test(ninferno_nemotron_joint_prompts_real_test LABELS real gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_nemotron_joint_prompts_real.cpp"
+  LIBRARIES ninferno_engine)
+set_tests_properties(ninferno_nemotron_joint_prompts_real_test PROPERTIES SKIP_RETURN_CODE 77)
+
 # DFlash speculation through the Engine (ninferno-serve) on a real dense target and its published
 # drafter: under --activations exact the speculative greedy tokens equal plain decode's at every
 # depth, with two requests in one launch and after a chunk wider than the drafter's window.

@@ -20,8 +20,34 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace ninferno::models::nemotron_h {
+
+// One request's columns in an attention over the prompts of several, which follow one another: each
+// part stores its own keys and values and attends over them.
+struct AttentionPart {
+    ops::Gemma4KvLayer kv;
+    std::int32_t columns           = 0;
+    std::uint32_t max_visible_keys = 0;
+};
+
+// Consecutive columns of a prompt whose Mamba2 states end in one slot: a later piece goes on from
+// where the one before it ended, and leaves that as it was.
+struct MambaPiece {
+    LinearAttentionStatePool* pool = nullptr; // one pool layer per Mamba2 layer
+    std::int32_t slot              = 0;
+    Tensor slots; // I32 [1]: the same
+    std::int32_t columns = 0;
+};
+
+// A prompt's columns in a whole forward (Bindings::parts).
+struct PromptPart {
+    std::vector<ops::Gemma4KvLayer> attention; // one per attention layer, by its index
+    std::vector<MambaPiece> pieces;            // its columns in order, for the Mamba2 layers
+    std::int32_t columns           = 0;
+    std::uint32_t max_visible_keys = 0;
+};
 
 // What one forward reads and updates. A call of T columns runs `batch` rows of T / batch tokens;
 // row b's attention binding row is attention[i].rows[b] and its Mamba2 state is slot slots[b].
@@ -38,6 +64,10 @@ struct Bindings {
     Tensor slots;                                  // I32 [batch]
     std::int32_t batch = 1;
     const GdnReplayRecords* records = nullptr;
+    // The prompts of one or several requests (batch 1, and `attention`, `mamba` and `slots` empty):
+    // their columns follow one another, and each part runs its Mamba2 and attention on its own
+    // state.
+    std::span<const PromptPart> parts;
 };
 
 // One NoPE attention sub-layer (the trunk's and the MTP head's): input [H, T] (normed), keys and
@@ -45,12 +75,14 @@ struct Bindings {
 // With `indexer` and `index` (NemoChonk's DSA, ninferno/ops/dsa.h): the call's indexer keys are
 // written, and a call whose queries may see more than the indexer's top_k keys attends to each
 // query's top_k keys only (the dense form is exact up to top_k). `store`: residual is the output
-// alone, written and not read.
+// alone, written and not read. With `parts` the columns are theirs, and `kv`, `batch` and
+// `envelope` are not read.
 void attention_block(DeviceArena& work, const Config& c, const AttentionWeights& a,
                      const Tensor& input, const Tensor& pos, const ops::Gemma4KvLayer& kv,
                      std::int32_t batch, ops::Gemma4AttentionEnvelope envelope, Tensor& residual,
                      cudaStream_t stream, const IndexerWeights* indexer = nullptr,
-                     const ops::DsaIndexCache* index = nullptr, bool store = false);
+                     const ops::DsaIndexCache* index = nullptr, bool store = false,
+                     std::span<const AttentionPart> parts = {});
 
 class Pass {
 public:
@@ -79,6 +111,8 @@ private:
     void attention(DeviceArena& work, const Layer& layer, const Tensor& input, const Tensor& pos,
                    const Bindings& state, ops::Gemma4AttentionEnvelope envelope,
                    Tensor& residual) const;
+    // Whether `state` has the layers and the columns of a forward of `tokens`.
+    [[nodiscard]] bool binds(const Bindings& state, std::int32_t tokens) const;
 
     const Model& model_;
     const Config& c_;
@@ -93,9 +127,10 @@ private:
  *   u  += moe(rmsnorm(u, post_attention_norm))
  *
  * `hidden` is the previous position's hidden: the target's final-normed hidden for the first step,
- * the head's own u after that. propose() then takes LayerNorm(u, final_norm) through the target's
- * LM head to the argmax token. The RMSNorms take the drafter's rms_norm_eps, the LayerNorm its
- * layer_norm_epsilon (MtpWeights), as llama.cpp does.
+ * the head's own u after that. `parts`: the prompts of several requests, as in attention_block.
+ * propose() then takes LayerNorm(u, final_norm) through the target's LM head to the argmax token.
+ * The RMSNorms take the drafter's rms_norm_eps, the LayerNorm its layer_norm_epsilon (MtpWeights),
+ * as llama.cpp does.
  */
 class MtpPass {
 public:
@@ -109,7 +144,8 @@ public:
 
     void forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden, const Tensor& pos,
                  const ops::Gemma4KvLayer& kv, std::int32_t batch,
-                 ops::Gemma4AttentionEnvelope envelope, Tensor& out) const;
+                 ops::Gemma4AttentionEnvelope envelope, Tensor& out,
+                 std::span<const AttentionPart> parts = {}) const;
 
     // logits [vocab, B] and the drafts [B] (over the first public_tokens rows, less the suppressed
     // ones) of u [H, B]: the argmax, or with `choices` ops::draft_choices' first.

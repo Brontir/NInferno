@@ -24,6 +24,19 @@ struct StepRead : generic::Mxfp4SpreadDecoder {
         r.exps = low | high << 16;
         return r;
     }
+#    if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+    // The signs of four codes by one permutation, as NVFP4's tile puts them (DECISIONS 503, 512).
+    __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
+        const unsigned w     = generic::uint4_word(r.codes, j >> 1);
+        const unsigned c     = (j & 1) != 0 ? w >> 16 : w;
+        const unsigned m     = c & 0x7777U;
+        const unsigned l     = __byte_perm(generic::kE2m1x2Low0, generic::kE2m1x2Low1, m);
+        const unsigned signs = __byte_perm(c, c << 4, 0x1504U) & 0x80808080U;
+        const unsigned h     = __byte_perm(generic::kE2m1x2High0, generic::kE2m1x2High1, m) | signs;
+        lo                   = __byte_perm(l, h, 0x5140U);
+        hi                   = __byte_perm(l, h, 0x7362U);
+    }
+#    endif
 };
 #else
 using StepRead = generic::Mxfp4RmmaDecoder;
