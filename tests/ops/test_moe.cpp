@@ -2443,6 +2443,51 @@ int check_staged_scores() {
     return 0;
 }
 
+int check_projected_selection() {
+    if (filtering()) return 0;
+    namespace mo         = ops::detail::moe;
+    constexpr int tokens = 37, experts = 512, picks = 10;
+    std::vector<std::uint16_t> logits(tokens * experts);
+    for (int i = 0; i < tokens * experts; ++i)
+        logits[i] = to_bf16(i / experts % 2 ? 0. : ((17 * i) % 37 - 18) / 16.);
+    DeviceBuffer input(logits.size() * 2), wide(logits.size() * 4), ids(2 * tokens * picks * 4),
+        weights(ids.bytes);
+    const auto stream = cudaStreamPerThread;
+    check(cudaMemcpyAsync(input.p, logits.data(), input.bytes, cudaMemcpyHostToDevice, stream),
+          "projected input");
+    mo::GemmArgs g{};
+    g.tokens  = tokens;
+    g.rows    = experts;
+    g.x       = input.p;
+    g.out_f32 = static_cast<float*>(wide.p);
+    mo::SelectArgs a;
+    a.logits  = g.out_f32;
+    a.tokens  = tokens;
+    a.experts = experts;
+    a.top_k   = picks;
+    a.sigmoid = 1;
+    a.ids     = static_cast<int*>(ids.p);
+    a.weights = static_cast<float*>(weights.p);
+    mo::launch_projected_router(g, stream);
+    mo::launch_select(a, stream);
+    a.ids += tokens * picks;
+    a.weights += tokens * picks;
+    if (!mo::try_projected_selection(a, g, stream)) return 1;
+    std::vector<int> order(2 * tokens * picks);
+    std::vector<float> gain(2 * tokens * picks);
+    check(cudaMemcpyAsync(order.data(), ids.p, ids.bytes, cudaMemcpyDeviceToHost, stream),
+          "projected IDs");
+    check(cudaMemcpyAsync(gain.data(), weights.p, weights.bytes, cudaMemcpyDeviceToHost, stream),
+          "projected weights");
+    check(cudaStreamSynchronize(stream), "projected selection");
+    if (std::memcmp(order.data(), order.data() + tokens * picks, ids.bytes / 2) ||
+        std::memcmp(gain.data(), gain.data() + tokens * picks, weights.bytes / 2)) {
+        std::cerr << "projected selection differs\n";
+        return 1;
+    }
+    return 0;
+}
+
 // The selection and plan of a short call in one launch (route_short_kernel up to 256 experts,
 // select_plan_kernel past them) against the separate selection and the CTA plan: the same ids,
 // weights, slots and job list, bit for bit. Ties (logits from a few levels), NaN and infinities
@@ -5114,6 +5159,7 @@ int main(int argc, char** argv) {
                 failures += check_combine_order(tokens, hidden);
             }
         }
+        if (runs("layers")) failures += check_projected_selection();
         if (runs("layers")) failures += check_short_plan();
         if (runs("layers")) {
             for (int h : {512, 2048, 2304}) failures += check_router_route(h);
