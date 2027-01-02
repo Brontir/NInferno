@@ -94,7 +94,8 @@ bool check(DeviceContext& device, int t) {
 
 int main() {
     DeviceContext device;
-    for (int t : {2, 4, 12}) {
+    // H24 crosses the 256-head expansion boundary between ten and eleven tokens.
+    for (int t : {2, 4, 10, 11, 12}) {
         if (!check(device, t)) {
             std::cerr << "GDP verify output or record mismatch for T=" << t << '\n';
             return 1;

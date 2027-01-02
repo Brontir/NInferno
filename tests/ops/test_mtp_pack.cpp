@@ -229,6 +229,13 @@ int main() {
         failures += norm_pack_case(d, 1);
         failures += norm_pack_case(d, 17);
     }
+    // Two CTAs per column. Exercise the last single-wave pack and the
+    // first repeated wave against separate RMS norms and concatenation.
+    const int limit = static_cast<int>(device_class().wave() / 2);
+    for (int d : {1024, 2048, 4096, 8192}) {
+        if (limit > 0 && limit <= 1024) failures += norm_pack_case(d, limit);
+        if (limit < 1024) failures += norm_pack_case(d, limit + 1);
+    }
     for (int d : {2048, 2304, 2560, 3072, 4096, 5120})
         for (int t : {1, 3, 17, static_cast<int>(device_class().wave()),
                       static_cast<int>(device_class().wave()) + 1})

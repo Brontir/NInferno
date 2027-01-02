@@ -61,6 +61,21 @@ void gemma4_vision_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const T
                                float theta, float q_scale, Tensor& q_out, Tensor& k_out,
                                Tensor& v_out, cudaStream_t stream);
 
+/// Materialize the axial sine/cosine pairs once per image in an aligned
+/// contiguous FP32 [D,T] workspace disjoint from positions. D is 64 or 72.
+/// Returns false without launching for unsupported layouts or small grids.
+bool try_gemma4_vision_phases(const Tensor& positions, std::int32_t heads, float theta,
+                              Tensor& phases, cudaStream_t stream);
+
+/// Prepare Q/K/V with optional phases. A non-null table must be
+/// prepared for the same positions, head dimension and theta and must
+/// not alias any of the outputs.
+void gemma4_vision_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& v_src,
+                               std::int32_t head_dim, const Tensor& positions,
+                               const Tensor& q_weight, const Tensor& k_weight, float eps,
+                               float theta, float q_scale, Tensor& q_out, Tensor& k_out,
+                               Tensor& v_out, cudaStream_t stream, const Tensor* phases);
+
 /**
  * An image's soft tokens from its encoded patches: the k x k mean pool and sqrt(hidden) scale of
  * Gemma4VisionPooler, the tower's standardization, and the weightless RMS norm in front of the

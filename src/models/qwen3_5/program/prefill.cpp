@@ -11,7 +11,6 @@
 #include "ninferno/ops/position.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/scalar.h"
-#include "ninferno/ops/scatter.h"
 #include "ninferno/ops/speculative_round.h"
 #include "runtime/contract/timing.h"
 
@@ -1047,10 +1046,10 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
             CUDA_CHECK(cudaMemcpyAsync(selector_tensor.data, hidden_selectors.data(),
                                        lanes.size() * sizeof(std::int32_t), cudaMemcpyHostToDevice,
                                        device.stream));
-            ops::speculative_select_accepted_hidden(hidden, selector_tensor, selected,
-                                                    device.stream);
-            ops::scatter(selected, rows.state_destination_slots,
-                         state_images->continuation_hidden_store(), device.stream);
+            // The correction needs both the selected row and its continuation slot.
+            ops::speculative_select_scatter_hidden(
+                hidden, selector_tensor, rows.state_destination_slots, selected,
+                state_images->continuation_hidden_store(), device.stream);
             execution::ExecutionCore core{device,
                                           model,
                                           work,

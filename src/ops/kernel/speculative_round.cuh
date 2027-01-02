@@ -987,10 +987,10 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
     }
 }
 
-__global__ void speculative_select_accepted_hidden_kernel(const __nv_bfloat16* hidden,
-                                                          const std::int32_t* selectors,
-                                                          __nv_bfloat16* out, std::int32_t rows,
-                                                          std::int32_t cols) {
+template <class Element>
+__global__ void
+speculative_select_accepted_hidden_kernel(const Element* hidden, const std::int32_t* selectors,
+                                          Element* out, std::int32_t rows, std::int32_t cols) {
     const int batch = static_cast<int>(blockIdx.y);
     const int row   = blockIdx.x * blockDim.x + threadIdx.x;
     if (row >= rows) { return; }

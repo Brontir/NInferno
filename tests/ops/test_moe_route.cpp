@@ -358,6 +358,11 @@ int main() {
             check_short_pack(device, 128, 128, 1, mx);
             check_short_pack(device, 2048, 2048, 65, mx);
         }
+        // A 1536-feature row uses three wide CTAs per token.
+        // T=32 sits exactly at the paired cutoff.
+        for (int k : {8, 10, 16, 17}) {
+            for (int t : {32, 33, 64}) check_strip_combine(device, t, k, 1536);
+        }
         for (int k = 8; k <= 17; ++k) {
             for (int t : {1, 2, 3, 4, 5}) {
                 check_strip_combine(device, t, k, 520);
@@ -366,6 +371,10 @@ int main() {
                 check_strip_combine(device, t, k, edge);
                 check_strip_combine(device, t, k, edge + 64);
             }
+        }
+        // A lane per assignment or expert, including one over capacity.
+        for (int e : {127, 128, 129, 255, 256, 257, 511, 512, 513}) {
+            for (int t : {15, 16, 17, 31, 32, 33, 63, 64, 65}) check_plan(device, e, t);
         }
         // Cross the first window, the wider CTA and the next round at top-8.
         for (int e : {128, 256, 257, 512}) {

@@ -82,7 +82,7 @@ __global__ void packed_attention_prepare_tiles_kernel(const std::int32_t* cu_seq
         tiles[next + j] = {-1, 0, 0, 0};
 }
 
-template <int D, int Rows, int Threads>
+template <int D, int Rows, int Threads, bool Aligned>
 __device__ __forceinline__ void packed_attention_stage(__nv_bfloat16* dst, const __nv_bfloat16* src,
                                                        int key0, int end, int head, int tid,
                                                        std::int64_t stride_d, std::int64_t stride_h,
@@ -99,19 +99,34 @@ __device__ __forceinline__ void packed_attention_stage(__nv_bfloat16* dst, const
         const __nv_bfloat16* global =
             packed_attention_ptr(src, stride_d, stride_h, stride_t, in_range ? d : 0, head,
                                  in_range ? key0 + row : key0);
-        cp_async_zfill<16, Cache::cg>(smem, global, in_range ? 16 : 0);
+        if constexpr (Aligned)
+            cp_async_zfill<16, Cache::cg>(smem, global, in_range ? 16 : 0);
+        else {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) smem[j] = in_range ? global[j] : __float2bfloat16(0.f);
+        }
     }
 }
 
-template <int D, int Br, int Bc>
+template <bool Aligned>
+__device__ __forceinline__ void packed_attention_store(__nv_bfloat16* dst, float a, float b) {
+    const auto pair = pack_bf16x2(a, b);
+    if constexpr (Aligned)
+        store_vec(dst, pair);
+    else {
+        dst[0] = __ushort_as_bfloat16(static_cast<unsigned short>(pair));
+        dst[1] = __ushort_as_bfloat16(static_cast<unsigned short>(pair >> 16));
+    }
+}
+
+template <int D, int Br, int Bc, bool Aligned>
 __launch_bounds__(Br * 2, 128 / Br) __global__ void packed_attention_flash_kernel(
     const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ k,
     const __nv_bfloat16* __restrict__ v, const PackedAttentionTile* __restrict__ tiles,
     std::int32_t tokens, std::int32_t uniform_segment_length, __nv_bfloat16* __restrict__ out,
     std::int64_t q_stride_d, std::int64_t q_stride_h, std::int64_t q_stride_t,
     std::int64_t k_stride_d, std::int64_t k_stride_h, std::int64_t k_stride_t,
-    std::int64_t v_stride_d, std::int64_t v_stride_h, std::int64_t v_stride_t,
-    float scale_log2e) {
+    std::int64_t v_stride_d, std::int64_t v_stride_h, std::int64_t v_stride_t, float scale_log2e) {
     static_assert(Br == 16 || Br == 32 || Br == 64);
     static_assert(Bc == 16 || Bc == 32 || Bc == 64);
     static_assert(D % 8 == 0 && D <= kPackedAttentionPaddedD<D>);
@@ -172,8 +187,8 @@ __launch_bounds__(Br * 2, 128 / Br) __global__ void packed_attention_flash_kerne
     const unsigned v_as = static_cast<unsigned>((lane >> 4) << 4);
     const unsigned v_r  = static_cast<unsigned>(b_rin << 4);
 
-    packed_attention_stage<D, Br, Threads>(q_s, q, tile.q0, tile.end, head, tid, q_stride_d,
-                                           q_stride_h, q_stride_t);
+    packed_attention_stage<D, Br, Threads, Aligned>(q_s, q, tile.q0, tile.end, head, tid,
+                                                    q_stride_d, q_stride_h, q_stride_t);
 
     float acc[PVNt][4];
 #pragma unroll
@@ -187,8 +202,8 @@ __launch_bounds__(Br * 2, 128 / Br) __global__ void packed_attention_flash_kerne
     float l1 = 0.0f;
 
     cp_commit();
-    packed_attention_stage<D, Bc, Threads>(k_s, k, tile.begin, tile.end, head, tid, k_stride_d,
-                                           k_stride_h, k_stride_t);
+    packed_attention_stage<D, Bc, Threads, Aligned>(k_s, k, tile.begin, tile.end, head, tid,
+                                                    k_stride_d, k_stride_h, k_stride_t);
     cp_commit();
 
     const int key_blocks = (tile.end - tile.begin + Bc - 1) / Bc;
@@ -197,8 +212,8 @@ __launch_bounds__(Br * 2, 128 / Br) __global__ void packed_attention_flash_kerne
         cp_wait<0>();
         __syncthreads();
 
-        packed_attention_stage<D, Bc, Threads>(v_s, v, key0, tile.end, head, tid, v_stride_d,
-                                               v_stride_h, v_stride_t);
+        packed_attention_stage<D, Bc, Threads, Aligned>(v_s, v, key0, tile.end, head, tid,
+                                                        v_stride_d, v_stride_h, v_stride_t);
         cp_commit();
 
         float score[QKNt][4];
@@ -319,8 +334,8 @@ __launch_bounds__(Br * 2, 128 / Br) __global__ void packed_attention_flash_kerne
         cp_wait<0>();
         __syncthreads();
         if (kb + 1 < key_blocks) {
-            packed_attention_stage<D, Bc, Threads>(k_s, k, key0 + Bc, tile.end, head, tid,
-                                                   k_stride_d, k_stride_h, k_stride_t);
+            packed_attention_stage<D, Bc, Threads, Aligned>(k_s, k, key0 + Bc, tile.end, head, tid,
+                                                            k_stride_d, k_stride_h, k_stride_t);
             cp_commit();
         }
 
@@ -366,12 +381,12 @@ __launch_bounds__(Br * 2, 128 / Br) __global__ void packed_attention_flash_kerne
         if (query0 < tile.end) {
             const std::int64_t offset =
                 (static_cast<std::int64_t>(query0) * heads + head) * D + d0;
-            store_vec(&out[offset], pack_bf16x2(acc[n][0] * inv_l0, acc[n][1] * inv_l0));
+            packed_attention_store<Aligned>(&out[offset], acc[n][0] * inv_l0, acc[n][1] * inv_l0);
         }
         if (query1 < tile.end) {
             const std::int64_t offset =
                 (static_cast<std::int64_t>(query1) * heads + head) * D + d0;
-            store_vec(&out[offset], pack_bf16x2(acc[n][2] * inv_l1, acc[n][3] * inv_l1));
+            packed_attention_store<Aligned>(&out[offset], acc[n][2] * inv_l1, acc[n][3] * inv_l1);
         }
     }
 }

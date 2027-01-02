@@ -5,6 +5,7 @@
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.cuh"
 #include "ops/launcher/embed_gather.h"
+#include "ops/kernel/embed_gather_ternary.cuh"
 #include "ops/common/arch_limits.h"
 
 #include <cuda_bf16.h>
@@ -212,6 +213,43 @@ __global__ void embed_gather_iq2(const std::int32_t* ids, generic::GemmArgs a, _
     *reinterpret_cast<Values*>(out + token * a.k + k) = values;
 }
 
+// One aligned packet stays inside its scale and zero-point group.
+template <int Group>
+__global__ void embed_gather_u4zp(const int* ids, generic::GemmArgs a, __nv_bfloat16* out) {
+    constexpr int width = 8;
+    const int first     = (blockIdx.x * blockDim.x + threadIdx.x) * width;
+    if (first >= a.k) return;
+    const auto t     = static_cast<std::int64_t>(blockIdx.y);
+    const auto row   = static_cast<std::int64_t>(ids[t]);
+    const auto group = row * a.groups_per_row + first / Group;
+    const float scale =
+        generic::half_bits(reinterpret_cast<const unsigned short*>(a.scales)[group]);
+    const unsigned zp = a.high[group];
+
+    struct alignas(16) Values {
+        __nv_bfloat162 pairs[4];
+    };
+
+#pragma unroll
+    for (int q = 0; q < width; q += 8) {
+        const int k          = first + q;
+        const unsigned codes = reinterpret_cast<const unsigned*>(a.codes)[(row * a.k + k) / 8];
+        Values result;
+        // Unit spacing at 1024 represents every nibble and zero byte exactly.
+        const auto base   = __ushort_as_half(0x6400u | zp);
+        const auto offset = __halves2half2(base, base);
+#pragma unroll
+        for (int p = 0; p < 4; ++p) {
+            const auto v    = codes >> (8 * p);
+            const auto pair = __halves2half2(__ushort_as_half(0x6400u | (v & 15u)),
+                                             __ushort_as_half(0x6400u | ((v >> 4) & 15u)));
+            const auto x    = __half22float2(__hsub2(pair, offset));
+            result.pairs[p] = __floats2bfloat162_rn(x.x * scale, x.y * scale);
+        }
+        *reinterpret_cast<Values*>(out + t * a.k + k) = result;
+    }
+}
+
 __global__ void embed_gather_generic_kernel(const std::int32_t* ids, generic::GemmArgs a,
                                             generic::WeightCodec codec, __nv_bfloat16* out,
                                             std::int32_t T) {
@@ -320,6 +358,22 @@ __global__ void embed_gather_packed_kernel(const std::int32_t* ids, generic::Gem
     const int row   = ids[t];
     auto* dst       = out + t * a.k + k;
     const auto pair = [&](int i) {
+// NINFERNO-SPECIAL(arch:sm89): Native E4M3 widening starts on
+// Ada. Avoid scalar software conversion where it is unavailable.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+        if constexpr (Codec == WeightCodec::Fp8RowF32 || Codec == WeightCodec::Fp8B128) {
+            const auto* src     = a.codes + static_cast<std::int64_t>(row) * a.k + i;
+            const unsigned word = unsigned(src[0]) | (unsigned(src[1]) << 8);
+            const float scale   = Codec == WeightCodec::Fp8RowF32
+                                      ? generic::Fp8RowF32Decoder::row_scale(a, row)
+                                      : generic::Fp8B128Decoder::block_scale(a, row, i);
+            const auto x        = __half22float2(e4m3x2_to_half2_bits(word));
+            // The bitwise decoder widens a reserved NaN to +/-480.
+            const float u = (word & 127u) == 127u ? __uint_as_float(0x7fffffffu) : x.x;
+            const float v = ((word >> 8) & 127u) == 127u ? __uint_as_float(0x7fffffffu) : x.y;
+            return __floats2bfloat162_rn(u * scale, v * scale);
+        }
+#endif
         return __floats2bfloat162_rn(generic::decode_element(a, Codec, row, i),
                                      generic::decode_element(a, Codec, row, i + 1));
     };
@@ -396,6 +450,21 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
         return true;
     }
     constexpr int threads = 128;
+    // The full tile minimum implies the wide-grid size check below.
+    if (a.k % 256 == 0 && address % alignof(uint2) == 0) {
+        // Count complete tiles. The existing TQ2 quartet retains higher
+        // parallelism on shorter prompts than a warp per block.
+        const auto tiles = static_cast<std::int64_t>(a.k / 1024) * tokens;
+        const dim3 grid((a.k / 256 + 3) / 4, tokens);
+        if (codec == WeightCodec::GgmlTq10 && tiles >= 512) {
+            embed_gather_ternary<true><<<grid, threads, 0, stream>>>(ids, a, out);
+            return true;
+        }
+        if (codec == WeightCodec::GgmlTq20 && tiles >= 2048) {
+            embed_gather_ternary<false><<<grid, threads, 0, stream>>>(ids, a, out);
+            return true;
+        }
+    }
     // Keep two values per lane on small grids. Switch to four when at
     // least 512 full CTAs remain, to reuse more metadata at prefill.
     const bool wide = static_cast<std::int64_t>(a.k) * tokens >= 512 * threads * 4 &&
@@ -457,6 +526,19 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
                 }
             }
             if (codec == *entry) {
+                if constexpr (*entry == WeightCodec::U4ZpG32 || *entry == WeightCodec::U4ZpG64 ||
+                              *entry == WeightCodec::U4Zp) {
+                    constexpr int group = *entry == WeightCodec::U4ZpG32   ? 32
+                                          : *entry == WeightCodec::U4ZpG64 ? 64
+                                                                           : 128;
+                    if (static_cast<std::int64_t>(a.k / 1024) * tokens >= 2048 && a.k % 8 == 0 &&
+                        address % 16 == 0 && reinterpret_cast<std::uintptr_t>(a.codes) % 4 == 0) {
+                        constexpr int size = 128;
+                        const dim3 grid((a.k / 8 + size - 1) / size, tokens);
+                        embed_gather_u4zp<group><<<grid, size, 0, stream>>>(ids, a, out);
+                        return true;
+                    }
+                }
                 if constexpr (*entry == WeightCodec::GgmlIq2Xxs ||
                               *entry == WeightCodec::GgmlIq2Xs || *entry == WeightCodec::GgmlIq2S) {
                     if (wide && a.k % 8 == 0 && address % 16 == 0) {

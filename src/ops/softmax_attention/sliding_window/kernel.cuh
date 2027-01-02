@@ -87,6 +87,64 @@ __launch_bounds__(WarpsPerCta * 32, 2) __global__
         split_capacity, scale, partial_acc, partial_m, partial_l, out);
 }
 
+// Four adjacent output dimensions per lane. At most four partials
+// can be live here. For D64 two rows share a warp. Each half computes
+// its own tree, skipping only the first add of an empty upper half.
+// A full warp always belongs to the same token, even on a masked call.
+template <class Geo, int Tokens, int KeyBlock, int Lanes>
+__launch_bounds__(128, 2) __global__
+    void ring_parallel_fold_kernel(const float* __restrict__ partial_acc,
+                                   const float* __restrict__ partial_m,
+                                   const float* __restrict__ partial_l,
+                                   const std::int32_t* __restrict__ positions,
+                                   const std::int32_t* __restrict__ valid_columns, int window_mask,
+                                   int max_context, int split_capacity,
+                                   __nv_bfloat16* __restrict__ out) {
+    constexpr int D = Geo::D;
+    static_assert(D == 4 * Lanes && (Lanes == 16 || Lanes == 32));
+    constexpr unsigned Mask = 0xffffffffu;
+    const int row           = blockIdx.x * (128 / Lanes) + threadIdx.x / Lanes;
+    const int lane          = threadIdx.x & (Lanes - 1);
+    const int batch = blockIdx.z, token = row / Geo::Hq;
+    constexpr int rows = Geo::Hq * Tokens;
+    static_assert(Geo::Hq % (128 / Lanes) == 0);
+    const int ctx   = positions[batch * Tokens];
+    const int stat  = batch * split_capacity * rows + row;
+    const int first = stat * D + lane * 4;
+    auto* dst       = out + (batch * rows + row) * D + lane * 4;
+    if (ctx < 0 || ctx > max_context || token >= valid_columns[batch]) {
+        store_vec(dst, make_uint2(0, 0));
+        return;
+    }
+    const int active =
+        min(split_capacity, max(1, (min(ctx, window_mask) + KeyBlock - 1) / KeyBlock));
+    const float m = lane < active ? partial_m[stat + lane * rows] : -CUDART_INF_F;
+    const float l = lane < active ? partial_l[stat + lane * rows] : 0.f;
+    float4 x[4];
+#pragma unroll
+    for (int r = 0; r < 4; ++r)
+        if (r < active) x[r] = load_vec<float4>(partial_acc + first + r * rows * D);
+    const float maximum = warp_max<Lanes>(m);
+    const float weight  = lane < active ? expf(m - maximum) : 0.f;
+    const float sum     = warp_sum<Lanes>(l * weight);
+    float4 y{};
+#pragma unroll
+    for (int r = 0; r < 4; ++r) {
+        if (r >= active) break;
+        const float w = __shfl_sync(Mask, weight, r, Lanes);
+        y.x += x[r].x * w;
+        y.y += x[r].y * w;
+        y.z += x[r].z * w;
+        y.w += x[r].w * w;
+    }
+    uint2 pair{};
+    if (sum > 0.f) {
+        pair.x = pack_bf16x2(y.x / sum, y.y / sum);
+        pair.y = pack_bf16x2(y.z / sum, y.w / sum);
+    }
+    store_vec(dst, pair);
+}
+
 template <class Geo, int Tokens, int KeyBlock, int WarpsPerBlock, bool Packed = false>
 __launch_bounds__(WarpsPerBlock * 32, 2) __global__ void sliding_window_attention_reduce_kernel(
     const float* __restrict__ partial_acc, const float* __restrict__ partial_m,

@@ -184,6 +184,23 @@ int run_qkv(const std::string& label, int d, int heads, int tokens, int grid_wid
     const auto got_k = download_bf16(d_k, plane);
     failures += verify_pointwise(label + " k", got_k, ref_k, kCriterion);
     failures += verify_pointwise(label + " v", download_bf16(d_v, plane), ref_v, kCriterion);
+    GuardedDeviceBuffer tmp(std::size_t(d) * tokens * sizeof(float));
+    Tensor phases(tmp.data(), DType::FP32, {d, tokens});
+    if (ops::try_gemma4_vision_phases(tpos, heads, float(theta), phases, nullptr)) {
+        const auto rq = from_device<std::uint16_t>(d_q.data(), plane);
+        const auto rk = from_device<std::uint16_t>(d_k.data(), plane);
+        const auto rv = from_device<std::uint16_t>(d_v.data(), plane);
+        ops::gemma4_vision_qkv_prepare(q_src, k_src, v_src, d, tpos, tqw, tkw, float(eps),
+                                       float(theta), q_scale, q, k, v, nullptr, &phases);
+        cuda_synchronize();
+        if (from_device<std::uint16_t>(d_q.data(), plane) != rq ||
+            from_device<std::uint16_t>(d_k.data(), plane) != rk ||
+            from_device<std::uint16_t>(d_v.data(), plane) != rv) {
+            std::cerr << label << " cached phases changed Q/K/V\n";
+            ++failures;
+        }
+    }
+    failures += tmp.verify_guards(label + " phase guards");
     failures += d_q.verify_guards(label + " q guards") + d_k.verify_guards(label + " k guards") +
                 d_v.verify_guards(label + " v guards");
     const double distance = max_abs_difference(got_k, swapped_k);
@@ -281,6 +298,7 @@ int main() {
     failures += run_axial("axial misaligned", 72, 11, 3, 1);
     failures += run_axial("axial long row", 1, 65536, 1);
     failures += run_axial("axial tall column", 1, 1, 65536);
+    failures += run_qkv("qkv D72 phase reuse", 72, 16, 144, 12, std::sqrt(72.f));
     failures += run_qkv("qkv D64 tail head", 64, 5, 121, 11, 8.f);
     failures += run_qkv("qkv D64 12 heads", 64, 12, 324, 18, 8.f);
     failures += run_qkv("qkv D72 tail head", 72, 15, 576, 24, std::sqrt(72.f));
