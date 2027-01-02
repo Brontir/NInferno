@@ -124,7 +124,10 @@ void compare_near(const std::vector<TokenId>& prompt, const std::vector<TokenId>
             .token   = token,
             .penalty = penalty * static_cast<double>(std::count(reference.begin(), r, token))};
     };
-    Divergence d{.label = label, .prefix = prompt, .reference = pick(*r), .candidate = pick(*c),
+    Divergence d{.label     = label,
+                 .prefix    = prompt,
+                 .reference = pick(*r),
+                 .candidate = pick(*c),
                  .penalized = penalty != 0.0F};
     d.prefix.insert(d.prefix.end(), reference.begin(), r);
     divergences.push_back(std::move(d));
