@@ -867,10 +867,9 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                     detail::family_copy_rounds(s.family.family);
                 const bool tree = rounds != ninferno::models::CopyRounds::None &&
                                   (spec == SpeculativeBackend::Mtp ||
-                                   (spec == SpeculativeBackend::DFlash2 &&
-                                    detail::family_side_drafts(s.family.family)));
+                                   detail::family_side_drafts(s.family.family));
                 const bool copies = tree || (rounds == ninferno::models::CopyRounds::Alone &&
-                                             spec == SpeculativeBackend::DFlash2);
+                                             spec != SpeculativeBackend::Mtp);
                 for (const std::uint32_t cached : {0U, 2U}) {
                     const std::uint32_t logical = rt::plan_context_pages(32768);
                     const std::uint32_t low     = std::max(logical, concurrency);
