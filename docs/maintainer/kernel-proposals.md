@@ -4343,6 +4343,37 @@ Keep the original byte, gain and round-value acceptance.
 - **Measured.** Final operator comparison across 3 boards in the selected regime,
   1.953x, 1008/1008 at 1.05x or better, 0 below 1.0x, minimum 1.278x. The weakest cell was RTX 4060 Ti lend6e25full K=256, rows=65.
 
+### Admit CPU mailbox runs in priority order by parallel prefixes
+
+- **Regime.** The current CPU mailbox path ranks expert misses in
+  parallel, then one thread walks all misses to fit the 64-entry
+  mailbox and walks them again to assign copies. Neither walk
+  currently uses the parallel rank order for placement.
+- **Prediction.** One warp can consume a whole batch of entries up
+  to a failed reservation. Resume immediately after the failure,
+  allowing later smaller runs to fit the remaining space. Compact
+  all non-CPU misses together using a CTA scan and place them in
+  cache and staging in parallel. Expect 30% savings when at least
+  32 misses remain. Include mapped host activation traffic.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Confirmation.** Give the mailbox its own planner instantiations
+  to avoid changing other callers. Apply the prefix only after the
+  parallel sort at 16–256 misses. Revisit with new IDs, six and
+  nine planes, different activation footprints, shares from zero to
+  the full bus, control counts, and correctness cases with free
+  cache slots. Preserve both the CPU sequence and admission order.
+- **One-warp threshold.** The short sorted case at 16 misses
+  occasionally lost to serial placement with large transfers on
+  a 5080. Keep parallel placement for at least one full warp
+  (32 through 256 misses) and retest that boundary independently.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  1.510x, 4099/4100 at 1.05x or better, 1 below 1.0x, minimum 0.977x. The weakest cell was RTX 5080 box6k32e64p0d8c0a64m32 K=5120, rows=16.
+- **Scope.** The 32–63 miss cases gave 1.373x, 2511/2512 at 1.05x or better, 1 below 1.0x, minimum 0.977x.
+  At 128–256 misses the result was 2.029x, 468/468 at 1.05x or better, 0 below 1.0x, minimum 1.308x.
+
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
   (Qwen4-35B-A3B UD-Q4_K_M, 19.7 GiB of experts, on 12 GB cards; UD-IQ3_XXS, 13.6 GiB, on 24-32
