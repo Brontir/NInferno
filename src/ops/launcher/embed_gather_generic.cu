@@ -212,6 +212,43 @@ __global__ void embed_gather_iq2(const std::int32_t* ids, generic::GemmArgs a, _
     *reinterpret_cast<Values*>(out + token * a.k + k) = values;
 }
 
+// One aligned packet stays inside its scale and zero-point group.
+template <int Group>
+__global__ void embed_gather_u4zp(const int* ids, generic::GemmArgs a, __nv_bfloat16* out) {
+    constexpr int width = 8;
+    const int first     = (blockIdx.x * blockDim.x + threadIdx.x) * width;
+    if (first >= a.k) return;
+    const auto t     = static_cast<std::int64_t>(blockIdx.y);
+    const auto row   = static_cast<std::int64_t>(ids[t]);
+    const auto group = row * a.groups_per_row + first / Group;
+    const float scale =
+        generic::half_bits(reinterpret_cast<const unsigned short*>(a.scales)[group]);
+    const unsigned zp = a.high[group];
+
+    struct alignas(16) Values {
+        __nv_bfloat162 pairs[4];
+    };
+
+#pragma unroll
+    for (int q = 0; q < width; q += 8) {
+        const int k          = first + q;
+        const unsigned codes = reinterpret_cast<const unsigned*>(a.codes)[(row * a.k + k) / 8];
+        Values result;
+        // Unit spacing at 1024 represents every nibble and zero byte exactly.
+        const auto base   = __ushort_as_half(0x6400u | zp);
+        const auto offset = __halves2half2(base, base);
+#pragma unroll
+        for (int p = 0; p < 4; ++p) {
+            const auto v    = codes >> (8 * p);
+            const auto pair = __halves2half2(__ushort_as_half(0x6400u | (v & 15u)),
+                                             __ushort_as_half(0x6400u | ((v >> 4) & 15u)));
+            const auto x    = __half22float2(__hsub2(pair, offset));
+            result.pairs[p] = __floats2bfloat162_rn(x.x * scale, x.y * scale);
+        }
+        *reinterpret_cast<Values*>(out + t * a.k + k) = result;
+    }
+}
+
 __global__ void embed_gather_generic_kernel(const std::int32_t* ids, generic::GemmArgs a,
                                             generic::WeightCodec codec, __nv_bfloat16* out,
                                             std::int32_t T) {
@@ -457,6 +494,19 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
                 }
             }
             if (codec == *entry) {
+                if constexpr (*entry == WeightCodec::U4ZpG32 || *entry == WeightCodec::U4ZpG64 ||
+                              *entry == WeightCodec::U4Zp) {
+                    constexpr int group = *entry == WeightCodec::U4ZpG32   ? 32
+                                          : *entry == WeightCodec::U4ZpG64 ? 64
+                                                                           : 128;
+                    if (static_cast<std::int64_t>(a.k / 1024) * tokens >= 2048 && a.k % 8 == 0 &&
+                        address % 16 == 0 && reinterpret_cast<std::uintptr_t>(a.codes) % 4 == 0) {
+                        constexpr int size = 128;
+                        const dim3 grid((a.k / 8 + size - 1) / size, tokens);
+                        embed_gather_u4zp<group><<<grid, size, 0, stream>>>(ids, a, out);
+                        return true;
+                    }
+                }
                 if constexpr (*entry == WeightCodec::GgmlIq2Xxs ||
                               *entry == WeightCodec::GgmlIq2Xs || *entry == WeightCodec::GgmlIq2S) {
                     if (wide && a.k % 8 == 0 && address % 16 == 0) {

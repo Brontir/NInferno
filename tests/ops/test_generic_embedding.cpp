@@ -144,6 +144,12 @@ int main() {
         }
         errors += gather(q, 2816, 187);
     }
+    for (QType q : {QType::U4_G32_ZP_FP16, QType::U4_G64_ZP_FP16, QType::U4_G128_ZP_FP16}) {
+        errors += gather(q, 4096, 511);
+        errors += gather(q, 4096, 512);
+        errors += gather(q, 2816, 1025);
+        errors += gather(q, 4096, 512, 2);
+    }
     std::cout << (errors ? "FAIL" : "OK") << " generic embedding\n";
     return errors ? 1 : 0;
 }
