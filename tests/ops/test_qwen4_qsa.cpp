@@ -1687,6 +1687,18 @@ int main(int argc, char** argv) {
         c.gate     = false;
         c.seed     = seed++;
         cases.push_back(c);
+        // Decode visits disjoint pooled-key pages. Leave one incomplete
+        // physical page, and one dead row in the second sequence.
+        for (int width : {1, 2}) {
+            Case h;
+            h.name     = "decode_pooled_pages_" + std::to_string(width);
+            h.width    = width;
+            h.contexts = {45071, 15323};
+            h.valid    = {width, width - 1};
+            h.heads    = 24;
+            h.seed     = 8411 + width;
+            cases.push_back(h);
+        }
         // Partial score words straddling both register-capacity boundaries.
         for (const int total : {4095, 4099, 4100, 8195, 8196}) {
             Case h;

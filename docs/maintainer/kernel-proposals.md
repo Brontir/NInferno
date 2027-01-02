@@ -628,6 +628,25 @@ Measured against 4f786813b on generated inputs. All / 1.323 / 1.240 / 1.068× / 
   768 cases cleared 1.05x, 0 lost and the weakest reached 1.095x.
   Both arms passed the independent reference and byte checks.
 
+### Decode QSA scores in two independent physical page warps
+
+- **Regime.** SM80–SM89 R2 score grids of four or more two-page CTAs per SM per sequence, where each warp has a legal 16-pool table entry. The existing SM120 route already has a cheaper single step. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_qsa/index.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The original staging reserves a 16-row K panel per warp in each of two planes and writes a CTA-wide query tile. Decode visits just one physical page per warp. Keep a single buffer, overlap the FP32 pair queries in MMA order and remove the CTA barrier. Check the original fused product order with full-byte comparisons and keep the SM120 one-step specialization unmodified.
+- **Prediction.** 0.61 to 0.88 of current time. Earlier broad testing lost ground in SM120 builds and short grids. Batch-based dispatch lost 9.3% when only one sequence was live. Count a single sequence to avoid assuming the others are present. Confirm independently with different contexts, validity distributions and seeds. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 490 target cases, median stage time moved from
+  13.3120 to 10.5045 us. The geometric mean paired speedup was 1.160x.
+  The confirmation ranged from 1.090x to 1.291x per GPU.
+  319 cases cleared 1.05x, 15 lost and the weakest reached 0.959x.
+  Both arms passed the independent reference and byte checks.
+
 ### Give short standalone FP8 cache appends two warps per CTA
 
 - **Regime.** D256 FP8 E4M3 cache append. The H2 B1 page schedule at

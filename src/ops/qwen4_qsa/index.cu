@@ -253,6 +253,66 @@ __global__ void __launch_bounds__(kPrepareThreads)
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
 inline constexpr int kScorePools = 64; // pools a step
 
+#    if NINFERNO_BUILD_ARCH < 90
+// One warp stages and scores exactly one pooled-key page.
+// The query pairs are already in the MMA column order.
+__global__ void __launch_bounds__(64)
+    qsa_decode_page_kernel(const float* __restrict__ query, RowsView rows, CacheView cache,
+                           SelectionView sel) {
+    constexpr int Warps = 2;
+    static_assert(kPagePools == 16 && kDim == 128 && kHeads == 4);
+    __shared__ __align__(16) uint4 ks[Warps][16][16];
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, b = blockIdx.z, gid = lane >> 2,
+              lid = lane & 3;
+    const int i0 = sel.row0, first = rows.positions[b * rows.width];
+    const int here = min(live_rows(rows, b), i0 + sel.score_rows) - i0;
+    const int from = (blockIdx.x * Warps + warp) * 16, end = (first + i0 + here) / kPool;
+    if (here <= 0 || end <= kTopPools || from >= end) return;
+    const auto* table = table_of(cache, rows.table_rows[b]);
+    const auto* page  = cache.pooled + pooled_row(table, from);
+    const auto* q     = query + ((static_cast<std::int64_t>(b) * rows.width + i0) * kHeads +
+                             min(gid, here * kHeads - 1)) *
+                                kDim;
+#        pragma unroll
+    for (int i = 0; i < 8; i++) {
+        const int key = 2 * i + (lane >> 4), c = lane & 15;
+        cp_async<16>(&ks[warp][key][c ^ (key & 7)], page + min(key, end - 1 - from) * kDim + c * 8);
+    }
+    cp_commit();
+    unsigned x[16];
+#        pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        const auto a    = load_vec<float2>(q + i * 8 + 2 * lid);
+        const auto pair = __floats2bfloat162_rn(a.x, a.y);
+        x[i]            = load_vec<unsigned>(&pair);
+    }
+    cp_wait<0>();
+    __syncwarp();
+    const int in = lane & 7, matrix = lane >> 3;
+    float c[4]{};
+#        pragma unroll
+    for (int k = 0; k < 8; ++k) {
+        unsigned a[4];
+        const int key = 8 * (matrix & 1) + in;
+        ldmatrix_x4(a[0], a[1], a[2], a[3],
+                    smem_addr(&ks[warp][key][(k * 2 + (matrix >> 1)) ^ in]));
+        mma_bf16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], x[2 * k], x[2 * k + 1]);
+    }
+    const auto pair = [](float a, float b) {
+        a = fmaxf(a, 0.f);
+        b = fmaxf(b, 0.f);
+        return fmaf(a, kInvSqrtDim, __fmul_rn(b, kInvSqrtDim));
+    };
+    const float x0 = pair(c[0], c[1]), x1 = pair(c[2], c[3]);
+    const float value = (lid & 1 ? x1 : x0) + __shfl_xor_sync(0xffffffffU, lid & 1 ? x0 : x1, 1);
+    const int r = lid >> 1, j = from + gid + 8 * (lid & 1);
+    if (r < here && j < end)
+        sel.scores[(static_cast<std::int64_t>(b) * sel.score_rows + r) * sel.pools + j] =
+            j < (first + i0 + r + 1) / kPool ? value : -INFINITY;
+}
+
+#    endif
+
 // The scores on tensor cores: pooled keys and queries in BF16, FP32 sums over the 128 values in
 // one order, so a score's bytes follow its row and pool alone. Grid (ceil(blocks / (64 Steps)),
 // ceil(W / R), B): a CTA scores R rows against Steps tiles of 64 pools, one tile ahead in flight;
@@ -1117,7 +1177,14 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
         const int tile = std::min(s.score_rows, width - s.row0);
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
         if (tile <= 2) {
-            launch_score<2>(q, r, c, s, stream);
+#    if NINFERNO_BUILD_ARCH < 90
+            const int pairs = (s.pools - 1) / (2 * kPagePools) + 1;
+            if (pairs >= device_class().wave(4) && aligned_to(q, 8)) {
+                qsa_decode_page_kernel<<<dim3(pairs, 1, batch), 64, 0, stream>>>(q, r, c, s);
+                CUDA_CHECK(cudaGetLastError());
+            } else
+#    endif
+                launch_score<2>(q, r, c, s, stream);
         } else if (tile <= 8) {
 #    if NINFERNO_BUILD_ARCH == 120
             // Spend at most two CTAs per SM on extra reads of the same keys.
