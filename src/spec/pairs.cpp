@@ -166,8 +166,7 @@ MeasuredPair parse_pair(const nlohmann::json& doc) {
             out.answers_for = it->get<std::map<std::string, std::string>>();
         }
         if (const auto it = doc.find("round_facts"); it != doc.end()) {
-            out.round_facts         = parse_round_facts(*it);
-            out.round_facts->prunes = engine_family_support(out.engine).prunes;
+            out.round_facts = parse_round_facts(*it);
         }
 
         if (const auto it = doc.find("lab_board"); it != doc.end()) {

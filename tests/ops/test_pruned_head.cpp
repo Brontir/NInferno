@@ -36,8 +36,10 @@ constexpr int kRows              = 32840;  // no whole number of the kernels' ti
 constexpr int kDomain            = 32771;  // rows above it are never read
 // Eighteen groups of 64 cover a group of four steps per warp on the wide
 // copy, then a tail step in two of the four warps. Keep the BF16 head eligible.
-constexpr int kWidth = 1152;
-static_assert(kRows % 8 == 0 && kWidth % 128 == 0);
+// The second width is an odd number of groups, as gpt-oss's 2,880: the copy's rows are padded.
+constexpr int kWidths[] = {1152, 1216};
+int kWidth              = kWidths[0];
+static_assert(kRows % 8 == 0 && kWidths[0] % 128 == 0 && kWidths[1] % 128 == 64);
 
 Bits normal_values(std::size_t count, std::uint32_t seed, float scale) {
     std::mt19937 random(seed);
@@ -100,7 +102,8 @@ struct Reading {
 };
 
 Bits pruned_logits(const Head& head, const Bits& hidden, const Reading& reading,
-                   std::optional<ops::detail::SumOrder> order = {}, bool fresh = true) {
+                   std::optional<ops::detail::SumOrder> order = {}, bool fresh = true,
+                   std::optional<ops::HeadCopyTile> copy = {}) {
     const int columns = static_cast<int>(hidden.size() / kWidth);
     DeviceBuffer x    = to_device(hidden);
     DeviceBuffer out(static_cast<std::size_t>(head.rows) * columns * 2);
@@ -130,7 +133,8 @@ Bits pruned_logits(const Head& head, const Bits& hidden, const Reading& reading,
     }
     WorkspaceArena workspace(1 << 20);
     if (order) {
-        ops::detail::pruned_head_in_order(tx, head.weight, head.bound, tout, read, *order, nullptr);
+        ops::detail::pruned_head_in_order(tx, head.weight, head.bound, tout, read, *order, nullptr,
+                                          copy);
     } else if (!ops::pruned_head(tx, head.weight, head.bound, tout, read, workspace, nullptr)) {
         return {};
     }
@@ -245,6 +249,56 @@ int orders(const Head& head) {
         ++failures;
     }
     return failures;
+}
+
+// The copy in every form it has, at every number of columns: whichever a board takes, the rows it
+// leaves out are none of the best, and the others have the head's bits.
+int forms(const Head& head) {
+    constexpr ops::HeadCopyTile kForms[] = {
+        {8, 1, false}, {8, 2, false}, {4, 4, false}, {4, 4, true}, {2, 4, true}};
+    int index = 0;
+    while (!generic::rmma_schedule_launchable(index) ||
+           !generic::route_admits({generic::Family::RegisterMma, static_cast<std::uint8_t>(index)},
+                                  head.weight, ops::LinearPolicy::A16Only)) {
+        ++index;
+    }
+    const generic::Route route{generic::Family::RegisterMma, static_cast<std::uint8_t>(index)};
+    const auto schedule = generic::rmma_schedule_info(index);
+    int failures        = 0;
+    for (int columns = 1; columns <= ops::kPrunedHeadColumns; ++columns) {
+        const Bits hidden = near_rows(head, columns, 200 + columns, true);
+        const Bits full   = full_logits(head, hidden, route);
+        const Reading reading{.lanes = std::vector<ops::SamplingConfig>(columns, lane(1.0F, 20))};
+        for (const ops::HeadCopyTile& form : kForms) {
+            // Whole turns run at any width; of the others each has its own.
+            const int tiles = columns <= 8 ? 1 : columns <= 16 ? 2 : 4;
+            if (!form.whole_turns && form.token_tiles != tiles) { continue; }
+            const Bits pruned = pruned_logits(
+                head, hidden, reading, ops::detail::SumOrder{schedule.warps_k, schedule.cluster},
+                true, form);
+            failures += report("copy by " + std::to_string(form.warps) + " warps" +
+                                   (form.whole_turns ? ", whole turns, " : ", ") +
+                                   std::to_string(columns) + " columns",
+                               compare(full, pruned, 20, head.rows), 20, head.rows / 8 * 3);
+        }
+    }
+    return failures;
+}
+
+// The form by the call and the board.
+int form_rule() {
+    using ops::head_copy_tile;
+    using Tile      = ops::HeadCopyTile;
+    const bool good = head_copy_tile(8, 1024, 4096, 7) == Tile{8, 1, false} &&
+                      head_copy_tile(9, 1024, 4096, 7) == Tile{8, 2, false} &&
+                      head_copy_tile(17, 1024, 4096, 7) == Tile{4, 4, true} &&
+                      head_copy_tile(25, 1024, 4096, 7) == Tile{2, 4, true} &&
+                      head_copy_tile(25, 1024, 2880, 7) == Tile{4, 4, true} &&
+                      head_copy_tile(32, 1024, 4096, 4.4) == Tile{4, 4, true} &&
+                      head_copy_tile(32, 1024, 4096, 0) == Tile{4, 4, true} &&
+                      head_copy_tile(32, 1032, 4096, 7) == Tile{4, 4, false};
+    if (!good) { std::cerr << "the form of the copy is another\n"; }
+    return good ? 0 : 1;
 }
 
 // The op as served: the route's own order, every width, greedy and sampled columns.
@@ -705,8 +759,8 @@ int rests(const Head& head) {
 int heard(const Head& head) {
     WeightWalk walk(WeightWalkShape{.blocks = 1, .warps = 1, .ahead_bytes = 1});
     walk.begin(nullptr);
-    (void)pruned_logits(head, normal_values(std::size_t{kWidth} * 2, 71, 1.0F), {.lane_columns = 2},
-                        ops::detail::SumOrder{});
+    (void)pruned_logits(head, normal_values(static_cast<std::size_t>(kWidth) * 2, 71, 1.0F),
+                        {.lane_columns = 2}, ops::detail::SumOrder{});
     const auto bytes = WeightWalk::passed(nullptr);
     walk.abandon();
     if (bytes >= ops::head_bound_bytes(kRows, kWidth).copy / 2) { return 0; }
@@ -714,13 +768,14 @@ int heard(const Head& head) {
     return 1;
 }
 
-// What the price of a round counts for a call (ops::head_read) is what the op keeps and reads.
+// What the price of a round counts for a call (ops::head_call) is what the op keeps and reads.
 int rule() {
     int failures = 0;
-    for (const auto& [rows, k] : {std::pair{248320, 4096}, std::pair{262144, 2816}}) {
+    for (const auto& [rows, k] : {std::pair{248320, 4096}, std::pair{262144, 2816},
+                                 std::pair{201088, 2880}}) {
         const auto kept = ops::head_bound_bytes(rows, k);
-        const auto read = ops::head_read({.verify = true}, ops::HeadPhase::Verify, QType::BF16,
-                                         rows, k, ops::kPrunedHeadColumns, true);
+        const auto read = ops::head_call(ops::HeadPhase::Verify, QType::BF16, rows, k,
+                                         ops::kPrunedHeadColumns, true);
         if (read.bound && read.bytes == kept.copy + kept.errors) { continue; }
         std::cout << "pruned_head: a call over " << rows << " x " << k << " reads "
                   << kept.copy + kept.errors << " bytes, the rule says " << read.bytes << "\n";
@@ -729,24 +784,17 @@ int rule() {
     return failures;
 }
 
-} // namespace
-
-int main() {
-    if (const int failures = rule(); failures != 0) { return 1; }
-    if (cuda_unavailable()) { return 0; }
-    if (!ops::head_bound_supports(QType::BF16, kRows, kWidth)) {
-        std::cout << "pruned_head: no BF16 tensor cores here\n";
-        return 0;
-    }
+int every_case() {
     const Head head(normal_values(static_cast<std::size_t>(kRows) * kWidth, 1, 0.02F));
     int failures = 0;
     failures += orders(head);
     failures += widths(head);
-    // Keep the half-turn case above. With complete turns, T17/24/32 take
-    // the four-step copy. The shorter widths still use the original path.
+    // The head above ends in half a turn, which the forms of whole turns do not take.
     constexpr int kWholeRows = kRows - kRows % 16;
     static_assert(kWholeRows >= kDomain);
-    failures += widths(Head(normal_values(std::size_t{kWholeRows} * kWidth, 12, 0.02F)));
+    const Head whole(normal_values(std::size_t{kWholeRows} * kWidth, 12, 0.02F));
+    failures += widths(whole);
+    failures += forms(whole);
     failures += adversaries();
     for (const std::uint32_t seed : {31U, 41U, 51U, 61U}) {
         failures += tight(seed, 1.0F, false);
@@ -758,6 +806,23 @@ int main() {
     failures += sampled(head);
     failures += rests(head);
     failures += heard(head);
+    return failures;
+}
+
+} // namespace
+
+int main() {
+    if (rule() + form_rule() != 0) { return 1; }
+    if (cuda_unavailable()) { return 0; }
+    if (!ops::head_bound_supports(QType::BF16, kRows, kWidth)) {
+        std::cout << "pruned_head: no BF16 tensor cores here\n";
+        return 0;
+    }
+    int failures = 0;
+    for (const int width : kWidths) {
+        kWidth = width;
+        failures += every_case();
+    }
     if (failures == 0) { std::cout << "pruned_head: PASS\n"; }
     return failures == 0 ? 0 : 1;
 }

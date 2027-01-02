@@ -335,8 +335,7 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
 
     const std::string model_type = target_model_type(dir);
     // A family that drafts a block drafter's whole block for one request (DraftFacts::rows).
-    const EngineSupport engine = engine_support(model_type);
-    const bool whole_block     = engine.dflash_block_width;
+    const bool whole_block = engine_support(model_type).dflash_block_width;
     std::map<std::string, Sums> sums;
     Sums head;
     collect(dir, model_type, sums, head);
@@ -344,7 +343,6 @@ artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* 
     if (t == sums.end() || t->second.bytes <= 0) { return std::nullopt; }
 
     RoundFacts out;
-    out.prunes                = engine.prunes;
     out.target                = pass_of(t->second, dir.component(target).config);
     const PassFacts head_pass = head_pass_of(head);
     if (head_pass.bytes > 0) { out.head = head_pass; }

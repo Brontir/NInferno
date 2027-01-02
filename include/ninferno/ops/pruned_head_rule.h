@@ -14,11 +14,11 @@ inline constexpr std::int32_t kPrunedHeadColumns = 32;
 // The format of the copy that such a call reads whole in the head's place, two fifths of its bytes.
 inline constexpr QType kHeadCopyFormat = QType::Q6_G64_FP16;
 
-// Whether a head can have a bound: BF16, whole groups along K, whole vectors along the rows, on a
+// Whether a head can have a bound: BF16, whole groups of 64 along K, whole vectors along the rows, on a
 // device whose tensor cores take BF16 (`mma_bf16_native`, core/device_class.h).
 [[nodiscard]] constexpr bool head_bound_supports(QType format, std::int64_t rows, std::int64_t k,
                                                  bool mma_bf16_native) noexcept {
-    return format == QType::BF16 && rows > 0 && rows % 8 == 0 && k > 0 && k % 128 == 0 &&
+    return format == QType::BF16 && rows > 0 && rows % 8 == 0 && k > 0 && k % 64 == 0 &&
            mma_bf16_native;
 }
 
@@ -35,41 +35,28 @@ inline constexpr QType kHeadCopyFormat = QType::Q6_G64_FP16;
 // verify, or a drafter that scores its drafts with the target's head.
 enum class HeadPhase { PlainStep, Verify, Drafter };
 
-// The phases whose calls read a bound in an engine family (spec::EngineSupport::prunes).
-struct HeadPhases {
-    bool plain_step = false;
-    bool verify     = false;
-    bool drafter    = false;
-
-    [[nodiscard]] constexpr bool has(HeadPhase phase) const noexcept {
-        return phase == HeadPhase::PlainStep ? plain_step
-               : phase == HeadPhase::Verify  ? verify
-                                             : drafter;
-    }
-
-    friend bool operator==(const HeadPhases&, const HeadPhases&) = default;
-};
-
 // What a call reads whole of a head. The rows it computes from the head behind a bound are its
 // own affair: they depend on the text.
-struct HeadRead {
+struct HeadCall {
     bool bound          = false; // the copy and its rows' errors (HeadBound), not the head
     std::uint64_t bytes = 0;     // of a BF16 head; 0 for a head of another format
 };
 
-// A call of `columns` columns in `phase` of a family that prunes in `family`, where the engine has
-// given the bound its memory. The one rule for the engine and for the price of its steps.
-[[nodiscard]] constexpr HeadRead head_read(const HeadPhases& family, HeadPhase phase, QType format,
-                                           std::int64_t rows, std::int64_t k, std::int64_t columns,
+// A call of `columns` columns in `phase`, in any family, where the start has given the bound its
+// memory. The one rule for the engine and for the price of its steps. A drafter's proposals are
+// drawn from probabilities over all rows.
+[[nodiscard]] constexpr HeadCall head_call(HeadPhase phase, QType format, std::int64_t rows,
+                                           std::int64_t k, std::int64_t columns,
                                            bool mma_bf16_native) noexcept {
     if (format != QType::BF16 || rows <= 0 || k <= 0) { return {}; }
-    const auto values = static_cast<std::uint64_t>(rows) * static_cast<std::uint64_t>(k);
-    if (family.has(phase) && columns > 0 && columns <= kPrunedHeadColumns &&
+    if (phase != HeadPhase::Drafter && columns > 0 && columns <= kPrunedHeadColumns &&
         head_bound_pays(format, rows, k, mma_bf16_native)) {
-        // kHeadCopyFormat: 64 codes of six bits and a binary16 scale; an FP32 error a row.
-        return {.bound = true, .bytes = values / 64 * 50 + static_cast<std::uint64_t>(rows) * 4};
+        // kHeadCopyFormat: 64 codes of six bits and a binary16 scale, an even number of them a
+        // row; an FP32 error a row.
+        const std::int64_t groups = (k + 127) / 128 * 2;
+        return {.bound = true, .bytes = static_cast<std::uint64_t>(rows * (groups * 50 + 4))};
     }
-    return {.bytes = 2 * values};
+    return {.bytes = static_cast<std::uint64_t>(rows) * static_cast<std::uint64_t>(k) * 2};
 }
 
 } // namespace ninferno::ops

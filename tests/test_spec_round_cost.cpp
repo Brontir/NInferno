@@ -135,19 +135,18 @@ int main() {
         expect(!prices.plain(0) && prices.plain(64) && !prices.plain(65),
                "priced to the widest token column");
     }
-    // A BF16 output head of an engine whose verify leaves rows out (ops::head_read): a round of
-    // up to kPrunedHeadColumns rows reads the head's copy, a wider one, a plain step and a drafter
-    // the head. So do an engine without it, an architecture without BF16 products, another format
-    // and a head too small to have a copy.
+    // A BF16 output head (ops::head_call): a step of up to kPrunedHeadColumns rows reads the head's
+    // copy, a wider one and a drafter the head. So does a start without memory for the copy, in the
+    // modes it says, and an architecture without BF16 products.
     {
         sp::LinearGroup big{
             .format = "bf16", .n = 128000, .k = 1024, .count = 1, .head = true, .a16 = true};
-        const auto round = [&](const sp::LinearGroup& read, bool prunes, const sp::CardRates& on,
-                               std::int32_t streams) {
+        const auto step = [&](const sp::SpecConfig& runs, const sp::CardRates& on,
+                              std::int32_t streams) {
             sp::RoundFacts own        = facts;
-            own.target.linears.back() = own.drafters["mtp"].head->linears.back() = read;
-            own.prunes.verify                                                    = prunes;
-            return sp::StepPrices(own, on).terms(config("mtp:3"), {}, streams).value().matrices;
+            own.target.linears.back() = own.drafters["mtp"].head->linears.back() = big;
+            asked.clear();
+            (void)sp::StepPrices(own, on).terms(runs, {}, streams).value();
         };
         const auto read = [&](const char* format, std::int32_t rows) {
             return std::ranges::find(asked, Asked{format, big.n, big.k, rows}) != asked.end();
@@ -155,39 +154,37 @@ int main() {
         const std::string copy(ninferno::format_facts(ninferno::ops::kHeadCopyFormat).name);
         constexpr std::int32_t kWidest = ninferno::ops::kPrunedHeadColumns;
         static_assert(kWidest % 4 == 0);
-        asked.clear();
-        round(big, true, card, kWidest / 4);
+        step(config("mtp:3"), card, kWidest / 4);
         expect(read(copy.c_str(), kWidest) && !read("bf16", kWidest) && read("bf16", kWidest / 4),
-               "a round of the widest verify that prunes reads the copy, its drafts the head");
-        asked.clear();
-        round(big, true, card, kWidest / 4 + 1);
+               "the widest verify that leaves rows out reads the copy, its drafts the head");
+        step(config("mtp:3"), card, kWidest / 4 + 1);
         expect(!read(copy.c_str(), kWidest + 4) && read("bf16", kWidest + 4),
                "a wider round reads the head");
-        asked.clear();
-        round(big, false, card, 1);
-        expect(!read(copy.c_str(), 4) && read("bf16", 4), "an engine that reads every head whole");
-        asked.clear();
-        round(big, true, sp::card_rates(75, 10, 1000000, 100), 1);
+        step(sp::SpecConfig{}, card, 2);
+        expect(read(copy.c_str(), 2) && !read("bf16", 2), "a plain step reads the copy");
+        sp::CardRates full = card;
+        full.whole_heads.add(sp::Mode::Mtp);
+        step(config("mtp:3"), full, 1);
+        expect(!read(copy.c_str(), 4) && read("bf16", 4), "a start without memory for the copy");
+        step(sp::SpecConfig{}, full, 1);
+        expect(read(copy.c_str(), 1), "which has it in another mode");
+        step(config("mtp:3"), sp::card_rates(75, 10, 1000000, 100), 1);
         expect(!read(copy.c_str(), 4) && read("bf16", 4), "an RTX 20 has no BF16 products");
         // What the engine keeps beside a head holds what the rule says a call reads, and no less.
-        namespace ops    = ninferno::ops;
-        const auto reads = ops::head_read({.verify = true}, ops::HeadPhase::Verify,
-                                          ninferno::QType::BF16, big.n, big.k, kWidest, true);
-        expect(reads.bound && reads.bytes == 128000ULL * (1024 / 64 * 50 + 4),
+        namespace ops     = ninferno::ops;
+        const auto verify = ops::head_call(ops::HeadPhase::Verify, ninferno::QType::BF16, big.n,
+                                           big.k, kWidest, true);
+        expect(verify.bound && verify.bytes == 128000ULL * (1024 / 64 * 50 + 4),
                "the bytes of the copy and the rows' errors");
-        for (const auto phase : {ops::HeadPhase::PlainStep, ops::HeadPhase::Drafter}) {
-            const auto whole = ops::head_read({.verify = true}, phase, ninferno::QType::BF16, big.n,
-                                              big.k, kWidest, true);
-            expect(!whole.bound && whole.bytes == 128000ULL * 1024 * 2, "another phase's head");
-        }
+        const auto drafts = ops::head_call(ops::HeadPhase::Drafter, ninferno::QType::BF16, big.n,
+                                           big.k, kWidest, true);
+        expect(!drafts.bound && drafts.bytes == 128000ULL * 1024 * 2, "a drafter's head");
         big.format = "gguf:Q6_K";
-        asked.clear();
-        round(big, true, card, 1);
+        step(config("mtp:3"), card, 1);
         expect(!read(copy.c_str(), 4) && read("gguf:Q6_K", 4), "a head that is no BF16");
         big.format = "bf16";
         big.n      = 8000;
-        asked.clear();
-        round(big, true, card, 1);
+        step(config("mtp:3"), card, 1);
         expect(!read(copy.c_str(), 4) && read("bf16", 4), "a head of 16 MB");
     }
     // The control of a recurrent layer, two matrices of a row a head: one of the small kernels
@@ -546,10 +543,7 @@ int main() {
         const auto& q9 = pair_of(kQ9, "ad104:60sm");
         expect(q9.round_facts.has_value() && q9.lab_board == 0x2782,
                "the registry's pairs carry their round facts and lab board");
-        auto again = sp::parse_round_facts(sp::round_facts_json(*q9.round_facts));
-        expect(q9.round_facts->prunes.verify && !again.prunes.verify,
-               "a pair's engine family says which calls prune the head, its weights do not");
-        again.prunes = q9.round_facts->prunes;
+        const auto again = sp::parse_round_facts(sp::round_facts_json(*q9.round_facts));
         expect(again == *q9.round_facts, "round facts round-trip through their JSON");
         const auto pair_again = sp::parse_pair(sp::pair_json(q9));
         expect(pair_again.round_facts == q9.round_facts && pair_again.lab_board == 0x2782,

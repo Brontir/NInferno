@@ -104,7 +104,7 @@ __global__ __launch_bounds__(kBoundThreads) void head_bound_kernel(const __nv_bf
         const float s                = __half2float(scale);
         const unsigned c0            = static_cast<unsigned>(copy_code(w[0], s));
         const unsigned c1            = static_cast<unsigned>(copy_code(w[1], s));
-        const std::int64_t group     = row * (k / kGroup) + g;
+        const std::int64_t group     = row * out.groups + g;
         out.codes[group * 32 + lane] = static_cast<std::uint8_t>((c0 & 15U) | ((c1 & 15U) << 4));
         // The codes' top two bits, in the values' order: eight lanes a word.
         const unsigned high = ((c0 >> 4) & 3U) | (((c1 >> 4) & 3U) << 2);
@@ -485,7 +485,7 @@ __global__ __launch_bounds__(WK * 32, 16 / WK) void head_rows_kernel(PrunedHeadC
     constexpr bool kCopy = !std::is_same_v<Decoder, generic::Bf16Decoder>;
     // Whole: the copy's rows are whole turns, and launch_rows gives each a CTA. So a CTA has one
     // turn, and no row is missing.
-    static_assert(!Whole || (kCopy && NT == 4 && WK == 4));
+    static_assert(!Whole || (kCopy && NT == 4));
     __shared__ float partial[WK > 1 ? WK - 1 : 1][NT][4][32];
     if (kCopy && *a.rest > 0) return;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -573,15 +573,25 @@ void launch_rows(const PrunedHeadCall& call, int ranks, int sm_count, cudaStream
     } else if (call.columns <= 16) {
         launch(head_rows_kernel<Decoder, WK, 2>, 2);
     } else {
-        if constexpr (kCopy && WK == 4) {
-            // NINFERNO-SPECIAL(arch:sm89): four steps ahead pay for their registers from Ada on
-            // (DECISIONS 428).
-            if (NINFERNO_BUILD_ARCH >= 89 && call.rows % 16 == 0) {
-                launch(head_rows_kernel<Decoder, WK, 4, true>, 4);
-                return;
-            }
-        }
         launch(head_rows_kernel<Decoder, WK, 4>, 4);
+    }
+}
+
+// The copy's product, in any order of its sums.
+void launch_copy(const PrunedHeadCall& call, HeadCopyTile tile, int sm_count, cudaStream_t stream) {
+    using Copy = generic::GroupwiseG64Decoder<6>;
+    if (!tile.whole_turns) {
+        return tile.warps == 8 ? launch_rows<Copy, 8>(call, 1, sm_count, stream)
+                               : launch_rows<Copy, 4>(call, 1, sm_count, stream);
+    }
+    const auto launch = [&](auto kernel) {
+        kernel<<<static_cast<unsigned>(call.rows / 16), tile.warps * 32, 0, stream>>>(call, 1);
+        CUDA_CHECK(cudaGetLastError());
+    };
+    if (tile.warps == 2) {
+        launch(head_rows_kernel<Copy, 2, 4, true>);
+    } else {
+        launch(head_rows_kernel<Copy, 4, 4, true>);
     }
 }
 
@@ -594,15 +604,9 @@ void head_bound_launch(const void* head, std::int32_t rows, std::int32_t k,
     CUDA_CHECK(cudaGetLastError());
 }
 
-void pruned_head_launch(const PrunedHeadCall& call, SumOrder order, int sm_count,
+void pruned_head_launch(const PrunedHeadCall& call, SumOrder order, HeadCopyTile copy, int sm_count,
                         cudaStream_t stream) {
-    // Any order of the copy's sums will do. Four token tiles leave eight warps too few CTAs an SM.
-    using Copy = generic::GroupwiseG64Decoder<6>;
-    if (call.columns <= 16) {
-        launch_rows<Copy, 8>(call, 1, sm_count, stream);
-    } else {
-        launch_rows<Copy, 4>(call, 1, sm_count, stream);
-    }
+    launch_copy(call, copy, sm_count, stream);
     head_bar_kernel<<<static_cast<unsigned>(call.columns), kBarThreads, 0, stream>>>(call);
     CUDA_CHECK(cudaGetLastError());
     head_mark_kernel<<<static_cast<unsigned>(div_up(call.rows, kMarkThreads * kMarkRows)),

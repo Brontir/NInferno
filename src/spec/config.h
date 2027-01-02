@@ -20,6 +20,21 @@ namespace ninferno::spec {
 
 enum class Mode : std::uint8_t { None, Mtp, DFlash, DFlash2, Ngram };
 
+// A set of modes, None (plain decode) among them.
+class ModeSet {
+public:
+    [[nodiscard]] constexpr bool has(Mode mode) const noexcept { return (bits_ & bit(mode)) != 0; }
+    constexpr void add(Mode mode) noexcept { bits_ |= bit(mode); }
+
+    friend bool operator==(const ModeSet&, const ModeSet&) = default;
+
+private:
+    [[nodiscard]] static constexpr std::uint32_t bit(Mode mode) noexcept {
+        return 1U << static_cast<unsigned>(mode);
+    }
+    std::uint32_t bits_ = 0;
+};
+
 // A speculation configuration: a drafter's mode and its fixed draft depth k (with the proposal
 // head or not). There is no adaptive depth: one that moves round by round with the drafts
 // accepted (the removed "mtp:K:K0") gained only on synthetic text, never on real requests, so

@@ -13,13 +13,19 @@ void VerifyHead::fill_bound(cudaStream_t stream) const {
 
 bool VerifyHead::project(const Tensor& hidden, Tensor& logits, const ops::HeadReading& reading,
                          const WorkspaceArena& workspace, cudaStream_t stream) const {
-    // Both families that own a VerifyHead read it in their verify (spec::EngineSupport::prunes).
-    constexpr ops::HeadPhases family{.verify = true};
     return bound_ &&
-           ops::head_read(family, ops::HeadPhase::Verify, head_.qtype, head_.n, head_.k,
-                          hidden.ne[1], device_class().features.mma_bf16_native)
+           ops::head_call(ops::HeadPhase::Verify, head_.qtype, head_.n, head_.k, hidden.ne[1],
+                          device_class().features.mma_bf16_native)
                .bound &&
            ops::pruned_head(hidden, head_, *bound_, logits, reading, workspace, stream);
+}
+
+bool HeadRead::project(const Tensor& hidden, Tensor& logits, float softcap,
+                       const WorkspaceArena& workspace, cudaStream_t stream) const {
+    if (head == nullptr || reading == nullptr) { return false; }
+    ops::HeadReading capped = *reading;
+    capped.softcap          = softcap;
+    return head->project(hidden, logits, capped, workspace, stream);
 }
 
 } // namespace ninferno::models

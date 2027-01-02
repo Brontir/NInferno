@@ -33,6 +33,7 @@ DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDraf
                                std::vector<TokenId> suppressed_tokens, ActivationMode activations,
                                EnginePurpose purpose)
     : model_(model), c_(model.config()), pass_(model, device),
+      verify_head_(model.weights().output_head.weight),
       invariant_(activations == ActivationMode::Exact), purpose_(purpose),
       traits_{.hidden             = c_.hidden_size,
               .output_rows        = c_.vocab_size,
@@ -235,8 +236,8 @@ DenseExecution::ordinary_body(program::OrdinaryBatchContext& state, std::int32_t
                                  {.layers = layers, .batch = batch_size}, session_context(core),
                                  {.max_visible_keys = envelope.max_visible_keys, .max_tokens = 1});
         },
-        [this](auto& work, const Tensor& hidden, Tensor& logits) {
-            pass_.head(work, hidden, logits);
+        [this](auto& work, const Tensor& hidden, Tensor& logits, const ops::HeadReading* reading) {
+            pass_.head(work, hidden, logits, Activations::Recorded, {&verify_head_, reading});
         });
 }
 
@@ -276,8 +277,8 @@ void DenseExecution::verify(program::DFlashBatchContext& state, const Verify& ca
 }
 
 void DenseExecution::verify_logits(WorkspaceArena& work, const Tensor& hidden, Tensor& logits,
-                                   cudaStream_t) const {
-    pass_.head(work, hidden, logits);
+                                   const ops::HeadReading* reading, cudaStream_t) const {
+    pass_.head(work, hidden, logits, Activations::Recorded, {&verify_head_, reading});
 }
 
 void DenseExecution::move_columns(program::DFlashBatchContext& state, const Tensor& table_rows,

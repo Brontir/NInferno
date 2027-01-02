@@ -22,7 +22,6 @@
 #include "core/moe_w4a8_blocks.h"
 #include "core/weight_view.h"
 #include "spec/artifact_round_facts.h"
-#include "spec/engine_support.h"
 #include "spec/manifest.h"
 #include "spec/pairs.h"
 
@@ -1705,7 +1704,6 @@ std::shared_ptr<const spec::RoundFacts> round_facts_of(spec::PassFacts layers, s
     if (!routed(layers) || !routed(mtp)) { return nullptr; }
     auto out    = std::make_shared<spec::RoundFacts>();
     out->target = std::move(layers);
-    out->prunes = spec::engine_support(g.model_type).prunes;
     out->target.bytes += head.bytes;
     out->target.params += head.params;
     out->target.linears.insert(out->target.linears.end(), head.linears.begin(), head.linears.end());

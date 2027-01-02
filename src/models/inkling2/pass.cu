@@ -456,8 +456,11 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     return hidden;
 }
 
-void Pass::head(DeviceArena& work, const Tensor& hidden, Tensor& logits, cudaStream_t s) const {
-    project(hidden, model_.weights().output_head, logits, work, s);
+void Pass::head(DeviceArena& work, const Tensor& hidden, Tensor& logits, cudaStream_t s,
+                const HeadRead& read) const {
+    if (!read.project(hidden, logits, c_.softcap, work, s)) {
+        project(hidden, model_.weights().output_head, logits, work, s);
+    }
     ops::logit_softcap(logits, c_.softcap, s);
 }
 

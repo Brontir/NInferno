@@ -170,7 +170,6 @@ const std::vector<Model>& models() {
             m.bits     = row.at("bits").get<double>();
             m.drafters = row.at("drafters").get<std::map<std::string, std::string>>();
             m.facts    = sp::parse_round_facts(row.at("facts"));
-            m.facts.prunes = sp::engine_family_support(m.engine).prunes;
             m.rows.q4  = row.value("proposal_q4", false);
             for (const auto& [mode, n] : row.at("proposal_rows").items()) {
                 m.rows.rows[mode] = n.get<std::uint64_t>();
@@ -228,11 +227,23 @@ std::uint32_t board_of(const nlohmann::json& row) {
     return std::uint32_t(std::stoul(row.at("board").get<std::string>(), nullptr, 16));
 }
 
+// The modes in which a row's server multiplied its whole output head: it had no memory for the
+// bound, or its build none for plain steps ("whole_head": "plain" and drafters' modes).
+sp::ModeSet whole_heads_of(const nlohmann::json& row) {
+    sp::ModeSet out;
+    for (const auto& name : row.value("whole_head", std::vector<std::string>{})) {
+        out.add(name == "plain" ? sp::Mode::None : sp::SpecConfig::parse(name + ":1").mode);
+    }
+    return out;
+}
+
 std::optional<sp::StepTerms>
 terms_of(const Model& file, std::uint32_t board, const std::string& label, std::int32_t streams,
-         ninferno::ActivationMode activations = ninferno::kDefaultActivationMode) {
+         ninferno::ActivationMode activations = ninferno::kDefaultActivationMode,
+         sp::ModeSet whole_heads              = {}) {
     auto card        = sp::card_rates_of_board(board);
     card.activations = activations;
+    card.whole_heads = whole_heads;
     const sp::StepPrices prices(file.facts, card);
     if (label == "plain") { return prices.terms({}, {}, streams); }
     const auto config = sp::SpecConfig::parse(label);
@@ -313,7 +324,7 @@ std::vector<Cell> cells() {
                          .open       = row.value("open", std::string()),
                          .file       = file},
                         terms_of(*file, board_of(row), label, std::stoi(streams),
-                                 activations_of(activations)));
+                                 activations_of(activations), whole_heads_of(row)));
                 }
             }
         }
@@ -650,7 +661,8 @@ Starts starts() {
             }
         }
         const auto board = board_of(row);
-        const auto gpu   = key_of(board);
+        auto gpu         = key_of(board);
+        gpu.whole_heads  = whole_heads_of(row);
         sp::SelectOptions options;
         options.facts         = std::make_shared<sp::RoundFacts>(file->facts);
         options.proposal_rows = file->rows;

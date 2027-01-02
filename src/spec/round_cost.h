@@ -28,7 +28,7 @@
 //
 // Plain decode of C requests is the target over C rows. A round of k drafts is the target over
 // C (k + 1) rows (up to ops::kPrunedHeadColumns of them with the narrower copy of a BF16 output
-// head in the head's place, where the engine keeps one: ninferno/ops/pruned_head_rule.h) (and the
+// head in the head's place, where the start has memory for one: ninferno/ops/pruned_head_rule.h) (and the
 // columns beside the chains, side drafts), the drafter, k passes of C rows (MTP drafts token by
 // token) or one (DFlash drafts a block at once: the whole block for one request, k + 1 columns each
 // from two on, dflash_draft_width), and the output head it reads, over C rows a pass or the C k
@@ -143,9 +143,6 @@ struct RoundFacts {
     // The target's output head alone (its pass holds it too), which a drafter without one reads
     // (facts_beside). Known of facts read off a file; the registry's records do not write it.
     std::optional<PassFacts> head;
-    // The calls of the target's engine that leave out the head's rows that cannot win
-    // (EngineSupport::prunes). Of the engine and not of the weights: not written with them.
-    ops::HeadPhases prunes{};
 
     friend bool operator==(const RoundFacts&, const RoundFacts&) = default;
 };
@@ -214,6 +211,9 @@ struct CardRates {
     double l2_bytes             = 0; // its L2 cache, which a dispatch rule may read; 0: unknown
     // The activations of the run priced (GpuKey::activations), which decide a wide verify's routes.
     ActivationMode activations = kDefaultActivationMode;
+    // The modes whose steps multiply the whole output head, for want of memory for its bound
+    // (GpuKey::whole_heads).
+    ModeSet whole_heads{};
 
     [[nodiscard]] bool known() const noexcept {
         return compute_capability > 0 && sms > 0 && clock_hz > 0 && dram_bytes_per_s > 0;

@@ -297,8 +297,7 @@ public:
         static_assert(spec::engine_support("gemma4_text").mtp_depth ==
                           static_cast<std::int32_t>(gemma4::kMaximumMtpDraftTokens) &&
                       spec::engine_support("gemma4_text").dflash_depth == 0 &&
-                      !spec::engine_support("gemma4_text").proposal_head &&
-                      spec::engine_support("gemma4_text").prunes.verify);
+                      !spec::engine_support("gemma4_text").proposal_head);
         if (options.speculative.backend !=
             (drafter_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None)) {
             throw std::invalid_argument(
@@ -787,9 +786,8 @@ private:
                     core.work, tokens, positions, {.layers = layers, .batch = batch_size},
                     {.max_visible_keys = envelope.max_visible_keys, .max_tokens = 1});
             },
-            [this](auto& work, const Tensor& hidden, Tensor& logits) {
-                pass_.head(work, hidden, logits);
-            });
+            [this](auto& work, const Tensor& hidden, Tensor& logits,
+                   const ops::HeadReading* reading) { pass_.head(work, hidden, logits, reading); });
     }
 
     const Model& model_;
