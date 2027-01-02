@@ -1,10 +1,12 @@
 #pragma once
 
 #include "core/cuda_stream.h"
+#include "ninferno/ops/head_copy_tile.h"
 #include "ninferno/ops/pruned_head.h"
 #include "ops/generic/generic_gemm.h"
 
 #include <cstdint>
+#include <optional>
 
 namespace ninferno::ops::detail {
 
@@ -20,10 +22,11 @@ struct SumOrder {
     int ranks   = 1;
 };
 
-// pruned_head() for a head summed in `order`.
+// pruned_head() for a head summed in `order`, its copy read by `copy` (null: the board's own form,
+// head_copy_tile).
 void pruned_head_in_order(const Tensor& hidden, const Weight& head, const HeadBound& bound,
                           Tensor& logits, const HeadReading& reading, SumOrder order,
-                          cudaStream_t stream);
+                          cudaStream_t stream, std::optional<HeadCopyTile> copy = {});
 
 // What the kernels of a pruned_head() call share.
 struct PrunedHeadCall {
@@ -59,7 +62,7 @@ struct HeadBoundPlanes {
 void head_bound_launch(const void* head, std::int32_t rows, std::int32_t k,
                        const HeadBoundPlanes& out, cudaStream_t stream);
 
-void pruned_head_launch(const PrunedHeadCall& call, SumOrder order, int sm_count,
+void pruned_head_launch(const PrunedHeadCall& call, SumOrder order, HeadCopyTile copy, int sm_count,
                         cudaStream_t stream);
 
 } // namespace ninferno::ops::detail

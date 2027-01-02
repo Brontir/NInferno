@@ -44,6 +44,12 @@ std::optional<detail::SumOrder> head_order(const Weight& head, std::int32_t colu
     return detail::SumOrder{schedule.warps_k, schedule.cluster};
 }
 
+// Bytes the memory gives an SM in a clock; 0 where a fact is missing.
+double memory_of_an_sm(const DeviceClass& board) {
+    const double clocks = static_cast<double>(board.sms) * board.facts.reference_clock_khz * 1e3;
+    return clocks > 0 ? board.dram_gbps() * 1e9 / clocks : 0.0;
+}
+
 void require(bool ok, const char* what) {
     if (!ok) { throw std::invalid_argument(std::string("pruned_head: ") + what); }
 }
@@ -96,7 +102,7 @@ bool pruned_head(const Tensor& hidden, const Weight& head, const HeadBound& boun
 
 void detail::pruned_head_in_order(const Tensor& hidden, const Weight& head, const HeadBound& bound,
                                   Tensor& logits, const HeadReading& reading, SumOrder order,
-                                  cudaStream_t stream) {
+                                  cudaStream_t stream, std::optional<HeadCopyTile> copy) {
     const std::int32_t columns = hidden.ne[1];
     require(bound.copy.n == head.n && bound.copy.k == head.k, "the bound is another head's");
     require(hidden.dtype == DType::BF16 && hidden.ne[0] == head.k && hidden.is_contiguous() &&
@@ -134,7 +140,10 @@ void detail::pruned_head_in_order(const Tensor& hidden, const Weight& head, cons
     call.best = reinterpret_cast<std::int32_t*>(scratch);
     // At least the copy is read, at the end of a round's layers: the companion stops before it.
     WeightWalk::passes(stream, head_copy_geometry(head.n, head.k).bytes, true);
-    pruned_head_launch(call, order, device_class().sms, stream);
+    const DeviceClass& board = device_class();
+    pruned_head_launch(
+        call, order, copy.value_or(head_copy_tile(columns, head.n, head.k, memory_of_an_sm(board))),
+        board.sms, stream);
 }
 
 } // namespace ninferno::ops

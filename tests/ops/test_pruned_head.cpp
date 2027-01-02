@@ -101,7 +101,8 @@ struct Reading {
 };
 
 Bits pruned_logits(const Head& head, const Bits& hidden, const Reading& reading,
-                   std::optional<ops::detail::SumOrder> order = {}, bool fresh = true) {
+                   std::optional<ops::detail::SumOrder> order = {}, bool fresh = true,
+                   std::optional<ops::HeadCopyTile> copy = {}) {
     const int columns = static_cast<int>(hidden.size() / kWidth);
     DeviceBuffer x    = to_device(hidden);
     DeviceBuffer out(static_cast<std::size_t>(head.rows) * columns * 2);
@@ -131,7 +132,8 @@ Bits pruned_logits(const Head& head, const Bits& hidden, const Reading& reading,
     }
     WorkspaceArena workspace(1 << 20);
     if (order) {
-        ops::detail::pruned_head_in_order(tx, head.weight, head.bound, tout, read, *order, nullptr);
+        ops::detail::pruned_head_in_order(tx, head.weight, head.bound, tout, read, *order, nullptr,
+                                          copy);
     } else if (!ops::pruned_head(tx, head.weight, head.bound, tout, read, workspace, nullptr)) {
         return {};
     }
@@ -246,6 +248,56 @@ int orders(const Head& head) {
         ++failures;
     }
     return failures;
+}
+
+// The copy in every form it has, at every number of columns: whichever a board takes, the rows it
+// leaves out are none of the best, and the others have the head's bits.
+int forms(const Head& head) {
+    constexpr ops::HeadCopyTile kForms[] = {
+        {8, 1, false}, {8, 2, false}, {4, 4, false}, {4, 4, true}, {2, 4, true}};
+    int index = 0;
+    while (!generic::rmma_schedule_launchable(index) ||
+           !generic::route_admits({generic::Family::RegisterMma, static_cast<std::uint8_t>(index)},
+                                  head.weight, ops::LinearPolicy::A16Only)) {
+        ++index;
+    }
+    const generic::Route route{generic::Family::RegisterMma, static_cast<std::uint8_t>(index)};
+    const auto schedule = generic::rmma_schedule_info(index);
+    int failures        = 0;
+    for (int columns = 1; columns <= ops::kPrunedHeadColumns; ++columns) {
+        const Bits hidden = near_rows(head, columns, 200 + columns, true);
+        const Bits full   = full_logits(head, hidden, route);
+        const Reading reading{.lanes = std::vector<ops::SamplingConfig>(columns, lane(1.0F, 20))};
+        for (const ops::HeadCopyTile& form : kForms) {
+            // Whole turns run at any width; of the others each has its own.
+            const int tiles = columns <= 8 ? 1 : columns <= 16 ? 2 : 4;
+            if (!form.whole_turns && form.token_tiles != tiles) { continue; }
+            const Bits pruned = pruned_logits(
+                head, hidden, reading, ops::detail::SumOrder{schedule.warps_k, schedule.cluster},
+                true, form);
+            failures += report("copy by " + std::to_string(form.warps) + " warps" +
+                                   (form.whole_turns ? ", whole turns, " : ", ") +
+                                   std::to_string(columns) + " columns",
+                               compare(full, pruned, 20, head.rows), 20, head.rows / 8 * 3);
+        }
+    }
+    return failures;
+}
+
+// The form by the call and the board.
+int form_rule() {
+    using ops::head_copy_tile;
+    using Tile      = ops::HeadCopyTile;
+    const bool good = head_copy_tile(8, 1024, 4096, 7) == Tile{8, 1, false} &&
+                      head_copy_tile(9, 1024, 4096, 7) == Tile{8, 2, false} &&
+                      head_copy_tile(17, 1024, 4096, 7) == Tile{4, 4, true} &&
+                      head_copy_tile(25, 1024, 4096, 7) == Tile{2, 4, true} &&
+                      head_copy_tile(25, 1024, 2880, 7) == Tile{4, 4, true} &&
+                      head_copy_tile(32, 1024, 4096, 4.4) == Tile{4, 4, true} &&
+                      head_copy_tile(32, 1024, 4096, 0) == Tile{4, 4, true} &&
+                      head_copy_tile(32, 1032, 4096, 7) == Tile{4, 4, false};
+    if (!good) { std::cerr << "the form of the copy is another\n"; }
+    return good ? 0 : 1;
 }
 
 // The op as served: the route's own order, every width, greedy and sampled columns.
@@ -720,11 +772,12 @@ int every_case() {
     int failures = 0;
     failures += orders(head);
     failures += widths(head);
-    // Keep the half-turn case above. With complete turns, T17/24/32 take
-    // the four-step copy. The shorter widths still use the original path.
+    // The head above ends in half a turn, which the forms of whole turns do not take.
     constexpr int kWholeRows = kRows - kRows % 16;
     static_assert(kWholeRows >= kDomain);
-    failures += widths(Head(normal_values(std::size_t{kWholeRows} * kWidth, 12, 0.02F)));
+    const Head whole(normal_values(std::size_t{kWholeRows} * kWidth, 12, 0.02F));
+    failures += widths(whole);
+    failures += forms(whole);
     failures += adversaries();
     for (const std::uint32_t seed : {31U, 41U, 51U, 61U}) {
         failures += tight(seed, 1.0F, false);
@@ -742,6 +795,7 @@ int every_case() {
 } // namespace
 
 int main() {
+    if (form_rule() != 0) { return 1; }
     if (cuda_unavailable()) { return 0; }
     if (!ops::head_bound_supports(QType::BF16, kRows, kWidth)) {
         std::cout << "pruned_head: no BF16 tensor cores here\n";
