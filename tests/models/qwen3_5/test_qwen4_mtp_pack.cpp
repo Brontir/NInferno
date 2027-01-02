@@ -57,6 +57,17 @@ int main() {
     for (int h : {127, 2048, 2051, 2560, 3072}) {
         for (int t : {1, 8, 33}) failures += pack_case(h, t, 4);
     }
+    {
+        using namespace ninferno::models::qwen3_5::execution;
+        auto raw   = to_device_i32(std::vector<int>(12, -1));
+        auto delta = to_device_i32({-9});
+        auto* p    = static_cast<int*>(raw.p);
+        qwen4_draft_positions(81, 4, static_cast<int*>(delta.p), p, p + 2, p + 7, nullptr);
+        cuda_synchronize();
+        if (from_device_i32(raw, 12) !=
+            std::vector<int>{85, -1, 81, 82, 83, 84, -1, 72, 73, 74, 75, -1})
+            ++failures;
+    }
     for (int h : {1022, 1024, 1030, 2050, 2562, 3074, 4094, 4096, 4098}) {
         failures += pack_case(h, 7, 4);
     }

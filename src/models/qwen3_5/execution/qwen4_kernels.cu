@@ -608,6 +608,24 @@ void state_sync(const Qwen4RuntimeState& state, const std::int32_t* slots, const
 
 } // namespace
 
+namespace {
+__global__ void draft_positions(int first, int steps, const int* delta, int* cursor, int* cache,
+                                int* rope) {
+    const int t = threadIdx.x;
+    if (t == 0) *cursor = first + steps;
+    if (t >= steps) return;
+    cache[t] = first + t;
+    rope[t]  = first + t + *delta;
+}
+} // namespace
+
+void qwen4_draft_positions(int first, int steps, const int* delta, int* cursor, int* cache,
+                           int* rope, cudaStream_t stream) {
+    if (steps < 1 || steps > 32) throw std::invalid_argument("Qwen4 AR position run");
+    draft_positions<<<1, 32, 0, stream>>>(first, steps, delta, cursor, cache, rope);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void qwen4_state_load(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
                       std::int32_t sequences, cudaStream_t stream, bool mtp) {
     state_sync<false>(state, slots, rows, sequences, 3, mtp, stream);

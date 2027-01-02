@@ -926,10 +926,41 @@ void TextContext::mtp_forward_batch(const Tensor& ids, const Tensor& hidden,
     }
 }
 
+bool TextContext::extend_qwen4_draft(int first, Tensor& logits) {
+    if (!config_.qwen4 || mtp_proposal_extent_ < 2 || mtp_proposal_extent_ > 33 || !io_.mtp)
+        return false;
+    auto& m         = *io_.mtp;
+    const int steps = static_cast<int>(mtp_proposal_extent_) - 1;
+    if (m.target_positions.ne[0] <= steps || m.target_input_ids.ne[0] <= steps ||
+        m.draft_tokens.ne[0] <= steps || first < 0 ||
+        first > std::numeric_limits<int>::max() - steps)
+        return false;
+    // The bridge only uses word zero. Target verification has its own decode
+    // ingress. Positions and spare input words start at one in prefill storage.
+    Tensor at   = m.target_positions.slice(0, 1, steps);
+    Tensor rope = m.target_input_ids.slice(0, 1, steps);
+    qwen4_draft_positions(first, steps, static_cast<const int*>(io_.rope_delta.data),
+                          static_cast<int*>(m.position.data), static_cast<int*>(at.data),
+                          static_cast<int*>(rope.data), ctx_.stream);
+    for (int i = 0; i < steps; i++) {
+        const auto visible = static_cast<std::uint32_t>(first + i + 1);
+        Tensor token       = m.draft_tokens.slice(0, i, 1);
+        Tensor next        = m.draft_tokens.slice(0, i + 1, 1);
+        Tensor axis        = rope.slice(0, i, 1);
+        // The Qwen4 stem finishes reading the old carry before the final
+        // HC combine writes it. No layer in between aliases that output.
+        Tensor carry = m.ar_hidden;
+        mtp_forward_ar_step(token, carry, at.slice(0, i, 1), {visible, visible}, carry, logits,
+                            next, &axis);
+    }
+    return true;
+}
+
 void TextContext::mtp_forward_ar_step(const Tensor& token, const Tensor& previous_hidden,
                                       const Tensor& position,
                                       ops::CausalAttentionExecutionEnvelope envelope,
-                                      Tensor& mtp_hidden, Tensor& logits, Tensor& draft_token) {
+                                      Tensor& mtp_hidden, Tensor& logits, Tensor& draft_token,
+                                      const Tensor* prepared_rope) {
     if (batch_mtp_kv_ == nullptr) { throw std::runtime_error("MTP forward is not enabled"); }
     require_tensor_shape(token, DType::I32, {1}, "MTP AR token");
     require_tensor_shape(position, DType::I32, {1}, "MTP AR position");
@@ -940,8 +971,14 @@ void TextContext::mtp_forward_ar_step(const Tensor& token, const Tensor& previou
     require_tensor_shape(draft_token, DType::I32, {1}, "MTP AR draft token");
 
     auto position_scope  = work_.scope();
-    Tensor rope_position = work_.alloc(DType::I32, {1});
-    ops::offset_i32_positions(position, io_.rope_delta, rope_position, ctx_.stream);
+    Tensor rope_position;
+    if (prepared_rope) {
+        require_tensor_shape(*prepared_rope, DType::I32, {1}, "MTP AR rotary position");
+        rope_position = *prepared_rope;
+    } else {
+        rope_position = work_.alloc(DType::I32, {1});
+        ops::offset_i32_positions(position, io_.rope_delta, rope_position, ctx_.stream);
+    }
     // Qwen4: a draft step's key joins the working tail (a later pool closes over it); the next
     // committing call loads the committed tail back.
     const Tensor one = config_.qwen4 ? q4_state().ones.slice(0, 0, 1) : Tensor{};
@@ -2820,21 +2857,23 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                                       rope_positions, chunk_envelope, true, &io_.mtp->ar_hidden,
                                       &logits, &draft0);
 
-                    Tensor ar_position = io_.mtp->position.slice(0, 0, 1);
-                    ops::set_i32_scalar(ar_position, base_i + T, s);
-                    for (int i = 1; i < static_cast<int>(mtp_proposal_extent_); ++i) {
-                        Tensor prev_token = io_.mtp->draft_tokens.slice(0, i - 1, 1);
-                        Tensor next_token = io_.mtp->draft_tokens.slice(0, i, 1);
-                        Tensor next_hidden    = work_.alloc(DType::BF16, {carried_hidden(), 1});
-                        const auto ar_visible = static_cast<std::uint32_t>(base_i + T + i);
-                        const ops::CausalAttentionExecutionEnvelope ar_envelope{ar_visible,
-                                                                                ar_visible};
-                        mtp_forward_ar_step(prev_token, io_.mtp->ar_hidden, ar_position,
-                                            ar_envelope, next_hidden, logits, next_token);
-                        CUDA_CHECK(cudaMemcpyAsync(io_.mtp->ar_hidden.data, next_hidden.data,
-                                                   io_.mtp->ar_hidden.bytes(),
-                                                   cudaMemcpyDeviceToDevice, s));
-                        ops::increment_i32_scalar(ar_position, s);
+                    if (!extend_qwen4_draft(base_i + T, logits)) {
+                        Tensor ar_position = io_.mtp->position.slice(0, 0, 1);
+                        ops::set_i32_scalar(ar_position, base_i + T, s);
+                        for (int i = 1; i < static_cast<int>(mtp_proposal_extent_); ++i) {
+                            Tensor prev_token     = io_.mtp->draft_tokens.slice(0, i - 1, 1);
+                            Tensor next_token     = io_.mtp->draft_tokens.slice(0, i, 1);
+                            Tensor next_hidden    = work_.alloc(DType::BF16, {carried_hidden(), 1});
+                            const auto ar_visible = static_cast<std::uint32_t>(base_i + T + i);
+                            const ops::CausalAttentionExecutionEnvelope ar_envelope{ar_visible,
+                                                                                    ar_visible};
+                            mtp_forward_ar_step(prev_token, io_.mtp->ar_hidden, ar_position,
+                                                ar_envelope, next_hidden, logits, next_token);
+                            CUDA_CHECK(cudaMemcpyAsync(io_.mtp->ar_hidden.data, next_hidden.data,
+                                                       io_.mtp->ar_hidden.bytes(),
+                                                       cudaMemcpyDeviceToDevice, s));
+                            ops::increment_i32_scalar(ar_position, s);
+                        }
                     }
                 } else {
                     mtp_prefill_chunk(mtp_ids, xf, mtp_input_embeddings_ptr, positions,
