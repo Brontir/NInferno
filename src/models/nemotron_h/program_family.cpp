@@ -74,7 +74,10 @@ public:
                   .suppressed_tokens = std::move(suppressed_tokens),
                   .weight_bytes      = model.device_bytes(),
                   .max_positions     = static_cast<std::uint64_t>(c_.max_positions),
-                  .copy_rounds = qwen3_5::detail::family_copy_rounds(StateFamily::NemotronH)} {
+                  .copy_rounds       = qwen3_5::detail::family_copy_rounds(StateFamily::NemotronH),
+                  // NemoChonk's layers have states and an indexer of their own, one text a call.
+                  .joined_prefill = models::joins_prefill(state_shape(c_, public_tokens)),
+                  .joint_prompts  = c_.variant != Variant::NemoChonk} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
             throw std::invalid_argument("nemotron_h public token domain exceeds the embedding rows");
         }
@@ -213,6 +216,41 @@ public:
     prefill_text_chunk(program::PrefillContext& state, std::span<const TokenId> ids,
                        std::uint32_t nominal_length, std::optional<std::uint32_t> split_frontier,
                        bool finalize_at_end) const override;
+
+    void prefill_joint(std::span<program::JointPrefillRow> rows) const override;
+
+    // Where the Mamba2 states of a prompt's `tokens` in a call go: up to the first capture that the
+    // call runs past into the sequence's own slot, then into the slots set aside for what follows
+    // (PrefillContext::passed_frontiers).
+    [[nodiscard]] static std::vector<MambaPiece> mamba_pieces(program::PrefillContext& state,
+                                                              std::uint32_t tokens) {
+        program::ExecutionCore& core = state.execution;
+        const cudaStream_t s         = core.device.stream;
+        std::vector<MambaPiece> out;
+        std::uint32_t at  = state.text_kv_base;
+        const auto end_at = [&](std::uint32_t end, LinearAttentionStatePool& pool,
+                                std::int32_t slot) {
+            Tensor slots = core.work.alloc(DType::I32, {1});
+            ops::set_i32_scalar(slots, slot, s);
+            out.push_back({.pool    = &pool,
+                           .slot    = slot,
+                           .slots   = slots,
+                           .columns = static_cast<std::int32_t>(end - at)});
+            at = end;
+        };
+        const std::uint32_t last = at + tokens;
+        const auto& passed       = state.passed_frontiers;
+        end_at(passed.empty() ? last : passed.front(), core.state_images.linear(),
+               state.state_destination_slot);
+        for (std::size_t i = 0; i < passed.size(); ++i) {
+            if (state.passed_states == nullptr) {
+                throw std::logic_error("a nemotron_h call past a capture has no state for its end");
+            }
+            end_at(i + 1 < passed.size() ? passed[i + 1] : last, *state.passed_states,
+                   state.passed_slot + static_cast<std::int32_t>(i));
+        }
+        return out;
+    }
 
     void output_logits(const Tensor& hidden, Tensor& logits, WorkspaceArena& work,
                        cudaStream_t) const override {
@@ -555,25 +593,28 @@ program::PrefillChunkResult NemotronExecution::prefill_text_chunk(
                                              s);
     }
     auto [device_ids, positions] = program::upload_prefill_text(core, ids, call);
-    // rows[0]: the one-row table's row; rows[1]: the sequence's state slot.
-    Tensor rows = core.work.alloc(DType::I32, {2});
-    const std::array<std::int32_t, 2> rows_host{0, state.state_destination_slot};
-    CUDA_CHECK(
-        cudaMemcpyAsync(rows.data, rows_host.data(), sizeof(rows_host), cudaMemcpyHostToDevice, s));
+    Tensor rows                  = core.work.alloc(DType::I32, {1}); // the one-row table's row
+    ops::set_i32_scalar(rows, 0, s);
     const Tensor row_table = state.text_kv.layer_view(0).block_table;
     const Tensor table(row_table.data, DType::I32, {row_table.ne[0], 1});
-    const auto layers = bindings(state.text_cache, table, rows.slice(0, 0, 1));
-    const auto index  = index_bindings(state.text_cache, table, rows.slice(0, 0, 1));
+    const auto layers = bindings(state.text_cache, table, rows);
+    const auto pieces = mamba_pieces(state, len);
+    const auto index  = index_bindings(state.text_cache, table, rows);
     ops::set_i32_scalar(core.io.rope_delta, 0, s);
 
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
     {
         auto scope = core.work.scope();
-        const Bindings bound{.attention = layers,
-                             .index     = index,
-                             .mamba     = &core.state_images.linear(),
-                             .slots     = rows.slice(0, 1, 1),
-                             .batch     = 1};
+        const std::array<PromptPart, 1> parts{{{.attention        = layers,
+                                                .pieces           = pieces,
+                                                .columns          = t,
+                                                .max_visible_keys = base + len}}};
+        const Bindings bound = pieces.size() > 1 ? Bindings{.parts = parts}
+                                                 : Bindings{.attention = layers,
+                                                            .index     = index,
+                                                            .mamba     = pieces.front().pool,
+                                                            .slots     = pieces.front().slots,
+                                                            .batch     = 1};
         const Tensor normed = pass_.forward(core.work, device_ids, positions, bound,
                                             {.max_visible_keys = base + len, .max_tokens = t});
         CUDA_CHECK(cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(),
@@ -599,7 +640,7 @@ program::PrefillChunkResult NemotronExecution::prefill_text_chunk(
             CUDA_CHECK(cudaMemcpyAsync(mtp_ids.slice(0, t - 1, 1).data, core.io.token.data,
                                        sizeof(TokenId), cudaMemcpyDeviceToDevice, s));
         }
-        const ops::Gemma4KvLayer kv = sequence_mtp_binding(state, rows.slice(0, 0, 1));
+        const ops::Gemma4KvLayer kv = sequence_mtp_binding(state, rows);
         Tensor u                    = core.work.alloc(DType::BF16, {c_.hidden_size, t});
         mtp_pass_->forward(core.work, mtp_ids, hidden, positions, kv, 1,
                            {.max_visible_keys = base + len, .max_tokens = t}, u);
@@ -615,6 +656,89 @@ program::PrefillChunkResult NemotronExecution::prefill_text_chunk(
     timing.end_wait();
     core.work.reset();
     return {.processed_tokens = len, .finalized = is_last, .timing = timing.finish()};
+}
+
+void NemotronExecution::prefill_joint(std::span<program::JointPrefillRow> rows) const {
+    const ops::ScopedPrefillRoutes route_profile(true);
+    const ops::ScopedInvariantRoutes invariant_routes(invariant_);
+    const program::JointPrefillInputs call = program::begin_joint_prefill(rows);
+    program::ExecutionCore& core           = rows.front().state.execution;
+    const cudaStream_t s                   = core.device.stream;
+
+    const auto& cache    = rows.front().state.text_cache;
+    const Tensor& tables = cache.batch_layer_view(0).block_tables;
+    std::vector<PromptPart> parts;
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+        const auto at                  = static_cast<std::int32_t>(r);
+        program::PrefillContext& state = rows[r].state;
+        if (state.state_source_slot != state.state_destination_slot) {
+            core.state_images.linear().copy_slot(state.state_source_slot,
+                                                 state.state_destination_slot, s);
+        }
+        parts.push_back({.attention = bindings(cache, tables, call.table_rows.slice(0, at, 1)),
+                         .pieces    = mamba_pieces(state, rows[r].tokens),
+                         .columns   = static_cast<std::int32_t>(rows[r].tokens),
+                         .max_visible_keys = state.text_kv_base + rows[r].tokens});
+    }
+    const std::int32_t t = call.ids.ne[0];
+    const ops::Gemma4AttentionEnvelope envelope{.max_visible_keys = call.max_visible_keys,
+                                                .max_tokens       = t};
+    Tensor hidden = core.prefill_hidden.slice(1, 0, t);
+    {
+        auto scope = core.work.scope();
+        const Tensor normed =
+            pass_.forward(core.work, call.ids, call.positions, {.parts = parts}, envelope);
+        CUDA_CHECK(
+            cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
+    }
+    program::finish_joint_prefill(
+        rows, hidden, traits_.public_tokens,
+        [this](auto& work, const Tensor& x, Tensor& logits) { pass_.head(work, x, logits); });
+    if (!mtp_pass_ || !rows.front().state.mtp_kv.valid()) { return; }
+
+    // The head's keys and values over the call, as prefill_text_chunk has them for one prompt.
+    qwen3_5::OrdinaryDecodeState& out = *core.io.ordinary;
+    auto scope                        = core.work.scope();
+    Tensor row0                       = core.work.alloc(DType::I32, {1});
+    ops::set_i32_scalar(row0, 0, s);
+    std::vector<AttentionPart> heads;
+    std::vector<std::int32_t> next, ends; // the tokens one on; the last columns of the prompts
+    bool propose = false;
+    for (program::JointPrefillRow& row : rows) {
+        heads.push_back({.kv               = sequence_mtp_binding(row.state, row0),
+                         .columns          = static_cast<std::int32_t>(row.tokens),
+                         .max_visible_keys = row.state.text_kv_base + row.tokens});
+        const auto from = row.ids.begin() + row.state.text_kv_base + 1;
+        next.insert(next.end(), from, from + row.tokens - (row.finalizes() ? 1 : 0));
+        if (row.finalizes()) {
+            ends.push_back(static_cast<std::int32_t>(next.size()));
+            next.push_back(0); // the drawn one, below
+            propose = propose || row.state.mtp_proposal_extent != 0;
+        }
+    }
+    Tensor ids = core.work.alloc(DType::I32, {t});
+    CUDA_CHECK(cudaMemcpyAsync(ids.data, next.data(), ids.bytes(), cudaMemcpyHostToDevice, s));
+    const auto taken = static_cast<std::int32_t>(ends.size());
+    for (std::int32_t i = 0; i < taken; ++i) {
+        CUDA_CHECK(cudaMemcpyAsync(ids.slice(0, ends[i], 1).data,
+                                   out.sampled_tokens.slice(0, i, 1).data, sizeof(TokenId),
+                                   cudaMemcpyDeviceToDevice, s));
+    }
+    Tensor u = core.work.alloc(DType::BF16, {c_.hidden_size, t});
+    mtp_pass_->forward(core.work, ids, hidden, call.positions, {}, 1, envelope, u, heads);
+    if (taken == 0 || !propose) { return; }
+    // The first draft of each prompt that ends here, a drafter's step as in a round.
+    const ops::ScopedPrefillRoutes speed_routes(false);
+    Tensor last = core.work.alloc(DType::BF16, {c_.hidden_size, taken});
+    for (std::int32_t i = 0; i < taken; ++i) {
+        const Tensor from = u.slice(1, ends[i], 1);
+        CUDA_CHECK(cudaMemcpyAsync(last.slice(1, i, 1).data, from.data, from.bytes(),
+                                   cudaMemcpyDeviceToDevice, s));
+    }
+    Tensor logits = out.logits.slice(1, 0, taken);
+    Tensor drafts = out.step_tokens.slice(0, 0, taken);
+    mtp_pass_->propose(core.work, last, logits, drafts, traits_.public_tokens,
+                       traits_.suppressed_tokens);
 }
 
 void NemotronExecution::mtp_bridge_and_propose(program::PrefillContext& state,

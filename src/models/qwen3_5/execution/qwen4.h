@@ -70,15 +70,23 @@ struct Qwen4RuntimeState {
 void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_t conv_rows,
                       std::int32_t trunk_layers, std::int32_t mtp_layers, std::int32_t table_rows);
 
+// Slots of a plane with the layout of Qwen4RuntimeState::conv_history: a state the sequence takes
+// later (PrefillAheadLayout::history).
+struct Qwen4StatePlace {
+    float* plane              = nullptr; // null: conv_history, at the call's own slots
+    const std::int32_t* slots = nullptr; // device I32 [B]
+};
+
 // Before a call: each sequence's working token history (at slots[b]) and its trunk QSA tails (at
 // KV row rows[b]) from the aux row of slot slots[b]. After a call that committed: back into that
-// aux row; `axes` is the call's RoPE axes (a one-axis position stands for all three). Device I32
+// aux row, or that of `place`; `axes` is the call's RoPE axes (a one-axis position stands for all
+// three). Device I32
 // [B] slots and rows. `mtp`: the MTP block's tail alone, at its own KV rows.
 void qwen4_state_load(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
                       std::int32_t sequences, cudaStream_t stream, bool mtp = false);
 void qwen4_state_store(Qwen4RuntimeState& state, const std::int32_t* slots, const Tensor& rows,
                        std::int32_t sequences, std::int32_t axes, cudaStream_t stream,
-                       bool mtp = false);
+                       bool mtp = false, const Qwen4StatePlace& place = {});
 
 // g[h, t] = -exp(a_log[h]) softplus(alpha[h, t] + dt_bias[h]), beta[h, t] = sigmoid(beta_in[h, t])
 // from the control projection ba BF16 [2 heads, T] (beta rows, then alpha rows); FP32 outputs.

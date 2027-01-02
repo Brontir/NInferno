@@ -76,6 +76,8 @@ struct PrefillAheadLayout {
     TensorLayout hidden;
     // The recurrent state at each stop, a slot a stop (none: no recurrent layer).
     std::optional<LinearAttentionStatePoolLayout> recurrent;
+    // Qwen4's plane of a state (StateImageSpec::history) at each, [channels, rows, stops].
+    std::optional<TensorLayout> history;
     // A DFlash drafter's features of the columns past the first frontier, [rows, columns]: its ring
     // holds one window, so their context rows would take the place of ones the checkpoint needs.
     std::optional<TensorLayout> features;

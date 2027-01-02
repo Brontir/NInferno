@@ -969,6 +969,7 @@ public:
     struct PrefillAhead {
         Tensor hidden;
         std::optional<LinearAttentionStatePool> recurrent;
+        Tensor history;
         Tensor features;
     };
 
