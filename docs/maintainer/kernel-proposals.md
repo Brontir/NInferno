@@ -2920,6 +2920,29 @@ values and the unchanged forced route in the same trials.
   316 cases cleared 1.05x, 9 lost and the weakest reached 0.987x.
   Both arms passed the independent reference and byte checks.
 
+### Share four DSA index butterflies on grids with at least 32 warps per SM
+
+- **Regime.** DSA standalone BF16 index key normalization on prefill grids with 2048 or more keys and 32 or more warps per SM. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/dsa/dsa.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The unbounded prototype helped only when enough warps were active
+  to hide a final broadcast. For eight or more blocks per SM, keep
+  the XOR tree but discard half of the duplicate partials at each
+  of the first two levels and finish each sum in a different octet.
+  A broadcast from each octet restores the original stripe order.
+- **Prediction.** 0.73 to 0.94 of the current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 298 target cases, median stage time moved from
+  5.3500 to 4.5440 us. The geometric mean paired speedup was 1.183x.
+  The confirmation ranged from 1.114x to 1.228x per GPU.
+  292 cases cleared 1.05x, 1 lost and the weakest reached 0.998x.
+  Both arms passed the independent reference and byte checks.
+
 ### Queue each lane's four exact keys before selecting eight experts
 
 The first lane-local map by itself is insufficient and was also

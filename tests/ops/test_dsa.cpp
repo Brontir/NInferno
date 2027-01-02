@@ -616,6 +616,10 @@ int main(int argc, char** argv) {
     run_case(1023, 2, 64, 90U);
     run_case(1024, 2, 64, 91U);
     run_case(1025, 2, 64, 92U);
+    // Two batches of keys straddle the warp threshold. Include
+    // incomplete CTAs and both cache layouts.
+    run_case(1027, 1, 71, 620U);
+    run_case(3075, 2, 91, 621U, false, kHq, true);
     // First selected row on the next 32-entry gather tile.
     run_case(891, 5, 545, 61U);
     run_case(891, 5, 545, 71U, true);
