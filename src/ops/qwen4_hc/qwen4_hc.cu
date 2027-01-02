@@ -39,6 +39,7 @@
 #include <mutex>
 #include <utility>
 #include <cstdint>
+#include <type_traits>
 #include <stdexcept>
 #include <string>
 
@@ -2017,18 +2018,23 @@ __global__ void combine_kernel(const float* res, const __nv_bfloat16* block, con
     out[idx]      = fmaf(2.0F * sigmoidf_(inject[t * S + s]), b, res[idx]);
 }
 
-// Only the carried BF16 channels survive this combine.
-__global__ void combine_bf16_kernel(const float* res, const __nv_bfloat16* block,
-                                    const float* inject, int hidden, int tokens,
-                                    __nv_bfloat16* out) {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= hidden) return;
+// Reuse a block value across all four streams. A lane owns its column in every stream,
+// so an in-place residual update never reads another lane's write.
+template <class Output>
+__global__ void combine_streams_kernel(const float* res, const __nv_bfloat16* block,
+                                       const float* inject, int hidden, int tokens, Output* out) {
+    const unsigned c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= static_cast<unsigned>(hidden)) return;
     for (long long t = blockIdx.y; t < tokens; t += gridDim.y) {
         const float b = __bfloat162float(block[t * hidden + c]);
 #pragma unroll
         for (int s = 0; s < S; ++s) {
             const auto i = t * S + s, at = i * hidden + c;
-            out[at] = __float2bfloat16_rn(fmaf(2.0F * sigmoidf_(inject[i]), b, res[at]));
+            const float sum = fmaf(2.0F * sigmoidf_(inject[i]), b, res[at]);
+            if constexpr (std::is_same_v<Output, float>)
+                out[at] = sum;
+            else
+                out[at] = __float2bfloat16_rn(sum);
         }
     }
 }
@@ -2862,6 +2868,17 @@ void qwen4_hc_combine(const Tensor& residual, const Tensor& block_out, const Ten
          "out must alias residual exactly or not at all");
     need(is_f32(inject) && inject.numel() == static_cast<long long>(S) * tokens, op,
          "inject must be FP32 [4, T]");
+    // Give each SM at least two blocks after sharing the block column.
+    if (hidden >= 2048 && static_cast<long long>(hidden) * tokens >= 256 * device_class().wave(2)) {
+        combine_streams_kernel<float>
+            <<<dim3((hidden + 255u) / 256, std::min(tokens, 65535)), 256, 0, stream>>>(
+                static_cast<const float*>(residual.data),
+                static_cast<const __nv_bfloat16*>(block_out.data),
+                static_cast<const float*>(inject.data), hidden, tokens,
+                static_cast<float*>(out.data));
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     combine_kernel<<<static_cast<unsigned>((count + 255) / 256), 256, 0, stream>>>(
         static_cast<const float*>(residual.data), static_cast<const __nv_bfloat16*>(block_out.data),
         static_cast<const float*>(inject.data), hidden, count, static_cast<float*>(out.data));
@@ -2881,10 +2898,12 @@ void qwen4_hc_combine_bf16(const Tensor& residual, const Tensor& block_out, cons
     need(is_bf16(out) && out.numel() == count, op, "out must be BF16 [4H, T]");
     need(!overlaps(out, residual) && !overlaps(out, block_out) && !overlaps(out, inject), op,
          "out must be disjoint from all inputs");
-    combine_bf16_kernel<<<dim3((hidden + 255u) / 256, std::min(tokens, 65535)), 256, 0, stream>>>(
-        static_cast<const float*>(residual.data), static_cast<const __nv_bfloat16*>(block_out.data),
-        static_cast<const float*>(inject.data), hidden, tokens,
-        static_cast<__nv_bfloat16*>(out.data));
+    combine_streams_kernel<__nv_bfloat16>
+        <<<dim3((hidden + 255u) / 256, std::min(tokens, 65535)), 256, 0, stream>>>(
+            static_cast<const float*>(residual.data),
+            static_cast<const __nv_bfloat16*>(block_out.data),
+            static_cast<const float*>(inject.data), hidden, tokens,
+            static_cast<__nv_bfloat16*>(out.data));
     CUDA_CHECK(cudaGetLastError());
 }
 
