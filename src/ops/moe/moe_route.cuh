@@ -263,6 +263,13 @@ __device__ __forceinline__ void select_token_lanes(const Args& a, int token, int
         for (int o = 16; o > 0; o >>= 1) z += __shfl_xor_sync(0xffffffffU, z, o);
     }
 
+    // The standalone wide row reuses just the score exchange of
+    // the fused planner. Keep its exact rank scan and release the
+    // live scores before that scan.
+    if constexpr (Wide && Standalone) {
+#pragma unroll
+        for (int i = 0; i < PerLane; ++i) row[lane + 32 * i] = __float_as_uint(score[i]);
+    }
     // Lane k keeps pick k (no per-thread arrays of picks: under the 512-thread plan CTA they
     // spilled to local memory), and writes it.
     float my_score   = 0.0F;
@@ -343,7 +350,7 @@ __device__ __forceinline__ void select_token_lanes(const Args& a, int token, int
         }
     } else {
         bool picked = false;
-        if constexpr (Wide) {
+        if constexpr (Wide && !Standalone) {
             // Sigmoid saturates near 1, often putting many distinct ranks in one bucket.
             if constexpr (SigmoidWindow) {
                 picked = pick_wide_window(key, a.top_k, lane, my_id);
@@ -401,8 +408,10 @@ __device__ __forceinline__ void select_token_lanes(const Args& a, int token, int
         }
     }
     if constexpr (Wide) {
+        if constexpr (!Standalone) {
 #pragma unroll
-        for (int i = 0; i < PerLane; ++i) row[lane + 32 * i] = __float_as_uint(score[i]);
+            for (int i = 0; i < PerLane; ++i) row[lane + 32 * i] = __float_as_uint(score[i]);
+        }
         __syncwarp();
         my_score = __uint_as_float(row[my_id]);
         my_scale = a.expert_scale ? a.expert_scale[my_id] : 1.0F;
@@ -429,7 +438,7 @@ __device__ __forceinline__ void select_token_lanes(const Args& a, int token, int
         for (int k = 0; k < a.top_k; ++k) picked_sum += __shfl_sync(0xffffffffU, my_score, k);
     }
     if (lane < a.top_k) {
-        if constexpr (Wide) words[token * a.top_k + lane] = my_id | (token << 16);
+        if constexpr (Wide && !Standalone) words[token * a.top_k + lane] = my_id | (token << 16);
         float w = a.renormalize ? my_score / picked_sum : my_score;
         w *= a.routed_scale;
         if (a.expert_scale != nullptr) w *= my_scale;
