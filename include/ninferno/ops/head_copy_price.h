@@ -1,17 +1,15 @@
 #pragma once
 
-// The time of the kernel that multiplies an output head's Q6 copy (ops/head_copy_tile.h), for the
-// price of a step that reads the copy in the head's place (spec/round_cost.h). No model kernel is
-// this one, so the analyzer has no price of it.
+// The time of the kernel that multiplies an output head's Q6 copy (ops/head_copy_tile.h). The op
+// weighs by it whether a round gained by its bound. No device, no Op.
 
 #include "ninferno/ops/head_copy_tile.h"
-#include "ninferno/ops/pruned_head_rule.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 
-namespace ninferno::spec {
+namespace ninferno::ops {
 
 // Of a call of T columns over `rows` rows of `k` values the memory brings the copy's bytes and
 // `store` times the BF16 logits' (what the stores hold up), at 95 % of the board's rate or, past 64
@@ -51,8 +49,20 @@ inline constexpr HeadCopyLaw kHeadCopyFourTiles{4.580, 40, 0.1504, 0.002077, 0.1
 }
 
 [[nodiscard]] constexpr const HeadCopyLaw& head_copy_law(std::int32_t columns) noexcept {
-    const int tiles = ops::head_copy_tile(columns, 0, 0, 0).token_tiles;
+    const int tiles = head_copy_tile(columns, 0, 0, 0).token_tiles;
     return tiles == 1 ? kHeadCopyOneTile : tiles == 2 ? kHeadCopyTwoTiles : kHeadCopyFourTiles;
 }
 
-} // namespace ninferno::spec
+// The share of a whole BF16 head's time that is left once the copy is read and the bars are taken:
+// what the kept rows may cost. 0.57 where a fact of the board is missing.
+[[nodiscard]] inline double head_copy_leaves(double rows, double k, std::int32_t columns,
+                                             double sms, double clock_hz, double dram) noexcept {
+    if (!(sms > 0 && clock_hz > 0 && dram > 0)) { return 0.57; }
+    constexpr double kBars = 0.03;
+    const double whole     = rows * k * 2 / (dram * 0.95);
+    const double copy =
+        head_copy_seconds(head_copy_law(columns), rows, k, columns, sms, clock_hz, dram);
+    return 1 - kBars - copy / whole;
+}
+
+} // namespace ninferno::ops

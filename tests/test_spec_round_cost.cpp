@@ -5,9 +5,9 @@
 #include "artifact/schema.h"
 #include "core/format_facts.h"
 #include "core/launch_facts.h"
+#include "ninferno/ops/head_copy_price.h"
 #include "ninferno/ops/pruned_head_rule.h"
 #include "spec/artifact_round_facts.h"
-#include "spec/head_copy_price.h"
 #include "spec/manifest.h"
 #include "spec/moe_spread.h"
 #include "spec/pairs.h"
@@ -170,9 +170,9 @@ int main() {
         full.whole_heads.add(sp::Mode::None);
         const auto whole  = step(sp::SpecConfig{}, full, 2);
         const double head = toy_ns(big, 2) * 1e-9;
-        const double copy =
-            sp::head_copy_seconds(sp::head_copy_law(2), double(big.n), double(big.k), 2, card.sms,
-                                  card.clock_hz, card.dram_bytes_per_s);
+        const double copy = ninferno::ops::head_copy_seconds(
+            ninferno::ops::head_copy_law(2), double(big.n), double(big.k), 2, card.sms,
+            card.clock_hz, card.dram_bytes_per_s);
         expect(near(whole.matrices - bounded.matrices, head - copy) &&
                    near(whole.launches, bounded.launches) && near(whole.row_work, bounded.row_work),
                "the copy's seconds stand in the head's place");

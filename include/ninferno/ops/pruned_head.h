@@ -70,7 +70,8 @@ struct HeadBoundBytes {
     const std::size_t each = aligned(static_cast<std::size_t>(rows) * 4); // FP32 or int32 a row
     return {.copy   = aligned(head_copy_geometry(rows, k).bytes),
             .errors = each,
-            // Three counters; |h| and the bar of a column; the rows kept; the turns' best rows.
+            // Three counters and the credit; |h| and the bar of a column; the rows kept; the turns'
+            // best rows.
             .scratch = 256 + kPrunedHeadColumns * 8 + each +
                        static_cast<std::size_t>(head_bound_turns(rows)) * kPrunedHeadColumns * 4};
 }
@@ -111,8 +112,8 @@ struct HeadReading {
  * [rows, T]) the lowest finite value. Past 16 columns, outside the invariant profile, they are the
  * bits of the register MMA with eight warps where ops::linear takes a route with one (the staged
  * tiles): in that order all rows take no longer here than there. All rows are computed when a lane
- * reports log probabilities, has a token mask or may raise a logit, and for some rounds after two
- * in a row in which the bound held back too few rows to pay.
+ * reports log probabilities, has a token mask or may raise a logit, and for some rounds after
+ * rounds in which the bound held back too few rows to pay for itself.
  *
  * Returns false, and launches nothing, for a call wider than kPrunedHeadColumns and where the
  * head's own route at this width sums in an order the op does not have.

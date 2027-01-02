@@ -10,10 +10,15 @@
 
 namespace ninferno::ops::detail {
 
-// A round whose bound held back too few rows cost more than the whole head. One such round is
-// passed over; after each more in a row the next 1, 3, 7, 15 and at last kRestRounds rounds compute
-// every row before one tries the bound again.
+// A round gains what the copy leaves of a whole head's time (head_copy_leaves) less what its kept
+// rows take. The gains add up, to kMostCredit of a whole head's time at most. Where they fall below
+// nought the count begins again, and rounds that compute every row come before one tries the bound:
+// none the first time, then 1, 3, 7, 15 and at last kRestRounds. Each round with the most credit
+// halves the next rest.
 inline constexpr std::int32_t kRestRounds = 31;
+inline constexpr float kMostCredit        = 0.25F;
+// A kept row lies alone and takes half as much again as a row of the whole head.
+inline constexpr float kLoneRow = 1.5F;
 
 // The order in which a register-MMA route sums a logit: its warps along K (1, 2, 4, 8 or 16) and
 // the blocks of its cluster.
@@ -44,11 +49,14 @@ struct PrunedHeadCall {
     void* logits        = nullptr; // BF16 [rows, columns]
     std::int32_t rows = 0, k = 0, columns = 0;
     HeadReading reading;
-    // The bound's scratch: the rounds still to sit out and those the next too wide round adds,
+    // What the copy leaves of a whole head's time (head_copy_leaves).
+    float leaves = 0.0F;
+    // The bound's scratch: the rounds still to sit out, those the next rest has and the credit,
     // which outlive the call; the count of the rows kept (below zero: all, unlisted) and their
     // list; a column's |h| and bar; the best row of each turn of sixteen in each column.
     std::int32_t* rest  = nullptr;
     std::int32_t* pause = nullptr;
+    float* credit       = nullptr;
     std::int32_t* count = nullptr;
     std::int32_t* kept  = nullptr;
     float* norms        = nullptr;

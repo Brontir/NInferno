@@ -5,8 +5,8 @@
 #include "core/format_facts.h"
 #include "core/launch_facts.h"
 #include "core/machine_facts.h"
+#include "ninferno/ops/head_copy_price.h"
 #include "ninferno/ops/pruned_head_rule.h"
-#include "spec/head_copy_price.h"
 #include "spec/profile.h"
 
 #include <algorithm>
@@ -392,8 +392,9 @@ struct StepPrices::Impl {
             if (!format || !ops::head_call(phase, *format, g.n, g.k, rows, native).bound) {
                 return false;
             }
-            copy += g.count * head_copy_seconds(head_copy_law(rows), double(g.n), double(g.k), rows,
-                                                card.sms, card.clock_hz, card.dram_bytes_per_s);
+            copy += g.count * ops::head_copy_seconds(ops::head_copy_law(rows), double(g.n),
+                                                     double(g.k), rows, card.sms, card.clock_hz,
+                                                     card.dram_bytes_per_s);
             return true;
         });
         return copy > 0 ? Read{dense_of(read, card), copy} : Read{target};
