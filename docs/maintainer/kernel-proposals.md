@@ -2613,6 +2613,26 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
 - **Decision.** Kept: a layout fix whose kernel-level gain was measured and whose output is exact.
   The acceptance was not frozen beforehand, and is named here as missing.
 
+### Map suppression controls to fixed groups of lanes
+
+- **Regime.** Checkpoint token suppression on 8 to 128 logits columns in speculative decoding.
+  Lists one through sixteen ids long.
+- **Counted law.** A single CTA divides each thread index by a runtime packet length and walks
+  all columns serially beyond 128 stores. Split the column grid into groups of eight or
+  thirty-two. A lane then addresses one fixed id slot. Read the by-value list as grid constant
+  to avoid private copies. Preserve packet order and the exact suppressed BF16 bit pattern.
+- **Prediction.** Expect 8 to 25% on the suppression kernel. Include short single-token decode
+  and longer multi-launch lists separately.
+- **Check.** Compare with all CPU edits including guards, first and last ids and repeated ids in
+  different packets. Test odd shapes and an empty edit list outside timing. Require exact
+  results and at least 5% paired speedup on multiple GPUs in the stated regime. Report slower
+  cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 1.381 to 1.052 us, 1.314x paired and 1.302x
+  against the faster stock repeat. 243/360 primary cells reached 1.05x, 79 were slower. The
+  lowest primary ratio was 0.885x on RTX 3080 at `248077_8_16_0_0`. Other confirmation groups
+  include packets 1.363x (39/168 slower, minimum 0.914x), small 1.088x (67/144 slower, minimum
+  0.872x).
+
 ### Let selecting warps finish the Gemma 4 small-token expert map
 
 The current SmallT grouping launches 32 warps even for T2. It

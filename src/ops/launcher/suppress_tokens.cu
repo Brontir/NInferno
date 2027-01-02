@@ -20,10 +20,15 @@ struct Ids {
     std::int32_t count = 0;
 };
 
+// A packet stays in launch parameters. The column owns a power of
+// two slots, so each active lane handles exactly one store.
+template <int Slots>
 __global__ void suppress_tokens_kernel(__nv_bfloat16* logits, std::int64_t rows,
-                                       std::int32_t columns, Ids ids) {
-    for (std::int32_t i = threadIdx.x; i < columns * ids.count; i += blockDim.x) {
-        logits[i / ids.count * rows + ids.id[i % ids.count]] = __float2bfloat16(kSuppressedLogit);
+                                       std::int32_t columns, const __grid_constant__ Ids ids) {
+    const auto column = blockIdx.x * (blockDim.x / Slots) + threadIdx.x / Slots;
+    const int slot    = threadIdx.x % Slots;
+    if (column < columns && slot < ids.count) {
+        logits[column * rows + ids.id[slot]] = __float2bfloat16(kSuppressedLogit);
     }
 }
 
@@ -44,8 +49,17 @@ void suppress_tokens(Tensor& logits, std::span<const std::int32_t> tokens, cudaS
         Ids ids;
         std::copy(part.begin(), part.end(), ids.id);
         ids.count = static_cast<std::int32_t>(part.size());
-        suppress_tokens_kernel<<<1, 128, 0, stream>>>(static_cast<__nv_bfloat16*>(logits.data),
-                                                      logits.ne[0], logits.ne[1], ids);
+        const auto launch = [&]<int Slots>() {
+            constexpr unsigned threads = 128;
+            constexpr unsigned width   = threads / Slots;
+            const auto grid            = (static_cast<unsigned>(logits.ne[1]) + width - 1) / width;
+            suppress_tokens_kernel<Slots><<<grid, threads, 0, stream>>>(
+                static_cast<__nv_bfloat16*>(logits.data), logits.ne[0], logits.ne[1], ids);
+        };
+        if (ids.count <= 4)
+            launch.template operator()<4>();
+        else
+            launch.template operator()<16>();
         CUDA_CHECK(cudaGetLastError());
     }
 }
