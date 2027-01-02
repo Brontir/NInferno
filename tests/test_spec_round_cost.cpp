@@ -7,6 +7,7 @@
 #include "core/launch_facts.h"
 #include "ninferno/ops/pruned_head_rule.h"
 #include "spec/artifact_round_facts.h"
+#include "spec/head_copy_price.h"
 #include "spec/manifest.h"
 #include "spec/moe_spread.h"
 #include "spec/pairs.h"
@@ -146,30 +147,37 @@ int main() {
             sp::RoundFacts own        = facts;
             own.target.linears.back() = own.drafters["mtp"].head->linears.back() = big;
             asked.clear();
-            (void)sp::StepPrices(own, on).terms(runs, {}, streams).value();
+            return sp::StepPrices(own, on).terms(runs, {}, streams).value();
         };
         const auto read = [&](const char* format, std::int32_t rows) {
             return std::ranges::find(asked, Asked{format, big.n, big.k, rows}) != asked.end();
         };
-        const std::string copy(ninferno::format_facts(ninferno::ops::kHeadCopyFormat).name);
         constexpr std::int32_t kWidest = ninferno::ops::kPrunedHeadColumns;
         static_assert(kWidest % 4 == 0);
         step(config("mtp:3"), card, kWidest / 4);
-        expect(read(copy.c_str(), kWidest) && !read("bf16", kWidest) && read("bf16", kWidest / 4),
+        expect(!read("bf16", kWidest) && read("bf16", kWidest / 4),
                "the widest verify that leaves rows out reads the copy, its drafts the head");
         step(config("mtp:3"), card, kWidest / 4 + 1);
-        expect(!read(copy.c_str(), kWidest + 4) && read("bf16", kWidest + 4),
-               "a wider round reads the head");
-        step(sp::SpecConfig{}, card, 2);
-        expect(read(copy.c_str(), 2) && !read("bf16", 2), "a plain step reads the copy");
+        expect(read("bf16", kWidest + 4), "a wider round reads the head");
+        const auto bounded = step(sp::SpecConfig{}, card, 2);
+        expect(!read("bf16", 2), "a plain step reads the copy");
         sp::CardRates full = card;
         full.whole_heads.add(sp::Mode::Mtp);
         step(config("mtp:3"), full, 1);
-        expect(!read(copy.c_str(), 4) && read("bf16", 4), "a start without memory for the copy");
+        expect(read("bf16", 4), "a start without memory for the copy");
         step(sp::SpecConfig{}, full, 1);
-        expect(read(copy.c_str(), 1), "which has it in another mode");
+        expect(!read("bf16", 1), "which has it in another mode");
+        full.whole_heads.add(sp::Mode::None);
+        const auto whole  = step(sp::SpecConfig{}, full, 2);
+        const double head = toy_ns(big, 2) * 1e-9;
+        const double copy =
+            sp::head_copy_seconds(sp::head_copy_law(2), double(big.n), double(big.k), 2, card.sms,
+                                  card.clock_hz, card.dram_bytes_per_s);
+        expect(near(whole.matrices - bounded.matrices, head - copy) &&
+                   near(whole.launches, bounded.launches) && near(whole.row_work, bounded.row_work),
+               "the copy's seconds stand in the head's place");
         step(config("mtp:3"), sp::card_rates(75, 10, 1000000, 100), 1);
-        expect(!read(copy.c_str(), 4) && read("bf16", 4), "an RTX 20 has no BF16 products");
+        expect(read("bf16", 4), "an RTX 20 has no BF16 products");
         // What the engine keeps beside a head holds what the rule says a call reads, and no less.
         namespace ops     = ninferno::ops;
         const auto verify = ops::head_call(ops::HeadPhase::Verify, ninferno::QType::BF16, big.n,
@@ -181,11 +189,11 @@ int main() {
         expect(!drafts.bound && drafts.bytes == 128000ULL * 1024 * 2, "a drafter's head");
         big.format = "gguf:Q6_K";
         step(config("mtp:3"), card, 1);
-        expect(!read(copy.c_str(), 4) && read("gguf:Q6_K", 4), "a head that is no BF16");
+        expect(read("gguf:Q6_K", 4), "a head that is no BF16");
         big.format = "bf16";
         big.n      = 8000;
         step(config("mtp:3"), card, 1);
-        expect(!read(copy.c_str(), 4) && read("bf16", 4), "a head of 16 MB");
+        expect(read("bf16", 4), "a head of 16 MB");
     }
     // The control of a recurrent layer, two matrices of a row a head: one of the small kernels
     // beside the matrices up to kControlRows rows, two matrices past them and in the exact mode.

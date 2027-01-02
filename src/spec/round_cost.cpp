@@ -6,6 +6,7 @@
 #include "core/launch_facts.h"
 #include "core/machine_facts.h"
 #include "ninferno/ops/pruned_head_rule.h"
+#include "spec/head_copy_price.h"
 #include "spec/profile.h"
 
 #include <algorithm>
@@ -371,24 +372,31 @@ struct StepPrices::Impl {
         }
     }
 
-    // The target's matrices as a step of `mode` over `rows` rows reads them: the output head's
-    // copy in the head's place where the step leaves rows of it out (ops::head_call).
-    [[nodiscard]] std::shared_ptr<Matrices> target_of(Mode mode, std::int32_t rows) const {
-        if (!target || card.whole_heads.has(mode)) { return target; }
+    // The target's matrices as a step of `mode` over `rows` rows reads them. Where it leaves rows
+    // of the output head out (ops::head_call), the head's copy stands in its place, `copy` seconds.
+    struct Read {
+        std::shared_ptr<Matrices> matrices;
+        double copy = 0;
+    };
+
+    [[nodiscard]] Read target_of(Mode mode, std::int32_t rows) const {
+        if (!target || card.whole_heads.has(mode)) { return {target}; }
         const bool native =
             device_features_for(card.compute_capability / 10, card.compute_capability % 10)
                 .mma_bf16_native;
         const auto phase = mode == Mode::None ? ops::HeadPhase::PlainStep : ops::HeadPhase::Verify;
         PassFacts read   = facts.target;
-        bool any         = false;
-        for (LinearGroup& g : read.linears) {
+        double copy      = 0;
+        std::erase_if(read.linears, [&](const LinearGroup& g) {
             const auto format = g.head ? format_of_facts(g.format) : std::nullopt;
-            if (format && ops::head_call(phase, *format, g.n, g.k, rows, native).bound) {
-                g.format = format_facts(ops::kHeadCopyFormat).name;
-                any      = true;
+            if (!format || !ops::head_call(phase, *format, g.n, g.k, rows, native).bound) {
+                return false;
             }
-        }
-        return any ? dense_of(read, card) : target;
+            copy += g.count * head_copy_seconds(head_copy_law(rows), double(g.n), double(g.k), rows,
+                                                card.sms, card.clock_hz, card.dram_bytes_per_s);
+            return true;
+        });
+        return copy > 0 ? Read{dense_of(read, card), copy} : Read{target};
     }
 
     // Adds `times` passes over `rows` rows, `rows / streams` of each request; false where its
@@ -533,10 +541,11 @@ std::optional<StepTerms> StepPrices::terms(const SpecConfig& config, const Propo
         std::int64_t(streams) * (drafts ? std::int64_t(config.k) + 1 + sides : 1);
     if (rows > kMostPricedRows) { return std::nullopt; }
     StepTerms step;
-    const auto matrices = impl_->target_of(config.mode, std::int32_t(rows));
-    if (!impl_->add(step, target, matrices, std::int32_t(rows), streams, 1, sides)) {
+    const auto read = impl_->target_of(config.mode, std::int32_t(rows));
+    if (!impl_->add(step, target, read.matrices, std::int32_t(rows), streams, 1, sides)) {
         return std::nullopt;
     }
+    step.matrices += read.copy;
     step.states = impl_->states(streams, drafts);
     if (!drafts) { return step; }
     const std::string mode = mode_name(config.mode);
