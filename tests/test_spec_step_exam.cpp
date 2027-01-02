@@ -1598,9 +1598,11 @@ void exam_widths() {
     }
 }
 
-// Every format the engine multiplies has a price, one without kernel facts by its nearest: a
-// four-bit integer weight with a zero point a 32 values reads 13 % more than one with a zero point
-// a 128 and takes as much longer.
+// Every format the engine multiplies has a price. A four-bit integer weight with a zero point a 32
+// values reads 13 % more than one with a zero point a 128. What that costs a matrix of 4,096 x
+// 4,096 over 8 rows is the bench's, by the fastest register-MMA kernel of each: 10 to 19 % by the
+// board (DECISIONS 497). Before groups of 32 had kernel facts the price had their bytes' 13 %
+// everywhere.
 void exam_formats() {
     using ninferno::ActivationMode;
     for (const auto& f : ninferno::kFormatFacts) {
@@ -1617,13 +1619,19 @@ void exam_formats() {
             }
         }
     }
-    const auto grouped = [](const char* format) {
-        return matrix_ns({.format = format, .n = 4096, .k = 4096, .count = 1}, 0x2684,
-                         ActivationMode::Fast, 8);
-    };
-    const double more = grouped("u4_g32_zp_fp16") / grouped("u4_g128_zp_fp16");
-    expect(std::abs(more - 4.75 / 4.1875) < 1e-6,
-           "a format without kernel facts, by its nearest: " + std::to_string(more));
+    constexpr std::pair<std::uint32_t, double> kBench[] = {{0x2504, 1.189}, {0x2204, 1.106},
+                                                           {0x2805, 1.116}, {0x2782, 1.174},
+                                                           {0x2684, 1.104}, {0x2C05, 1.101}};
+    for (const auto& [board, bench] : kBench) {
+        const auto grouped = [&](const char* format) {
+            return matrix_ns({.format = format, .n = 4096, .k = 4096, .count = 1}, board,
+                             ActivationMode::Fast, 8);
+        };
+        const double more = grouped("u4_g32_zp_fp16") / grouped("u4_g128_zp_fp16");
+        expect(std::abs(more / bench - 1) < 0.1,
+               "groups of 32 over groups of 128 on " + board_name(board) + ": " +
+                   std::to_string(more) + ", timed " + std::to_string(bench));
+    }
 }
 
 int main(int argc, char** argv) {
