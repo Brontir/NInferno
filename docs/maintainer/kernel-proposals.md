@@ -366,6 +366,30 @@ The materialized Qwen residual is 0.70x at worst when mapped to a narrow grid an
 
 Measured against 4f786813b on generated inputs. All / 10.119 / 7.069 / 1.431× / 1652/2082 / 109 / 0.911× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The screen explored streams together and separately at several CTA sizes. In an early in-place check the host readback overwrote the next input. Resetting from a separate immutable host copy fixed the comparison. Discarded that run. Small grids lost as much as 30% without the occupancy guard. At large widths the new path can also become bandwidth limited, notably on Ampere. The operator runs once at the PLE boundary. The benchmark uses the FP32 specialization in isolation.
 
+### Unpack eight Q6 embedding codes with exact half pairs on bulk prefill
+
+- **Regime.** Native Q6 G64 FP16 embeddings in prefill with at least 2 MiB of BF16 writes.
+  Widths 2048 to 6144, both scattered and repeated ids. Short gathers and destination offsets
+  stay on the original path.
+- **Counted law.** Each 128-bit store replaces two quartet stores. Spread the two upper-bit
+  bytes across the four nibbled bytes, toggle sign bit five, then add a half exponent of ten. At
+  1024 all six-bit integers are exact. A packed subtraction of 1056 sign-extends each code
+  before FP32 scaling. Require 1024 blocks worth of output to amortize conversion. Earlier
+  experiments at 256 blocks showed up to 18% losses on repeated ids.
+- **Prediction.** Expect 8 to 18% throughput gain in the bulk regime. Include threshold
+  neighbors and both independent and repeated rows. Freeze the larger threshold for a new screen
+  and confirmation.
+- **Check.** Call the production embedding launcher. Verify all BF16 outputs against a scalar
+  signed-code unpack with independent scale reconstruction. Check offset fallbacks, boundary
+  rows, written extent and stock output. Require exact results and a conservative gain of 5%
+  across the primary grid on at least two GPUs. Reject repeatable control regressions above 2%
+  in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 9.230 to 8.397 us, 1.099x paired and 1.091x
+  against the faster stock repeat. 573/730 primary cells reached 1.05x, 44 were slower. The
+  lowest primary ratio was 0.964x on RTX 4070 Ti at `2048_1_512_1_0`. Other confirmation
+  groups include offset 1.000x paired and 0.998x strict (77/105 slower, minimum 0.986x), short
+  1.000x paired and 0.994x strict (334/460 slower, minimum 0.884x).
+
 ### Share the INT8 G64 cache write across eight adjacent lanes
 
 - **Regime.** Standalone D256 full append with two or four KV heads. One
