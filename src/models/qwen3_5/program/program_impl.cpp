@@ -430,6 +430,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         prefill_ahead.emplace();
         prefill_ahead->hidden = ahead->hidden.bind(backing);
         if (ahead->recurrent) { prefill_ahead->recurrent.emplace(backing, *ahead->recurrent); }
+        if (ahead->history) { prefill_ahead->history = ahead->history->bind(backing); }
         if (ahead->features) { prefill_ahead->features = ahead->features->bind(backing); }
     }
     constexpr std::size_t kSmallState = std::size_t{1} << 20; // a family without one: a hidden
