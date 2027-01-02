@@ -184,6 +184,13 @@ struct GdpPlanes {
 [[nodiscard]] bool try_gdp_decode(const GdpPlanes& in, Tensor& states, const Tensor& slots,
                                   Tensor& out, cudaStream_t stream);
 
+// Row-major GDP prefill. As for decode, with consecutive expanded
+// columns for each row and a readout on the last step of every token.
+// Rows run in order, even when two rows select the same state slot.
+// Return false without launching if this layout or route is unsupported.
+[[nodiscard]] bool try_gdp_prefill(const GdpPlanes& in, Tensor& states, const Tensor& slots,
+                                   int steps, Tensor& out, cudaStream_t stream);
+
 // Read-only GDP verification. In this layout every sequence owns
 // consecutive expanded columns. Publish the first value_dim rows of
 // each head on the last step of each token only. No state is committed.

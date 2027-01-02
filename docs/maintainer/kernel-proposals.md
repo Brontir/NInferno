@@ -6008,6 +6008,29 @@ On DFlash and DFlash2, full or clipped proposals, batch 1 to 8, the anchor looku
 
 Measured against 4f786813b on generated inputs. All / 1.350 / 1.212 / 1.114× / 6974/7920 / 345 / 0.870× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Reuse alone did not clear the multi-GPU threshold in screening. Cycling 16 addresses varies locality without guaranteeing cold cache. The extra CTA can cost more than it saves on individual shapes. The controls and slow cases are retained.
 
+### Advance short GDP prompts directly in the selected FP32 slot
+
+On row-major NemoChonk prefill the ordinary recurrence reads and writes a temporary 128 x 128 FP32 matrix for each head. For a short recurrent tail, try selecting the slot inside the transition and publishing only token-end readouts. Preserve row order, including repeated slots. Predict at least 1.05x over both vectorized transfers and the actual recurrence. Require bitwise agreement on consumed BF16 positions and the entire FP32 pool. Test wider rows against the actual staged or lanes dispatch before extending the gate.
+
+Compare the entire FP32 pool including unselected slots and every BF16 token-end readout bitwise with stock. Earlier positions have zero queries. Check that stock writes zero and the new kernel leaves a 0xc1c1 canary. The initial checker compared these intentionally different scratch cells and stopped. No times from it are used. The production op fixture also checks the FP64 recurrence, repeated slots, read-only verification, alias rejection and fallback cases. It passed 51 calls per run in 8 runs across 6 cards with the probe in the kit.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 67.407 | 32.912 | 2.048× | 189/189 | 0 | 1.515× |
+| RTX 3080 | 35.175 | 19.260 | 1.827× | 189/189 | 0 | 1.426× |
+| RTX 3090 | 34.524 | 19.259 | 1.793× | 189/189 | 0 | 1.476× |
+| RTX 4060 Ti | 34.566 | 18.525 | 1.866× | 189/189 | 0 | 1.558× |
+| RTX 4070 Ti | 27.258 | 15.096 | 1.805× | 189/189 | 0 | 1.488× |
+| RTX 5080 | 22.569 | 13.708 | 1.647× | 189/189 | 0 | 1.321× |
+| RTX 5090 | 18.824 | 11.754 | 1.601× | 189/189 | 0 | 1.303× |
+| All | 31.783 | 17.727 | 1.793× | 1323/1323 | 0 | 1.303× |
+
+Keys encode heads, tokens per row, steps, batch and repeated-slot mode. A zero mode selects distinct reversed slots. Use 64 live value rows out of 128, including full padded state updates. At 24 heads, three steps, two tokens and distinct slots the result was 36.630 to 19.258 µs, 1.902×, 35/35 at 1.05× or better, 0 slower, minimum 1.581×. The timing includes both original vectorized transfers and the staged or lanes kernel selected for the actual SM count. It excludes expansion, gather and host allocation.
+
+CUDA 12.8.93. Isolated operators from `016320005cffdffbe23c87a0277f0f85c59404f3` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. CUDA events bracket graph replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 73915 and 11 pairs. The lowest primary ratio is on RTX 5090 at `4-3-2-3-0`.
+
+The wider ps3 run gave 30.566 to 16.739 µs, 1.826×, 189/189 at 1.05× or better, 0 slower, minimum 1.303× through six steps and 34.168 to 27.115 µs, 1.260×, 528/567 at 1.05× or better, 10 slower, minimum 0.952× beyond six. RTX 4060 Ti above six steps gave 36.920 to 31.066 µs, 1.189×, 69/81 at 1.05× or better, 5 slower, minimum 0.952×. The predeclared short limit keeps that entire regime on stock. The separate ps4 repeat uses the formatted production kernel with a different seed and additional heads, batches and alias patterns.
+
 ### Publish wide expert picks directly to the short assignment planner
 
 The generic fused route above 256 experts reloads each selected id

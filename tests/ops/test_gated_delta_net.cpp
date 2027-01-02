@@ -1161,7 +1161,8 @@ int gdp_decode_case(int steps) {
     return failures;
 }
 
-int gdp_verify_case(int batch, int tokens, int steps, int value_dim, bool active) {
+int gdp_verify_case(int batch, int tokens, int steps, int value_dim, bool active,
+                    bool advance = false) {
     constexpr int h = 3, d = 128, size = d * d * h;
     const int n = tokens * steps, t = n * batch;
     const float scale = 1.0F / std::sqrt(float(d));
@@ -1179,12 +1180,16 @@ int gdp_verify_case(int batch, int tokens, int steps, int value_dim, bool active
     Tensor states(state.p, DType::FP32, {d, d, h, 3}), selector(indices.p, DType::I32, {batch});
     Tensor out(result.data(), DType::BF16, {d, h, t});
     const ops::GdpPlanes planes{q, k, v, g, beta, scale};
-    const bool ok = ops::try_gdp_verify(planes, states, selector, steps, value_dim, out, nullptr);
+    if (advance && ops::try_gdp_prefill(planes, states, selector, steps, q, nullptr)) return 1;
+    const bool ok =
+        advance ? ops::try_gdp_prefill(planes, states, selector, steps, out, nullptr)
+                : ops::try_gdp_verify(planes, states, selector, steps, value_dim, out, nullptr);
     if (!active) return ok ? 1 : 0;
     if (!ok) return 1;
     cuda_synchronize();
     auto got = from_device_bf16(out.data, h * d * t);
-    if (from_device<float>(state, pool.size()) != pool) return 1;
+    auto final_pool = from_device<float>(state, pool.size());
+    if (!advance && final_pool != pool) return 1;
     std::vector<double> expected(h * d * t);
     for (int row = 0; row < batch; ++row) {
         auto input   = aggregate;
@@ -1197,7 +1202,9 @@ int gdp_verify_case(int batch, int tokens, int steps, int value_dim, bool active
         cut(input.v, aggregate.v, h * d);
         cut(input.g, aggregate.g, h);
         cut(input.beta, aggregate.beta, h);
+        if (advance) std::copy_n(pool.begin() + size, size, input.state.begin());
         const auto ref = gdn_ref::evaluate(input, scale, true);
+        if (advance) std::copy_n(ref.final_state.begin(), size, pool.begin() + size);
         for (int i = steps - 1; i < n; i += steps) {
             for (int j = 0; j < h; ++j) {
                 std::copy_n(ref.out.data() + (i * h + j) * d, value_dim,
@@ -1207,6 +1214,13 @@ int gdp_verify_case(int batch, int tokens, int steps, int value_dim, bool active
     }
     for (std::size_t i = 0; i < got.size(); ++i) {
         if (expected[i] == 0.0 && got[i] != 0.0) return 1;
+    }
+    if (advance) {
+        for (int i = 0; i < 3 * size; ++i)
+            if ((i < size || i >= 2 * size) && pool[i] != final_pool[i]) return 1;
+        if (verify_heads("GDP prefill state", doubles(final_pool), doubles(pool), 3 * h, 1,
+                         PrecisionProfile::Recurrent, true))
+            return 1;
     }
     return verify_heads("GDP verification", got, expected, h, t, PrecisionProfile::Recurrent,
                         false);
@@ -1245,6 +1259,10 @@ int main() {
 
     for (int n : {1, 2, 3, 4, 8, 9}) failures += gdp_decode_case(n);
 
+    failures += gdp_verify_case(1, 2, 2, 128, true, true);
+    failures += gdp_verify_case(3, 2, 3, 128, true, true);
+    failures += gdp_verify_case(1, 1, 3, 128, false, true);
+    failures += gdp_verify_case(2, 8, 2, 128, false, true);
     failures += gdp_verify_case(1, 2, 2, 128, true);
     failures += gdp_verify_case(3, 3, 4, 64, true);
     failures += gdp_verify_case(2, 2, 3, 56, true);
