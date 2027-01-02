@@ -3114,6 +3114,31 @@ Unprofiled requests (BAAB) matched 2/2 output hashes and counters. Steady genera
 step measured C1 2.6520 → 2.6525 ms (0.9998×), C4 4.2185 → 4.2025 ms (1.0038×), C8 5.5445 →
 5.5230 ms (1.0039×). Prompt ratios were 1.0028×, 1.0019×.
 
+### Read Qwen4 recommit tails directly from the saved round
+
+A partial recommit copies a full slot to its destination, then launches a grid to read the just-copied auxiliary bytes into the working token history and the QSA tail cache. There is one saved slot per row. The second grid can directly read the saved one. Measure combining both grids with disjoint CTAs, and distributing tail layers over copy CTAs. Expect at least 1.2x on one to four rows from an eliminated graph node and less waiting on the memory dependency. Require identical copies, tokens, positions and tail data, a separate byte oracle and >=1.05x across GPUs with both positive and skipped row ids. Report five to eight rows separately.
+
+Compare every byte of the slot plane, both token entries, tail keys, both position layouts, untouched rows and padding against CPU copies. The confirmation covers both widths, reversed slots and skipped rows, with 0–32 trunk layers plus an MTP layer subject to the capacity check. The production slot and roundtrip tests also passed separately on RTX 3060, 3080, 4060 Ti and 5090 using a minimal test stream adapter.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 4.752 | 3.632 | 1.309× | 136/136 | 0 | 1.104× |
+| RTX 3080 | 3.230 | 2.105 | 1.534× | 136/136 | 0 | 1.330× |
+| RTX 4060 Ti | 3.202 | 2.303 | 1.390× | 136/136 | 0 | 1.246× |
+| RTX 5080 | 2.513 | 1.568 | 1.603× | 136/136 | 0 | 1.420× |
+| RTX 5090 | 2.704 | 1.644 | 1.645× | 136/136 | 0 | 1.470× |
+| All | 3.197 | 2.145 | 1.491× | 680/680 | 0 | 1.104× |
+
+Keys encode hidden width, sequences, trunk layers and whether every third row is inactive. This measures the restore plus working-state load only, not a whole speculative step.
+
+CUDA 12.8.93. Isolated operators from `016320005cffdffbe23c87a0277f0f85c59404f3` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. CUDA events bracket graph replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 41759 and 11 pairs. The lowest primary ratio is on RTX 3060 at `2560-4-0-1`.
+
+The one-to-four-row screen on RTX 3070, 3090, 5070 Ti and 5090 gave 5.090 to 3.215 µs, 1.583×, 312/312 at 1.05× or better, 0 slower, minimum 1.291× for extra CTAs versus 5.090 to 3.582 µs, 1.421×, 312/312 at 1.05× or better, 0 slower, minimum 1.215× for sharing the copy CTAs. A first, discarded harness exceeded the auxiliary row capacity at H=2048 with 32 trunk layers plus MTP. It failed the baseline oracle. Both reported runs enforce the production capacity bound before allocation.
+
+For 5–8 sequences the outside-interval measurement is a forced control. On RTX 4060 Ti a five-row case fell to 0.866x, which is why the patch leaves the larger path alone. The local text.cpp check used MSVC with the compatibility preinclude for GNU atomics. The first standalone state test failed to link the device registry and recording helpers. The final adapter uses the default CUDA stream, the physical SM count and no concurrent weight walk. It does not test device discovery or recording.
+
+Outside the primary interval, 5.646 to 4.427 µs, 1.276×, 617/680 at 1.05× or better, 17 slower, minimum 0.866×.
+
 ### AB. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
 - **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
   82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous
