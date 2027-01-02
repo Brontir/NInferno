@@ -6,6 +6,7 @@
 #include "core/tensor.h"
 #include "core/weight.h"
 #include "core/weight_view.h"
+#include "ninferno/ops/pruned_head_rule.h"
 #include "ninferno/ops/sampling.h"
 
 #include <cstddef>
@@ -27,8 +28,6 @@ namespace ninferno::ops {
 // order of sums ops::linear() takes at this width, so to its bits. The roundings of the three sums
 // and of their BF16 results are part of the bound (ops/pruned_head/pruned_head.cu).
 
-// The widest call, in columns: as far as it was timed.
-inline constexpr std::int32_t kPrunedHeadColumns = 32;
 // The most tokens HeadReading::suppress takes.
 inline constexpr std::int32_t kPrunedHeadSuppressed = 8;
 
@@ -40,12 +39,10 @@ struct HeadBound {
     DeviceSpan scratch;
 };
 
-// Whether a head can have one: BF16, whole groups along K, whole vectors along the rows, on a
-// device whose tensor cores take BF16. This and the bytes are the memory plan's too, which links
-// no Op.
+// Whether a head can have one on this device. This and the bytes are the memory plan's too, which
+// links no Op.
 [[nodiscard]] inline bool head_bound_supports(QType format, std::int32_t rows, std::int32_t k) {
-    return format == QType::BF16 && rows > 0 && rows % 8 == 0 && k > 0 && k % 128 == 0 &&
-           device_class().features.mma_bf16_native;
+    return head_bound_supports(format, rows, k, device_class().features.mma_bf16_native);
 }
 
 // The parts of its storage, each a multiple of 256 bytes.
@@ -59,7 +56,7 @@ struct HeadBoundBytes {
 
 [[nodiscard]] inline WeightGeometry head_copy_geometry(std::int32_t rows, std::int32_t k) {
     const std::uint64_t shape[]{static_cast<std::uint64_t>(rows), static_cast<std::uint64_t>(k)};
-    return weight_geometry(QType::Q6_G64_FP16, QuantLayout::RowSplit, shape);
+    return weight_geometry(kHeadCopyFormat, QuantLayout::RowSplit, shape);
 }
 
 // The rows' sixteens, whose best rows the scratch holds, in whole 16-byte vectors.

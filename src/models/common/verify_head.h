@@ -3,6 +3,7 @@
 #include "core/arena.h"
 #include "core/cuda_stream.h"
 #include "core/device.h"
+#include "core/device_class.h"
 #include "core/tensor.h"
 #include "core/weight.h"
 #include "ninferno/ops/pruned_head.h"
@@ -17,11 +18,8 @@ namespace ninferno::models {
 // that its kernels cost what it saves in reading. Whole pages of the driver's.
 [[nodiscard]] inline std::size_t verify_head_bound_bytes(QType format, std::int32_t rows,
                                                          std::int32_t k) {
-    // Three fifths of the head's bytes less are read, for four kernels more: 15 to 20 us on an RTX
-    // 5090, in which it reads 55 MB of a head.
-    constexpr std::size_t kSmallestHead = std::size_t{64} << 20;
-    constexpr std::size_t kPage         = std::size_t{2} << 20;
-    if (!ops::head_bound_supports(format, rows, k) || std::size_t{2} * rows * k < kSmallestHead) {
+    constexpr std::size_t kPage = std::size_t{2} << 20;
+    if (!ops::head_bound_pays(format, rows, k, device_class().features.mma_bf16_native)) {
         return 0;
     }
     return (ops::head_bound_bytes(rows, k).total() + kPage - 1) / kPage * kPage;

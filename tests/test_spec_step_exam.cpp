@@ -35,6 +35,7 @@
 #include "core/format_facts.h"
 #include "core/machine_facts.h"
 #include "spec/analyzer_price.h"
+#include "spec/engine_support.h"
 #include "spec/offload_price.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
@@ -169,6 +170,7 @@ const std::vector<Model>& models() {
             m.bits     = row.at("bits").get<double>();
             m.drafters = row.at("drafters").get<std::map<std::string, std::string>>();
             m.facts    = sp::parse_round_facts(row.at("facts"));
+            m.facts.prunes_head = sp::engine_family_support(m.engine).prunes_head;
             m.rows.q4  = row.value("proposal_q4", false);
             for (const auto& [mode, n] : row.at("proposal_rows").items()) {
                 m.rows.rows[mode] = n.get<std::uint64_t>();

@@ -3,7 +3,9 @@
 // made-up numbers; the facts themselves as a file states them. What the law is worth against the
 // stands' steps and rounds: tests/test_spec_step_exam.cpp. No GPU.
 #include "artifact/schema.h"
+#include "core/format_facts.h"
 #include "core/launch_facts.h"
+#include "ninferno/ops/pruned_head_rule.h"
 #include "spec/artifact_round_facts.h"
 #include "spec/manifest.h"
 #include "spec/moe_spread.h"
@@ -132,6 +134,50 @@ int main() {
         expect(near(*prices.matrices(1), one->matrices), "the matrices alone");
         expect(!prices.plain(0) && prices.plain(64) && !prices.plain(65),
                "priced to the widest token column");
+    }
+    // A BF16 output head of an engine whose verify leaves rows out (ops::head_prunes): a round of
+    // up to kPrunedHeadColumns rows reads the head's copy, a wider one, a plain step and a drafter
+    // the head. So do an engine without it, an architecture without BF16 products, another format
+    // and a head too small to have a copy.
+    {
+        sp::LinearGroup big{
+            .format = "bf16", .n = 128000, .k = 1024, .count = 1, .head = true, .a16 = true};
+        const auto round = [&](const sp::LinearGroup& read, bool prunes, const sp::CardRates& on,
+                               std::int32_t streams) {
+            sp::RoundFacts own        = facts;
+            own.target.linears.back() = own.drafters["mtp"].head->linears.back() = read;
+            own.prunes_head                                                      = prunes;
+            return sp::StepPrices(own, on).terms(config("mtp:3"), {}, streams).value().matrices;
+        };
+        const auto read = [&](const char* format, std::int32_t rows) {
+            return std::ranges::find(asked, Asked{format, big.n, big.k, rows}) != asked.end();
+        };
+        const std::string copy(ninferno::format_facts(ninferno::ops::kHeadCopyFormat).name);
+        constexpr std::int32_t kWidest = ninferno::ops::kPrunedHeadColumns;
+        static_assert(kWidest % 4 == 0);
+        asked.clear();
+        round(big, true, card, kWidest / 4);
+        expect(read(copy.c_str(), kWidest) && !read("bf16", kWidest) && read("bf16", kWidest / 4),
+               "a round of the widest verify that prunes reads the copy, its drafts the head");
+        asked.clear();
+        round(big, true, card, kWidest / 4 + 1);
+        expect(!read(copy.c_str(), kWidest + 4) && read("bf16", kWidest + 4),
+               "a wider round reads the head");
+        asked.clear();
+        round(big, false, card, 1);
+        expect(!read(copy.c_str(), 4) && read("bf16", 4), "an engine that reads every head whole");
+        asked.clear();
+        round(big, true, sp::card_rates(75, 10, 1000000, 100), 1);
+        expect(!read(copy.c_str(), 4) && read("bf16", 4), "an RTX 20 has no BF16 products");
+        big.format = "gguf:Q6_K";
+        asked.clear();
+        round(big, true, card, 1);
+        expect(!read(copy.c_str(), 4) && read("gguf:Q6_K", 4), "a head that is no BF16");
+        big.format = "bf16";
+        big.n      = 8000;
+        asked.clear();
+        round(big, true, card, 1);
+        expect(!read(copy.c_str(), 4) && read("bf16", 4), "a head of 16 MB");
     }
     // The control of a recurrent layer, two matrices of a row a head: one of the small kernels
     // beside the matrices up to kControlRows rows, two matrices past them and in the exact mode.
