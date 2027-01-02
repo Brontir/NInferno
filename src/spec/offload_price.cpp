@@ -128,9 +128,10 @@ std::optional<PlainStep> plain_step_of(const Profile& p, const RoundFacts& facts
 
 // A published profile keeps its choices and what each gained, not the measurements behind them.
 // Those gains as measurements in plain steps (Profile::in_plain_steps), so that its rounds can be
-// weighed with their misses (#2700). A depth chosen for one kind of text is given to the other too:
-// its round takes the same time, and its tokens follow from what a draft of that kind is accepted
-// at. Nothing where a plain decode was measured, or no choice says what it gained.
+// weighed with their misses (#2700). Both kinds of text get both choices' depths and every
+// shallower one: its round takes what the choice's took times this card's price of the one over the
+// other, and its tokens follow from what a draft of that kind is accepted at. Nothing where a plain
+// decode was measured, or a choice does not say what it gained.
 void measure_by_choices(Profile& p) {
     if (std::ranges::any_of(p.measurements,
                             [](const auto& m) { return !m.config.enabled() && m.tokens > 0; })) {
@@ -141,6 +142,19 @@ void measure_by_choices(Profile& p) {
     };
     const std::array<const Choice*, 2> kinds = {&p.non_thinking, &p.thinking};
     if (!std::ranges::all_of(kinds, [&](const Choice* c) { return known(*c); })) { return; }
+    std::map<std::string, std::pair<SpecConfig, double>> rounds; // by label, in plain steps
+    for (const Choice* const c : kinds) {
+        const double own = c->tokens_per_round / c->speedup();
+        rounds.insert_or_assign(c->config.label(), std::pair{c->config, own});
+        const auto priced = p.round_price_one.find(c->config.label());
+        if (priced == p.round_price_one.end() || priced->second <= 0) { continue; }
+        SpecConfig shallower = c->config;
+        while (--shallower.k > 0) {
+            const auto one = p.round_price_one.find(shallower.label());
+            if (one == p.round_price_one.end()) { continue; }
+            rounds.try_emplace(shallower.label(), shallower, own * one->second / priced->second);
+        }
+    }
     const auto tokens_of = [](double accepted, int drafts) { // of a round, its drafts a chain
         double sum = 1, all = 1;
         for (int i = 0; i < drafts; ++i) { sum += all *= accepted; }
@@ -157,26 +171,19 @@ void measure_by_choices(Profile& p) {
         const bool thinks = text == &p.thinking;
         for (const char* const section : {"code", "math", "prose", "thinking"}) {
             if ((std::string_view(section) == "thinking") != thinks) { continue; }
-            Measurement plain;
-            plain.family  = section;
-            plain.tokens  = std::llround(kTokens);
-            plain.seconds = kTokens;
-            p.measurements.push_back(plain);
-            std::set<std::string> done;
-            for (const Choice* const depth : kinds) {
-                if (!done.insert(depth->config.label()).second) { continue; }
-                const Choice& c = depth->config.label() == text->config.label() ? *text : *depth;
-                const double tokens = &c == text ? c.tokens_per_round : tokens_of(low, c.config.k);
-                const double rounds = kTokens / tokens;
-                Measurement m;
-                m.config   = c.config;
-                m.family   = section;
-                m.tokens   = std::llround(kTokens);
-                m.seconds  = rounds * c.tokens_per_round / c.speedup();
-                m.rounds   = std::llround(rounds);
-                m.drafted  = std::llround(rounds * c.config.k);
-                m.accepted = std::llround(rounds * (tokens - 1));
-                p.measurements.push_back(m);
+            p.measurements.push_back(
+                {.family = section, .tokens = std::llround(kTokens), .seconds = kTokens});
+            for (const auto& [label, round] : rounds) {
+                const auto& [config, steps] = round;
+                const double tokens         = tokens_of(low, config.k);
+                const double count          = kTokens / tokens;
+                p.measurements.push_back({.config   = config,
+                                          .family   = section,
+                                          .tokens   = std::llround(kTokens),
+                                          .seconds  = count * steps,
+                                          .rounds   = std::llround(count),
+                                          .drafted  = std::llround(count * config.k),
+                                          .accepted = std::llround(count * (tokens - 1))});
             }
         }
     }

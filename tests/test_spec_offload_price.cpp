@@ -11,6 +11,7 @@
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -474,6 +475,25 @@ int main() {
                            most.thinking.config.label() == "mtp:3" &&
                            most.non_thinking.config.label() == "mtp:3",
                        "and kept where the cache holds nearly all of them");
+                expect(most.thinking.floor_tokens_per_round > 2.9 / 1.8,
+                       "the watchdog's floor has the misses of a round in it");
+                // The depths nobody published are compared by the card's price of their rounds.
+                said.round_price_one = {{"mtp:1", 1.25}, {"mtp:2", 1.45}, {"mtp:3", 1.61}};
+                std::set<std::int32_t> depths;
+                std::int32_t last = 3;
+                bool falls        = true;
+                for (int held = 99; held > 0; held -= 2) {
+                    Profile p         = said;
+                    OffloadPrice at   = nearly;
+                    at.cache_fraction = at.plain_fraction = held / 100.0;
+                    falls                = falls && price_expert_offload(p, listed, card, at);
+                    const std::int32_t k = p.thinking.config.k;
+                    falls                = falls && k <= last;
+                    last                 = k;
+                    depths.insert(k);
+                }
+                expect(falls && depths.contains(3) && depths.contains(0) && depths.size() > 2,
+                       "fewer experts in the cache, fewer drafts, and none in the end");
             }
             const auto plain = [](const Profile& p) {
                 double s = 0;
