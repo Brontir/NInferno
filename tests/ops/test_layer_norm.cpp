@@ -202,6 +202,12 @@ int main() {
     // registered width rather than adding a fictitious model shape.
     failures += run_case("layer_norm unaligned [1152,7]", 7, 3202U, false, true);
 
+    // Shifted affine rows, half stripes, both register budgets and the upper boundary.
+    for (const int width : {128, 384, 768, 896, 1280, 1664, 1920, 2048, 2176}) {
+        const auto label = "layer_norm affine " + std::to_string(width);
+        failures += run_case(label.c_str(), 127, 3781U + width, false, true, width);
+    }
+
     // Check equal-count and ragged trees, including both sides of the exact count bound.
     for (const int width : {31, 32, 1024, 1185, 2688, 4608, 8192, 8224}) {
         const std::string label = "layer_norm general width " + std::to_string(width);

@@ -1190,6 +1190,12 @@ The screen showed no benefit on the existing short full-width path, nor on tripl
 
 Measured against 81784a18b on generated inputs. All / 2.039 / 1.797 / 1.135× / 772/885 / 15 / 0.928× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). At H=2304 above eight tokens the active subset measured 1.192× across 80 cases, minimum 1.001×. The table includes boundary losses. This is a kernel result, with no estimate of hit frequency.
 
+### Bound the shifted affine Welford path by active input stripes
+
+The shifted affine path used in the Qwen and Gemma vision towers still has a dynamic count merge, a second read of X and dependent weight loads. Reuse the bounded tree with Shift enabled, selecting an unroll budget from active stripes. Expect at least 5% paired speedup on multiple families where D is a multiple of 128, at most 8192 and outside the 1152 warp route. Check all BF16 outputs against the original dynamic tree, including 128-wide half stripes.
+
+Measured against 09c65fda6 on generated inputs. All / 4.985 / 3.991 / 1.249× / 1331/1350 / 0 / 1.000× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The exploration also tried 16 and 32 live stripes. At width 4608 and 259 rows this fell to 0.71× on a 3080. Keep more than eight stripes on the dynamic path. This table uses a fresh confirmation matrix after imposing the cap.
+
 ### Keep two logical workers per lane in Gemma 4 vision residual normalization
 
 - **Prediction before timing on 0d77e5400.** Keep the eight original

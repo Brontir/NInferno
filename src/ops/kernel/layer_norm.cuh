@@ -128,6 +128,13 @@ layer_norm_bounded_row(const __nv_bfloat16* x, const __nv_bfloat16* weight, __nv
 }
 
 template <int Block, int Values>
+__global__ void layer_norm_affine_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
+                                         const __nv_bfloat16* bias, __nv_bfloat16* out, int d,
+                                         float eps) {
+    layer_norm_bounded_row<Block, Values, true>(x, weight, out, d, eps, bias);
+}
+
+template <int Block, int Values>
 __global__ void layer_norm_unshifted_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
                                             __nv_bfloat16* out, int d, float eps) {
     layer_norm_bounded_row<Block, Values, false>(x, weight, out, d, eps, nullptr);
