@@ -451,6 +451,66 @@ void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor&
     CUDA_CHECK(cudaGetLastError());
 }
 
+namespace {
+struct PromptRoots {
+    int length, origin, previous, older, slot, ngram;
+    int *ids, *positions, *rope;
+    int delta;
+    int* publish;
+    int *context, *home, *committed;
+};
+
+template <int N>
+struct PromptPacket {
+    int words[N];
+};
+
+template <int N>
+__global__ void stage_prompt(const __grid_constant__ PromptPacket<N> packet, PromptRoots a) {
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= a.length) return;
+    if (t == 0) {
+        *a.home      = a.slot;
+        *a.committed = a.length;
+        if (a.publish) *a.publish = a.delta;
+    }
+    const int id   = packet.words[t];
+    a.ids[t]       = id;
+    a.positions[t] = t + a.origin;
+    if (a.rope) a.rope[t] = t + a.origin + a.delta;
+    int* row = a.context + t * a.ngram;
+    row[0]   = id;
+    row[1]   = t ? packet.words[t - 1] : a.previous;
+    if (a.ngram == 3) row[2] = t >= 2 ? packet.words[t - 2] : t ? a.previous : a.older;
+}
+
+template <int N>
+void enqueue_prompt(const int* source, PromptRoots a, cudaStream_t stream) {
+    PromptPacket<N> packet{};
+    std::copy_n(source, a.length, packet.words);
+    stage_prompt<<<(a.length + 255) / 256, 256, 0, stream>>>(packet, a);
+    CUDA_CHECK(cudaGetLastError());
+}
+} // namespace
+
+void qwen4_stage_prompt(const int* source, int length, int origin, int previous, int older,
+                        int slot, int ngram, int* ids, int* positions, int* rope, int delta,
+                        int* publish, int* context, int* home, int* committed,
+                        cudaStream_t stream) {
+    const PromptRoots a{length,    origin, previous, older,   slot,    ngram, ids,
+                        positions, rope,   delta,    publish, context, home,  committed};
+    if (length < 1 || length > 768 || (ngram != 2 && ngram != 3))
+        throw std::invalid_argument("Qwen4 prompt packet shape");
+    if (length <= 32)
+        enqueue_prompt<32>(source, a, stream);
+    else if (length <= 128)
+        enqueue_prompt<128>(source, a, stream);
+    else if (length <= 512)
+        enqueue_prompt<512>(source, a, stream);
+    else
+        enqueue_prompt<768>(source, a, stream);
+}
+
 void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream) {
     const bool half = residual.dtype == DType::FP16;
     if ((residual.dtype != DType::FP32 && !half) || out.dtype != DType::BF16 ||

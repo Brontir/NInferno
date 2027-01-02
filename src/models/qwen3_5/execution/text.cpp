@@ -2436,7 +2436,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
     } else if (text_kv_base_ == 0) {
         rope_delta_ = 0;
     }
-    ops::set_i32_scalar(io_.rope_delta, rope_delta_, s);
+    if (!config_.qwen4 || multimodal) ops::set_i32_scalar(io_.rope_delta, rope_delta_, s);
 
     // Prefix-append prefill continues an existing cache: positions are absolute (start at the
     // resident length) and KV/GDN state is not reset. For a reset prefill base == 0.
@@ -2498,6 +2498,8 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
         cut_prefill_parts(prompt_t0, len);
         nvtx::ScopedRange chunk_range(nvtx::Name::PrefillChunk, nvtx::Category::Prefill,
                                       static_cast<std::uint64_t>(len));
+        bool packet  = false;
+        int previous = -1, older = -1;
         if (config_.qwen4) {
             // The n-gram contexts of the chunk's columns from the prompt's tokens (the tokens
             // before the cache base come from the full prompt). --host-table disk starts reading
@@ -2509,6 +2511,16 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
             const long long origin =
                 multimodal != nullptr || text_prefill != nullptr ? base_i + t0 : t0;
             const int ngram = parameters_.qwen4->ple_hash.ngram;
+            packet = !multimodal && len <= 768 && (ngram == 2 || ngram == 3) && q4_state_ &&
+                     !q4_state_->engram && origin >= 0 &&
+                     origin + len <= static_cast<long long>(all.size()) &&
+                     all.data() + origin == ids.data() + t0 &&
+                     std::none_of(prefill_parts_.begin(), prefill_parts_.end(),
+                                  [](const PrefillPart& p) { return p.state >= 0; });
+            if (packet) {
+                previous = origin ? all[origin - 1] : -1;
+                older    = origin > 1 ? all[origin - 2] : -1;
+            }
             ple_context_host.assign(static_cast<std::size_t>(ngram) * len, -1);
             for (int j = 0; j < len; ++j) {
                 for (int back = 0; back < ngram; ++back) {
@@ -2566,12 +2578,31 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 work_, config_, len, rope_axes,
                 static_cast<std::int32_t>(local_scatter_indices.size()));
             Tensor ids_device = roots.ids;
-            copy_from_host(ids.data() + t0, ids_device, s);
-
             Tensor positions = roots.positions;
-            ops::fill_i32_positions(positions, base_i + t0, s);
-
             Tensor rope_positions = positions;
+            Tensor prompt_context, prompt_home, prompt_count;
+            if (t0 == 0 && !packet && config_.qwen4 && !multimodal)
+                ops::set_i32_scalar(io_.rope_delta, rope_delta_, s);
+            if (packet) {
+                // All prompt allocations still have chunk lifetime. Reserve the same
+                // three aligned buffers before embedding so its IDs share this launch.
+                const int ngram = parameters_.qwen4->ple_hash.ngram;
+                prompt_context  = work_.alloc(DType::I32, {ngram * len});
+                prompt_home     = work_.alloc(DType::I32, {1});
+                prompt_count    = work_.alloc(DType::I32, {1});
+                if (rope_delta_) rope_positions = roots.rope_positions;
+                qwen4_stage_prompt(
+                    ids.data() + t0, len, base_i + t0, previous, older,
+                    linear_state_destination_slot_, ngram, static_cast<int*>(ids_device.data),
+                    static_cast<int*>(positions.data),
+                    rope_delta_ ? static_cast<int*>(rope_positions.data) : nullptr, rope_delta_,
+                    t0 == 0 ? static_cast<int*>(io_.rope_delta.data) : nullptr,
+                    static_cast<int*>(prompt_context.data), static_cast<int*>(prompt_home.data),
+                    static_cast<int*>(prompt_count.data), s);
+            } else {
+                copy_from_host(ids.data() + t0, ids_device, s);
+                ops::fill_i32_positions(positions, base_i + t0, s);
+            }
             std::vector<std::int32_t> rope_positions_host;
             if (multimodal != nullptr) {
                 rope_positions = roots.rope_positions;
@@ -2584,7 +2615,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                                 rope_positions_host.data() + static_cast<std::size_t>(axis) * len);
                 }
                 copy_from_host(rope_positions_host.data(), rope_positions, s);
-            } else if (rope_delta_ != 0) {
+            } else if (!packet && rope_delta_ != 0) {
                 rope_positions = roots.rope_positions;
                 ops::offset_i32_positions(positions, io_.rope_delta, rope_positions, s);
             }
@@ -2615,8 +2646,8 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                             : xf;
             if (config_.qwen4) {
                 const int ngram = parameters_.qwen4->ple_hash.ngram;
-                Tensor context  = work_.alloc(DType::I32, {ngram * len});
-                copy_from_host(ple_context_host.data(), context, s);
+                Tensor context  = packet ? prompt_context : work_.alloc(DType::I32, {ngram * len});
+                if (!packet) { copy_from_host(ple_context_host.data(), context, s); }
                 auto& q4state = q4_state();
                 if (q4state.conv_history.data == nullptr) {
                     throw std::logic_error("Qwen4 PLE state is not bound to this program");
@@ -2633,8 +2664,8 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 }
                 // The sequence's token history and QSA tails from its slot (a restored or
                 // continued state brings its own), back after the chunk's commit.
-                Tensor state_slot = work_.alloc(DType::I32, {1});
-                ops::set_i32_scalar(state_slot, linear_state_destination_slot_, s);
+                Tensor state_slot = packet ? prompt_home : work_.alloc(DType::I32, {1});
+                if (!packet) { ops::set_i32_scalar(state_slot, linear_state_destination_slot_, s); }
                 const auto state_rows = qwen4_qsa_rows(len);
                 const auto* slot_ptr  = static_cast<const std::int32_t*>(state_slot.data);
                 qwen4_state_load(q4_state(), slot_ptr, state_rows.rows.table_rows, 1, s);
@@ -2651,8 +2682,8 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 call.rows_per_sequence = len;
                 call.sequences         = 1;
                 ple_committed_host     = len;
-                Tensor committed       = work_.alloc(DType::I32, {1});
-                copy_from_host(&ple_committed_host, committed, s);
+                Tensor committed       = packet ? prompt_count : work_.alloc(DType::I32, {1});
+                if (!packet) { copy_from_host(&ple_committed_host, committed, s); }
                 qwen4_forward(x, Phase::Prefill, tap, call, xh, &xf, &committed);
                 const std::size_t last = static_cast<std::size_t>(ngram) * (len - 1);
                 ple_token_tail[0]      = ple_context_host[last];

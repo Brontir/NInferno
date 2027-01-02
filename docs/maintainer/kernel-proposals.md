@@ -15620,6 +15620,13 @@ CUDA 12.8.93. Isolated operators from `016320005cffdffbe23c87a0277f0f85c59404f3`
 
 Screening retained the 128-thread tile with six outputs per channel. The ordered stream reduction and fused final writes gave 261.488 to 107.633 µs, 2.430×, 64/64 at 1.05× or better, 0 slower, minimum 1.276×. A three-launch version with stock partials gave 261.488 to 121.987 µs, 2.142×, 64/64 at 1.05× or better, 0 slower, minimum 1.276×. The forecast was at least 1.25×. Seven screen variants and all confirmation rows are in the kit.
 
+### First plain Qwen4 prompt launch
+
+The first proposal screen against #2971 on two RTX 5090s had 3.110× over equal zero/nonzero offsets, but only 2.776× on zero-offset plain text. Count the frequent zero case explicitly. Pass the already known delta by value, publish it with the first chunk instead of launching the standalone set, and keep later chunks as controls without that avoided launch. Predict 3.3–4.2× on first chunks. Primary on new hosts is the first plain text chunk with no offset and trigrams, 1–768 tokens including boundaries. Measure bigrams, pinned staging, later chunks and nonzero offsets too without claiming their mixture is traffic. Reject any word/canary mismatch.
+
+Measured with two RTX 5090 hosts. 9.906 to 2.717 µs, strict 3.643x across 52
+cases, floor 3.407x, 52 at or above 1.05x, 0 slower.
+
 ### Schedule all nine Qwen4 PLE planes together for cache-sized batched chains
 
 The full parent walk runs even on wide chains above 32768 channel-sequences. Move tokens alongside a nine-warp commit in that regime only if the active read and write windows plus padding fit L2. Reserve ten planes each way. Expect 10 to 25% against current dispatch. Check against the existing short-chain kernel forced on these shapes to separate scheduling from overlap. Include mixed rejected tips, null history and two entries. Keep the existing small path and any non-chain launch. Require exact agreement and at least 5% on two architectures.

@@ -93,6 +93,13 @@ void qwen4_state_store(Qwen4RuntimeState& state, const std::int32_t* slots, cons
 void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bias, Tensor& g,
                       Tensor& beta, cudaStream_t stream);
 
+
+// Plain text only. Source points to length host tokens. On the first chunk
+// also write the host delta to the persistent device word.
+void qwen4_stage_prompt(const int* source, int length, int origin, int previous, int older,
+                        int slot, int ngram, int* ids, int* positions, int* rope, int delta,
+                        int* publish, int* context, int* home, int* committed, cudaStream_t stream);
+
 // out[k, t] = BF16_RNE(residual[k, t]): the FP32 residual as the BF16 hidden the program carries.
 void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream);
 

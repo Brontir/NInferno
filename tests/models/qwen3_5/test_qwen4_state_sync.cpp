@@ -132,6 +132,20 @@ int main() {
                           << '\n';
                 return 1;
             }
+    {
+        const int ids[]{33, 44, 55};
+        auto delta = to_device_i32({0});
+        auto out   = to_device_i32(std::vector<int>(21, -1));
+        auto* p    = static_cast<int*>(out.p);
+        ex::qwen4_stage_prompt(ids, 3, 571, 22, 11, 7, 3, p, p + 3, p + 6, -9,
+                               static_cast<int*>(delta.p), p + 9, p + 18, p + 19, device.stream);
+        device.synchronize();
+        if (from_device_i32(delta, 1)[0] != -9 ||
+            from_device_i32(out, 21) != std::vector<int>{33,  44,  55, 571, 572, 573, 562,
+                                                         563, 564, 33, 22,  11,  44,  33,
+                                                         22,  55,  44, 33,  7,   3,   -1})
+            return 1;
+    }
     for (int trunk : {0, 1, 10, 16})
         for (int axes : {1, 3})
             for (bool mtp : {false, true}) {
