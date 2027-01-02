@@ -441,6 +441,8 @@ int main() {
             {
                 Profile published = profile_of();
                 published.measurements.clear();
+                Profile said      = published; // its choices with what they gained
+                published.overall = published.thinking = published.non_thinking = {};
                 OffloadPrice all{.cache_fraction = 1, .plain_fraction = 1, .streams = 8};
                 OffloadPrice some   = price;
                 some.streams        = 8;
@@ -453,8 +455,27 @@ int main() {
                 expect(whole && tenth && half && std::abs(*whole - 1) < 1e-9 && *tenth < *half &&
                            *half < 1,
                        "a start of a profile without a plain measurement has a price");
+                // One that says what its choices gained is weighed with the misses (#2700).
+                for (Choice* c : {&said.overall, &said.thinking, &said.non_thinking}) {
+                    *c = {.config           = SpecConfig::parse("mtp:3"),
+                          .drafter          = "mtp",
+                          .tok_s            = 180,
+                          .plain_tok_s      = 100,
+                          .tokens_per_round = 2.9};
+                }
+                Profile few = said, most = said;
+                OffloadPrice nearly   = some;
+                nearly.cache_fraction = nearly.plain_fraction = 0.99;
+                nearly.streams = some.streams = 1;
+                expect(price_expert_offload(few, listed, card, some) &&
+                           !few.thinking.config.enabled() && !few.non_thinking.config.enabled(),
+                       "a published drafter whose rounds miss too many experts is left out");
+                expect(price_expert_offload(most, listed, card, nearly) &&
+                           most.thinking.config.label() == "mtp:3" &&
+                           most.non_thinking.config.label() == "mtp:3",
+                       "and kept where the cache holds nearly all of them");
             }
-            const auto plain  = [](const Profile& p) {
+            const auto plain = [](const Profile& p) {
                 double s = 0;
                 for (const auto& m : p.measurements) {
                     if (!m.config.enabled()) { s += m.seconds; }
