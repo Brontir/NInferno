@@ -181,6 +181,17 @@ int main() {
     check(beside_chunk_tokens(4096, 31'000) == 4096 && beside_chunk_tokens(4096, 64'000) == 2048,
           "the chunk of an RTX 5090 or 4090 beside answers changed");
 
+    // Short prompts go one after another before a round, as long as one chunk may take together,
+    // and no answer waits longer than that for them over its whole life.
+    check(prompt_joins_next_round(26'000'000, 0, 119, 119, 26'000'000) &&
+              prompt_joins_next_round(124'000'000, 0, 20, 119, 26'000'000) &&
+              !prompt_joins_next_round(125'000'000, 0, 20, 119, 26'000'000) &&
+              prompt_joins_next_round(26'000'000, 124'000'000, 119, 119, 26'000'000) &&
+              !prompt_joins_next_round(26'000'000, 125'000'000, 119, 119, 26'000'000) &&
+              !prompt_joins_next_round(26'000'000, 0, 1200, 119, 26'000'000) &&
+              !prompt_joins_next_round(0, 0, 1, 0, 0),
+          "which prompts a round waits for changed");
+
     std::cout << (failures ? "FAIL" : "OK") << " interleave_cost\n";
     return failures ? 1 : 0;
 }

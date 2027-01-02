@@ -88,7 +88,8 @@ HfTextFiles read_hf_text_files(const artifact::Reader& reader) {
 
 std::int32_t attach_hf_text_frontend(FamilyLoad& out, const HfTextFiles& files,
                                      const EngineOptions& options, std::size_t embedding_rows,
-                                     std::string_view family, bool gemma4_vision) {
+                                     std::string_view family, bool gemma4_vision,
+                                     bool merged_patches) {
     models::qwen3_5::FrontendResources resources = hf_text_resources(files, embedding_rows, family);
     const std::size_t vocabulary                 = resources.public_token_count;
     models::qwen3_5::FrontendOptions frontend_options{
@@ -102,6 +103,7 @@ std::int32_t attach_hf_text_frontend(FamilyLoad& out, const HfTextFiles& files,
         frontend_options.vision_enabled   = true;
         frontend_options.vision_component = true;
         frontend_options.vision_style     = models::qwen3_5::VisionStyle::Gemma4;
+        frontend_options.vision_merged_patches = merged_patches;
     }
     out.make_frontend = [resources = std::move(resources),
                          frontend_options](std::uint32_t max_context) {

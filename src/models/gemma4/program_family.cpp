@@ -420,7 +420,7 @@ public:
                 throw std::invalid_argument(
                     "Gemma 4 vision: an image's patch grid must be whole pooling cells");
             }
-            if (item.patch_features != static_cast<std::size_t>(v.patch_width())) {
+            if (item.patch_features != static_cast<std::size_t>(v.patch_values())) {
                 throw std::invalid_argument(
                     "Gemma 4 vision: the image was prepared for another vision encoder");
             }

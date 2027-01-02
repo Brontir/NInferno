@@ -70,7 +70,26 @@ struct VisionLayerIds {
 struct VisionIds {
     Id patch_embedding, position_table, std_bias, std_scale, projection;
     std::vector<VisionLayerIds> layers;
+    bool unified = false;
+    std::array<Id, 7> norms{}; // kUnifiedNorms
 };
+
+// What VisionConfig::unified has beside the projections and the table, and where it goes.
+struct UnifiedNorm {
+    const char* name;
+    Tensor VisionWeights::* to;
+    bool of_patch; // [patch width], else [H]
+};
+
+constexpr std::array<UnifiedNorm, 7> kUnifiedNorms{{
+    {"vision/patch_norm", &VisionWeights::patch_norm, true},
+    {"vision/patch_norm_bias", &VisionWeights::patch_norm_bias, true},
+    {"vision/patch_embedding_bias", &VisionWeights::patch_embedding_bias, false},
+    {"vision/embedding_norm", &VisionWeights::embedding_norm, false},
+    {"vision/embedding_norm_bias", &VisionWeights::embedding_norm_bias, false},
+    {"vision/position_norm", &VisionWeights::position_norm, false},
+    {"vision/position_norm_bias", &VisionWeights::position_norm_bias, false},
+}};
 
 VisionIds demand_vision(Demands& demands, const VisionConfig& v) {
     const auto h  = static_cast<std::uint64_t>(v.hidden_size);
@@ -83,8 +102,17 @@ VisionIds demand_vision(Demands& demands, const VisionConfig& v) {
     ids.position_table = demands.direct("vision/position_table",
                                         {2 * static_cast<std::uint64_t>(v.table_size), h},
                                         QType::BF16);
-    ids.std_bias        = demands.direct("vision/std_bias", {h}, QType::BF16);
-    ids.std_scale       = demands.direct("vision/std_scale", {h}, QType::BF16);
+    ids.unified         = v.unified;
+    if (v.unified) {
+        for (std::size_t i = 0; i < kUnifiedNorms.size(); ++i) {
+            const auto width = static_cast<std::uint64_t>(v.patch_width());
+            ids.norms[i]     = demands.direct(kUnifiedNorms[i].name,
+                                              {kUnifiedNorms[i].of_patch ? width : h}, QType::BF16);
+        }
+    } else {
+        ids.std_bias  = demands.direct("vision/std_bias", {h}, QType::BF16);
+        ids.std_scale = demands.direct("vision/std_scale", {h}, QType::BF16);
+    }
     for (std::int32_t i = 0; i < v.layers; ++i) {
         const auto p = "vision/layers/" + std::to_string(i) + "/";
         VisionLayerIds l;
@@ -115,8 +143,14 @@ VisionWeights prepare_vision(const Prepare& prepare, const VisionIds& ids) {
     const auto& table = prepare.view(ids.position_table);
     w.position_table   = weight_tensor(table, {static_cast<std::int32_t>(table.shape[1]),
                                                static_cast<std::int32_t>(table.shape[0])});
-    w.std_bias         = prepare.tensor(ids.std_bias);
-    w.std_scale        = prepare.tensor(ids.std_scale);
+    if (ids.unified) {
+        for (std::size_t i = 0; i < kUnifiedNorms.size(); ++i) {
+            w.*kUnifiedNorms[i].to = prepare.tensor(ids.norms[i]);
+        }
+    } else {
+        w.std_bias  = prepare.tensor(ids.std_bias);
+        w.std_scale = prepare.tensor(ids.std_scale);
+    }
     for (const auto& l : ids.layers) {
         VisionLayer layer;
         layer.input_norm          = prepare.tensor(l.input_norm);
