@@ -1,0 +1,27 @@
+{
+  "RTX_3060": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3060 sm86 | host Intel(R) Xeon(R) CPU E5-2620 v3 @ 2.40GHz",
+    "check": "PASS independent MXFP4 packing and real GGML vec_dot comparison."
+  },
+  "RTX_5080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5080 sm120 | host Intel(R) Core(TM) Ultra 5 250K Plus",
+    "check": "PASS independent MXFP4 packing and real GGML vec_dot comparison."
+  },
+  "RTX_4060_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4060 Ti sm89 | host Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz",
+    "check": "PASS independent MXFP4 packing and real GGML vec_dot comparison."
+  },
+  "RTX_4070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4070 Ti sm89 | host Intel(R) Xeon(R) CPU E5-2673 v4 @ 2.30GHz",
+    "check": "PASS independent MXFP4 packing and real GGML vec_dot comparison."
+  },
+  "RTX_5090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5090 sm120 | host AMD EPYC 7542 32-Core Processor",
+    "check": "PASS independent MXFP4 packing and real GGML vec_dot comparison."
+  }
+}
