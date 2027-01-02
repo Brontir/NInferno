@@ -5254,6 +5254,28 @@ boundaries. Check the pre-wait loads and use only already-complete weights there
 15–45% for the pair, at risk on small cards and where PDL overlap dominates. Keep other
 projections and the long-row path unchanged.
 
+### Prune adjusted speculative tiles to eight keys inside each warp
+
+- **Regime.** Adjusted speculative partial lists of 2 through 8 entries. The standalone one-warp
+  merge left the complete CUB sort as the critical path.
+- **Counted law.** A warp starts with two keys per lane, 64 keys altogether, of which 56 can be
+  discarded. Sort two oppositely directed runs of eight per subwarp, prune each bitonic run in
+  half, exchange the top eight across the warp and store only eight entries. The same truncated
+  merge finishes the eight warp outputs in one warp. This avoids the full warp sort and the
+  serial rank election together.
+- **Prediction.** Expect 12 to 30% on full adjusted speculative partial calls at cap two, five
+  and eight. Measure singleton and wider paths separately. Use the same groups for count
+  penalties and bias.
+- **Check.** Check exact partial keys including poison, ties and tail padding, host rankings and
+  verifier states on distinct and repeated prefixes. Reproduce independently of the ordinary
+  sample tile change. Require exact results and at least 5% paired speedup on multiple GPUs in
+  the stated regime. Report slower cells and controls separately.
+- **Measured.** Confirmation on 3 GPUs gave 90.942 to 58.396 us, 1.558x paired and 1.555x
+  against the faster stock repeat. 294/294 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.381x on RTX 5090 at `248077_1_1_1_2`. Other confirmation groups
+  include raw 0.992x (52/90 slower, minimum 0.928x), singleton 1.004x (63/216 slower, minimum
+  0.895x), wide 1.031x (35/246 slower, minimum 0.978x).
+
 ### PLE gate over the token tiles chosen during speculative verification
 
 The first real-model check on RTX 3060 and 4070 Ti did not enter the one-tile variant.
