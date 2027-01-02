@@ -246,9 +246,15 @@ std::string_view duel_kernel_digest() {
 
 DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
     DuelMenu menu;
+    // Where the tile's two reads collide its rule and its lead in the scores say nothing of the
+    // call: the ranking's others stand in the duel too, the first of them however far back it
+    // scores, and the budget takes them for level. Beside a companion as well: off the tile the
+    // gates and ups of a 9B in IQ4_XS take 3.1 to 4.5 % off its rounds of 8 to 16 tokens (RTX
+    // 4090).
+    const bool collide = ring_halves_collide(problem, weight, ask.tokens);
     // Beside a companion the rounds decide about the tile (rounds_tile).
     const auto ruled = ring_verify_answer(ask, problem, weight);
-    if (followed(ruled)) return menu;
+    if (followed(ruled) && !collide) return menu;
     auto ranked = relative_shortlist(ask, problem, weight);
     // The ranking abstains (no race of this architecture, format or width): the call has the
     // route it runs without a duel, which a shape's own kernel is still to be timed against.
@@ -262,8 +268,8 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     // Q3_K on an RTX 3090). Past them none was.
     const bool scored =
         !ruled || std::ranges::find(ranked, *ruled, &RelativeCandidate::route) != ranked.end();
-    if (!scored && ask.tokens > kRingContestedTokens) return menu;
-    if (ranked.size() > 1 && scored) menu.gap = ranked[1].score - ranked[0].score;
+    if (!scored && !collide && ask.tokens > kRingContestedTokens) return menu;
+    if (ranked.size() > 1 && scored && !collide) menu.gap = ranked[1].score - ranked[0].score;
     const Route walk = evidence_route(ask, problem, weight);
     const auto add   = [&](Route r) {
         if (std::ranges::find(menu.routes, r) == menu.routes.end()) menu.routes.push_back(r);
@@ -281,12 +287,19 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
         const auto tile = ring_of(problem, weight, ask.tokens);
         if (tile && !followed(tile)) add(*tile);
     }
+    if (collide) {
+        const auto other = std::ranges::find_if(
+            ranked, [](const RelativeCandidate& c) { return c.route.family != Family::RingMma; });
+        if (other != ranked.end()) add(other->route);
+    }
     const auto& list = relative_candidates(ask, problem, weight).empty() ? kUnseen : kTrusted;
     ranked.resize(std::min(ranked.size(), list.routes));
     std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > list.span; });
     for (const auto& c : ranked) add(c.route);
     add(walk);
-    std::erase_if(menu.routes, [&](Route r) { return round_keeps_matrix(ask, walk, r); });
+    std::erase_if(menu.routes, [&](Route r) {
+        return round_keeps_matrix(ask, walk, r) && !(collide && r == ruled);
+    });
     return menu;
 }
 

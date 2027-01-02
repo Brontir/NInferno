@@ -53,6 +53,7 @@ struct HeadBoundPlanes {
     std::uint8_t* high   = nullptr;
     std::uint8_t* scales = nullptr;
     float* errors        = nullptr;
+    std::int32_t groups  = 0; // of 64 values a row, the padding's too
 };
 
 void head_bound_launch(const void* head, std::int32_t rows, std::int32_t k,
