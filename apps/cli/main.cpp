@@ -497,6 +497,9 @@ int main(int argc, char** argv) {
                                      ninferno::HostTablePlacement::Disk;
                 subject = ninferno::product::speculation_subject(cli.artifact_path, gpu,
                                                                  cli.spec_profile);
+                subject = ninferno::product::subject_by_memory(
+                    std::move(*subject), engine_options,
+                    {.given = cli.speculative, .thinking = gpu.thinks});
                 if (chosen_drafter) {
                     subject = ninferno::product::subject_of_mode(std::move(*subject), *chosen_drafter);
                 }

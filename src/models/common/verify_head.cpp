@@ -13,7 +13,11 @@ void VerifyHead::fill_bound(cudaStream_t stream) const {
 
 bool VerifyHead::project(const Tensor& hidden, Tensor& logits, const ops::HeadReading& reading,
                          const WorkspaceArena& workspace, cudaStream_t stream) const {
-    return bound_ && ops::pruned_head(hidden, head_, *bound_, logits, reading, workspace, stream);
+    return bound_ &&
+           ops::head_call(ops::HeadPhase::Verify, head_.qtype, head_.n, head_.k, hidden.ne[1],
+                          device_class().features.mma_bf16_native)
+               .bound &&
+           ops::pruned_head(hidden, head_, *bound_, logits, reading, workspace, stream);
 }
 
 bool HeadRead::project(const Tensor& hidden, Tensor& logits, float softcap,
