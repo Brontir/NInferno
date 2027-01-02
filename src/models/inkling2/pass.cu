@@ -394,6 +394,25 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         const bool stores =
             !observe && D == 128 && Dr == 16 && Hkv >= 2 && Hkv <= 16; // the prepare may
         Tensor context = tmp(Hq * D), ktaps, vtaps;
+        bool joint_kv  = false;
+        if (Hkv == 8 && D == 128 && spans.size() >= 4 && spans.size() <= 8) {
+            ops::Inkling2KvPrompt rows[8]{};
+            std::size_t count = 0;
+            for (const auto& span : spans) {
+                if (span.pieces.size() != 1 || span.columns < 8 || span.columns > 128) break;
+                rows[count++] = {conv_at(span.pieces.front(), v.slot, 0), span.columns};
+            }
+            if (count == spans.size()) {
+                if (full) {
+                    ktaps = tmp(Hkv * c_.conv_taps);
+                    vtaps = tmp(Hkv * c_.conv_taps);
+                    project(hk, L.key_taps, ktaps, work, s);
+                    project(hv, L.value_taps, vtaps, work, s);
+                }
+                joint_kv = ops::try_inkling2_joint_kv(k, L.key_conv, ktaps, vv, L.value_conv, vtaps,
+                                                      {rows, count}, s);
+            }
+        }
         for (const Span& span : spans) {
             const std::int32_t m = span.columns, T = span.row_tokens, batch = m / T;
             // The span's columns of t, [width, heads, m].
@@ -412,10 +431,13 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                 c_.qk_clip,         c_.rel_clip, c_.rms_norm_eps,        c_.log_scale_alpha,
                 c_.log_scale_floor, full,        append ? &kv : nullptr, T};
             const Piece& all = span.pieces.front();
-            if (span.pieces.size() > 1 ||
-                !ops::try_inkling2_conv_prepare(
-                    q3, k3, v3, r3, L.query_clip, L.relative_clip, at, prep, T, L.key_conv,
-                    L.value_conv, conv_at(all, v.slot, 0), conv_at(all, v.slot, KV), s)) {
+            if (joint_kv) {
+                ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip, at,
+                                                prep, s);
+            } else if (span.pieces.size() > 1 ||
+                       !ops::try_inkling2_conv_prepare(
+                           q3, k3, v3, r3, L.query_clip, L.relative_clip, at, prep, T, L.key_conv,
+                           L.value_conv, conv_at(all, v.slot, 0), conv_at(all, v.slot, KV), s)) {
                 if (full && ktaps.data == nullptr) {
                     ktaps = tmp(Hkv * c_.conv_taps), vtaps = tmp(Hkv * c_.conv_taps);
                     project(hk, L.key_taps, ktaps, work, s);

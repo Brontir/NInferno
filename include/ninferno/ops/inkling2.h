@@ -142,6 +142,23 @@ void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key
                         const Inkling2ConvState& value_state, std::int32_t heads,
                         cudaStream_t stream);
 
+/// A single-piece prompt. state covers 2048 consecutive channels
+/// per history row, keys first. The position and slot pointers are
+/// already those of the prompt. Histories of all prompts are disjoint.
+struct Inkling2KvPrompt {
+    Inkling2ConvState state;
+    std::int32_t columns;
+};
+
+/// The paired convolutions of consecutive prompt segments on packed
+/// BF16 [1024,sum(columns)] projections, eight heads, no padding.
+/// Returns false without writing any output for unsupported groups.
+[[nodiscard]] bool try_inkling2_joint_kv(Tensor& key, const Tensor& key_weight,
+                                         const Tensor& key_taps, Tensor& value,
+                                         const Tensor& value_weight, const Tensor& value_taps,
+                                         std::span<const Inkling2KvPrompt> prompts,
+                                         cudaStream_t stream);
+
 /**
  * Op: loop controller update (graph::control), the elementwise half after the low-rank pair.
  *
