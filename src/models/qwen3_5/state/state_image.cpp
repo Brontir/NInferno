@@ -557,9 +557,24 @@ TransferWork state_image_transfer_work(const StateImageHostLayout& layout,
         }
         return 2;
     }();
-    std::uint64_t operations =
-        linear_commands + 1ULL +
-        (layout.spec.dflash_local ? 2ULL * layout.spec.dflash_local->layers : 0ULL);
+    // Nominal host image commands for the regular interleaved
+    // device layout. A partial integer plane has two independent
+    // boxes, one for codes and one for the G64 scales.
+    const std::uint64_t local_commands = [&]() -> std::uint64_t {
+        if (!layout.spec.dflash_local || frontier == 0) return 0;
+        const auto& d      = *layout.spec.dflash_local;
+        const auto width   = layout.dflash_local_layer_bytes;
+        const bool grouped = d.layers > 1 && width > 0 && layout.spec.linear.slot_count > 0 &&
+                             width <= std::numeric_limits<std::int32_t>::max() /
+                                          std::size_t(layout.spec.linear.slot_count);
+        if (!d.int8 || !frontier || *frontier >= d.capacity) return grouped ? 2 : 2ULL * d.layers;
+        const auto pitch    = std::size_t(padded_dflash_capacity(d.capacity)) * d.head_dim;
+        const auto commands = [&](std::size_t row) {
+            return grouped && row && width % row == 0 ? 2ULL : 2ULL * d.layers;
+        };
+        return commands(pitch) + commands(pitch / 32);
+    }();
+    std::uint64_t operations = linear_commands + 1ULL + local_commands;
     if (layout.history) {
         payload =
             checked_add(payload, layout.history->bytes, "StateImage transfer payload overflow");
@@ -1072,6 +1087,83 @@ const CyclicKVCache* StateImageDevicePool::dflash_local() const noexcept {
     return dflash_local_ ? &*dflash_local_ : nullptr;
 }
 
+namespace {
+
+struct LocalSpan {
+    std::uint8_t* first;
+    std::size_t width, pitch, layers;
+};
+
+// The ordinary DFlash layout interleaves K and V with equal
+// slot widths. Prove the pitch from the actual views before
+// grouping operations across all layers. Leave custom layouts alone.
+std::optional<LocalSpan> local_span(const CyclicKVCache& cache, int slot) {
+    const std::size_t layers = cache.layer_count();
+    if (layers < 2) return std::nullopt;
+    const auto plane = cache.layer_view(0).k;
+    const auto pitch = plane.bytes();
+    const auto first = plane.slice(3, slot, 1);
+    const auto width = first.bytes();
+    if (pitch > std::numeric_limits<std::int32_t>::max() || pitch < width) return std::nullopt;
+    const auto begin = reinterpret_cast<std::uintptr_t>(plane.data);
+    for (std::size_t i = 0; i < layers; i++) {
+        const auto view = cache.layer_view(static_cast<std::uint32_t>(i));
+        if (reinterpret_cast<std::uintptr_t>(view.k.data) != begin + 2 * i * pitch ||
+            reinterpret_cast<std::uintptr_t>(view.v.data) != begin + (2 * i + 1) * pitch)
+            return std::nullopt;
+    }
+
+    return LocalSpan{static_cast<std::uint8_t*>(first.data), width, pitch, layers};
+}
+
+bool fill_local_planes(const CyclicKVCache& cache, int slot, unsigned char value,
+                       cudaStream_t stream) {
+    const auto span = local_span(cache, slot);
+    if (!span) return false;
+    const auto [first, width, pitch, layers] = *span;
+    if (width == pitch) {
+        CUDA_CHECK(cudaMemsetAsync(first, value, width * 2 * layers, stream));
+    } else {
+        CUDA_CHECK(cudaMemset2DAsync(first, pitch, value, width, 2 * layers, stream));
+    }
+    return true;
+}
+
+// The device interleaves K and V at each layer. The host stacks
+// every K layer, then every V. A pitched CUDA volume describes a
+// box exactly iff both layer strides are whole rows. Int8 codes can
+// fail this condition even when their separate scales satisfy it.
+void transfer_local(const LocalSpan& span, const void* host_plane, bool value,
+                    std::span<const CyclicKVCache::Box> boxes, cudaMemcpyKind kind,
+                    cudaStream_t stream) {
+    const auto [first, width, pitch, layers] = span;
+    auto* device                             = first + (value ? pitch : 0);
+    auto* host        = static_cast<std::uint8_t*>(const_cast<void*>(host_plane));
+    const auto stride = 2 * pitch;
+    const bool upload = kind == cudaMemcpyHostToDevice;
+    for (const auto& box : boxes) {
+        if (width % box.pitch || stride % box.pitch) {
+            for (std::size_t i = 0; i < layers; ++i) {
+                auto* d = device + i * stride;
+                auto* h = host + i * width;
+                copy_boxes(upload ? d : h, upload ? h : d, {&box, 1}, kind, stream);
+            }
+            continue;
+        }
+        const auto d =
+            make_cudaPitchedPtr(device + box.offset, box.pitch, box.pitch, stride / box.pitch);
+        const auto h =
+            make_cudaPitchedPtr(host + box.offset, box.pitch, box.pitch, width / box.pitch);
+        const cudaMemcpy3DParms params{.srcPtr = upload ? h : d,
+                                       .dstPtr = upload ? d : h,
+                                       .extent = make_cudaExtent(box.width, box.height, layers),
+                                       .kind   = kind};
+        CUDA_CHECK(cudaMemcpy3DAsync(&params, stream));
+    }
+}
+
+} // namespace
+
 void StateImageDevicePool::zero_slot(std::int32_t slot, cudaStream_t stream) {
     fill_slot(slot, 0, stream);
 }
@@ -1102,7 +1194,7 @@ void StateImageDevicePool::fill_slot(std::int32_t slot, unsigned char value, cud
         const Tensor part = history_.slice(2, slot, 1);
         CUDA_CHECK(cudaMemsetAsync(part.data, value, part.bytes(), stream));
     }
-    if (dflash_local_) {
+    if (dflash_local_ && !fill_local_planes(*dflash_local_, slot, value, stream)) {
         for (std::uint32_t layer = 0; layer < dflash_local_->layer_count(); ++layer) {
             const CyclicKVCacheLayerView view = dflash_local_->layer_view(layer);
             const Tensor k                    = view.k.slice(3, slot, 1);
@@ -1215,16 +1307,26 @@ void StateImageDevicePool::copy_to_host(std::int32_t source, HostStateImageView 
     }
     if (dflash_local_) {
         const auto boxes = dflash_local_->live_boxes(frontier);
-        for (std::uint32_t layer = 0; layer < dflash_local_->layer_count(); ++layer) {
-            const CyclicKVCacheLayerView view = dflash_local_->layer_view(layer);
-            const auto keep = [&](const LayoutRegion& region, const Tensor& plane) {
-                copy_boxes(
-                    byte_offset(destination.data,
-                                region.offset + layer * host_layout_.dflash_local_layer_bytes),
-                    plane.slice(3, source, 1).data, boxes, cudaMemcpyDeviceToHost, stream);
+        const auto span  = local_span(*dflash_local_, source);
+        if (span && span->width == host_layout_.dflash_local_layer_bytes) {
+            const auto group = [&](const LayoutRegion& region, bool value) {
+                transfer_local(*span, byte_offset(destination.data, region.offset), value, boxes,
+                               cudaMemcpyDeviceToHost, stream);
             };
-            keep(*host_layout_.dflash_local_k, view.k);
-            keep(*host_layout_.dflash_local_v, view.v);
+            group(*host_layout_.dflash_local_k, false);
+            group(*host_layout_.dflash_local_v, true);
+        } else {
+            for (std::uint32_t layer = 0; layer < dflash_local_->layer_count(); ++layer) {
+                const CyclicKVCacheLayerView view = dflash_local_->layer_view(layer);
+                const auto keep = [&](const LayoutRegion& region, const Tensor& plane) {
+                    copy_boxes(
+                        byte_offset(destination.data,
+                                    region.offset + layer * host_layout_.dflash_local_layer_bytes),
+                        plane.slice(3, source, 1).data, boxes, cudaMemcpyDeviceToHost, stream);
+                };
+                keep(*host_layout_.dflash_local_k, view.k);
+                keep(*host_layout_.dflash_local_v, view.v);
+            }
         }
     }
     for (std::size_t group = 0; group < rings_.size(); ++group) {
@@ -1268,17 +1370,27 @@ void StateImageDevicePool::copy_from_host(HostStateImageConstView source, std::i
     }
     if (dflash_local_) {
         const auto boxes = dflash_local_->live_boxes(frontier);
-        for (std::uint32_t layer = 0; layer < dflash_local_->layer_count(); ++layer) {
-            const CyclicKVCacheLayerView view = dflash_local_->layer_view(layer);
-            const auto give = [&](const LayoutRegion& region, const Tensor& plane) {
-                copy_boxes(
-                    plane.slice(3, destination, 1).data,
-                    byte_offset(source.data,
-                                region.offset + layer * host_layout_.dflash_local_layer_bytes),
-                    boxes, cudaMemcpyHostToDevice, stream);
+        const auto span  = local_span(*dflash_local_, destination);
+        if (span && span->width == host_layout_.dflash_local_layer_bytes) {
+            const auto group = [&](const LayoutRegion& region, bool value) {
+                transfer_local(*span, byte_offset(source.data, region.offset), value, boxes,
+                               cudaMemcpyHostToDevice, stream);
             };
-            give(*host_layout_.dflash_local_k, view.k);
-            give(*host_layout_.dflash_local_v, view.v);
+            group(*host_layout_.dflash_local_k, false);
+            group(*host_layout_.dflash_local_v, true);
+        } else {
+            for (std::uint32_t layer = 0; layer < dflash_local_->layer_count(); ++layer) {
+                const CyclicKVCacheLayerView view = dflash_local_->layer_view(layer);
+                const auto give = [&](const LayoutRegion& region, const Tensor& plane) {
+                    copy_boxes(
+                        plane.slice(3, destination, 1).data,
+                        byte_offset(source.data,
+                                    region.offset + layer * host_layout_.dflash_local_layer_bytes),
+                        boxes, cudaMemcpyHostToDevice, stream);
+                };
+                give(*host_layout_.dflash_local_k, view.k);
+                give(*host_layout_.dflash_local_v, view.v);
+            }
         }
     }
     for (std::size_t group = 0; group < rings_.size(); ++group) {

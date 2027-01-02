@@ -841,6 +841,28 @@ void test_dflash_live_rows(ninferno::DeviceContext& device, bool int8) {
     q36::StateImageDevicePool pool({arena.base(), arena.capacity()}, layout);
     q36::HostStatePool host(layout.host, 1);
     const auto key          = host.allocate().value();
+    // Exercise the middle slot, including unused rows and scales.
+    fill_slot(pool, 0, 0x24, device.stream);
+    fill_slot(pool, 2, 0x45, device.stream);
+    pool.fill_slot(1, 0x97, device.stream);
+    device.synchronize();
+    for (std::uint32_t i = 0; i < pool.dflash_local()->layer_count(); i++) {
+        const auto view = pool.dflash_local()->layer_view(i);
+        expect_bytes(view.k.slice(3, 1, 1), 0x97, "DFlash local K reset");
+        expect_bytes(view.v.slice(3, 1, 1), 0x97, "DFlash local V reset");
+    }
+    pool.zero_slot(1, device.stream);
+    device.synchronize();
+    expect_zero_slot(pool, 1, "DFlash slot cleared");
+    expect_slot(pool, 0, 0x24, "DFlash preceding slot remains intact");
+    expect_slot(pool, 2, 0x45, "DFlash following slot remains intact");
+    for (const std::uint32_t frontier : {0U, 1U, 17U, 64U, 99U, 100U, 350U}) {
+        // Three heads leave a fractional pitch for the int8 codes.
+        const auto commands = frontier == 0 ? 0U : int8 && frontier < kCapacity ? 6U : 2U;
+        expect(q36::state_image_transfer_work(layout.host, frontier).copy_operations ==
+                   1U + commands,
+               "DFlash local DMA count");
+    }
     const std::size_t rows  = pool.dflash_local()->padded_capacity();
     const std::size_t codes = kDim * (int8 ? 1 : 2), scales = int8 ? kDim / 64 * 2 : 0;
     const auto check = [&](std::int32_t slot, std::uint32_t live, std::string_view label) {

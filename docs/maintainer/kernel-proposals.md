@@ -114,6 +114,47 @@ The branch test `tests/models/qwen3_5/test_mtp_prompt.cpp` passed as a standalon
   include large 1.000x paired and 0.994x strict (602/850 slower, minimum 0.919x), tail 1.000x
   paired and 0.993x strict (547/780 slower, minimum 0.926x).
 
+### Reset the sliding drafter's occupied slot across every layer
+
+- **Regime.** Qwen StateStore reserve_reset and reset of a DFlash
+  state image zero a K and V slot per layer, including all cached
+  padding. The planner interleaves planes of a fixed layer size.
+- **Prediction.** Verify the device-only planes are regular, then
+  issue one pitched fill. Include one-slot contiguous and multiple
+  slots with untouched data. Target 3× on the smaller two-head
+  image, expect less on DFlash2 eight-head planes. Measure full
+  request to completion, including validation, using eager submits.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean of at least 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+
+- **Confirmation.** Recheck both small and large D128 planes
+  with Tensor-level slicing and neighboring slots. Use odd
+  lane counts and a displaced first layer. Keep a generic
+  fallback for nonuniform layer strides and oversized pitches.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  1.431x, 70/80 at 1.05x or better, 9 below 1.0x, minimum 0.992x. The weakest cell was RTX 4060 Ti integer4096 K=8, rows=1.
+- **Scope.** The 3× target was missed. For smaller two-head images,
+  1.691x, 40/40 at 1.05x or better, 0 below 1.0x, minimum 1.195x. Eight heads yielded 1.210x, 30/40 at 1.05x or better, 9 below 1.0x, minimum 0.992x.
+  The separate mapped checkpoint experiment lost too much at longer
+  frontiers. The proposed host path keeps the CUDA copy engine.
+- **Host checkpoint transfer.** The rejected mapped path lost on
+  wider frontiers. Instead use the current packed host planes
+  as depth slices for pitched CUDA copies. Require uniform
+  device and host strides. For split planes use this only
+  for integral slices and retain the original DMA for the
+  other plane. Include larger frontiers, and full planes.
+
+- **Confirmation.** Reuse the proven K/V pitch for saves and
+  restores as well. Test integral layers and split integer planes
+  with a nonintegral code stride. Verify the untouched ranges
+  at new checkpoint frontiers, including a full ring and
+  unaligned widths. Include both host pin methods.
+- **Measured.** Across both directions and both pin methods,
+  1.136x, 172/360 at 1.05x or better, 8 below 1.0x, minimum 0.986x. At live frontiers through 128 rows, 1.262x, 150/180 at 1.05x or better, 0 below 1.0x, minimum 1.003x.
+  Full and larger partial transfers together gave 1.021x, 22/180 at 1.05x or better, 8 below 1.0x, minimum 0.986x.
+
 ### Spread short BF16 batch appends below half a wave
 
 - **Regime.** D256 BF16 batch append, >=8 token heads per sequence and <=1 per SM across the batch. The gap map has no isolated row for this attention-side
