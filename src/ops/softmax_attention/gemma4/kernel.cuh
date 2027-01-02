@@ -1738,9 +1738,8 @@ struct Gemma4CombineForm {
 };
 
 inline constexpr Gemma4CombineForm kGemma4CombineForms[] = {
-    // A compact merge carries the same eight chains on two warps. Four
-    // feature vectors per warp suffice for the entire small grid.
-    {2, 4, 80},
+    // The eight one-term chains fit in a warp without shared staging.
+    {1, 8, 88},
     {4, 12, 88},
     {4, 16, 104},
     {8, 16, 104},
@@ -1835,6 +1834,45 @@ __maxnreg__(Registers) void gemma4_attention_combine_kernel(const Gemma4Attentio
     // Launched as the attention grid's dependent (where the device has PDL): the partials are its
     // output. What stands above is the call's own input, which that grid has read itself.
     pdl::wait_for_dependencies();
+
+    // With at most eight splits each of the eight independent
+    // chains has zero or one term. Load and fold the entire stripe
+    // in the same warp. Preserve both FP32 roundings per term.
+    if constexpr (Warps == 1) {
+        static_assert(Batch == 8);
+        const auto stat   = first_row + lane * split_stride;
+        const float peak  = lane < active ? args.partial_m[stat] : NegInf;
+        const float count = lane < active ? args.partial_l[stat] : 0.f;
+        float4 x[8]{};
+#pragma unroll
+        for (int j = 0; j < 8; ++j)
+            if (j < active && in_head)
+                x[j] = *reinterpret_cast<const float4*>(
+                    args.partial_acc + (first_row + j * split_stride) * D + feature);
+        const float top    = warp_max(peak);
+        const float weight = peak == NegInf ? 0.f : exp2_approx(peak - top);
+        float4 sum{};
+        float total = 0.f;
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const float w = __shfl_sync(kFullWarpMask, weight, j);
+            const float l = __shfl_sync(kFullWarpMask, count, j);
+            total += __fmaf_rn(w, l, 0.f);
+            sum.x += __fmaf_rn(w, x[j].x, 0.f);
+            sum.y += __fmaf_rn(w, x[j].y, 0.f);
+            sum.z += __fmaf_rn(w, x[j].z, 0.f);
+            sum.w += __fmaf_rn(w, x[j].w, 0.f);
+        }
+        if (args.sinks) total += exp2_approx(args.sinks[head] * kLog2E - top);
+        const float inv = 1.f / total;
+        if (in_head) {
+            auto* dst =
+                row_.out + (static_cast<std::int64_t>(token) * args.q_heads + head) * D + feature;
+            store_vec(dst, make_uint2(pack_bf16x2(sum.x * inv, sum.y * inv),
+                                      pack_bf16x2(sum.z * inv, sum.w * inv)));
+        }
+        return;
+    }
 
     // This warp's first Batch splits: every load in flight together.
     const std::int64_t warp_row  = first_row + warp * split_stride; // of split i: + i * warp_step
