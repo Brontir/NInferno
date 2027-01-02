@@ -11934,6 +11934,25 @@ invariant profile bypasses it. No model throughput was measured.
 - On our boards (decision 404): 1 to 2 us less a call on an RTX 3090 and 4090. On an RTX 5090 one
   to three tokens gain nothing, four lose, and two served chats lost 0.6 %. Kept on RTX 30 and 40.
 
+### Require three selection waves before using the compact QSA radix CTA
+
+- **Regime.** SM80+ 513 to 2048 complete pools. The current score tile must contain at least three rows per SM across its sequence batch. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_qsa/index.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The two-wave version lost 7.2 percent on a partially live grid at the threshold. Give the same 256-thread selector a third wave to offset that tail. Preserve every bitsorted key and the original pool order for ties. Confirm with generated BF16 pool inputs using the actual score kernel, pathological ties and deliberately undersized grids.
+- **Prediction.** 0.40 to 0.79 of the baseline selection time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 4125 target cases, median stage time moved from
+  9.1029 to 4.7486 us. The geometric mean paired speedup was 2.036x.
+  The confirmation ranged from 1.658x to 2.336x per GPU.
+  4123 cases cleared 1.05x, 2 lost and the weakest reached 0.986x.
+  Both arms passed the independent reference and byte checks.
+
 ### QSA pooled-score selection by monotone radix spacing
 
 - Before measurements on 7764028b4. The Qwen4 index selector votes positive
