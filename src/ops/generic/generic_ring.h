@@ -47,11 +47,11 @@ inline constexpr std::int32_t kRingMinTokens = 2;
 // the ranking; past it the tile takes the formats of the rule and no others.
 inline constexpr std::int32_t kRingContestedTokens = 8;
 
-// The first width at which the tile takes the int4 weights with zero points on RTX 40, where it is
-// no candidate below either, until #2685: a 12288x4096 SwiGLU, the shape of Qwen3.5 9B and Qwen3
-// 8B, has its gate and up rows 24 MiB apart, and the tile of 32 rows reads them a third slower on
-// an RTX 4090. An RTX 3090 and an RTX 5070 Ti do not show it and go by the rule (DECISIONS 497).
-inline constexpr std::int32_t kRingU4ZpTokens = 17;
+// The widest call of the int4 weights with zero points (AWQ, GPTQ) the tile computes in 16 bits
+// under a policy that allows eight: to it most of their matrices ran the register MMA in 16 bits
+// before the tile had them. In eight, Qwen3.5 4B at 32 tokens was 40 % further from exact than
+// before (DECISIONS 497).
+inline constexpr std::int32_t kRingU4ZpExactTokens = 32;
 
 // The next launch of a call with `tokens` tokens to go into `rows` output rows on the current
 // device: all of them where a pass takes them. SwiGLU's gate and up rows are both the grid's,

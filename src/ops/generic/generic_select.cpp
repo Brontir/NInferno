@@ -343,15 +343,6 @@ bool mmq_verify_rule(const Weight& w, LinearPolicy policy, std::int32_t rows, st
     return mmq_verify_rule(w, policy, rows, tokens, ops::round_lanes());
 }
 
-namespace {
-
-// Whether the tile waits for kRingU4ZpTokens with the format on the board.
-bool ring_u4_zp_held(const DeviceClass& board, QType qtype) {
-    return format_facts(qtype).u4_zp_group != 0 && board.compute_capability() == 89;
-}
-
-} // namespace
-
 std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass& board, QType qtype) {
     auto from = format_rules::value_of(format_rules::Rule::RingVerify, qtype);
     // On Ampere NVFP4's tile reads its scales by their lines and leads from fewer tokens on. At 4
@@ -361,12 +352,12 @@ std::optional<std::int32_t> ring_verify_min_tokens(const DeviceClass& board, QTy
     if (qtype == QType::NVFP4 && board.compute_capability() < 89) {
         from = std::min<std::int64_t>(from, 4);
     }
-    if (ring_u4_zp_held(board, qtype)) from = std::max<std::int64_t>(from, kRingU4ZpTokens);
     return from != 0 ? std::optional(static_cast<std::int32_t>(from)) : std::nullopt;
 }
 
 int ring_call_schedule(const Problem& p, std::int32_t tokens) {
-    return allows_a8(p.policy) ? heuristic_ring(p, tokens) : kRingExact;
+    const bool wide = format_facts(p.qtype).u4_zp_group == 0 || tokens > kRingU4ZpExactTokens;
+    return allows_a8(p.policy) && wide ? heuristic_ring(p, tokens) : kRingExact;
 }
 
 std::optional<int> ring_verify_band(const Problem& p, std::int32_t tokens) {
@@ -468,7 +459,9 @@ bool ring_dispatched(int schedule, const Problem& p, std::int32_t tokens) {
     if (prefill_routes_active()) return schedule == ring_prefill_schedule(p, tokens);
     const bool followed = weight_walk_rule(device_class()).has_value();
     if (const auto whole = ring_verify_schedule(p, tokens, followed)) return schedule == *whole;
-    return tokens <= kRingContestedTokens && !ring_u4_zp_held(device_class(), p.qtype) &&
+    // The int4 weights with zero points have it from their band on: below, 16 bits on the tile take
+    // more than on the register MMA for most of their matrices.
+    return tokens <= kRingContestedTokens && format_facts(p.qtype).u4_zp_group == 0 &&
            schedule == ring_call_schedule(p, tokens);
 }
 

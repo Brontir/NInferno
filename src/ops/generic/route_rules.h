@@ -210,15 +210,11 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "on the RTX 3090 by 2 %; at 12 to 32 on none of five (RTX 3060, 4070 Ti). Nothing timed at 9 "
      "to 11. No choice of a route: the widths a duel is held at under the rule",
      ""},
-    {"kRingU4ZpTokens", Basis::Measured, "generic_ring.h",
-     "inline constexpr std::int32_t kRingU4ZpTokens = 17;", 17, "ad102:128sm, ad104:60sm",
-     "RTX 4090, RTX 4070 Ti",
-     "until #2685, RTX 40 alone: the int8 tile of the AWQ formats against the fastest other route, "
-     "12288x4096 SwiGLU at 2 to 16 tokens on the RTX 4090 +24 to +32 %, and with 64 gate rows "
-     "fewer a quarter less time. The RTX 4070 Ti does not show it. At 24 and 32 tokens -24 to +2 % "
-     "on matrices of 16 M weights and more; nothing timed at 17 to 23. RTX 30 and 50 go by the "
-     "rule, from 9: an RTX 3090 and an RTX 5070 Ti do not show the effect, and on the latter one "
-     "matrix of 4096x4096 loses 2 % at 9 tokens, 0.3 us, where the larger ones win 3 to 26",
+    {"kRingU4ZpExactTokens", Basis::Measured, "generic_ring.h",
+     "inline constexpr std::int32_t kRingU4ZpExactTokens = 32;", 32, "ad104:60sm", "RTX 4070 Ti",
+     "Qwen3.5 4B AWQ in rounds of 32 rows, the mean divergence from exact 0.00127 before the tile "
+     "and 0.00177 with it at eight bits, top-1 98.79 and 98.56 % (ninferno-perplexity, the "
+     "accuracy dial's slice)",
      ""},
     {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
      "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",

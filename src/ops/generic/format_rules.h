@@ -420,7 +420,7 @@ inline constexpr auto kTable = std::to_array<FormatRule>({
      "the RTX 4060 Ti +3 at 24; at 5 to 8 tokens -4 to -49 % on the RTX 3090, -1 to -26 on the "
      "5070 Ti, -8 to +3 on the 4060 Ti. The int8 tile's against the int8 pick's: -64 to +1. A "
      "matrix of 1024 rows is 2 to 15 % slower at 5 to 8 tokens: by its work"},
-    {Rule::RingVerify, Basis::Measured, FormatSet{Q::U4_G32_ZP_FP16, Q::U4_G128_ZP_FP16}, 9,
+    {Rule::RingVerify, Basis::Measured, FormatSet{Q::U4_G32_ZP_FP16, Q::U4_G128_ZP_FP16}, 17,
      "ga106:28sm, ga102:82sm, ad104:60sm, ad102:128sm, gb203:70sm",
      "RTX 3060, RTX 3090, RTX 4070 Ti, RTX 4090, RTX 5070 Ti", Evidence::TwoCards,
      "route-tune of every int8 route and the tile, twelve matrices of 1024x4096 to 12288x4096 "
