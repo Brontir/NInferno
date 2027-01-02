@@ -581,6 +581,29 @@ Measured against 4f786813b on generated inputs. All / 10.119 / 7.069 / 1.431× /
   change -1.05% vs dispatch and -3.18% vs forced. Generated inputs,
   isolated activation, no inference timing.
 
+### Save Qwen ordinary continuations in the terminal offset RMS kernel
+
+- **Regime.** Qwen3.5-family ordinary decode, excluding Qwen4 carried states. Pair-aligned
+  contiguous BF16 rows of even width 512 through 8192, batches 1 through 8 with indexed
+  continuation slots.
+- **Counted law.** The terminal offset RMS writes a frame and a later scatter re-reads those
+  bytes after head projection. Use the existing pair kernel with another output type so a
+  rounded pair reaches both the frame and the continuation store directly. Preserve the active
+  reduction tree and one indexed row per request. No extra block and no workspace.
+- **Prediction.** Expect more than thirty percent from removing the scatter node. Compare to the
+  real offset RMS dispatcher including the short 5120 route and the strongest scatter. Keep
+  unaligned and odd width controls.
+- **Check.** Compare all result bits and all unselected slots against the two production
+  launches, check host RMS and indexed destinations plus canaries. Vary epsilon, row alignment,
+  widths and order. Require exact results and a conservative gain of 5% across the primary grid
+  on at least two GPUs. Reject repeatable control regressions above 2% in the aggregate. Report
+  slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 2.632 to 1.863 us, 1.414x paired and 1.406x
+  against the faster stock repeat. 1088/1088 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.071x on RTX 3060 at `8192_0_1_0_0`. Other confirmation groups
+  include odd 1.000x paired and 0.999x strict (46/64 slower, minimum 0.996x), offset 1.000x
+  paired and 0.998x strict (88/128 slower, minimum 0.989x).
+
 ### One channel per lane below one Qwen gate wave
 
 Scalarize the paired HC gate on underoccupied grids. Only double the width when H*T<=256*SM and the prompt would occupy at most one CTA per SM. Check a fresh seed and layouts on RTX 30 through 50, same sigmoid sequence and BF16 words. Predict 6–10% geometric in the target regime. Require +5% on two generations and a non-losing mean on the third.

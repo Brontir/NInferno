@@ -191,6 +191,22 @@ bool apart(const Tensor& out, std::initializer_list<const Tensor*> reads) {
 }
 } // namespace
 
+bool try_rmsnorm_offset_store(const Tensor& x, const Tensor& weight, float eps, Tensor& out,
+                              const Tensor& destinations, Tensor& store, cudaStream_t stream) {
+    const int d = x.ne[0], rows = x.ne[1];
+    if (rows > 8 || !fused_row(x, weight, eps) || !fused_operand(out, d, rows) ||
+        store.ne[1] < rows || !fused_operand(store, d, store.ne[1]) ||
+        destinations.dtype != DType::I32 || destinations.ne[0] != rows || destinations.ne[1] != 1 ||
+        destinations.ne[2] != 1 || destinations.ne[3] != 1 || !destinations.data ||
+        !destinations.is_contiguous() ||
+        (reinterpret_cast<std::uintptr_t>(destinations.data) & 3u) ||
+        !apart(out, {&x, &weight, &destinations}) ||
+        !apart(store, {&x, &weight, &destinations, &out}))
+        return false;
+    detail::rmsnorm_offset_store_launch(x, weight, eps, out, destinations, store, stream);
+    return true;
+}
+
 bool try_rmsnorm_concat(const Tensor& a, const Tensor& wa, const Tensor& b, const Tensor& wb,
                         float eps, Tensor& out, cudaStream_t stream) {
     const int d = a.ne[0], t = a.ne[1];

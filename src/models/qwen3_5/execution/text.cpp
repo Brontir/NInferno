@@ -966,7 +966,7 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
                                         const Tensor& linear_state_destination_slots,
                                         ops::CausalAttentionExecutionEnvelope envelope,
                                         Tensor& hidden, Tensor& logits,
-                                        const ops::SamplingConfig* sampling) {
+                                        const ops::SamplingConfig* sampling, Tensor* continuation) {
     const std::int32_t batch = ids.ne[0];
     if (batch <= 0 || batch > static_cast<std::int32_t>(kMaximumConcurrency)) {
         throw std::invalid_argument("ordinary decode batch size must be in [1,8]");
@@ -1001,6 +1001,7 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
         Tensor x = work_.alloc(DType::BF16, {dimension(config_.hidden_size), batch});
         ops::embedding(ids, *embed_, x, stream);
         NullTap tap;
+        bool stored = false;
         if (config_.qwen4) {
             const auto* source = static_cast<const std::int32_t*>(linear_state_source_slots.data);
             const auto* destination =
@@ -1021,11 +1022,17 @@ void TextContext::ordinary_decode_batch(const Tensor& ids, const Tensor& cache_p
                          stream);
         } else {
             run_layers(x, Phase::Verify, tap);
-            ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, hidden, stream);
+            if (continuation)
+                stored = ops::try_rmsnorm_offset_store(x, *final_norm_, config_.rms_norm_eps,
+                                                       hidden, linear_state_destination_slots,
+                                                       *continuation, stream);
+            if (!stored) ops::rmsnorm(x, *final_norm_, config_.rms_norm_eps, true, hidden, stream);
             project_read(hidden, logits,
                          {.configs = sampling, .ids = static_cast<const std::int32_t*>(ids.data)},
                          stream);
         }
+        if (continuation && !stored)
+            ops::scatter(hidden, linear_state_destination_slots, *continuation, stream);
     }
     work_.reset();
 }
