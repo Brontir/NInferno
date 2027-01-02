@@ -90,6 +90,7 @@ add_library(ninferno_gemma4 STATIC
   gemma4/vision.cpp
   gemma4/mtp_round.cu
   gemma4/session.cu
+  gemma4/output_columns.cu
   gemma4/target.cu
   gemma4/workspace.cpp)
 ninferno_internal_includes(ninferno_gemma4)
