@@ -208,21 +208,24 @@ gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p2 prefill T=512 rmma.m1.n8.w4x1|
 gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p2 prefill T=2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=64 prefill-w4a8 stages=w4a8,w4a8
 gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p2 invariant T=1..128 rmma.m1.n1.w1x8|rmma.m1.n1.w1x4 jobs=8 invariant stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x4
 gemma-4-26b-a4b nvfp4/nvfp4 E128 k8 H2816 F704 p2 invariant T=512..2048 rmma.m1.n4.w1x8|rmma.m1.n4.w1x4 jobs=32 invariant stages=rmma.m1.n4.w1x8,rmma.m1.n4.w1x4
-gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p0 speed T=1..64 rmma.m1.n1.w1x8|rmma.m1.n1.w1x4 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x4 gate_up.w4a8=policy down.w4a8=policy
+gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p0 speed T=1..17 rmma.m1.n1.w1x8|rmma.m1.n1.w1x4 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x4 gate_up.w4a8=policy down.w4a8=policy
+gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p0 speed T=32..64 rmma.m1.n1.w1x8|rmma.m1.n1.w1x4 jobs=16 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x4 gate_up.w4a8=policy down.w4a8=policy
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p0 speed T=128..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1 jobs=64 speed-schedule stages=rmma.m1.n8.w4x1,rmma.m1.n8.w4x1 gate_up.w4a8=policy down.w4a8=policy
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p0 prefill T=1..64 rmma.m1.n1.w4x1|rmma.m1.n1.w4x1 jobs=16 prefill-schedule stages=rmma.m1.n1.w4x1,rmma.m1.n1.w4x1 gate_up.w4a8=policy down.w4a8=policy
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p0 prefill T=128 rmma.m1.n4.w4x1|rmma.m1.n4.w4x1 jobs=32 prefill-schedule stages=rmma.m1.n4.w4x1,rmma.m1.n4.w4x1 gate_up.w4a8=policy down.w4a8=policy
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p0 prefill T=512..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1 jobs=64 prefill-schedule stages=rmma.m1.n8.w4x1,rmma.m1.n8.w4x1 gate_up.w4a8=policy down.w4a8=policy
-gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p0 invariant T=1..64 rmma.m1.n1.w1x8|rmma.m1.n1.w1x8 jobs=8 invariant stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x8 gate_up.w4a8=policy down.w4a8=policy
+gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p0 invariant T=1..17 rmma.m1.n1.w1x8|rmma.m1.n1.w1x8 jobs=8 invariant stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x8 gate_up.w4a8=policy down.w4a8=policy
+gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p0 invariant T=32..64 rmma.m1.n1.w1x8|rmma.m1.n1.w1x8 jobs=16 invariant stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x8 gate_up.w4a8=policy down.w4a8=policy
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p0 invariant T=128..2048 rmma.m1.n4.w1x8|rmma.m1.n4.w1x8 jobs=32 invariant stages=rmma.m1.n4.w1x8,rmma.m1.n4.w1x8 gate_up.w4a8=policy down.w4a8=policy
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 speed T=1..17 r8.w4r1|rmma.m1.n1.w1x4 jobs=8 decode-r8 stages=r8.w4r1,rmma.m1.n1.w1x4
-gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 speed T=32..64 rmma.m1.n1.w1x8|rmma.m1.n1.w1x4 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x4
+gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 speed T=32..64 rmma.m1.n1.w1x8|rmma.m1.n1.w1x4 jobs=16 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x4
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 speed T=128 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=32 speed-w4a8 stages=w4a8,w4a8
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 speed T=512..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=64 speed-w4a8 stages=w4a8,w4a8
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 prefill T=1..64 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=16 prefill-w4a8 stages=w4a8,w4a8
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 prefill T=128 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=32 prefill-w4a8 stages=w4a8,w4a8
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 prefill T=512..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1|w4a8 jobs=64 prefill-w4a8 stages=w4a8,w4a8
-gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 invariant T=1..64 rmma.m1.n1.w1x8|rmma.m1.n1.w1x8 jobs=8 invariant stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x8
+gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 invariant T=1..17 rmma.m1.n1.w1x8|rmma.m1.n1.w1x8 jobs=8 invariant stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x8
+gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 invariant T=32..64 rmma.m1.n1.w1x8|rmma.m1.n1.w1x8 jobs=16 invariant stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x8
 gpt-oss-20b mxfp4/mxfp4 E32 k4 H2880 F2880 p1 invariant T=128..2048 rmma.m1.n4.w1x8|rmma.m1.n4.w1x8 jobs=32 invariant stages=rmma.m1.n4.w1x8,rmma.m1.n4.w1x8
 gpt-oss-20b q40/q40 E32 k4 H2880 F2880 p0 speed T=1..64 rmma.m1.n1.w1x8|rmma.m1.n1.w1x4 jobs=8 decode-streaming stages=rmma.m1.n1.w1x8,rmma.m1.n1.w1x4 gate_up.w4a8=policy down.w4a8=policy
 gpt-oss-20b q40/q40 E32 k4 H2880 F2880 p0 speed T=128..2048 rmma.m1.n8.w4x1|rmma.m1.n8.w4x1 jobs=64 speed-schedule stages=rmma.m1.n8.w4x1,rmma.m1.n8.w4x1 gate_up.w4a8=policy down.w4a8=policy

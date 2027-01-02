@@ -223,6 +223,14 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "and Q5_K's stages of 128 rows 98.7 of a block's 99 KiB. The last pass of a call takes them "
      "where that saves a pass (ring_next_pass)",
      ""},
+    {"kRingSetsBackColumns", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
+     "inline constexpr int kRingSetsBackColumns = 80;", 80,
+     "gb202:170sm, gb203:70sm, ad102:128sm, ad103:66sm, ga106:28sm",
+     "RTX 5090, RTX 5070 Ti, RTX 4090, RTX 4070 Ti SUPER, RTX 3060",
+     "its own comment: rounds of 40 rows, traced on three boards and served on all five, "
+     "2027-01-02 (DECISIONS 492): -2.0 and -1.4 % on RTX 50, level on RTX 30 and 40. At 88 and 96 "
+     "columns four formats of sm_120a have no register left for it",
+     ""},
     {"kRingVerifyQuarters", Basis::PlacedBetweenMeasured, "generic_ring_shape.h",
      "inline constexpr int kRingVerifyQuarters = 7;", 7, "ad102:128sm, gb203:70sm",
      "RTX 4090, RTX 5070 Ti",

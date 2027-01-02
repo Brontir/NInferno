@@ -153,8 +153,7 @@ bool volta_hmma_reads(QType qtype, std::int32_t k) {
 }
 
 // Every width of an interval up to max_tokens runs the HMMA kernel, which reads the quantized
-// weight itself (no FP16 copy): one it reads, at the speed profile's widths (volta_hmma_max_tokens;
-// inside a prefill every call takes the tiled route, prefill_route_tokens).
+// weight itself (no FP16 copy): one it reads, at the profile's widths (volta_hmma_max_tokens).
 bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
     return prefill_route_tokens(max_tokens) <= volta_hmma_max_tokens() &&
            volta_hmma_reads(qtype, k);
@@ -163,9 +162,10 @@ bool volta_hmma_interval(QType qtype, std::int32_t k, std::int32_t max_tokens) {
 
 std::size_t volta_prefill_workspace_bytes(QType qtype, std::int32_t rows, std::int32_t k,
                                           std::int32_t max_tokens, bool swiglu) {
-    if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens ||
-        volta_hmma_interval(qtype, k, max_tokens) ||
-        !volta_cutlass_runs(volta_cutlass_only_qtype(qtype), max_tokens) ||
+    if (prefill_route_tokens(max_tokens) < kPrefillBandMinTokens) { return 0; }
+    // No copy, but the kernel's staged activation.
+    if (volta_hmma_interval(qtype, k, max_tokens)) { return volta_hmma_room_bytes(k, max_tokens); }
+    if (!volta_cutlass_runs(volta_cutlass_only_qtype(qtype), max_tokens) ||
         !volta_cutlass_qtype(qtype))
         return 0;
     return volta_cutlass_workspace_bytes(rows, k, max_tokens, swiglu);
