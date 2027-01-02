@@ -1576,6 +1576,12 @@ int main(int argc, char** argv) {
         failures += deterministic_wide_topk_case(cap, false, true);
         failures += deterministic_wide_topk_case(cap, true, true);
     }
+    // Cross both ends of a 16-lane run. Check the last partial
+    // and a winner in the final group with and without penalties.
+    for (int cap = 9; cap <= 17; ++cap) {
+        failures += deterministic_wide_topk_case(cap, false, true);
+        failures += deterministic_wide_topk_case(cap, true, true);
+    }
     for (const int cap : {1, 2, 5, 8, 9, 20, 32, 33}) {
         failures += deterministic_wide_topk_case(cap);
         failures += deterministic_wide_topk_case(cap, true);
