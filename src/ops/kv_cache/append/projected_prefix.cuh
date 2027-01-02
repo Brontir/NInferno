@@ -156,7 +156,7 @@ __device__ __forceinline__ void append_quantized_head(const QuantizedPrefix& p, 
         return __bfloat1622float2(__floats2bfloat162_rn(x, y));
     };
     auto lo = rounded(a.x * inv * wa.x, a.y * inv * wa.y);
-    auto hi = rounded(b.x * inv * wb.x, b.y * inv * wb.y);
+    auto hi      = rounded(b.x * inv * wb.x, b.y * inv * wb.y);
     auto* keys   = reinterpret_cast<std::int8_t*>(p.cache_k);
     auto* values = reinterpret_cast<std::int8_t*>(p.cache_v);
     auto* sk     = p.key_scales;
