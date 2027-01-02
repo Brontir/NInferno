@@ -85,6 +85,12 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   893 cases cleared 1.05x, 0 lost and the weakest reached 1.019x.
   Both arms passed the independent reference and byte checks.
 
+### Use complete rows for Qwen4 GDN fallback gating on filled grids
+
+The 128-thread variant lost on large GPUs. The 256-thread full-row strip was stronger. Retest against the dispatched implementation with a separate seed. Compare a minimal reuse of the short kernel on long inputs with a 64-bit index strip. Admit 16 through 128 heads spaced by eight, for at least 512 outputs per SM. Check neighbors, unknown heads, the existing short route and ragged final stripes. FP32 equality on both outputs, expect 5 to 10% on three GPU generations.
+
+Measured against 81784a18b on generated inputs. All / 3.235 / 2.986 / 1.083× / 987/1380 / 37 / 0.904× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The simpler alternative reuses the 128-thread path with a 256-thread budget. It scored 1.064× overall with a minimum 0.837×. The strip hoists the two per-head parameters and uses one common 64-bit index. Raw traces contain both experiments. The table covers only the proposed strip and the unchanged control. On RTX 4090 the isolated gain is below 5%.
+
 ### Exchange a strip of physical expert results across short rows
 
 - **Regime.** Separate BF16 MoE combine at T2-4, K9-16. Qwen3.8
