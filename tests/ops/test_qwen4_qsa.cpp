@@ -1571,6 +1571,18 @@ int main(int argc, char** argv) {
             h.seed     = 5050 + total;
             cases.push_back(h);
         }
+        // Six MMA columns of head pairs. Test both sides of the
+        // shortened panel and an incomplete final pool in each row.
+        for (int width : {9, 10, 11, 12, 13}) {
+            Case h;
+            h.name     = "medium_score_grid_" + std::to_string(width);
+            h.width    = width;
+            h.contexts = {4101, 2705};
+            h.valid    = {width, width - 3};
+            h.heads    = 24;
+            h.seed     = 4810 + width;
+            cases.push_back(h);
+        }
         // A short tile split into pairs or groups of four can end inside either group.
         for (const int width : {2, 3, 4, 5, 7, 8}) {
             Case h;
