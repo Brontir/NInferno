@@ -177,6 +177,8 @@ static_assert(kDim == 128 && kQwen4QsaRotaryDim == 64);
 // retained keys, no call can complete more pools. The queries follow.
 // One warp per head. Warp zero shares the phase with the other heads.
 // Pool-only calls launch a single warp per block and skip the query items.
+// Group packs the pool prefix of a large joint grid into four warps per CTA.
+template <bool Group = false>
 __global__ void __launch_bounds__(kPrepareThreads)
     qsa_prepare_warp_kernel(const __nv_bfloat16* __restrict__ index_q,
                             const __nv_bfloat16* __restrict__ index_k,
@@ -188,8 +190,9 @@ __global__ void __launch_bounds__(kPrepareThreads)
     const int pools = 1 + (width - 1) / kPool;
     const int h = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int axis = rows.axes == 3 ? lane % 3 : 0;
-    if (block >= pools) {
-        const int item    = block - pools;
+    const int groups = Group ? 1 + (pools - 1) / 4 : pools;
+    if (block >= groups) {
+        const int item    = block - groups;
         const auto row    = static_cast<std::int64_t>(b) * width + item;
         const auto offset = (row * kHeads + h) * kDim;
         if (item >= live) {
@@ -218,9 +221,9 @@ __global__ void __launch_bounds__(kPrepareThreads)
     }
     // A warp can read all four keys of a completed pool directly in
     // rank order. Its first ranks may still belong to the previous call.
-    if (h != 0) return;
+    if (Group ? block * 4 + h >= pools : h != 0) return;
     const int first     = rows.positions[b * width];
-    const int pool      = first / kPool + block;
+    const int pool      = first / kPool + (Group ? block * 4 + h : block);
     const int head_rank = pool * kPool;
     if (head_rank + kPool - 1 >= first + live) return;
     const int table_row = rows.table_rows[b];
@@ -1061,8 +1064,11 @@ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
         return blocks <= device.wave(device.max_threads_per_sm / kPrepareThreads) / 2;
     };
     const bool warp = !queries || fits();
-    const dim3 grid((queries ? width : 0) + pools, batch);
-    const auto kernel = warp ? qsa_prepare_warp_kernel : qsa_prepare_kernel;
+    const bool packed =
+        !warp && !r.valid && std::int64_t(width) * batch >= 16LL * device_class().sms;
+    const dim3 grid((queries ? width : 0) + (packed ? 1 + (pools - 1) / 4 : pools), batch);
+    const auto kernel = packed ? qsa_prepare_warp_kernel<true>
+                               : (warp ? qsa_prepare_warp_kernel<false> : qsa_prepare_kernel);
     kernel<<<grid, queries ? kPrepareThreads : 32, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(index_q.data),
         static_cast<const __nv_bfloat16*>(index_k.data),

@@ -677,6 +677,25 @@ single-CTA two-codec experiment reached 1.772× on layer 0 and needs joint dispa
 **On our boards** (decision 417): served in `exact`, +6 % with one chat and +8 % with two on an RTX 3060,
 4070 Ti SUPER and 5070 Ti, texts the same to the byte. Kept.
 
+### Use every QSA preparation warp on long unmasked grids
+
+- **Regime.** Qwen4 joint index preparation when there are at least sixteen columns per SM and no row masks. Includes prompts crossing into sparse selection. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_qsa/index.cu at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The trial using four pools per CTA lost up to 18.1 percent on an undersubscribed masked grid. Require four full pool blocks per SM in aggregate. Reduce each head in its own warp, publishing a shared phase once, and assign independent contiguous pools to the four warps on the remaining blocks.
+- **Prediction.** 0.75 to 0.94 of original time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 884 target cases, median stage time moved from
+  8.8320 to 7.3567 us. The geometric mean paired speedup was 1.170x.
+  The confirmation ranged from 1.081x to 1.265x per GPU.
+  786 cases cleared 1.05x, 0 lost and the weakest reached 1.011x.
+  Both arms passed the independent reference and byte checks.
+
 ### Give each SM four query packet blocks before coarsening QSA rotation
 
 - **Regime.** Qwen4 FP8 query rotation, D256, width >=32, input and scratch fit in L2 and at least sixteen head rows per SM. The gap map has no isolated row for this attention-side
