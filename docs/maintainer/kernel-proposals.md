@@ -1984,6 +1984,30 @@ Measured against 09c65fda6 on generated inputs. All / 16.278 / 14.217 / 1.145× 
 
 Rotating-state result: All / 18.368 / 17.308 / 1.061× / 164/300 / 23 / 0.946× in the same units.
 
+### Submit forced-token count updates in one grid for active lanes
+
+- **Regime.** Thinking-control append in EngineCore and ProgramImpl with four to eight counted
+  slots, one to 64 forced ids per row and penalties active. Report one to three lanes and longer
+  spans separately.
+- **Counted law.** The host already uploaded row-major forced ids and validated unique request
+  membership. Issuing the same tiny scatter once per active member serializes its launch
+  latency. Pass the compact list of row and committed-lane pairs by value. Assign one warp per
+  short row and use an ordinary grid for extended spans. Keep the existing scalar launch when
+  just one member wants token counts.
+- **Prediction.** Aim for at least 3x on multi-lane thinking-control update kernels. This
+  affects the count step only. A single active lane should see no change.
+- **Check.** Check all counters against an independent CPU histogram including duplicates,
+  padded sentinels, suppressed requests, arbitrary lane order, long spans and count replay.
+  Verify one-lane equivalence and zero-active handling. Require exact results and a conservative
+  gain of 5% across the primary grid on at least two GPUs. Reject repeatable control regressions
+  above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 4 GPUs gave 4.362 to 0.949 us, 4.600x paired and 4.587x
+  against the faster stock repeat. 2352/2352 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 3.028x on RTX 5090 at `64_248077_4_2_0`. Other confirmation groups
+  include long 4.410x paired and 4.400x strict (0/576 slower, minimum 1.057x), short 1.826x
+  paired and 1.815x strict (0/1056 slower, minimum 1.474x), solo 1.001x paired and 0.990x
+  strict (693/816 slower, minimum 0.955x).
+
 ### A single split GDN token has no tap reuse across warps
 
 Qwen GDN, one-column prefill parts, BF16. The register loop screened at 1.26 to 1.42x for one token but slowed 5 to 8. Drop the broader hypothesis. At one token each CTA publishes weights and history only for its own warp. Remove the barrier and seven shared writes per channel. Predict 15 to 45% on 6144 to 10240 channels. Preserve three history rows including aliasing, PDL and BF16 output exactly. Require +5% geometric on RTX 30, 40 and 50 combined with at least two generations above +5%. Check widths below 2048 on the old path.

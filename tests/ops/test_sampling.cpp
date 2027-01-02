@@ -794,6 +794,49 @@ int real_shape_distribution_contract() {
            verify_distribution("sample real token-domain B=8", result.tokens, oracle);
 }
 
+int forced_counts_contract() {
+    constexpr int stride = 257, rows = 8, domain = 23;
+    std::vector<std::int32_t> ids(rows * stride);
+    std::vector<std::int32_t> expected(domain * rows);
+    for (int i = 0; i < rows * stride; ++i) ids[i] = (i * 7 + i / stride) % domain;
+    expected[domain * 5] = ops::kPromptTokenSeen + 9;
+    auto tokens          = to_device(ids);
+    auto counts          = to_device(expected);
+    Tensor x(tokens.p, DType::I32, {stride, rows});
+    Tensor y(counts.p, DType::I32, {domain, rows});
+    cudaStream_t stream{};
+    cuda_check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "forced counts stream");
+    int failures = 0;
+    for (int n : {0, 1, 3, 8}) {
+        ops::TokenCountRows use;
+        for (int i = 0; i < n; ++i) {
+            const int slot           = 7 - i;
+            const int row            = (i * 5 + 1) % rows;
+            use.entries[use.count++] = {row, slot};
+            for (int j = 0; j < stride; ++j) ++expected[domain * slot + ids[stride * row + j]];
+        }
+        ops::increment_token_counts(x, y, use, stream);
+        cuda_synchronize(stream);
+        failures += verify_exact("forced lane counts",
+                                 from_device<std::int32_t>(counts.p, expected.size()), expected);
+    }
+    for (int i = 0; i < 4; ++i) {
+        ops::TokenCountRows bad;
+        bad.count      = 2;
+        bad.entries[0] = {2, 1};
+        bad.entries[1] = {i == 0 ? 2 : i == 1 ? -1 : 3, i == 2 ? 1 : i == 3 ? rows : 3};
+        try {
+            ops::increment_token_counts(x, y, bad, stream);
+            ++failures;
+        } catch (const std::invalid_argument&) {}
+    }
+    cuda_synchronize(stream);
+    cuda_check(cudaStreamDestroy(stream), "forced counts destroy");
+    failures +=
+        verify_exact("forced count inputs", from_device<std::int32_t>(tokens.p, ids.size()), ids);
+    return failures;
+}
+
 int rng_key_contract() {
     std::vector<float> column = {0.0f, 0.0f};
     round_to_bf16(column);
@@ -1640,6 +1683,7 @@ int main() {
     failures += filtered_distribution_contract();
     failures += support_boundary_contract();
     failures += tied_shortlist_contract();
+    failures += forced_counts_contract();
     failures += capped_distribution_contract();
     failures += many_lanes_distribution_contract();
     failures += uneven_groups_contract(32769);

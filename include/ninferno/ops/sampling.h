@@ -192,4 +192,23 @@ void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t to
 // [token_domain] committed count array. IDs must be in [0,token_domain).
 void increment_token_counts(const Tensor& token_ids, Tensor& token_counts, cudaStream_t stream);
 
+// A joint append uploads all forced ids together. Only selected rows
+// have token counts to update. Row and lane are separate orderings.
+struct TokenCountRows {
+    static constexpr int kCapacity = 8;
+
+    struct Entry {
+        std::int32_t row, lane;
+    };
+
+    Entry entries[kCapacity]{};
+    int count = 0;
+};
+
+// token_ids is I32 [stride,rows], token_counts is I32 [domain,lanes].
+// Each listed pair adds its row's ids to that lane. All ids must be
+// in [0,domain) and the entries must name distinct rows and lanes.
+void increment_token_counts(const Tensor& token_ids, Tensor& token_counts,
+                            const TokenCountRows& active, cudaStream_t stream);
+
 } // namespace ninferno::ops

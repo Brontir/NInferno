@@ -192,4 +192,32 @@ void increment_token_counts(const Tensor& token_ids, Tensor& token_counts, cudaS
     detail::increment_token_counts_launch(token_ids, token_counts, stream);
 }
 
+void increment_token_counts(const Tensor& token_ids, Tensor& token_counts,
+                            const TokenCountRows& active, cudaStream_t stream) {
+    const auto valid = [](const Tensor& x) {
+        return x.dtype == DType::I32 && x.ne[0] > 0 && x.ne[1] > 0 && x.ne[2] == 1 &&
+               x.ne[3] == 1 && x.data != nullptr && x.is_contiguous();
+    };
+    if (!valid(token_ids) || !valid(token_counts) || active.count < 0 ||
+        active.count > TokenCountRows::kCapacity)
+        throw std::invalid_argument("increment_token_counts: invalid matrices or active count");
+    for (int i = 0; i < active.count; ++i) {
+        const auto [row, lane] = active.entries[i];
+        if (row < 0 || row >= token_ids.ne[1] || lane < 0 || lane >= token_counts.ne[1])
+            throw std::invalid_argument("increment_token_counts: invalid row or lane");
+        for (int j = 0; j < i; ++j) {
+            if (row == active.entries[j].row || lane == active.entries[j].lane)
+                throw std::invalid_argument("increment_token_counts: duplicate row or lane");
+        }
+    }
+    if (!active.count) return;
+    if (active.count == 1) {
+        const auto [row, lane] = active.entries[0];
+        Tensor counts          = token_counts.slice(1, lane, 1);
+        increment_token_counts(token_ids.slice(1, row, 1), counts, stream);
+        return;
+    }
+    detail::increment_token_rows_launch(token_ids, token_counts, active, stream);
+}
+
 } // namespace ninferno::ops
