@@ -474,6 +474,11 @@ public:
             const auto token = read<TokenId>(core.io.token, stream);
             write(out.sampled_tokens.slice(0, taken, 1).data, token.data(), sizeof(TokenId),
                   stream);
+            if (core.io.token_logprobs != nullptr) {
+                CUDA_CHECK(cudaMemcpyAsync(out.logprobs + taken, core.io.token_logprobs,
+                                           sizeof(ops::TokenLogprobs), cudaMemcpyDeviceToDevice,
+                                           stream));
+            }
             const Tensor last = out.hidden.slice(1, taken++, 1);
             write(last.data, own.data() + own.size() - kHidden, last.bytes(), stream);
         }

@@ -1,0 +1,237 @@
+// Short prompts that wait at once are read in one call (ProgramImpl::prefill_joint): each request
+// then stands where it would after a call of its own, and takes its captures and its first token in
+// turn. The whole engine over the state-only model (state_only_engine.h), which finds a request
+// that reads another one's rows or state: a GPU, no artifact.
+
+#include "structured/output_constraint.h"
+#include "state_only_engine.h"
+
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace ninferno::test::state_only;
+
+int failures = 0;
+
+void check(bool condition, const std::string& what) {
+    if (condition) { return; }
+    std::cerr << "FAIL: " << what << '\n';
+    ++failures;
+}
+
+void check_state(Served& engine, const std::string& where) {
+    for (const std::string& fault : engine.model().texts.take_faults()) {
+        check(false, where + ": " + fault);
+    }
+}
+
+// Holds the engine inside a model call until it is let go.
+class Gate {
+public:
+    void arrive() {
+        std::unique_lock lock(mutex_);
+        arrived_ = true;
+        changed_.notify_all();
+        changed_.wait(lock, [&] { return open_; });
+    }
+
+    [[nodiscard]] bool wait() {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(lock, std::chrono::seconds(30), [&] { return arrived_; });
+    }
+
+    void open() {
+        const std::lock_guard lock(mutex_);
+        open_ = true;
+        changed_.notify_all();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool arrived_ = false;
+    bool open_    = false;
+};
+
+constexpr std::uint32_t kFirst = 900; // the length of the prompt that the others wait behind
+
+struct Ask {
+    qwen::PreparedPromptData text;
+    std::uint32_t tokens = 6;
+    bool constrained     = false;
+};
+
+rt::ResolvedRequestOptions options_of(const Ask& ask) {
+    rt::ResolvedRequestOptions request;
+    request.execution.sampling.logprobs = 2;
+    if (ask.constrained) {
+        static const ninferno::structured::ConstraintCompiler compiler(grammar_vocabulary(), {});
+        ninferno::OutputConstraintSpec spec;
+        spec.kind       = ninferno::OutputConstraintKind::Regex;
+        spec.definition = "[A-Z]{6}";
+        request.constraint.compiled =
+            std::make_shared<const ninferno::OutputConstraint>(compiler.compile(spec), &compiler);
+    }
+    return request;
+}
+
+bool same_answer(const ninferno::GenerationResult& a, const ninferno::GenerationResult& b) {
+    const auto same = [](const auto& x, const auto& y) {
+        return x.token == y.token && x.logprob == y.logprob;
+    };
+    return a.generated_token_ids == b.generated_token_ids &&
+           std::equal(a.logprobs.begin(), a.logprobs.end(), b.logprobs.begin(), b.logprobs.end(),
+                      same);
+}
+
+// Sends `asks` while the engine reads another prompt, so that they wait together.
+std::vector<ninferno::GenerationResult> burst(Served& engine, std::uint32_t seed,
+                                              const std::vector<Ask>& asks) {
+    Gate gate;
+    bool held                 = false;
+    engine.model().after_call = [&](std::uint32_t, std::uint32_t end, std::size_t) {
+        if (end != kFirst || std::exchange(held, true)) { return; }
+        gate.arrive();
+    };
+    auto first = engine.submit(prompt(seed, kFirst), 2, false);
+    check(gate.wait(), "the first prompt was not read");
+    std::vector<Served::Core::Submission> sent;
+    for (const Ask& ask : asks) {
+        sent.push_back(engine.submit(ask.text, ask.tokens, true, options_of(ask)));
+    }
+    gate.open();
+    std::vector<ninferno::GenerationResult> out;
+    for (auto& one : sent) { out.push_back(one.wait(nullptr, {})); }
+    (void)first.wait(nullptr, {});
+    engine.model().after_call = {};
+    return out;
+}
+
+ninferno::EngineOptions options_with(ninferno::SpeculativeBackend drafter) {
+    ninferno::EngineOptions options = engine_options(8, 40);
+    options.speculative.backend     = drafter;
+    if (drafter != ninferno::SpeculativeBackend::None) { options.speculative.draft_tokens = 3; }
+    return options;
+}
+
+// Seven prompts of 40 to 100 tokens, some with a place to keep inside, one with a grammar; then
+// others that go on from what those left.
+void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
+                std::uint32_t tokens) {
+    Served engine(options_with(drafter));
+    std::vector<Ask> asks, next;
+    for (std::uint32_t i = 0; i < 7; ++i) {
+        auto text = i % 2 == 0 ? prompt(100 + i, 70 + 5 * i, {64}) : prompt(100 + i, 40 + 7 * i);
+        next.push_back({.text = fork(text, i % 2 == 0 ? 66U : 30U, 200 + i), .tokens = tokens});
+        asks.push_back({.text = std::move(text), .tokens = tokens, .constrained = i == 3});
+    }
+    std::uint32_t seed = 7000;
+    for (const auto* round : {&asks, &next}) {
+        const std::size_t calls = engine.model().joint_calls, rows = engine.model().joint_rows;
+        const auto together = burst(engine, seed++, *round);
+        check(engine.model().joint_calls > calls && engine.model().joint_rows - rows >= 7,
+              name + ": " + std::to_string(engine.model().joint_rows - rows) + " prompts in " +
+                  std::to_string(engine.model().joint_calls - calls) + " joint calls");
+        for (std::size_t i = 0; i < round->size(); ++i) {
+            const Ask& ask   = (*round)[i];
+            const auto alone = engine.run(ask.text, ask.tokens, false, options_of(ask));
+            check(same_answer(together[i], alone),
+                  name + ": prompt " + std::to_string(i) + " has another answer than alone");
+        }
+    }
+    check_state(engine, name);
+}
+
+// A prompt too long to share waits for the short ones, and has its own answer.
+void test_long_beside_short() {
+    Served engine(options_with(ninferno::SpeculativeBackend::None));
+    const std::vector<Ask> asks{{.text = prompt(300, 60)},
+                                {.text = prompt(301, 3000, {1024})},
+                                {.text = prompt(302, 61)},
+                                {.text = prompt(303, 450)}};
+    const auto together = burst(engine, 7100, asks);
+    for (std::size_t i = 0; i < asks.size(); ++i) {
+        check(same_answer(together[i], engine.run(asks[i].text, asks[i].tokens, false,
+                                                  options_of(asks[i]))),
+              "a long prompt among short ones: another answer for " + std::to_string(i));
+    }
+    check_state(engine, "a long prompt among short ones");
+}
+
+// Requests are dropped while the engine is in the call that reads them with others.
+void test_drop() {
+    Served engine(options_with(ninferno::SpeculativeBackend::DFlash));
+    for (std::uint32_t round = 0; round < 6; ++round) {
+        Gate behind, inside;
+        bool held = false, met = false;
+        engine.model().after_call = [&](std::uint32_t, std::uint32_t end, std::size_t) {
+            if (end == kFirst && !std::exchange(held, true)) { behind.arrive(); }
+            if (end == 77 && !std::exchange(met, true)) { inside.arrive(); }
+        };
+        auto first = engine.submit(prompt(7200 + round, kFirst), 1, false);
+        check(behind.wait(), "the first prompt was not read");
+        std::vector<std::optional<Served::Core::Submission>> sent;
+        std::vector<qwen::PreparedPromptData> texts;
+        for (std::uint32_t i = 0; i < 5; ++i) {
+            texts.push_back(i % 2 == 0 ? prompt(7300 + 10 * round + i, i == 2 ? 77 : 80, {64})
+                                       : prompt(7300 + 10 * round + i, i == 3 ? 77 : 50));
+            sent.emplace_back(engine.submit(texts.back(), 1));
+        }
+        behind.open();
+        check(inside.wait(), "no call read a prompt of 77 tokens");
+        sent[round % 5].reset();
+        sent[(round + 2) % 5].reset();
+        inside.open();
+        for (std::size_t i = 0; i < sent.size(); ++i) {
+            if (!sent[i]) { continue; }
+            const auto got = sent[i]->wait(nullptr, {});
+            check(got.generated_token_ids == engine.run(texts[i], 1, false).generated_token_ids,
+                  "a request beside a dropped one has another answer");
+        }
+        (void)first.wait(nullptr, {});
+        engine.model().after_call = {};
+        // What the dropped ones left behind is theirs, or nothing.
+        for (const auto& text : texts) {
+            check(engine.run(text, 1).generated_token_ids ==
+                      engine.run(text, 1, false).generated_token_ids,
+                  "a dropped prompt sent again has another answer");
+        }
+    }
+    check(engine.model().joint_calls != 0, "nothing was read jointly beside the dropped requests");
+    check_state(engine, "dropped requests");
+}
+
+} // namespace
+
+int main() {
+    try {
+        int devices = 0;
+        if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
+            std::cout << "SKIP: no CUDA device\n";
+            return 77;
+        }
+        test_burst(ninferno::SpeculativeBackend::None, "no drafter", 6);
+        test_burst(ninferno::SpeculativeBackend::DFlash, "DFlash", 1);
+        test_burst(ninferno::SpeculativeBackend::Mtp, "MTP", 1);
+        test_long_beside_short();
+        test_drop();
+    } catch (const std::exception& error) {
+        std::cerr << "FAIL: " << error.what() << '\n';
+        return 1;
+    }
+    std::cout << (failures == 0 ? "OK joint prompts\n" : "FAIL joint prompts\n");
+    return failures == 0 ? 0 : 1;
+}
