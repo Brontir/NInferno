@@ -1513,6 +1513,20 @@ int main(int argc, char** argv) {
             tail.seed     = seed++;
             cases.push_back(tail);
         }
+        // A 24-head union call uses FP8 keys at either side of the
+        // four-head packet threshold, with one partly active sequence.
+        for (const int width : {31, 32, 33, 64}) {
+            Case rotate;
+            rotate.name     = "rotate_fp8_H24_T" + std::to_string(width);
+            rotate.width    = width;
+            rotate.contexts = {4139, 2029};
+            rotate.valid    = {width, width - 3};
+            rotate.heads    = 24;
+            rotate.storage  = KvCacheStorage::Fp8E4M3Row256;
+            rotate.gate     = true;
+            rotate.seed     = 7200 + width;
+            cases.push_back(rotate);
+        }
         // FP8 on both sides of masked_attention.cu's dense_masked_takes: the union-sparse kernel
         // has the first call of a pair, the dense prompt kernel with the key mask the second.
         for (const auto [context, width] : {std::pair{3000, 40},
