@@ -306,23 +306,46 @@ __global__ void bias_residual_layer_norm_kernel(__nv_bfloat16* x, const __nv_bfl
             layer_norm_update(local, __bfloat162float(values[j]));
         }
     }
-    __shared__ float2 parts[lanes];
+    __nv_bfloat16 gains[count], shifts[count];
     if constexpr (!warp) {
-        parts[lane] = make_float2(local.mean, local.m2);
-        __syncthreads();
 #pragma unroll
-        for (int step = lanes / 2; step >= 32; step >>= 1) {
-            if (lane < step) {
-                const float2 b    = parts[lane + step];
-                const float delta = b.x - local.mean;
-                local.mean += delta * .5f;
-                local.m2    = local.m2 + b.y + delta * delta * (float(D) / float(4 * step));
-                parts[lane] = make_float2(local.mean, local.m2);
-            }
-            __syncthreads();
+        for (int j = 0; j < count; ++j) {
+            const int i = lane + lanes * j;
+            gains[j]    = weight[i];
+            shifts[j]   = bias[i];
         }
     }
+    __shared__ float2 parts[lanes];
+    if constexpr (!warp) {
+        static_assert(lanes == 256);
+        parts[lane] = make_float2(local.mean, local.m2);
+        __syncthreads();
+    }
     if (lane < 32) {
+        if constexpr (!warp) {
+            // Lane i owns the eight moments at i + 32*w. Finish the
+            // 128, 64 and 32 merges with registers in the same tree.
+            float2 roots[4];
+#pragma unroll
+            for (int p = 0; p < 4; ++p) {
+                const float2 a = parts[lane + 32 * p], b = parts[lane + 32 * p + 128];
+                const float delta = b.x - a.x;
+                roots[p] =
+                    make_float2(a.x + delta * .5f, a.y + b.y + delta * delta * (float(D) / 512.f));
+            }
+#pragma unroll
+            for (int step = 2; step > 0; step >>= 1) {
+#pragma unroll
+                for (int p = 0; p < step; ++p) {
+                    const auto b      = roots[p + step];
+                    const float delta = b.x - roots[p].x;
+                    roots[p].x += delta * .5f;
+                    roots[p].y = roots[p].y + b.y + delta * delta * (float(D) / float(128 * step));
+                }
+            }
+            local.mean = roots[0].x;
+            local.m2   = roots[0].y;
+        }
 #pragma unroll
         for (int step = 16; step > 0; step >>= 1) {
             const float delta = __shfl_down_sync(0xffffffffu, local.mean, step) - local.mean;
@@ -357,7 +380,7 @@ __global__ void bias_residual_layer_norm_kernel(__nv_bfloat16* x, const __nv_bfl
             const int i   = (lane + lanes * (j / per)) * per + j % per;
             const float v = (__bfloat162float(values[j]) - mean) * inv;
             out[base + i] =
-                __float2bfloat16_rn(v * __bfloat162float(weight[i]) + __bfloat162float(bias[i]));
+                __float2bfloat16_rn(v * __bfloat162float(gains[j]) + __bfloat162float(shifts[j]));
         }
     }
 }

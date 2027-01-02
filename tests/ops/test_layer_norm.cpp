@@ -192,7 +192,7 @@ int main() {
     }
 
     for (int d : {768, 1024, 1152})
-        for (int rows : {11, 64, 259}) failures += check_update(d, rows);
+        for (int rows : {1, 11, 64, 259, 1024}) failures += check_update(d, rows);
     failures += run_case("layer_norm vision [1152,1]", 1, 3101U);
     failures += run_case("layer_norm vision [1152,256]", 256, 3102U);
     failures += run_case("layer_norm vision [1152,4096]", 4096, 3103U);
