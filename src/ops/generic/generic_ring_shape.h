@@ -1230,17 +1230,18 @@ inline constexpr int kRingVerifyQuarters = 7;
 // weight. The third is for one of a byte a value and more: a matrix kernel has nothing to decode
 // there, and to few tokens both only wait for the weight. `idle` of a row of tiles an SM counts for
 // the tile there besides: a matrix kernel takes a row's K whole, and of few rows it leaves SMs
-// without work. `rest` is for the second launch of a call past 64 tokens whose last pass is not a
-// whole one (ring_round_whole): its CTAs have a first and a last unit too.
+// without work. `rest` is for the second launch of a call past one pass whose last pass is not a
+// whole one (ring_round_whole): its CTAs have a first and a last unit too. Of 49 to 63 tokens and
+// past 64, where the other kernels have a second tile of tokens as well.
 struct RingVerifyUnits {
     double once, more, end, idle;
     int most;
-    double rest;
+    double rest[2];
 };
 
-inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{22.0, 1.5, 1.5, 0.0, 24, 1.5},
-                                                       {32.0, 0.0, 1.5, 0.0, 24, 1.5},
-                                                       {100.0, 0.0, 1.0, 0.125, 48, 0.0}};
+inline constexpr RingVerifyUnits kRingVerifyUnits[] = {{22.0, 1.5, 1.5, 0.0, 24, {1.5, 1.5}},
+                                                       {32.0, 0.0, 1.5, 0.0, 24, {1.5, 1.5}},
+                                                       {100.0, 0.0, 1.0, 0.125, 48, {11.0, 0.0}}};
 
 [[nodiscard]] constexpr const RingVerifyUnits& ring_verify_units(const RingCodec& codec) noexcept {
     return kRingVerifyUnits[codec.table_bytes > 0 ? 1 : codec.row_bytes > kRingStageK ? 2 : 0];
@@ -1273,10 +1274,12 @@ inline constexpr long long kRingVerifyWork = 700000;
 //   own row 0.7 and 1.1, by the first 2.4 and 3.4. IQ4_NL, 180 calls timed after the fit: 3.4 and
 //   2.0, of which the ranking has a half (at 9 to 16 tokens another schedule of the register MMA is
 //   up to 17 % faster than its pick).
-//   Past 64 tokens, RTX 3090, seven formats, calls of 72 tokens, 32 and 40: with 2.8 units an SM
-//   the tile takes -6 to +32 % of the time but for Q8_0 (-40), with 3.3 -11 to +27, with 4.2 -2 to
-//   -19, with 5.7 -20 to +10. Calls of 96, which have no rest, -13 to -59 % from 2.8 units on
-//   (DECISIONS 493).
+//   A second launch. Past 64 tokens, RTX 3090, seven formats, calls of 72 tokens, 32 and 40: with
+//   2.8 units an SM the tile takes -6 to +32 % of the time but for Q8_0 (-40), with 3.3 -11 to +27,
+//   with 4.2 -2 to -19, with 5.7 -20 to +10. Calls of 96, which have no rest, -13 to -59 % from 2.8
+//   units on (DECISIONS 493). At 56 tokens, 32 and 24, percent over the faster of the two with a
+//   launch counted and with both, RTX 3060 and RTX 3090: six formats on five shapes of 2.4 to 6.2
+//   units each 6.4 and 5.7, 3.1 and 1.3; Q8_0, 33 and 22 stored races, 9.7 and 6.4, 0.4 and 1.1.
 // - 16-bit activations on Ada and Blackwell, whose tiles leave the weight walk its marks
 //   (ring_marks): where the CTAs of the call's first pass have kRingVerifyQuarters quarters of a
 //   unit each. Seven formats, 20 matrices of 0.5 to 59 M weights, 980 cells a board: the tile
@@ -1299,11 +1302,11 @@ inline constexpr long long kRingVerifyWork = 700000;
     if (ring_rich_boards(board.arch)) {
         const RingVerifyUnits& law = ring_verify_units(codec);
         const int whole            = (tokens + 7) / 8 * 8;
-        const bool rest            = tokens > kRingMaxColumns &&
+        const bool rest            = tokens > ring_pass_tokens(schedule) &&
                           ring_last_pass(schedule, tokens) != ring_next_pass(schedule, tokens);
         return ((rows + 127) / 128 + law.idle * board.sms) * (k / 256.0 - law.end) >=
                board.sms * (law.once / (whole < law.most ? whole : law.most) + law.more +
-                            (rest ? law.rest : 0.0));
+                            (rest ? law.rest[tokens > kRingMaxColumns] : 0.0));
     }
     return ring_shares_of(
         codec, work,
