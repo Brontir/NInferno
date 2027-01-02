@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ops/kernel/embed_quartet.cuh"
+#include "ops/common/warp.cuh"
 
 #include <cstdint>
 
@@ -92,6 +93,70 @@ __global__ void prepare_masked_quant_kernel(MaskedBlockRows rows, const std::uin
     const int id     = group == 0 ? rows.anchors[batch] : rows.mask;
     const auto value = decode_embedding_quartet<Codec>(id, j * 4, stride, codes, high, scales);
     scatter_masked_row(batch, group, rows.width, dim / 4, j, value, out);
+}
+
+// Preserve both the rounded residual and the first attention input.
+template <EmbeddingCodec Codec, int Block, int Passes>
+__global__ void masked_rms_kernel(MaskedBlockRows rows, const std::uint8_t* codes,
+                                  const std::uint8_t* high, const std::uint8_t* scales,
+                                  const __nv_bfloat162* gain, __nv_bfloat162* residual,
+                                  __nv_bfloat162* normed, int d, float eps, bool full) {
+    const int batch = blockIdx.y, group = blockIdx.x;
+    const int id = group == 0 ? rows.anchors[batch] : rows.mask;
+    if (group == 0) {
+        if (full)
+            emit_masked_row<true>(rows, batch, group);
+        else
+            emit_masked_row<false>(rows, batch, group);
+    }
+    const int pairs = d / 2;
+    __shared__ __align__(8) unsigned words[Block * Passes];
+#pragma unroll
+    for (int j = 0; j < Passes / 2; j++) {
+        const int k = 4 * (threadIdx.x + Block * j);
+        if (k < d) {
+            if constexpr (Codec == EmbeddingCodec::Bf16)
+                reinterpret_cast<uint2*>(words)[k / 4] = reinterpret_cast<const uint2*>(
+                    codes)[(static_cast<std::int64_t>(id) * d + k) / 4];
+            else
+                reinterpret_cast<EmbeddingQuartet*>(words)[k / 4] =
+                    decode_embedding_quartet<Codec>(id, k, d, codes, high, scales);
+        }
+    }
+    __syncthreads();
+    float sum = 0;
+    __nv_bfloat162 v[Passes], w[Passes];
+#pragma unroll
+    for (int j = 0; j < Passes; j++) {
+        const int k = threadIdx.x + Block * j;
+        if (k < pairs) {
+            v[j]         = reinterpret_cast<__nv_bfloat162*>(words)[k];
+            w[j]         = gain[k];
+            const auto a = __bfloat1622float2(v[j]);
+            if constexpr (Passes == 2) {
+                // D=2048 rounds the four-term expression from left to right.
+                sum += a.x * a.x;
+                sum += a.y * a.y;
+            } else
+                sum += a.x * a.x + a.y * a.y;
+        }
+    }
+    __shared__ float partial[Block / 32];
+    const float s = block_reduce_sum<Block>(sum, partial);
+    __shared__ float inv;
+    if (threadIdx.x == 0) inv = rsqrtf(s / static_cast<float>(d) + eps);
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < Passes; j++) {
+        const int k = threadIdx.x + Block * j;
+        if (k < pairs) {
+            const auto a = __bfloat1622float2(v[j]), b = __bfloat1622float2(w[j]);
+            const auto r   = __floats2bfloat162_rn(a.x * inv * b.x, a.y * inv * b.y);
+            const int slot = (batch * rows.width + group) * pairs + k;
+            residual[slot] = v[j];
+            normed[slot]   = r;
+        }
+    }
 }
 
 } // namespace ninferno::ops
