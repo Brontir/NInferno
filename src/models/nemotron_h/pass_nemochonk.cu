@@ -255,46 +255,54 @@ __global__ void prediction_topk_kernel(const __nv_bfloat16* __restrict__ logits,
     constexpr int per       = kPredictionExperts / 32;
     const int tid = threadIdx.x, t = blockIdx.x;
     const unsigned missing = ops::ordered_score_bits(-CUDART_INF_F);
-    __shared__ unsigned row[kPredictionExperts];
+    // A lane owns consecutive ids. Padding rotates the bank on
+    // the consumer load; ties across lanes reduce by a ballot.
+    __shared__ unsigned row[32][per + 1];
     unsigned key = missing;
     if (tid < e) {
         const float v =
             sigmoidf_(__bfloat162float(logits[static_cast<std::size_t>(t) * e + tid])) + bias[tid];
         key = ops::ordered_score_bits(v);
     }
-    row[tid] = key;
+    row[tid / per][tid % per] = key;
     __syncthreads();
     if (tid >= 32) return;
     unsigned value[per];
 #pragma unroll
-    for (int j = 0; j < per; ++j) value[j] = row[tid + j * 32];
+    for (int j = 0; j < per; ++j) value[j] = row[tid][j];
     for (int r = 0; r < k; ++r) {
-        unsigned best = 0;
+        unsigned score[per];
+        int pos[per];
 #pragma unroll
-        for (int j = 0; j < per; ++j) best = max(best, value[j]);
+        for (int j = 0; j < per; ++j) {
+            score[j] = value[j];
+            pos[j]   = j;
+        }
+#pragma unroll
+        for (int span = 1; span < per; span *= 2) {
+#pragma unroll
+            for (int j = 0; j < per; j += span * 2) {
+                if (score[j + span] > score[j]) pos[j] = pos[j + span];
+                score[j] = max(score[j], score[j + span]);
+            }
+        }
+        int at               = pos[0];
+        unsigned best        = score[0];
+        const unsigned local = best;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
         best = __reduce_max_sync(mask, best);
 #else
         for (int o = 16; o; o >>= 1) best = max(best, __shfl_xor_sync(mask, best, o));
 #endif
-        int at = kPredictionExperts;
+        const int won = __ffs(__ballot_sync(mask, best == local)) - 1;
+        // The left child wins a local tie. If all scores are missing,
+        // the first lane still publishes id zero, as before.
+        if (tid == won) ids[static_cast<std::size_t>(t) * k + r] = tid * per + at;
 #pragma unroll
         for (int j = 0; j < per; ++j)
-            at = min(at, value[j] == best ? tid + j * 32 : kPredictionExperts);
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-        at = __reduce_min_sync(mask, at);
-#else
-        for (int o = 16; o; o >>= 1) at = min(at, __shfl_xor_sync(mask, at, o));
-#endif
-        if (tid == 0) ids[static_cast<std::size_t>(t) * k + r] = at;
-        // Match the existing -inf replacement. Once all ranks are -inf, even in an all-NaN
-        // row, id zero wins repeatedly and no padding index can win.
-#pragma unroll
-        for (int j = 0; j < per; ++j)
-            if (tid + j * 32 == at) value[j] = missing;
+            if (tid == won && at == j) value[j] = missing;
     }
 }
-
 // The embedding into every stream (FP32).
 __global__ void wide_init_kernel(const __nv_bfloat16* __restrict__ e, int h, int s, int tokens,
                                  float* __restrict__ x) {
