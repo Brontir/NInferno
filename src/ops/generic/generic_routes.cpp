@@ -131,14 +131,6 @@ bool r8_verify_supports(QType qtype) {
 
 std::int32_t r8_verify_widest(QType qtype) {
     if (qtype == QType::Q8_G32_FP16) return kR8VerifyTokens;
-    // Turing's emulated BF16 register MMA: the formats measured faster on R8 through eight tokens
-    // (format_rules.h R8VerifyWideTuring, #1261).
-    if (format_rules::holds(format_rules::Rule::R8VerifyWideTuring, qtype)) {
-        try {
-            if (satisfied(format_requires::kR8VerifyTuring, current_arch_facts()))
-                return kR8VerifyTokens;
-        } catch (const std::exception&) {}
-    }
     return 4;
 }
 

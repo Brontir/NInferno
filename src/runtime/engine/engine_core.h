@@ -1021,7 +1021,10 @@ private:
         result.speculative             = std::move(request->speculative_stats);
         result.thinking                = request->output.thinking_stats();
         result.materialization         = request->materialization_diagnostics;
-        if (request->constraint) { result.constraint = request->constraint->stats(); }
+        if (request->constraint) {
+            result.constraint                 = request->constraint->stats();
+            result.constraint.dictated_tokens = request->dictated;
+        }
         if (request->first_token) {
             result.timings.first_token_seconds =
                 request->prepare_seconds +
@@ -1194,14 +1197,19 @@ private:
 
             const std::uint32_t lane = *selected;
             const auto request       = slots_[lane];
+            // An answer with a dictated end: the sequence still stands where its last round left
+            // it.
+            const bool dictated = request->dictated != 0;
             if (!request->is_model_finished() || request->capture_pending || !request->sequence ||
                 !request->lane || request->lane->value != lane ||
-                resources_.lane_state(LaneId{lane}) != LogicalLaneState::TerminalPending) {
+                (!dictated &&
+                 resources_.lane_state(LaneId{lane}) != LogicalLaneState::TerminalPending)) {
                 throw std::logic_error("terminal-pending request has invalid ownership");
             }
             const FinishReason reason = *request->terminal_reason;
             auto finished =
-                resources_.finish(*instance_.program, *request->lane, *request->sequence);
+                resources_.finish(*instance_.program, *request->lane, *request->sequence,
+                                  /*cancelled=*/dictated);
             request->generation_timings = finished.timings;
             request->speculative_stats  = std::move(finished.speculative);
             request->terminal_reason.reset();
@@ -1485,9 +1493,27 @@ private:
             }
         }
         resources_.apply_commit(std::span<const LaneId>(lanes.data(), row_count), committed);
-        const bool terminal_in_batch = std::any_of(
-            decisions.begin(), decisions.begin() + static_cast<std::ptrdiff_t>(row_count),
-            [](const CommitDecision& decision) { return decision.terminal; });
+        // The constraints advance only along the committed prefix: rejected drafts and tokens after
+        // an accepted stop never reach them. Here, while the device still works on the commit. One
+        // may leave nothing but an end (RequestConstraint::dictated_end), which no round computes.
+        std::array<std::vector<TokenId>, kMaximumConcurrency> dictated{};
+        for (std::size_t row = 0; row < row_count; ++row) {
+            const auto& request          = slots_[lane_indices[row]];
+            const std::uint32_t accepted = decisions[row].accepted_tokens;
+            if (released(row) || accepted == 0 || !request->constraint) { continue; }
+            request->constraint->commit(
+                std::span<const TokenId>(request->generated).last(accepted));
+            const std::uint32_t remaining = request->budget->remaining();
+            if (!decisions[row].terminal && continuations[row] == ContinuationAction::Decode &&
+                request->options.execution.sampling.logprobs < 0 && remaining > accepted) {
+                dictated[row] = request->constraint->dictated_end(remaining - accepted);
+            }
+        }
+        bool terminal_in_batch = false;
+        for (std::size_t row = 0; row < row_count; ++row) {
+            terminal_in_batch =
+                terminal_in_batch || decisions[row].terminal || !dictated[row].empty();
+        }
 
         for (std::size_t row = 0; row < row_count; ++row) {
             const auto& request = slots_[lane_indices[row]];
@@ -1526,20 +1552,21 @@ private:
                 const std::uint32_t accepted = decisions[row].accepted_tokens;
                 request->budget->commit(accepted);
                 if (decode_round) { Scheduling::consume_service_work(*request, accepted); }
-                // The constraint advances only along the committed prefix: rejected drafts
-                // and tokens after an accepted stop never reach it.
-                if (request->constraint && accepted != 0) {
-                    request->constraint->commit(
-                        std::span<const TokenId>(request->generated).last(accepted));
-                }
                 PublishedOutput published;
                 if (!read_output(*request, [&] { published = request->output.commit_preview(); })) {
                     // The row is committed: it ends at the next boundary, as a cancelled one does.
                     continuations[row] = ContinuationAction::Decode;
+                    dictated[row].clear();
                 }
                 auto timing = record_committed_output(request, accepted);
                 append_output(request, std::move(published), std::move(timing));
-                if (decisions[row].terminal) {
+                if (!dictated[row].empty()) {
+                    if (committed.captures[row]) {
+                        instance_.program->skip_capture(std::move(*committed.captures[row]));
+                        committed.captures[row].reset();
+                    }
+                    end_as_dictated(request, std::move(dictated[row]));
+                } else if (decisions[row].terminal) {
                     request->model_state     = EngineRequestState::ModelFinished;
                     request->terminal_reason = finish_reasons[row];
                 } else if (committed.captures[row]) {
@@ -1567,6 +1594,38 @@ private:
         }
         phase.finish();
         complete_released(terminal_rows, faulted_rows);
+    }
+
+    // Publishes the end of an answer that its constraint dictates behind the committed tokens. The
+    // sequence is finished where it stands (settle_terminal_requests).
+    void end_as_dictated(const std::shared_ptr<Request>& request, std::vector<TokenId> tokens) {
+        PublishedOutput published;
+        OutputDecision decision;
+        if (!read_output(*request, [&] {
+                decision  = request->output.preview_model(tokens, request->budget->remaining(),
+                                                          request->budget->limit_reason());
+                published = request->output.commit_preview();
+            })) {
+            request->model_state = EngineRequestState::DecodeReady; // it ends at the next boundary
+            return;
+        }
+        if (!decision.finished() || decision.accepted_tokens == 0 ||
+            decision.accepted_tokens > tokens.size()) {
+            throw std::logic_error("output policy went on past a dictated end");
+        }
+        tokens.resize(decision.accepted_tokens); // a stop string may end it earlier
+        if (tokens.size() > request->generated.capacity() - request->generated.size()) {
+            throw std::logic_error("admission did not reserve generated-token capacity");
+        }
+        request->generated.insert(request->generated.end(), tokens.begin(), tokens.end());
+        request->budget->commit(decision.accepted_tokens);
+        request->constraint->commit(tokens);
+        request->dictated = decision.accepted_tokens;
+        request->injected += decision.accepted_tokens;
+        auto timing = record_committed_output(request, decision.accepted_tokens);
+        append_output(request, std::move(published), std::move(timing));
+        request->model_state     = EngineRequestState::ModelFinished;
+        request->terminal_reason = decision.finish_reason;
     }
 
     [[nodiscard]] std::shared_ptr<Request> active_capture_owner() const {
