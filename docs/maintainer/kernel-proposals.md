@@ -112,6 +112,35 @@ The 128-thread variant lost on large GPUs. The 256-thread full-row strip was str
 
 Measured against 81784a18b on generated inputs. All / 3.235 / 2.986 / 1.083× / 987/1380 / 37 / 0.904× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The simpler alternative reuses the 128-thread path with a 256-thread budget. It scored 1.064× overall with a minimum 0.837×. The strip hoists the two per-head parameters and uses one common 64-bit index. Raw traces contain both experiments. The table covers only the proposed strip and the unchanged control. On RTX 4090 the isolated gain is below 5%.
 
+### Gather fragmented sliding KV pages across K, V and FP8 scales
+
+StateImageDevicePool::copy_rings on a fork or a split with scattered pages. The existing per-plane cudaMemcpy3DAsync path coalesces adjacent pages but still needs 4R submissions for R FP8 page runs. In particular a pair of 256-byte scale strips per head and layer takes two of them. Use a single grid over runs, heads and layers with both payloads and scales. Predict at least 3x on fragmented FP8 transfers with 4 or more runs below 1 MiB per run, less on large or consecutive bytes. Ship at 1.05x paired with all bytes checked against independent host copies. Report BF16 and wider controls too.
+
+Compare all bytes with independent CPU copies or fills. Also interleave the pages of three slots in the production fixture, then copy and fill the middle slot. Check the owning slot and both neighbours. The first test run caught an omitted expected tag on the neighbour in that new fixture. The second uses the same tag for the reference as for initialization.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 68.619 | 19.683 | 3.488× | 82/82 | 0 | 1.552× |
+| RTX 3080 | 74.389 | 8.907 | 8.336× | 82/82 | 0 | 2.042× |
+| RTX 4060 Ti | 76.947 | 6.942 | 11.021× | 82/82 | 0 | 1.612× |
+| RTX 5080 | 79.491 | 4.003 | 19.675× | 82/82 | 0 | 6.073× |
+| RTX 5090 | 73.949 | 3.416 | 21.705× | 82/82 | 0 | 6.532× |
+| All | 74.590 | 6.986 | 10.648× | 410/410 | 0 | 1.552× |
+
+Case keys encode layers, heads, dimension, pages, FP8 flag and pages per run. Confirmation reverses disjoint page runs. For both operations the baseline uses the original 3D descriptors on the same GPU. Timings start after the plan and list of runs are available.
+
+CUDA 12.8.93. Isolated operators from `5860d1f0203847c7fbde28cd0f57d7e5bf802da5` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. CUDA events cover eager submissions, including stream gaps due to submission overhead. The buffers are reused after warm-up. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 82864 and 11 pairs. The lowest primary ratio is on RTX 3060 at `16-2-128-7-0-1`.
+
+The complete `tests/models/qwen3_5/test_state_image.cpp` source in this branch also passed as a standalone Linux CUDA executable on RTX 3060, RTX 3080, RTX 4070 Ti, RTX 5080, RTX 5090. Linked the production core and device detection with the project board data. The original 3× prediction was for FP8, which measured 91.877 to 6.114 µs, 14.991×, 250/250 at 1.05× or better, 0 slower, minimum 2.267×. The table includes BF16. Copy alone gave 87.449 to 8.146 µs, 10.723×, 205/205 at 1.05× or better, 0 slower, minimum 1.552×. Fill alone gave 63.622 to 5.991 µs, 10.573×, 205/205 at 1.05× or better, 0 slower, minimum 1.563×. The confirmation runs the unchanged fallback for the remaining controls. The raw first screen includes the wide cells below parity that motivated the payload bound.
+
+Outside the primary interval, 52.142 to 52.128 µs, 0.999×, 6/250 at 1.05× or better, 130 slower, minimum 0.915×.
+
+### Reset fragmented ring pages in a single striped page fill
+
+StateImageDevicePool::fill_slot on the fragmented device ring. Each run of owned pages needs 4 CUDA memset3D submissions in FP8, independent of byte length. Write both K and V plus their FP32 scale strips in parallel from a scalar byte without touching neighbouring slots. Predict 3x or better across the eager FP8 grid with at least four runs of up to 1 MiB each. Validate the entire buffer, require 1.05x benefit in the target regime and retain the original wide and dense fallback.
+
+Measured with the same dispatch above. The separate fill result is recorded in that entry.
+
 ### Strip single-output MMQ planes across their contiguous dimension
 
 - **Regime.** The current GGML matrix epilogue computes segment,
