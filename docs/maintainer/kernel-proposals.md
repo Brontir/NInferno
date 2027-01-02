@@ -3817,6 +3817,24 @@ prepare with zero D256 calls. Together the untouched operators took 60.559 → 6
 paired over 5 matched signatures (578/581 candidate replays). The minimum was 0.9304×. This
 control is excluded from all D256 speedup counts.
 
+### Select the bar seeds with a warp merge tree
+
+- **Regime.** BF16 output head with a bound, sampled columns, 2 to 64 candidates.
+- **Counted law.** Each of 256 threads holds four ordered keys. Comparing each against all 1024
+  costs 1048576 integer comparisons per column. Sort two runs of 64 in a warp, keep the winning
+  half, then merge eight lists. A 10-bit inverse slot already in the key retrieves the seed row.
+- **Prediction.** Fewer than 36 compare/exchange layers per candidate. Expect 10 to 30% off the
+  full bar kernel, with little impact at cap one.
+- **Check.** Measure the full bar kernel. Check seed order against a CPU sort, and every bar and
+  norm against the prior kernel. Include greedy, ties, suppression, penalties and partial
+  domains. Require exact results and at least 5% paired speedup on multiple GPUs in the stated
+  regime. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 38.890 to 23.918 us, 1.626x paired and 1.623x
+  against the faster stock repeat. 360/360 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.180x on RTX 5070 Ti at `262144_3840_32_3_0`. Other confirmation
+  groups include flush 1.252x (24/160 slower, minimum 0.750x), greedy 0.981x (115/120 slower,
+  minimum 0.944x).
+
 ### Split generic R64 rotation into eight-head tiles on short grids
 
 - **Regime.** Qwen3.8-Flash-Next uses 24 Q and 2 K heads at D256.
