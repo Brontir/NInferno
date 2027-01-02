@@ -1347,6 +1347,17 @@ int main(int argc, char** argv) {
 
     std::vector<Case> cases;
     std::uint32_t seed = 11;
+    // All pools selected. Cross the eight-word boundary with a masked
+    // second sequence and leave the last CTA only one row to fill.
+    for (const int context : {1023, 1024}) {
+        Case mask;
+        mask.name     = "pool_mask_ctx" + std::to_string(context);
+        mask.width    = 129;
+        mask.contexts = {context, 383};
+        mask.valid    = {129, 123};
+        mask.seed     = 8200 + context;
+        cases.push_back(mask);
+    }
     for (const int context : {100, 2051, 2052, 5000, 33000})
         for (const int width : {1, 4, 8})
             for (const int batch : {1, 3}) {

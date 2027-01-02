@@ -2238,6 +2238,27 @@ L2. Compare all ids, actual route weights, metadata, inverse
 maps and endpoint FMAs. Cover ties, signed zero, nonfinite
 values and the unchanged forced route in the same trials.
 
+### Fill adjacent small QSA pool masks in subwarps
+
+- **Regime.** Qwen4 QSA all-pools prefix, 128 to 1023 rows, up to 8 mask words. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  qwen4_qsa/index.cu at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** A CTA of four warps emits four rows with at most eight active lanes each.
+  Assign eight lanes per row to emit sixteen rows in one CTA, with one
+  32-byte sector per full subwarp. The policy leaves small grids alone.
+- **Prediction.** 0.46 to 0.93 of the original bitmap time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 396 target cases, median stage time moved from
+  1.2610 to 1.0932 us. The geometric mean paired speedup was 1.180x.
+  The second sweep ranged from 1.116x to 1.190x per GPU.
+  316 cases cleared 1.05x, 9 lost and the weakest reached 0.987x.
+  Both arms passed the independent reference and byte checks.
+
 ### Queue each lane's four exact keys before selecting eight experts
 
 The first lane-local map by itself is insufficient and was also
