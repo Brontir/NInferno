@@ -576,6 +576,11 @@ int main(int argc, char** argv) {
     run_case(4097, 2, 2049, 29U, false, kHq, true); // ties spanning five tiles
     run_case(1025, 2, 1, 17U);                      // a single winner across tiles
     run_case(700, 3, 64, 21U);      // top 64 of 698..700
+    // The top-k quota ends on either side of a warp boundary. Keep
+    // positions stable across all tiles, including a one-key tail.
+    run_case(6145, 1, 2079, 190U, false, kHq, true);
+    run_case(6145, 1, 2081, 191U, false, kHq, true);
+    run_case(24589, 1, 2081, 192U, false, kHq, true);
     run_case(4096, 3, 2048, 151U);
     run_case(8192, 2, 2048, 157U);
     run_case(8193, 2, 2048, 163U, false, kHq, true);
