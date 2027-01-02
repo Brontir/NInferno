@@ -35,8 +35,8 @@
     X(GgmlIq1M, ring::Iq1M, 56, 0, 8192, 16, 800)                                                  \
     X(Nvfp4, ring::Nvfp4, 144, 0, 0, 16, 700)                                                      \
     X(Q4, ring::Q4, 144, 0, 0, 32, 450)                                                            \
-    X(U4Zp, ring::U4Zp<128>, 160, 0, 0, 32, 535)                                                   \
-    X(U4ZpG32, ring::U4Zp<32>, 160, 0, 0, 32, 535)
+    X(U4Zp, ring::U4Zp<128>, 160, 0, 0, 32, 525)                                                   \
+    X(U4ZpG32, ring::U4Zp<32>, 160, 0, 0, 32, 540)
 
 namespace ninferno::ops::detail::generic {
 
