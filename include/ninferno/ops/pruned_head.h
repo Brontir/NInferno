@@ -24,9 +24,9 @@ namespace ninferno::ops {
 //
 // so one pass over the copy, two fifths of a BF16 head's bytes, bounds every logit from above. The
 // least of any k logits of a column bounds its k-th best from below. A row whose upper bound lies
-// under that bar in every column is out; the others are computed from the head itself, in the
-// order of sums ops::linear() takes at this width, so to its bits. The roundings of the three sums
-// and of their BF16 results are part of the bound (ops/pruned_head/pruned_head.cu).
+// under that bar in every column is out; the others are computed from the head itself, in an
+// order of sums of ops::linear(). The roundings of the three sums and of their BF16 results are
+// part of the bound (ops/pruned_head/pruned_head.cu).
 
 // The most tokens HeadReading::suppress takes.
 inline constexpr std::int32_t kPrunedHeadSuppressed = 8;
@@ -108,9 +108,11 @@ struct HeadReading {
 /**
  * The logits of `hidden` (BF16 [k, T]) for such a reading: the rows it can come to hold the bits
  * ops::linear(hidden, head, logits) with `workspace` gives them, every other one of `logits` (BF16
- * [rows, T]) the lowest finite value. All rows are computed when a lane reports log probabilities,
- * has a token mask or may raise a logit, and for some rounds after two in a row in which the bound
- * held back too few rows to pay.
+ * [rows, T]) the lowest finite value. Past 16 columns, outside the invariant profile, they are the
+ * bits of the register MMA with eight warps where ops::linear takes a route with one (the staged
+ * tiles): in that order all rows take no longer here than there. All rows are computed when a lane
+ * reports log probabilities, has a token mask or may raise a logit, and for some rounds after two
+ * in a row in which the bound held back too few rows to pay.
  *
  * Returns false, and launches nothing, for a call wider than kPrunedHeadColumns and where the
  * head's own route at this width sums in an order the op does not have.

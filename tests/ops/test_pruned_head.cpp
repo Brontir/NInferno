@@ -4,6 +4,7 @@
 #include "ninferno/ops/argmax.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/logit_softcap.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/pruned_head.h"
 #include "ninferno/ops/sampling.h"
 #include "ops/direct_bf16_weight.h"
@@ -91,6 +92,27 @@ Bits full_logits(const Head& head, const Bits& hidden, std::optional<generic::Ro
     }
     cuda_synchronize();
     return from_device<std::uint16_t>(out, static_cast<std::size_t>(head.rows) * columns);
+}
+
+// All rows in the order pruned_head() sums them in: ops::linear's, or past 16 columns, where it may
+// take eight warps in place of one (head_order), the register-MMA schedule's with that order.
+Bits own_logits(const Head& head, const Bits& hidden) {
+    const int columns = static_cast<int>(hidden.size() / kWidth);
+    const WorkspaceArena workspace(1 << 20);
+    const auto order = ops::detail::head_order(head.weight, columns, workspace);
+    if (columns <= 16 || !order || ops::invariant_routes_active()) {
+        return full_logits(head, hidden);
+    }
+    for (int index = 0; index < generic::rmma_schedule_count(); ++index) {
+        const generic::Route route{generic::Family::RegisterMma, static_cast<std::uint8_t>(index)};
+        const auto schedule = generic::rmma_schedule_info(index);
+        if (schedule.warps_k == order->k_warps && schedule.cluster == order->ranks &&
+            generic::rmma_schedule_launchable(index) &&
+            generic::route_admits(route, head.weight, ops::LinearPolicy::A16Only)) {
+            return full_logits(head, hidden, route);
+        }
+    }
+    return full_logits(head, hidden);
 }
 
 struct Reading {
@@ -301,14 +323,16 @@ int form_rule() {
     return good ? 0 : 1;
 }
 
-// The op as served: the route's own order, every width, greedy and sampled columns.
-int widths(const Head& head) {
+// The op as served: its own order at every width, greedy and sampled columns. With `exact` the
+// invariant profile, where that is ops::linear's at every width.
+int widths(const Head& head, bool exact) {
+    const ops::ScopedInvariantRoutes profile(exact);
     const int kFew     = head.rows / 8 * 3; // past them all rows are computed
     int failures       = 0;
-    for (const int columns : {1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 24, 31, 32}) {
+    for (int columns = 1; columns <= ops::kPrunedHeadColumns; ++columns) {
         for (const bool alike : {false, true}) {
             const Bits hidden = near_rows(head, columns, columns, alike);
-            const Bits full   = full_logits(head, hidden);
+            const Bits full   = own_logits(head, hidden);
             for (const int count : {1, 20, 64}) {
                 const Reading reading{.lanes = std::vector<ops::SamplingConfig>(
                                           columns, lane(count == 1 ? 0.0F : 1.0F, count))};
@@ -318,10 +342,10 @@ int widths(const Head& head) {
                     ++failures;
                     continue;
                 }
-                failures += report(std::to_string(columns) + (alike ? " alike" : "") +
-                                       " columns, best " + std::to_string(count),
-                                   compare(full, pruned, count, head.rows), count,
-                                   alike ? kFew : head.rows);
+                failures += report(
+                    std::string(exact ? "exact, " : "") + std::to_string(columns) +
+                        (alike ? " alike" : "") + " columns, best " + std::to_string(count),
+                    compare(full, pruned, count, head.rows), count, alike ? kFew : head.rows);
             }
         }
     }
@@ -365,6 +389,24 @@ int adversaries() {
         Bits x(kWidth);
         x[0] = f32_to_bf16(1.0F);
         run("greedy, last warp across zero", head, x, 1, 1, 1);
+    }
+    // Few logits above zero or none, the others below it and a hundredth apart: the best below zero
+    // are those nearest to it, and a bar from others would keep every row. Values near each other lie
+    // far apart, since sixteen rows in a row offer one of them.
+    for (const int above : {0, 3}) {
+        Bits weights(static_cast<std::size_t>(kRows) * kWidth);
+        for (int r = 0; r < kRows; ++r) {
+            const float below   = -0.5F - 0.01F * static_cast<float>(r * 7919 % kRows);
+            weights[r * kWidth] = f32_to_bf16(r % 1000 == 500 && r < above * 1000 ? 1.0F : below);
+        }
+        Head head(weights);
+        head.make();
+        Bits x(kWidth);
+        x[0] = f32_to_bf16(1.0F);
+        for (const int count : {1, 20, 64}) {
+            run(std::to_string(above) + " above zero, best " + std::to_string(count), head, x,
+                count, count, count + 100);
+        }
     }
     {
         // A hundred rows equal to the best one, which come before and after it: all tie.
@@ -788,12 +830,13 @@ int every_case() {
     const Head head(normal_values(static_cast<std::size_t>(kRows) * kWidth, 1, 0.02F));
     int failures = 0;
     failures += orders(head);
-    failures += widths(head);
+    failures += widths(head, false);
+    failures += widths(head, true);
     // The head above ends in half a turn, which the forms of whole turns do not take.
     constexpr int kWholeRows = kRows - kRows % 16;
     static_assert(kWholeRows >= kDomain);
     const Head whole(normal_values(std::size_t{kWholeRows} * kWidth, 12, 0.02F));
-    failures += widths(whole);
+    failures += widths(whole, false);
     failures += forms(whole);
     failures += adversaries();
     for (const std::uint32_t seed : {31U, 41U, 51U, 61U}) {

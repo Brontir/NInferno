@@ -587,6 +587,58 @@ void check_ring(const std::filesystem::path& directory) {
     set_route_duel({}, {}, "");
 }
 
+// On an RTX 4090 the ring tile waits for a gate and up that lie 24 MiB apart, which the ranking
+// does not know (#2690): such a call has a duel against another kernel, which the budget takes for
+// level with it, beside a companion too, where the tile has every other call without one.
+void check_halves(const std::filesystem::path& directory) {
+    if (NINFERNO_BUILD_ARCH != 89) return; // the ranking of an RTX 40
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+    const auto menu = [](std::uint32_t pci, int sms, QType q, std::int32_t rows, int tokens,
+                         int lanes = 1) {
+        const auto board = board_class({.pci_device_id = pci, .major = 8, .minor = 9, .sms = sms});
+        const ScopedDeviceClass scoped(board);
+        const Problem p{q, ops::LinearPolicy::AllowA8, rows, 4096, Epilogue::SwiGlu};
+        return duel_menu_query(board, p, tokens, lanes, false, 0);
+    };
+    const auto tile = [](Route r) { return r.family == Family::RingMma; };
+    for (const QType q : {QType::GGML_IQ4_XS, QType::GGML_Q4_0}) {
+        for (const int t : {12, 16}) {
+            const auto held = menu(0x2684, 128, q, 12288, t);
+            check(held.routes.size() > 1 && tile(held.routes[0]) &&
+                      !std::ranges::all_of(held.routes, tile) && held.gap == 0,
+                  "halves 24 MiB apart on an RTX 4090 hold the tile against another kernel");
+            check(menu(0x2684, 128, q, 12224, t).routes.size() == 1 &&
+                      menu(0x2782, 60, q, 12288, t).routes.size() == 1,
+                  "another distance and another board leave it the call");
+        }
+        check(menu(0x2684, 128, q, 12288, 24).routes.size() == 1,
+              "and so does a width at which it is the fastest");
+    }
+    const auto board = board_class({.pci_device_id = 0x2684, .major = 8, .minor = 9, .sms = 128});
+    const ScopedDeviceClass scoped(board);
+    set_route_duel({.timing = TuneMode::On, .companion = true}, directory, "halves");
+    const Problem p{QType::GGML_IQ4_XS, ops::LinearPolicy::AllowA8, 12288, 4096, Epilogue::SwiGlu};
+    const auto answer = [&] {
+        return *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, 12);
+    };
+    for (const int t : {8, 12, 16}) {
+        // As a start asks for its duels, with no call marked as read ahead.
+        for (const int lanes : {1, 2}) {
+            const auto held = menu(0x2684, 128, p.qtype, 12288, t, lanes).routes;
+            check(held.size() > 1 && tile(held[0]) && !std::ranges::all_of(held, tile),
+                  "beside a companion the call has its duel too, which the tile begins");
+        }
+        check(menu(0x2684, 128, p.qtype, 12224, t).routes.empty(), "and no other call of the tile");
+    }
+    const Route other = menu(0x2684, 128, p.qtype, 12288, 16).routes[1];
+    const ScopedFollowed followed(true);
+    check(tile(answer().route), "without a winner the tile keeps the call");
+    keep_duel_result({p, 16}, {other, {}});
+    check(answer().route == other && answer().evidence.source == "duel",
+          "and a kernel that won takes it from the companion's tile");
+    set_route_duel({}, {}, "");
+}
+
 // Beside a companion no duel is held on the ring tile. Where its rule gives it a call it keeps the
 // call, and the rounds take it for all their other calls that can have it, or for none.
 void check_rounds(const std::filesystem::path& directory) {
@@ -1008,6 +1060,7 @@ int main(int argc, char** argv) {
     std::filesystem::remove_all(directory);
     check_ring(directory);
     check_tile_listed();
+    check_halves(directory);
     std::filesystem::remove_all(directory);
     check_rounds(directory);
     std::filesystem::remove_all(directory);
