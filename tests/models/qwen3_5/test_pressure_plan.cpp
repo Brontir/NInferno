@@ -1207,6 +1207,37 @@ void test_shared_checkpoint() {
            "the second image takes both owners of the shared checkpoint");
 }
 
+// The catalog has no place for the request, though the device has room: one conversation goes, and
+// nothing besides it, not even what is worth nothing. The search ends once that is settled, long
+// before its first window does.
+void test_full_catalog() {
+    Memory memory;
+    for (std::uint32_t index = 0; index < 20; ++index) {
+        memory.owners.push_back(
+            conversation(memory, 4, {{kEndpoint, 640 + 8 * index}, {kClosure, 600 + 8 * index}}));
+    }
+    for (std::uint32_t index = 0; index < 4; ++index) {
+        Owner prefix    = conversation(memory, 0, {{rt::CheckpointKind::SharedStablePrefix, 300}});
+        prefix.shared   = true;
+        prefix.credited = false;
+        memory.owners.push_back(prefix);
+    }
+    memory.image_capacity = memory.images + 1;
+    memory.page_capacity  = memory.pages + 16;
+    memory.needed_images  = 1;
+    memory.needed_pages   = 10;
+    memory.request        = rt::make_prefill_work(0, 640, 0, 0, kPrefillChunk);
+    const auto result     = plan(memory, 19);
+    std::uint32_t touched = 0;
+    for (const Outcome& outcome : result.plan->outcomes) {
+        touched += outcome.evicted || !outcome.dropped.empty() || !outcome.moves.empty();
+    }
+    expect(touched == 1 && result.plan->outcomes[0].evicted,
+           "the conversation that is cheapest to read again goes, and nothing else");
+    expect(result.diagnostics.search_units < rt::PlanningWork::kInitialGrant / 2,
+           "the search goes on with nothing left to gain");
+}
+
 // The drop of a checkpoint beside pages already on their way to Host: a page is never both.
 void test_drop_beside_moves() {
     Memory memory;
@@ -2053,6 +2084,7 @@ int main(int argc, char** argv) {
         };
         const std::uint32_t problems = argument(1, 200);
         test_checkpoint_rebuilds();
+        test_full_catalog();
         test_drop_beside_moves();
         test_scenario();
         test_shared_checkpoint();
