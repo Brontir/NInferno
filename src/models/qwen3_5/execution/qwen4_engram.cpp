@@ -214,10 +214,7 @@ void CUDART_CB Qwen4EngramStage::wait_for_rows(void* wait) {
 void Qwen4EngramStage::warm(const std::int32_t* contexts, std::int32_t columns) {
     const std::lock_guard<std::mutex> lock(reader_mutex_);
     std::vector<std::int32_t> rows(std::size_t(heads_) * std::size_t(columns));
-    for (std::int32_t j = 0; j < columns; ++j) {
-        ops::qwen4_ple_hash_rows(hash_, contexts + std::size_t(hash_.ngram) * j,
-                                 rows.data() + std::size_t(heads_) * j);
-    }
+    ops::qwen4_ple_hash_rows(hash_, contexts, rows.data(), columns);
     std::uint64_t row_bytes = 0;
     for (const Plane& plane : planes_) { row_bytes += plane.row_bytes; }
     warm_rows_.resize(rows.size() * row_bytes);
@@ -234,10 +231,7 @@ void Qwen4EngramStage::gather_into(const std::int32_t* contexts, std::int32_t co
                                    std::size_t table) {
     const std::lock_guard<std::mutex> lock(reader_mutex_);
     std::vector<std::int32_t>& rows = rows_host_[table];
-    for (std::int32_t j = 0; j < columns; ++j) {
-        ops::qwen4_ple_hash_rows(hash_, contexts + std::size_t(hash_.ngram) * j,
-                                 rows.data() + std::size_t(heads_) * j);
-    }
+    ops::qwen4_ple_hash_rows(hash_, contexts, rows.data(), columns);
     std::vector<std::byte*> planes;
     planes.reserve(planes_.size());
     for (const Plane& plane : planes_) {
