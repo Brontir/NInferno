@@ -394,9 +394,15 @@ PlannedSpeculation plan_model(const PlanSourceFacts& facts, const DryRunInputs& 
         at.model.proposal_mtp_bytes    = share("mtp");
         at.model.proposal_dflash_bytes = share("dflash");
     }
-    at.model.drafter_geometry = inputs.drafter_geometry;
-    // Under the expert offload the start speculates by a profile with the misses in it.
+    at.model.drafter_geometry         = inputs.drafter_geometry;
     const SpeculationSubject* subject = inputs.subject;
+    std::optional<SpeculationSubject> bounded;
+    if (subject != nullptr) {
+        bounded = subject_by_memory(*subject, at.model, inputs.device, inputs.options, inputs.ask,
+                                    inputs.drafter_bytes, inputs.drafter_state);
+        if (bounded) { subject = &*bounded; }
+    }
+    // Under the expert offload the start speculates by a profile with the misses in it.
     std::optional<SpeculationSubject> priced;
     if (const auto offload = offload_price_of(at, inputs)) {
         priced = *subject;

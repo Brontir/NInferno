@@ -28,6 +28,11 @@ struct EngineSupport {
     // The chains of an MTP round stop themselves where its launch has one row
     // (SpeculativeOptions::sure_chains).
     bool stops_chains = false;
+    // How many rows of a BF16 output head stay behind its bound where its chats are sampled as the
+    // model asks (head_kept_share): counted on a server, 0.03 for Gemma 4, whose chats draw from
+    // the best 64 of logits that lie close together, a thousandth for Qwen 3.5 and gpt-oss
+    // (DECISIONS 511), which no price shows. Not counted for the other families: taken as nought.
+    double head_keeps = 0;
 
     // Prompt lookup runs in no Engine family.
     [[nodiscard]] constexpr bool runs(const SpecConfig& c) const noexcept {
@@ -62,7 +67,7 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
                 .stops_chains  = true};
     }
     if (model_type == "gemma4_text") {
-        return {.mtp_depth = 15, .draft_columns = true, .stops_chains = true};
+        return {.mtp_depth = 15, .draft_columns = true, .stops_chains = true, .head_keeps = 0.03};
     }
     // Qwen4 runs in the Qwen 3.5 family's Program (its MTP block, a DFlash2 drafter reading the
     // row the layer after a tapped one reads); its MTP layer drafts through the ranked proposal

@@ -322,6 +322,22 @@ void attach_drafter(runtime::PlanModelFacts& m, const SpeculationSubject* subjec
                     const SpeculativeOptions& speculative, std::uint64_t drafter_bytes,
                     const std::optional<models::DrafterStateShape>& drafter_state);
 
+// The subject with its rounds priced at the output heads that a start of `options` reads
+// (spec::GpuKey::whole_heads): in each mode, plain decode among them, the plan gives the head's
+// bound its memory (runtime::plan_gives) or refuses it. A drafter takes memory of its own, so one
+// may have room for the bound where another has none; then no drafter is priced with it. nullopt
+// where no mode is refused: `subject` stands.
+[[nodiscard]] std::optional<SpeculationSubject>
+subject_by_memory(const SpeculationSubject& subject, const runtime::PlanModelFacts& model,
+                  const runtime::PlanDeviceFacts& device, const EngineOptions& options,
+                  const SpeculationAsk& ask, std::uint64_t drafter_bytes = 0,
+                  const std::optional<models::DrafterStateShape>& drafter_state = std::nullopt);
+
+// The same for the start of a converted artifact on the device of `options`.
+[[nodiscard]] SpeculationSubject subject_by_memory(SpeculationSubject subject,
+                                                   const EngineOptions& options,
+                                                   const SpeculationAsk& ask);
+
 // Runs the start's order over the dry run: `options` the Engine options the server builds with no
 // speculation chosen yet (its --spec settings in options.speculative for an explicit --spec),
 // `facts` the target's (the drafter's weights are added for a separate drafter when known:

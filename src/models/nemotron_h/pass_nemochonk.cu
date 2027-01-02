@@ -39,6 +39,7 @@
 #include <stdexcept>
 #include <variant>
 #include <type_traits>
+#include <vector>
 
 namespace ninferno::models::nemotron_h {
 namespace {
@@ -542,7 +543,9 @@ void relu2_inplace(Tensor& x, float clamp, cudaStream_t s) {
     relu2_kernel<<<grid_for(n), kThreads, 0, s>>>(bf(x), n, clamp);
 }
 
-std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
+namespace {
+
+std::size_t nemochonk_call_bytes(const Model& model, std::int32_t tokens) {
     const auto& c        = model.config();
     const std::int64_t t = tokens;
     const auto& g        = c.gdp;
@@ -596,21 +599,34 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
             projection(layer.mlp->down);
         }
     }
-    // The routed half's own arena while the mixer runs (kShortcutOverlapRows and narrower), and
-    // the prefetch's buffers and scratch.
+    return bytes + op;
+}
+
+// The routed half's own arena while the mixer runs (kShortcutOverlapRows and narrower), and the
+// prefetch's buffers and scratch.
+std::size_t nemochonk_side_bytes(const Model& model, std::int32_t tokens) {
+    const Config& c      = model.config();
+    const std::int64_t h = c.hidden_size, t = tokens;
     std::size_t side = 0;
-    if (tokens <= kShortcutOverlapRows) {
-        for (const auto& layer : model.weights().layers) {
-            if (layer.shortcut) {
-                side = std::max(side, shortcut_routed_bytes(c, *layer.shortcut, tokens) + 256);
-            }
+    for (const auto& layer : model.weights().layers) {
+        if (layer.shortcut) {
+            side = std::max(side, shortcut_routed_bytes(c, *layer.shortcut, tokens) + 256);
         }
-        side += static_cast<std::size_t>(h * t) * 4 +
-                static_cast<std::size_t>(c.moe.experts) * static_cast<std::size_t>(t) * 2 +
-                static_cast<std::size_t>(t) * kPrefetchTopK * sizeof(int) +
-                nemochonk_prefetch_scratch_bytes(model, tokens) + 4 * 256;
     }
-    return bytes + op + side;
+    side += static_cast<std::size_t>(h * t) * 4 +
+            static_cast<std::size_t>(c.moe.experts) * static_cast<std::size_t>(t) * 2 +
+            static_cast<std::size_t>(t) * kPrefetchTopK * sizeof(int) +
+            nemochonk_prefetch_scratch_bytes(model, tokens) + 4 * 256;
+    return side;
+}
+
+} // namespace
+
+std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
+    // The widest call with a side branch may take more than a wider one without.
+    const std::int32_t overlap = std::min(tokens, kShortcutOverlapRows);
+    return std::max(nemochonk_call_bytes(model, tokens),
+                    nemochonk_call_bytes(model, overlap) + nemochonk_side_bytes(model, overlap));
 }
 
 // The GDP mixer: U [H, T] from the normed input.
@@ -640,9 +656,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     // states. After the expansion has read q, rows [0, beta_rows + heads) of each value record
     // column take the beta and decay logits (q is not needed to commit): gdp_verify_fold reads k, v
     // and those.
-    const bool verify                        = state.records != nullptr;
-    const LinearAttentionStateLayerView pool = state.mamba->layer_view(layer.index);
-    Tensor conv_states                       = pool.conv;
+    const bool verify = state.records != nullptr;
     Tensor conv_out, input_record;
     if (verify) {
         const GdnReplayRecordLayer rec =
@@ -657,8 +671,38 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     }
     const Tensor xqkv = proj.slice(0, 0, C);
     const Tensor no_bias;
-    ops::mamba2_conv(xqkv, m.conv_weight, no_bias, conv_states, state.slots, state.batch, conv_out,
-                     s, verify ? &input_record : nullptr);
+    Tensor recurrent;
+    if (state.parts.empty()) {
+        const LinearAttentionStateLayerView pool = state.mamba->layer_view(layer.index);
+        Tensor conv_states                       = pool.conv;
+        recurrent                                = pool.recurrent;
+        ops::mamba2_conv(xqkv, m.conv_weight, no_bias, conv_states, state.slots, state.batch,
+                         conv_out, s, verify ? &input_record : nullptr);
+    }
+    // The prompts of a joint call, each piece of one from where the piece before it ended.
+    const auto each_piece = [&](const auto& run) {
+        std::int32_t first = 0;
+        for (const PromptPart& part : state.parts) {
+            const MambaPiece* before = nullptr;
+            for (const MambaPiece& piece : part.pieces) {
+                run(piece, before != nullptr ? *before : piece, first);
+                first += piece.columns;
+                before = &piece;
+            }
+        }
+    };
+    each_piece([&](const MambaPiece& piece, const MambaPiece& from, std::int32_t first) {
+        if (&piece != &from) {
+            const Tensor source      = from.pool->conv_slot(layer.index, from.slot);
+            const Tensor destination = piece.pool->conv_slot(layer.index, piece.slot);
+            CUDA_CHECK(cudaMemcpyAsync(destination.data, source.data, source.bytes(),
+                                       cudaMemcpyDeviceToDevice, s));
+        }
+        Tensor conv_states = piece.pool->layer_view(layer.index).conv;
+        Tensor out         = conv_out.slice(1, first, piece.columns);
+        ops::mamba2_conv(xqkv.slice(1, first, piece.columns), m.conv_weight, no_bias, conv_states,
+                         piece.slots, 1, out, s);
+    });
     const std::int32_t steps      = t * nh;
     Tensor qe                     = work.alloc(DType::BF16, {128, H, steps});
     Tensor ke                     = work.alloc(DType::BF16, {128, H, steps});
@@ -670,7 +714,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     const std::int32_t row_tokens = t / rows;
     // Decode (a token a row, at most 8 rows): step j of every row is one contiguous [128, H, 1, B]
     // plane the batch Op updates in place in the slots; otherwise each row's steps in order.
-    const bool step_major = !verify && row_tokens == 1 && rows <= 8;
+    const bool step_major = !verify && state.parts.empty() && row_tokens == 1 && rows <= 8;
     const auto expand     = [&]<bool Record>() {
         gdp_expand<Record>(bf(conv_out), C, cbf(proj), g.in_rows(), C, C + g.beta_rows(), H, nh,
                                g.value_dim, t, step_major, cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke),
@@ -683,7 +727,6 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
         expand.template operator()<false>();
     }
     const float scale              = 1.0F / std::sqrt(128.0F);
-    Tensor recurrent               = pool.recurrent;
     const std::int64_t slot_floats = 128LL * 128 * H;
     const DeviceExecutionView exec = device.execution_view();
     const bool decoded = step_major && ops::try_gdp_decode({qe, ke, ve, ge, be, scale}, recurrent,
@@ -708,7 +751,7 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
     const std::int32_t n = row_tokens * nh;
     const bool verified  = verify && ops::try_gdp_verify({qe, ke, ve, ge, be, scale}, recurrent,
                                                          state.slots, nh, g.value_dim, oe, s);
-    for (std::int32_t r = 0; !step_major && !verified && r < rows; ++r) {
+    for (std::int32_t r = 0; state.parts.empty() && !step_major && !verified && r < rows; ++r) {
         auto rs    = work.scope();
         Tensor tmp = work.alloc(DType::FP32, {128, 128, H});
         state_copy_kernel<<<grid_for(slot_floats / 4), kThreads, 0, s>>>(
@@ -730,6 +773,23 @@ void gdp_block(DeviceArena& work, const Config& c, const Layer& layer, const Ten
                 static_cast<const int*>(state.slots.data), r, static_cast<float*>(tmp.data), false);
         }
     }
+    each_piece([&](const MambaPiece& piece, const MambaPiece& from, std::int32_t first) {
+        auto ps                  = work.scope();
+        const std::int32_t at    = first * nh;
+        const std::int32_t steps = piece.columns * nh;
+        WorkspaceArena ws(work.alloc_bytes(std::max<std::size_t>(
+            ops::gated_delta_net_workspace_capacity_bytes(H, H, steps, steps), 256)));
+        const Tensor source = from.pool->recurrent_slot(layer.index, from.slot).view({128, 128, H});
+        Tensor destination =
+            piece.pool->recurrent_slot(layer.index, piece.slot).view({128, 128, H});
+        Tensor o = oe.slice(2, at, steps);
+        // The piece before may have written the source just now: its loads wait.
+        DeviceExecutionView after = exec;
+        after.state_loads_early   = false;
+        ops::gated_delta_net(qe.slice(2, at, steps), ke.slice(2, at, steps), ve.slice(2, at, steps),
+                             ge.slice(1, at, steps), be.slice(1, at, steps), scale, true, ws,
+                             source, destination, o, after);
+    });
     if (verify && !record_in_expand) {
         const int logits = g.beta_rows() + H;
         gdp_logit_record_kernel<<<t, 128, 0, s>>>(cbf(proj), g.in_rows(), C, logits, bf(conv_out),
@@ -1022,10 +1082,20 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
             if (layer.kind == Block::Gdp) {
                 gdp_block(work, c, layer, in, state, u, device);
             } else {
-                attention_block(work, c, *layer.attention, in, pos, state.attention[layer.index],
-                                state.batch, envelope, u, s,
-                                layer.indexer ? &*layer.indexer : nullptr,
-                                state.index.empty() ? nullptr : &state.index[layer.index], true);
+                std::vector<AttentionPart> parts;
+                for (const PromptPart& part : state.parts) {
+                    parts.push_back(
+                        {.kv      = part.attention[layer.index],
+                         .index   = part.index.empty() ? nullptr : &part.index[layer.index],
+                         .columns = part.columns,
+                         .max_visible_keys = part.max_visible_keys});
+                }
+                const bool joint = !parts.empty();
+                attention_block(
+                    work, c, *layer.attention, in, pos,
+                    joint ? ops::Gemma4KvLayer{} : state.attention[layer.index], state.batch,
+                    envelope, u, s, layer.indexer ? &*layer.indexer : nullptr,
+                    state.index.empty() ? nullptr : &state.index[layer.index], true, parts);
             }
             pending   = &layer.mixer_port;
             pending_u = &u;
