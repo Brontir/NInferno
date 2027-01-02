@@ -234,6 +234,17 @@ int main() {
     other.seconds        = [] { return std::optional<double>(); };
     check(!pr::offload_for_room(whole_plan, other, whole_start).empty(), "no price: room decides");
 
+    // One request: what was asked for, and 16,384 tokens where nothing was (DECISIONS 531).
+    const auto holds = [](std::uint32_t context, std::uint32_t need, bool automatic) {
+        return pr::holds_one_request({.max_context = context, .kv_pages = 512, .prefill_chunk = 1024},
+                                     {.context = need, .kv_pages = 2048}, automatic);
+    };
+    check(holds(25216, 32768, true) && holds(16384, 32768, true) && !holds(16383, 32768, true),
+          "an automatic context of a whole model");
+    check(!holds(25216, 32768, false) && holds(32768, 32768, false) && holds(8192, 8192, false) &&
+              holds(8192, 8192, true),
+          "a context asked for, and a model with no longer one");
+
     // A plan from a repository's name knows a drafter in a file of its own by its size alone, and a
     // start uploads it beside the target: it takes its room from the cache (#2599).
     std::string error;

@@ -88,7 +88,7 @@ struct StartPlan {
     runtime::PlanRung rung;
     std::uint32_t concurrency = 1;
     bool holds_requests       = false; // kWholeModelLaneTokens each (request_need)
-    bool holds_one            = false; // the context of one request
+    bool holds_one            = false; // one request's context, asked for or of the mix
     std::uint64_t need_pages  = 0;     // of KV, for all of them
     // Under the expert offload: the routed experts it pins in system RAM, 0 where the host cannot
     // pin every one of them, and whether its cache holds them all (the whole model on the card).
@@ -96,6 +96,12 @@ struct StartPlan {
     bool every_expert_held            = false;
     std::function<std::optional<double>()> seconds; // start_seconds, priced when asked
 };
+
+// Whether `rung` holds one request: the context asked for, and of an automatic one the longest
+// request of the mix, since that start promises no request more (DECISIONS 531).
+[[nodiscard]] bool holds_one_request(const runtime::PlanRung& rung,
+                                     const runtime::RequestNeed& need,
+                                     bool automatic_context) noexcept;
 
 [[nodiscard]] StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                                    PlannedSpeculation planned, const std::string& label);
