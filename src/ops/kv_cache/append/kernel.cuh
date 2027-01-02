@@ -140,8 +140,46 @@ __launch_bounds__(256) __global__
                                            physical_page, position & kPagedKVPageMask, lane);
 }
 
+// Native E4M3 prefill overlaps K and V issue in one warp.
+// The caller checks packet alignment and both inputs have a 256-element pitch.
+template <typename Geometry>
+__device__ __forceinline__ void kv_cache_append_fp8_packet_row(
+    const __nv_bfloat16* k, const __nv_bfloat16* v, std::uint8_t* cache_k, std::uint8_t* cache_v,
+    __half* scale_k, __half* scale_v, int token, int kv_head, int page, int off, int lane) {
+    const auto src   = kv_cache_fp8_src_index<Geometry>(kv_head, 0, token);
+    const auto dst   = kv_cache_fp8_code_index<Geometry>(page, kv_head, 8 * lane, off);
+    const auto scale = kv_cache_fp8_scale_index<Geometry>(page, kv_head, off);
+    float x[8], y[8];
+    load_cache_packet<true>(v + src, lane, y);
+    load_rotated_packet<true>(k + src, lane, x);
+    float mk = 0.0F, mv = 0.0F;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        mk = fmaxf(mk, fabsf(x[j]));
+        mv = fmaxf(mv, fabsf(y[j]));
+    }
+    const auto qk   = kv_cache_fp8_quant_params(warp_max_magnitude(mk));
+    const auto qv   = kv_cache_fp8_quant_params(warp_max_magnitude(mv));
+    const auto pack = [](const float* values, float inv) {
+        unsigned words[2] = {};
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float2 pair = make_float2(values[2 * j] * inv, values[2 * j + 1] * inv);
+            const auto code   = __nv_cvt_float2_to_fp8x2(pair, __NV_SATFINITE, __NV_E4M3);
+            words[j / 2] |= unsigned(inv == 0.0F ? 0 : code) << (16 * (j & 1));
+        }
+        return make_uint2(words[0], words[1]);
+    };
+    store_vec(cache_k + dst, pack(x, qk.inverse_scale));
+    store_vec(cache_v + dst, pack(y, qv.inverse_scale));
+    if (lane == 0) {
+        scale_k[scale] = qk.scale;
+        scale_v[scale] = qv.scale;
+    }
+}
+
 // Independent request rows share physical planes, but select separate input and table rows.
-template <typename Geometry, bool Masked, int Warps = 8>
+template <typename Geometry, bool Masked, int Warps = 8, bool Packets = false>
 __launch_bounds__(256) __global__
     void kv_cache_append_full_fp8_batch_kernel(const __nv_bfloat16* k, const __nv_bfloat16* v,
                                                const std::int32_t* positions,
@@ -163,9 +201,15 @@ __launch_bounds__(256) __global__
     const auto* table       = metadata.block_table();
     int page                = lane == 0 ? paged_kv_physical_page(table, position) : 0;
     page                    = __shfl_sync(0xffffffffU, page, 0);
-    kv_cache_append_full_fp8_row<Geometry>(k + input_offset, v + input_offset, cache_k, cache_v,
-                                           scale_k, scale_v, token, kv_head, page,
-                                           position & kPagedKVPageMask, lane);
+    if constexpr (Packets) {
+        kv_cache_append_fp8_packet_row<Geometry>(k + input_offset, v + input_offset, cache_k,
+                                                 cache_v, scale_k, scale_v, token, kv_head, page,
+                                                 position & kPagedKVPageMask, lane);
+    } else {
+        kv_cache_append_full_fp8_row<Geometry>(k + input_offset, v + input_offset, cache_k, cache_v,
+                                               scale_k, scale_v, token, kv_head, page,
+                                               position & kPagedKVPageMask, lane);
+    }
 }
 
 template <typename Geometry, typename Metadata>
