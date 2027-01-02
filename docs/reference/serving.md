@@ -1099,8 +1099,8 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
   What the model addresses to `commentary` (text for the user between calls) and to `user` is one
   answer, a paragraph for each message.
 - **A long tool call as it is written.** In Chat Completions and Messages streams a call longer than
-  512 bytes comes in parts: the tool's name, then its arguments. Of a Qwen XML call they come up to
-  the first tag that might end the value being written. Of a call in Gemma 4's syntax, gpt-oss's,
+  512 bytes comes in parts: the tool's name, then its arguments. Of a call in Qwen's XML
+  or Muse Glimmer's they come up to the first tag that might end the value being written. Of a call in Gemma 4's syntax, gpt-oss's,
   Mistral's or the JSON one of Hermes a string comes as it grows, any other value once it is closed.
   The end of the arguments and further calls come with the end of the output, which alone decides
   whether it was a call. A call the output limit cut, or markup that turns out to be no call, leaves
