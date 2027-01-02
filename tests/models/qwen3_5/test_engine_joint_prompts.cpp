@@ -181,8 +181,10 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
 // A prompt that begins as one being read does waits for it where that saves its reading, and is
 // read beside it where little would be saved (kJointPromptShared).
 void test_shared_beginning() {
-    for (const std::uint32_t common : {500U, 100U}) {
-        Served engine(options_with(ninferno::SpeculativeBackend::None));
+    for (const std::uint32_t common : {512U, 128U}) {
+        ninferno::EngineOptions options           = options_with(ninferno::SpeculativeBackend::None);
+        options.context_cache.max_shared_prefixes = 4;
+        Served engine(options);
         auto text = prompt(500 + common, common + 80);
         text.context_cache.opportunities.push_back(
             {.kind        = ninferno::PromptCacheMarkerKind::SharedStablePrefix,
