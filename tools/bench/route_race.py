@@ -86,8 +86,9 @@ def describe(q, row):
 
 
 def order(q, limit=6, unit=UNIT, diversity=DIVERSITY):
-    if limit < 1 or min(q['tokens'], q['n'], q['k'], q['sms']) < 1 or q['tokens'] > 32:
-        raise ValueError('positive dimensions and list size, T <= 32 required')
+    # The weights below were set on calls of up to 32 columns; wider lists take a larger limit.
+    if limit < 1 or min(q['tokens'], q['n'], q['k'], q['sms']) < 1 or q['tokens'] > 128:
+        raise ValueError('positive dimensions and list size, T <= 128 required')
     pending = {}
     for c in q['candidates']:
         name = c['route']
