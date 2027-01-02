@@ -5366,6 +5366,28 @@ untouched D256 calls took 18.304 → 18.128 µs, 1.007× paired over 7 matched s
 candidate replays). The minimum was 0.9426×. The 5090 timing run is also a bypass
 control. Both of its output checks matched. All D128 model results exclude this board.
 
+### Merge short speculative groups with eight-lane subgroups
+
+- **Regime.** BF16 speculative group finalization, WS23d geometry in the December register, 1 or
+  4 rows of 2 to 16 columns. The launch uses 512 or 1024 threads. Test the complete non-sparse
+  group and conditional emission kernel on SM80 through SM120. Raw and adjusted support 2 to 8.
+- **Counted law.** A 32-list merge of eight valid ranks fills 256 out of 2048 slots. One warp
+  can merge four pairs and then combine the four outputs in registers. Four such warps produce
+  32 keys for the terminal warp. Each merge needs one block barrier instead of four and retains
+  full score precision.
+- **Prediction.** Expect 10 to 30% off group time at supports two to eight. Check the cost of
+  the new branch above eight and at one.
+- **Check.** Independently rank all groups on CPU, including ties above 65536, and compare all
+  stored ranks, counter resets and emitted state against the shipping binary. Check the
+  singleton, adjusted and wide controls. Require exact results and a conservative gain of 5%
+  across the primary grid on at least two GPUs. Reject repeatable control regressions above 2%
+  in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 10.174 to 8.241 us, 1.234x paired and 1.225x
+  against the faster stock repeat. 960/960 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.108x on RTX 2080 Ti at `262144_1_1_3_5`. Other confirmation
+  groups include singleton 0.995x paired and 0.979x strict (318/400 slower, minimum 0.913x),
+  wide 0.994x paired and 0.986x strict (1055/1520 slower, minimum 0.926x).
+
 ### Retire the ticket of the short BF16 HC down projection in pairs
 
 - Regime. The fused rank-256 Qwen4 HC down projection, 9 to 16 tokens, with a ticket across
@@ -5988,28 +6010,6 @@ relocated banks, split K or the price model.
   build that changed the dense benchmark digest and unrelated route
   choices. Keeping the device implementation with MoE leaves the
   benchmark input set and the selection rules intact.
-
-### Merge short speculative groups with eight-lane subgroups
-
-- **Regime.** BF16 speculative group finalization, WS23d geometry in the December register, 1 or
-  4 rows of 2 to 16 columns. The launch uses 512 or 1024 threads. Test the complete non-sparse
-  group and conditional emission kernel on SM80 through SM120. Raw and adjusted support 2 to 8.
-- **Counted law.** A 32-list merge of eight valid ranks fills 256 out of 2048 slots. One warp
-  can merge four pairs and then combine the four outputs in registers. Four such warps produce
-  32 keys for the terminal warp. Each merge needs one block barrier instead of four and retains
-  full score precision.
-- **Prediction.** Expect 10 to 30% off group time at supports two to eight. Check the cost of
-  the new branch above eight and at one.
-- **Check.** Independently rank all groups on CPU, including ties above 65536, and compare all
-  stored ranks, counter resets and emitted state against the shipping binary. Check the
-  singleton, adjusted and wide controls. Require exact results and a conservative gain of 5%
-  across the primary grid on at least two GPUs. Reject repeatable control regressions above 2%
-  in the aggregate. Report slower cells and controls separately.
-- **Measured.** Confirmation on 5 GPUs gave 10.174 to 8.241 us, 1.234x paired and 1.225x
-  against the faster stock repeat. 960/960 primary cells reached 1.05x, 0 were slower. The
-  lowest primary ratio was 1.108x on RTX 2080 Ti at `262144_1_1_3_5`. Other confirmation
-  groups include singleton 0.995x paired and 0.979x strict (318/400 slower, minimum 0.913x),
-  wide 0.994x paired and 0.986x strict (1055/1520 slower, minimum 0.926x).
 
 ### AY. A short MoE's eight-way combine with one BF16 pair per lane
 - **Regime.** Generic MoE, separate combine with eight experts, H=2048–5120 and
