@@ -785,8 +785,7 @@ StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
         out.rung = chosen->rung;
         const auto need    = runtime::request_need(plan.axes, runtime::kWholeModelLaneTokens);
         out.holds_requests = need.held_by(chosen->rung);
-        out.holds_one =
-            holds_one_request(chosen->rung, need, inputs.options.max_context_automatic);
+        out.holds_one = holds_one_request(chosen->rung, need, inputs.options.max_context_automatic);
         out.need_pages     = need.kv_pages;
     }
     if (plan.expert_cache_mib) {

@@ -236,8 +236,9 @@ int main() {
 
     // One request: what was asked for, and 16,384 tokens where nothing was (DECISIONS 531).
     const auto holds = [](std::uint32_t context, std::uint32_t need, bool automatic) {
-        return pr::holds_one_request({.max_context = context, .kv_pages = 512, .prefill_chunk = 1024},
-                                     {.context = need, .kv_pages = 2048}, automatic);
+        return pr::holds_one_request(
+            {.max_context = context, .kv_pages = 512, .prefill_chunk = 1024},
+            {.context = need, .kv_pages = 2048}, automatic);
     };
     check(holds(25216, 32768, true) && holds(16384, 32768, true) && !holds(16383, 32768, true),
           "an automatic context of a whole model");
