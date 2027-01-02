@@ -229,6 +229,35 @@ Measured against 81784a18b on generated inputs. All / 3.235 / 2.986 / 1.083× / 
   710 cases cleared 1.05x, 0 lost and the weakest reached 1.000x.
   Both arms passed the independent reference and byte checks.
 
+### Expose intermediate Qwen4 PLE histories without serial checkpoint copies
+
+- **Regime.** Qwen4-35B-A3B prefill with intra-request checkpoints, hidden 2048 on RTX 5090.
+  No gap-map row covers the per-piece execution loop at aeca5ceaa. The packed independent
+  prompt path cannot run on pieces whose histories depend on their predecessor.
+- **Law.** For P pieces in a chain, P post calls plus P-1 copies of 9 × 8192 FP32 elements.
+  A later history equals the preceding nine normalized rows with negative indices in the
+  initial state. Publish every checkpoint directly from those immutable values, so the first
+  state is read before any write to it. Keep the original accumulation order at each token.
+- **Prediction.** 0.10–0.33 of serial post time on 3–8 checkpoint pieces of 1–64 columns.
+  Time all gates, convolution, histories and transfers, including a two-piece control and
+  lengths above 64. Acceptance requires at least 1.05x aggregate on the tested active route
+  and exact output including all history planes. Preserve independent prompts and unsupported
+  sizes on their existing route.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 9997, 7311. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 47.270 | 9.597 | 4.926 | 4.924 | 432/432 | 0 | 1.688 |
+| Seed 7311 | 46.671 | 9.428 | 4.952 | 4.948 | 216/216 | 0 | 1.688 |
+| Seed 9997 | 47.877 | 9.768 | 4.901 | 4.899 | 216/216 | 0 | 1.693 |
+| 3–8 pieces, width ≤ 64 | 44.311 | 7.971 | 5.560 | 5.557 | 280/280 | 0 | 2.387 |
+| Two pieces | 24.372 | 7.664 | 3.181 | 3.179 | 72/72 | 0 | 1.688 |
+| Width > 64 | 94.010 | 20.407 | 4.606 | 4.604 | 96/96 | 0 | 3.185 |
+| Disjoint residual control | 46.749 | 9.506 | 4.919 | 4.916 | 216/216 | 0 | 1.705 |
+
+Across three to eight segments with width up to 64 the strict ratio was 5.557×, within the predicted time interval. The two-piece series has less room. Its floor is 1.688×. The serial comparison validates the capture mapping bit for bit but does not independently validate model mathematics.
+
 ### Send Inkling 2 filtered K and V directly to the prompt cache
 
 - **Where.** At D128 and Dr16, a prompt above 128 total columns puts
