@@ -1,6 +1,7 @@
-// The one-row shared gate, folded in the order of the selected register-MMA schedule.
+// The one-row shared gate, folded in the order of the selected BF16 schedule.
 #include "core/device.h"
 #include "ops/generic/generic_gemm.cuh"
+#include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/moe/moe_shared_gate.h"
 
@@ -17,6 +18,31 @@ using generic::store_output;
 constexpr int kWarps = 16;
 constexpr int kStep  = 4 * Bf16Decoder::kRun;
 constexpr int kTurns = 8;
+
+// An unsplit BF16 K chain. The staged tile only contributes weight
+// row zero. Broadcast its four aligned chunks instead of zero-filling
+// and staging 63 inactive rows. One warp owns eight token columns.
+__global__ __launch_bounds__(32) void single_row_staged_full(generic::GemmArgs a) {
+    const int quad  = threadIdx.x % 4;
+    const int token = blockIdx.x * 8 + threadIdx.x / 4;
+    const auto* x   = static_cast<const __nv_bfloat16*>(a.x) +
+                    static_cast<std::int64_t>(token < a.tokens ? token : 0) * a.ldx;
+    const auto* w = reinterpret_cast<const __nv_bfloat16*>(a.codes) +
+                    static_cast<std::int64_t>(a.row_begin) * a.k;
+    float c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+#pragma unroll
+    for (int step = 0; step < 2048; step += kStep) {
+        const int col = step + quad * Bf16Decoder::kRun;
+        const uint4 v = load_vec<uint4>(x + col);
+        const uint4 r = load_vec<uint4>(w + col);
+        mma_bf16(c0, c1, c2, c3, r.x, 0, r.y, 0, v.x, v.y);
+        mma_bf16(c0, c1, c2, c3, r.z, 0, r.w, 0, v.z, v.w);
+    }
+    if (threadIdx.x >= 4) return;
+    const int t = blockIdx.x * 8 + 2 * quad;
+    if (t < a.tokens) store_output<Epilogue::Store>(a, 0, t, c0);
+    if (t + 1 < a.tokens) store_output<Epilogue::Store>(a, 0, t + 1, c1);
+}
 
 // The first eight MMA rows use K split 2w, the last eight use 2w+1.
 // Columns zero and one hold the corresponding weights. Only accumulator
@@ -296,6 +322,17 @@ void launch_cluster_gate(const generic::GemmArgs& a, cudaStream_t stream) {
 }
 #endif
 } // namespace
+
+bool try_single_row_staged(const generic::GemmArgs& a, cudaStream_t stream) {
+    if (a.rows != 1 || a.k != 2048 || a.tokens < 1 || a.tokens > 8192 ||
+        a.ldx % Bf16Decoder::kRun || !aligned_to(a.x, 16) || !aligned_to(a.codes, 16) ||
+        a.join_previous || a.release_next || a.pdl_prefetch || generic::kernel_describe_target() ||
+        !generic::current_features().mma_bf16_native)
+        return false;
+    single_row_staged_full<<<(a.tokens + 7) / 8, 32, 0, stream>>>(a);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
 
 bool try_single_row_bf16(int schedule, const generic::GemmArgs& a, cudaStream_t stream) {
     if (a.rows != 1 || a.tokens < 1 || a.tokens > 32 || a.k < 2 * kWarps * kStep ||

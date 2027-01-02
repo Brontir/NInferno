@@ -2114,6 +2114,29 @@ kernel applies on this capture under both guards.
   include offset 1.000x paired and 0.998x strict (73/96 slower, minimum 0.987x), tail 1.000x
   paired and 0.997x strict (34/48 slower, minimum 0.985x).
 
+### Compute the shared expert's one-row staged projection without the empty rows
+
+- **Regime.** The Qwen4 35B-A3B shared score in generic MoE is a
+  single BF16 row of 2048 weights. The GB202 prefill table gives that
+  shape a 64 by 64 staged tile. The register-MMA single-row override
+  does not take this family. The single weight row has no useful
+  reuse across the tile's warps along M, and 63 staged rows are zeros.
+- **Prediction.** Give eight token columns to an independent warp.
+  Walk K in the same order, feed aligned runs directly to MMA, and
+  write only the first quad's outputs. Expect a 2–5× geometric speedup
+  over the two staged schedules at prefill widths up to 8192 on
+  RTX 5090. The regular unsplit register MMA can remove staging too,
+  so include the narrow registered schedules as controls.
+- **Acceptance.** Keep generic tuning and every other caller unchanged.
+  Require exact outputs and guards for arbitrary finite inputs and
+  dyadic CPU checks, token tails and strides. Require strict geometric
+  means above 1.05× vs the applicable staged schedule and the narrower
+  control on independent confirmation data. Keep the staged fallback.
+  Performance here is for the shared-score projection only.
+- **Measured.** RTX 5090 at SM120a, CUDA 12.8.93, 60 held-out
+  cells, 18.379 → 4.168 µs, strict 4.406×, 60/60 reached 1.05×,
+  0 slower, floor 2.283×. The exact oracle passed.
+
 ### C. Turing int8 tile: dense `w4a8_kernel` and MoE `moe_w4a8` (#619 steps 7-8)
 - Regime: int8 prefill on sm_75: 30-34 SM clocks per K, against 12 on Ada. MMQ Q4_K reaches 22 % of
   peak there, against 37 % on Ada.

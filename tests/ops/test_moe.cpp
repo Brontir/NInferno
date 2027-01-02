@@ -816,6 +816,25 @@ int check_shared_gate() {
                 a.rows   = 1;
                 a.out[0] = output.data;
                 a.ld[0] = a.segment_end[0] = 1;
+                if (k == 2048 && build_features().mma_bf16_native) {
+                    const auto single = result([&] {
+                        if (!ops::detail::moe::try_single_row_staged(a, context.stream))
+                            throw std::runtime_error("shared gate staged path not exercised");
+                    });
+                    for (int i = 0; i < g::staged_schedule_count(); ++i) {
+                        const auto tile = g::staged_schedule_info(i);
+                        if (tile.rows != 64 || tile.tokens != 64 || !g::staged_fits(i)) continue;
+                        const auto full = result(
+                            [&] { g::launch_staged(i, g::Epilogue::Store, a, context.stream); });
+                        if (single != full)
+                            throw std::runtime_error("shared gate staged order mismatch");
+                    }
+                    auto misaligned = a;
+                    misaligned.ldx++;
+                    if (ops::detail::moe::try_single_row_staged(misaligned, context.stream))
+                        throw std::runtime_error("shared gate accepted unaligned rows");
+                }
+
                 for (int schedule : schedules) {
                     const auto stock = result([&] {
                         g::launch_rmma_bf16(schedule, g::Epilogue::Store, a, context.stream);

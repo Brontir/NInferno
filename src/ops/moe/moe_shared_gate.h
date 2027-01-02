@@ -9,9 +9,12 @@ namespace ninferno::ops::detail::moe {
 [[nodiscard]] bool try_single_row_bf16(int schedule, const generic::GemmArgs& args,
                                        cudaStream_t stream);
 
+[[nodiscard]] bool try_single_row_staged(const generic::GemmArgs& args, cudaStream_t stream);
+
 inline void shared_gate(const Tensor& x, const Weight& w, Tensor& out, WorkspaceArena* workspace,
                         cudaStream_t stream) {
-    generic::store_one_row(x, w, out, workspace, stream, try_single_row_bf16);
+    generic::store_one_row(x, w, out, workspace, stream, try_single_row_bf16,
+                           try_single_row_staged);
 }
 
 } // namespace ninferno::ops::detail::moe
