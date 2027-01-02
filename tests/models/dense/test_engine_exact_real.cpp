@@ -5,6 +5,7 @@
 // without it the test skips.
 
 #include "../engine_exact_real.h"
+#include "../joint_prompts_real.h"
 
 #include "core/device.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -39,6 +40,7 @@ int main() {
             session_tokens = session.decode(static_cast<std::int32_t>(kDecode));
         }
         compare("dense", exact, fast, session_tokens);
+        check_joint_prompts(artifact, "dense");
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;
