@@ -1,0 +1,58 @@
+ptxas info    : 61 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01917stage_plan_kernelILb1ELb0ELb0EEEvNS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01917stage_plan_kernelILb1ELb0ELb0EEEvNS2_9StageArgsE
+    8 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 8 bytes cumulative stack size, 26668 bytes smem
+ptxas info    : Compile time = 43.699 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01917rank_tiled_routesENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01917rank_tiled_routesENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers, 3072 bytes smem
+ptxas info    : Compile time = 12.964 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01918count_tiled_routesENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01918count_tiled_routesENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 1 barriers, 1024 bytes smem
+ptxas info    : Compile time = 1.913 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01912merge_promptENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01912merge_promptENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 2048 bytes smem
+ptxas info    : Compile time = 8.653 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01912count_promptENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01912count_promptENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 1 barriers, 2048 bytes smem
+ptxas info    : Compile time = 1.738 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01924consume_prestaged_kernelENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01924consume_prestaged_kernelENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 4128 bytes smem
+ptxas info    : Compile time = 9.587 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01916consume_parallelENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01916consume_parallelENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers
+ptxas info    : Compile time = 6.385 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01911mark_routesENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01911mark_routesENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 1 barriers, 2048 bytes smem
+ptxas info    : Compile time = 1.930 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01913file_requestsENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01913file_requestsENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 4096 bytes smem
+ptxas info    : Compile time = 11.950 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01911file_routesENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01911file_routesENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 15 registers, used 1 barriers, 2048 bytes smem
+ptxas info    : Compile time = 1.863 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01914plan_from_jobsENS2_9StageArgsENS3_10PackedJobsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__fdb64ce5_7_main_cu_94f9b01914plan_from_jobsENS2_9StageArgsENS3_10PackedJobsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 25 registers, used 1 barriers, 4096 bytes smem
+ptxas info    : Compile time = 10.455 ms
+NVIDIA GeForce RTX 5090 sm120 sms 170
+PASS independent plan order and pointers, tables, stats, inputs, guards.
