@@ -17,8 +17,6 @@ namespace ninferno::ops::detail {
 // halves the next rest.
 inline constexpr std::int32_t kRestRounds = 31;
 inline constexpr float kMostCredit        = 0.25F;
-// A kept row lies alone and takes half as much again as a row of the whole head.
-inline constexpr float kLoneRow = 1.5F;
 
 // The order in which a register-MMA route sums a logit: its warps along K (1, 2, 4, 8 or 16) and
 // the blocks of its cluster.

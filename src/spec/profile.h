@@ -599,6 +599,11 @@ struct GpuKey {
     // table stays on the disk (runtime::host_table_on_disk): the host reads the rows of a call's
     // tokens before it launches the call, and a DFlash round drafts its tokens inside the call.
     bool block_drafters = true;
+    // The modes in which the start has no memory for the output head's bound
+    // (product::subject_by_memory): their steps multiply the whole head.
+    ModeSet whole_heads{};
+
+    friend bool operator==(const GpuKey&, const GpuKey&) = default;
 };
 
 // Whether the published profile's class is one of the device's own keys, and if not, the note

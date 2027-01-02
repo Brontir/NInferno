@@ -27,10 +27,12 @@
 //   Z   the recurrent layers' columns times the rows: their states step row by row.
 //
 // Plain decode of C requests is the target over C rows. A round of k drafts is the target over
-// C (k + 1) rows (and the columns beside the chains, side drafts), the drafter, k passes of C rows
-// (MTP drafts token by token) or one (DFlash drafts a block at once: the whole block for one
-// request, k + 1 columns each from two on, dflash_draft_width), and the output head it reads, over
-// C rows a pass or the C k drafted rows once.
+// C (k + 1) rows (up to ops::kPrunedHeadColumns of them with the narrower copy of a BF16 output
+// head in the head's place, where the start has memory for one: ninferno/ops/pruned_head_rule.h)
+// (and the columns beside the chains, side drafts), the drafter, k passes of C rows (MTP drafts
+// token by token) or one (DFlash drafts a block at once: the whole block for one request, k + 1
+// columns each from two on, dflash_draft_width), and the output head it reads, over C rows a pass
+// or the C k drafted rows once.
 //
 // Four constants for every card, model and drafter: no table by generation, format or model. b is
 // read off profiles of plain steps (tests/fixtures/round_cost/beside.json), a, e and r are fitted
@@ -41,11 +43,13 @@
 // (DECISIONS 193).
 
 #include "core/format_facts.h"
+#include "ninferno/ops/pruned_head_rule.h"
 #include "ninferno/types.h"
 #include "spec/config.h"
 #include "spec/moe_spread.h"
 #include "spec/proposal_rows.h"
 
+#include <algorithm>
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
@@ -98,7 +102,18 @@ struct LinearGroup {
 // name this build does not know.
 [[nodiscard]] std::optional<QType> format_of_facts(std::string_view format);
 
-// One pass's weights: its dense part (read once whatever the rows) and its routed experts.
+// The layers a looped model's pass runs more than once (Inkling 2's core).
+struct LayerLoop {
+    std::int64_t first = 0, end = 0;
+    std::int32_t passes = 1;
+
+    [[nodiscard]] std::int32_t runs(std::int64_t layer) const noexcept {
+        return layer >= first && layer < end ? std::max(1, passes) : 1;
+    }
+};
+
+// One pass's weights: its dense part (read once whatever the rows) and its routed experts. A looped
+// layer's dense weights and matrices count once a run of it.
 struct PassFacts {
     double bytes              = 0; // dense weights' bytes (layers, output head), as stored
     double params             = 0; // their parameters
@@ -110,6 +125,9 @@ struct PassFacts {
     // columns of each one's output projection.
     double recurrent = 0;
     std::vector<LinearGroup> linears; // its linears (empty: facts written before they were listed)
+    // The runs of the layers with experts over those layers, 1 without a loop. The experts' bytes
+    // and parameters here are the stored ones, by which a cache holds its share of them.
+    double expert_runs = 1;
 
     friend bool operator==(const PassFacts&, const PassFacts&) = default;
 };
@@ -140,6 +158,9 @@ struct RoundFacts {
     // The target's output head alone (its pass holds it too), which a drafter without one reads
     // (facts_beside). Known of facts read off a file; the registry's records do not write it.
     std::optional<PassFacts> head;
+    // EngineSupport::head_keeps of the target's family: known as `head` is. Nought for greedy
+    // chats.
+    double head_keeps = 0;
 
     friend bool operator==(const RoundFacts&, const RoundFacts&) = default;
 };
@@ -180,6 +201,12 @@ inline constexpr double kRowWork      = 4.1e-4; // a: SM clocks a weight and row
 inline constexpr double kExpertRow    = 0.0137; // e: SM clocks a routed weight and row
 inline constexpr double kRecurrentRow = 32;     // r: SM clocks a recurrent column and row
 
+// The share of a head's rows that its bound keeps of a step of `streams` requests with `rows` rows
+// together: 1 - exp(-keeps C sqrt(T / C)). Requests read other tokens, the rows of one much the
+// same. Counted in sampled chats of Gemma 4 12B and 26B (DECISIONS 506).
+[[nodiscard]] double head_kept_share(double keeps, std::int32_t streams,
+                                     std::int32_t rows) noexcept;
+
 // The elements of a recurrent layer's state a column: a head's 128 x 128 over its 128 columns.
 inline constexpr double kStateRow = 128;
 
@@ -208,6 +235,9 @@ struct CardRates {
     double l2_bytes             = 0; // its L2 cache, which a dispatch rule may read; 0: unknown
     // The activations of the run priced (GpuKey::activations), which decide a wide verify's routes.
     ActivationMode activations = kDefaultActivationMode;
+    // The modes whose steps multiply the whole output head, for want of memory for its bound
+    // (GpuKey::whole_heads).
+    ModeSet whole_heads{};
 
     [[nodiscard]] bool known() const noexcept {
         return compute_capability > 0 && sms > 0 && clock_hz > 0 && dram_bytes_per_s > 0;

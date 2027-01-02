@@ -128,7 +128,7 @@ void plan_prefill_ahead(LayoutBuilder& builder, const StateShape& shape,
                         const SequencePlanImpl& plan, const LinearAttentionStatePoolSpec* recurrent,
                         PersistentLayout& out,
                         const std::optional<qwen3_5::HistoryPlaneSpec>& history = std::nullopt) {
-    if (!joins_prefill(shape)) { return; }
+    if (!family_joins_prefill(shape.family)) { return; }
     // A prompt's call passes so many; a joint call one a request, where the states kept for other
     // texts are twice as many as that takes.
     const auto stops = static_cast<std::int32_t>(std::max(
