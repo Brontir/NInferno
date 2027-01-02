@@ -70,6 +70,14 @@ int main() {
         std::cout << "SKIP: no usable CUDA device\n";
         return 77;
     }
+    {
+        int errors = 0;
+        errors += gather(QType::GGML_Q6_K, 4096, 255);
+        errors += gather(QType::GGML_Q6_K, 4096, 256);
+        errors += gather(QType::GGML_Q6_K, 4352, 257);
+        errors += gather(QType::GGML_Q6_K, 4096, 256, 2);
+        if (errors) return 1;
+    }
     int errors = 0;
     for (const auto& f : kFormatFacts) {
         // BF16, Q6, Q8 and row-BF16 FP8 have dedicated embedding routes.

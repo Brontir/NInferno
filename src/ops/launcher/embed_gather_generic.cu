@@ -4,6 +4,7 @@
 #include "core/device.h" // CUDA_CHECK
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.cuh"
+#include "ops/kernel/embed_gather_q6k.cuh"
 #include "ops/launcher/embed_gather.h"
 #include "ops/common/arch_limits.h"
 
@@ -122,6 +123,14 @@ __global__ void embed_gather_packed_kernel(const std::int32_t* ids, generic::Gem
 template <std::size_t... I>
 bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCodec codec,
                    __nv_bfloat16* out, int tokens, cudaStream_t stream, std::index_sequence<I...>) {
+    if (tokens <= kMaxGridYZ && codec == WeightCodec::GgmlQ6K && a.k % 256 == 0 &&
+        static_cast<std::int64_t>(a.k / 1024) * tokens >= 1024 &&
+        reinterpret_cast<std::uintptr_t>(out) % 8 == 0 &&
+        reinterpret_cast<std::uintptr_t>(a.codes) % 4 == 0) {
+        const dim3 grid((a.k / 256 + 3) / 4, tokens);
+        embed_gather_q6_planes<<<grid, 128, 0, stream>>>(ids, a, out);
+        return true;
+    }
     const auto address = reinterpret_cast<std::uintptr_t>(out);
     if (tokens > kMaxGridYZ || a.k % 2 != 0 || address % alignof(__nv_bfloat162) != 0) return false;
     constexpr int threads = 128;
