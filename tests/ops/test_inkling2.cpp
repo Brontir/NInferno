@@ -281,13 +281,14 @@ int conv_batch_case(int channels, int heads, int tokens, std::uint32_t seed) {
 }
 
 // Calls that follow each other: longer than the ring, within it, and of one token.
-int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed, bool in_place = false) {
+int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed, bool in_place = false,
+              int first = 21) {
     auto weight = std::vector<float>(std::size_t(channels) * 4);
     fill_uniform(weight, seed, -0.8f, 0.8f);
     auto device_weight = to_device_f32(weight);
     ConvRings rings(channels, 8, 1, seed + 1);
     int failures = 0, base = 5, call = 0;
-    for (const int tokens : {in_place ? 21 : 6, 5, 1}) {
+    for (const int tokens : {in_place ? first : 6, 5, 1}) {
         auto x        = bf16_values(std::size_t(channels) * tokens, seed + 10 + call, -2.0f, 2.0f);
         auto taps     = bf16_values(std::size_t(heads) * 4 * tokens, seed + 20 + call, -0.5f, 0.5f);
         auto device_x = to_device_bf16(x), device_taps = to_device_bf16(taps);
@@ -1291,6 +1292,11 @@ int main() {
     failures += conv_case(2304, 1, false, 61u);
     failures += conv_case(1032, 8, true, 62u, true);
     failures += conv_case(2304, 1, false, 63u, true);
+    // In-place output convolution followed by two short calls consuming its state.
+    failures += conv_case(2304, 1, false, 464u, true, 31);
+    failures += conv_case(2304, 1, false, 465u, true, 32);
+    failures += conv_case(2304, 1, false, 466u, true, 67);
+    failures += conv_case(1032, 1, false, 467u, true, 71);
     failures += conv_batch_case(1024, 8, 2, 65u);
     failures += conv_batch_case(1024, 8, 8, 66u);
     for (int accepted = 1; accepted <= 8; ++accepted) { failures += conv_refused_case(accepted); }

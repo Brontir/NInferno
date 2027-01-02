@@ -3216,6 +3216,25 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   R8-against-HMMA grid for NVFP4 at T 1-4 runs on the GV100 (cov nvr8gv), and its numbers go here.
 - **Decision.** Kept, on the HMMA route of the NVFP4 calls the dispatch takes it for.
 
+### Filter an in-place Inkling prompt through eight four-token warps
+
+- **Regime.** At Inkling 2 block starts the output convolution has no residual and writes its input plane. Static filters with a multiple of 32 channels, at least 32 tokens, and at most four proposed blocks per SM. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The original grid of nine blocks for one 2304-channel row limits parallelism. Each new CTA owns 32 channels with eight warps sharing a strip of 32 tokens. Load four tokens per lane and publish only their last three values to the next warp. The full grid budget is one half-wave of the original 256-channel blocks.
+- **Prediction.** 0.19 to 0.62 of the existing stage on these rows. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 441 target cases, median stage time moved from
+  26.6240 to 7.3143 us. The geometric mean paired speedup was 3.562x.
+  The confirmation ranged from 2.887x to 4.379x per GPU.
+  441 cases cleared 1.05x, 0 lost and the weakest reached 1.562x.
+  Both arms passed the independent reference and byte checks.
+
 ### Process two independent Inkling 2 control channels per thread
 
 The screen found packet loads pay for the lost parallelism once there is enough work. Keep the 256-value block and scalar code under eight blocks per SM, i.e. 32 packet warps per SM. Check totals at the crossover and near the caller limit. Expect 7 to 17% on aligned even calls above that threshold, >=5% on two architectures and identical BF16 data. Keep odd and misaligned calls on the scalar path.
