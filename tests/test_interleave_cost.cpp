@@ -192,18 +192,12 @@ int main() {
               !prompt_joins_next_round(0, 0, 1, 0, 0),
           "which prompts a round waits for changed");
 
-    std::cout << (failures ? "FAIL" : "OK") << " interleave_cost\n";
-    // Prompts whose states go over a bus of 13 GB/s: 76 MB each way beside a call of 14 ms, and 25
-    // MB beside one of 110.
-    ContextMachineCostModel bus;
-    for (auto& way : bus.transfer) { way.ns_per_byte_q32 = q32 / 13; }
-    const auto state = [](std::uint64_t megabytes) {
-        return ninferno::TransferWork{.payload_bytes = megabytes * 1'000'000, .copy_operations = 2};
-    };
-    check(!joint_prompts_pay(bus, state(76), 14'000'000) &&
-              joint_prompts_pay(bus, state(25), 110'000'000) &&
-              !joint_prompts_pay(bus, state(1), 0),
-          "prompts are joined by the price of their states against a call");
+    // A state of 76 MB goes over the bus in 6 ms beside a call of 14 to 20, one of 25 MB in 8.5
+    // beside a call of 110.
+    check(!joint_prompts_pay(6'000'000, 14'000'000) && !joint_prompts_pay(6'000'000, 20'000'000) &&
+              joint_prompts_pay(8'500'000, 110'000'000) && !joint_prompts_pay(100'000, 0),
+          "prompts are joined by the copies of their states against a call");
 
+    std::cout << (failures ? "FAIL" : "OK") << " interleave_cost\n";
     return failures ? 1 : 0;
 }

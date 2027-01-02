@@ -187,6 +187,15 @@ public:
         return true;
     }
 
+    // Whether a gain that is proven to be all there is left pays for what the search has spent and
+    // for its next operation. Unlike a forecast, it also ends the first window.
+    [[nodiscard]] bool pays(std::uint64_t spent, std::uint64_t next_operation,
+                            std::uint64_t gain_left_ns) const noexcept {
+        if (gain_left_ns == std::numeric_limits<std::uint64_t>::max()) { return true; }
+        const std::uint64_t used = spent > started_ ? spent - started_ : 0;
+        return economic(gain_left_ns) >= used + std::max<std::uint64_t>(1, next_operation);
+    }
+
     [[nodiscard]] std::uint64_t granted_units() const noexcept { return granted_; }
 
     [[nodiscard]] std::uint32_t renewals() const noexcept { return renewals_; }

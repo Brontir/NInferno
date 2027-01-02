@@ -5,7 +5,7 @@ namespace ninferno::ops::detail::moe {
 
 #if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
 // NINFERNO-SPECIAL(arch:sm80..sm88): native BF16 tensor instructions, software E4M3 conversion.
-struct Nvfp4DownShift : generic::Nvfp4Decoder {
+struct Nvfp4Signs : generic::Nvfp4Decoder {
     static constexpr bool kWholeNvfp4Down = true;
 
     __device__ static __forceinline__ __nv_bfloat162 half_scale(unsigned b) {
@@ -45,7 +45,7 @@ void launch_gemm_nvfp4(Stage stage, int schedule, const GemmArgs& args, dim3 gri
     using Schedule = generic::RmmaSchedule<2, 2, 1, 1>;
     // Two full iterations of the double-buffered loop per warp, through the upper
     // bound of this split. A complete grid permits omitting the row and K guards.
-    constexpr int kStep = 4 * Nvfp4DownShift::kRun;
+    constexpr int kStep = 4 * Nvfp4Signs::kRun;
     constexpr int kWave = Schedule::kWarpsK * kStep;
     if (stage == Stage::Down && schedule == 2 && args.sub_tiles == 1 && args.row_step == 1 &&
         args.bias == nullptr && args.expert_codes == nullptr && args.expert_rows == args.rows &&
@@ -54,14 +54,21 @@ void launch_gemm_nvfp4(Stage stage, int schedule, const GemmArgs& args, dim3 gri
         (args.w.divisors == nullptr || args.w.divisor_rows == args.expert_rows) &&
         args.w.k % kStep == 0 && args.w.k >= 4 * kWave && args.w.k <= kDownWarpSteps * kWave) {
         CUDA_CHECK(pdl::launch({grid, dim3(Schedule::kThreads), 0, stream}, args.pdl != 0, false,
-                               moe_gemm_kernel<Nvfp4DownShift, Schedule, Stage::Down>, args));
+                               moe_gemm_kernel<Nvfp4Signs, Schedule, Stage::Down>, args));
         return;
     }
 #endif
 #if NINFERNO_BUILD_ARCH < 120
     // On an RTX 5090 it is 2 to 7 % slower than the general kernel from four columns on.
-    if (launch_step_tile<StepDecoder<generic::Nvfp4Decoder>, kStepGateUp | kStepUp | kStepDown>(
-            stage, schedule, args, grid, stream))
+#    if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+    // RTX 3060, eight tokens of Inkling 2: gate and up 520 -> 466 us, Down 233 -> 227. On RTX 40
+    // the signs were not what the tile waited for (#2609, DECISIONS 503).
+    using Decoders = StepDecoder<Nvfp4Signs>;
+#    else
+    using Decoders = StepDecoder<generic::Nvfp4Decoder>;
+#    endif
+    if (launch_step_tile<Decoders, kStepGateUp | kStepUp | kStepDown>(stage, schedule, args, grid,
+                                                                      stream))
         return;
 #endif
     launch_moe<generic::Nvfp4Decoder>(stage, schedule, args, grid, stream);
