@@ -2423,7 +2423,8 @@ bool volta_hmma_band(const Weight& weight, std::int32_t tokens, bool speed) {
 // A BF16 call of 17..kVoltaBf16MaxTokens tokens outside a prefill and the invariant profile whose
 // tiles the register MMA finishes before the tiled route is done: it keeps it (volta_bf16_route).
 bool volta_bf16_band(const Weight& weight, std::int32_t tokens, bool speed) {
-    if (!speed || tokens < kPrefillBandMinTokens || tokens > kVoltaBf16MaxTokens ||
+    if ((!speed && invariant_routes_active()) || tokens < kPrefillBandMinTokens ||
+        tokens > kVoltaBf16MaxTokens ||
         weight.qtype != QType::BF16 || current_features().mma_tensor || !supports(weight)) {
         return false;
     }

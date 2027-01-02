@@ -231,6 +231,8 @@ inline constexpr std::int32_t kVoltaHmmaMinTokens = 1;
 // launches (GV100, IQ2_XXS gate and up of 14336 x 5120: 2.1 ms at 32 columns against 0.23).
 inline constexpr std::int32_t kVoltaHmmaColumns   = 32;
 inline constexpr std::int32_t kVoltaHmmaMaxTokens = 128;
+// The widest call of a prompt it takes.
+inline constexpr std::int32_t kVoltaHmmaPromptTokens = 128;
 // The widest verify call of a BF16 matrix the register MMA keeps there (volta_bf16_route): the
 // widest a round of eight requests has.
 inline constexpr std::int32_t kVoltaBf16MaxTokens = 64;
