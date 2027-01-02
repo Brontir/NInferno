@@ -1484,7 +1484,13 @@ int main(int argc, char** argv) {
     failures += deterministic_sampling_case();
     failures += deterministic_sampling_case(31, 31);
     failures += deterministic_sampling_case(63, 50);
-    for (const int cap : {1, 8, 9, 20, 32, 33}) {
+    // Short supports, incomplete last groups and a winner at the
+    // end of the last group in the widest supported domain.
+    for (int cap : {2, 3, 4, 5, 6, 7, 8}) {
+        failures += deterministic_wide_topk_case(cap, false, true);
+        failures += deterministic_wide_topk_case(cap, true, true);
+    }
+    for (const int cap : {1, 2, 5, 8, 9, 20, 32, 33}) {
         failures += deterministic_wide_topk_case(cap);
         failures += deterministic_wide_topk_case(cap, true);
     }
