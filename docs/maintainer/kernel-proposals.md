@@ -5579,6 +5579,12 @@ a different 3090 gave +16.73% and +15.92%. Both series are retained.
 This uses more registers per lane, with no change to shared storage
 or global scratch. Small single- and two-panel tiles keep their code.
 
+### Give each NemoChonk embedding replica a whole input row
+
+Mistral 5 Nano entry repeats BF16 embeddings across FP32 streams. The flattened loop divides a 64-bit index by the hidden width before it can store. Replace division with a token grid coordinate and compare adjacent pairs where legal. Require exact full buffers and guard bytes, and over 1.05× paired geomean across multiple architectures.
+
+Measured against 09c65fda6 on generated inputs. All / 2.045 / 1.780 / 1.149× / 2738/3168 / 19 / 0.958× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The paired load screen slowed some small grids on Blackwell. Single-element lanes keep the original conversion. This entry kernel runs once per input call. Its isolated gain carries less weight than a per-layer improvement.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
