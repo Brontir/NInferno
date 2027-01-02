@@ -2408,6 +2408,20 @@ Measured against 81784a18b on generated inputs. All / 3.446 / 3.050 / 1.130× / 
   1200 cases cleared 1.05x, 0 lost and the weakest reached 1.091x.
   Both arms passed the independent reference and byte checks.
 
+### Flatten contiguous FP8 block packing and fold positive maxima in hardware
+
+- **Regime.** FP8 B128 prefill with a single G128 activation pack per call.
+  One warp consumes precisely 128 values. With a dense source and destination,
+  that warp already knows all its addresses. Pitched input keeps row arithmetic.
+- **Prediction.** Direct offsets plus a warp magnitude fold should reduce launch
+  cost by 15–35% before saturating memory bandwidth. Include pitched rows,
+  tails, exceptional inputs and large working sets.
+- **Acceptance.** Byte check every code and scale, guards, zeros and nonfinite
+  inputs versus stock, plus a CPU oracle on finite data. Require a 5%
+  win on two devices, with a second seed and a stock self-race. Include
+  weak cells and avoid changing dispatch on a repeatable regression.
+- **Final comparison.** 1.209x, 268/288 at 1.05x or better, 7 below 1.0x, minimum 0.991x. Weakest RTX 4060 Ti fp8block K=16384, rows=768.
+
 ### V. Block-scaled FP8 prefill tile, `generic_fp8_block.cu` (#1254, PR #1263): built before its entry
 - **Process breach, stated first.** The tile was built and timed before this entry existed (codex
   review of #1263). One prediction was written in the session notes before the first A/B (below);

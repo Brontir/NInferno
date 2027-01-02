@@ -12,6 +12,7 @@
 #include "ops/common/memory.cuh"
 #include "ops/common/mma.cuh"
 #include "ops/common/warp.cuh"
+#include "ops/common/warp_magnitude.cuh"
 #include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm.cuh"
 #include "ops/generic/generic_gemm_internal.h"
@@ -62,6 +63,8 @@ __device__ __forceinline__ int parent_row(const GemmArgs& a, int block_row, int 
     }
 }
 
+// A warp is a complete scale block. Its task is already the scale index and the
+// output packet base. Only a source with extra pitch needs a row quotient.
 __global__ __launch_bounds__(kQuantWarps *
                              32) void fp8_block_quantize_kernel(const __nv_bfloat16* __restrict__ x,
                                                                 int ldx, int k, int tokens,
@@ -71,24 +74,23 @@ __global__ __launch_bounds__(kQuantWarps *
     const int task   = static_cast<int>(blockIdx.x) * kQuantWarps + (threadIdx.x >> 5);
     const int lane   = threadIdx.x & 31;
     if (task >= tokens * groups) return;
-    const int token   = task / groups;
-    const int group   = task - token * groups;
-    const uint2 raw   = *reinterpret_cast<const uint2*>(x + static_cast<std::int64_t>(token) * ldx +
-                                                        group * kBK + lane * 4);
-    const float2 v0   = bf16x2_bits_to_float2(raw.x);
-    const float2 v1   = bf16x2_bits_to_float2(raw.y);
-    float m           = fmaxf(fmaxf(fabsf(v0.x), fabsf(v0.y)), fmaxf(fabsf(v1.x), fabsf(v1.y)));
-    m                 = warp_max(m);
-    const float scale = m > 0.0F ? m / 448.0F : 0.0F;
+    const std::int64_t out = static_cast<std::int64_t>(task) * kBK + lane * 4;
+    std::int64_t in        = out;
+    if (ldx != k) in += static_cast<std::int64_t>(task / groups) * (ldx - k);
+    const uint2 raw     = *reinterpret_cast<const uint2*>(x + in);
+    const float2 v0     = bf16x2_bits_to_float2(raw.x);
+    const float2 v1     = bf16x2_bits_to_float2(raw.y);
+    float m             = fmaxf(fmaxf(fabsf(v0.x), fabsf(v0.y)), fmaxf(fabsf(v1.x), fabsf(v1.y)));
+    m                   = warp_max_magnitude(m);
+    const float scale   = m > 0.0F ? m / 448.0F : 0.0F;
     const float inverse = scale > 0.0F ? 1.0F / scale : 0.0F;
     const auto lo       = __nv_cvt_float2_to_fp8x2(make_float2(v0.x * inverse, v0.y * inverse),
                                                    __NV_SATFINITE, __NV_E4M3);
     const auto hi       = __nv_cvt_float2_to_fp8x2(make_float2(v1.x * inverse, v1.y * inverse),
                                                    __NV_SATFINITE, __NV_E4M3);
-    *reinterpret_cast<std::uint32_t*>(codes + static_cast<std::int64_t>(token) * k + group * kBK +
-                                      lane * 4) =
+    *reinterpret_cast<std::uint32_t*>(codes + out) =
         static_cast<std::uint32_t>(lo) | (static_cast<std::uint32_t>(hi) << 16);
-    if (lane == 0) scales[static_cast<std::int64_t>(token) * groups + group] = scale;
+    if (lane == 0) scales[task] = scale;
 }
 
 template <Epilogue E>
