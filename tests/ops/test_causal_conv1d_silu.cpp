@@ -786,6 +786,11 @@ int main() {
     // output state value still comes from history in the in-place case.
     failures += ordinary_case(4099, 2, StateCall::InPlaceEntry, 8400U);
     failures += split_case(5122, 1024, 1024, 3074, 2, true, true, 8401U);
+    // On either side of the time split, check an aliased history and a short channel tail.
+    for (const int t : {24, 25, 26, 27, 28, 31, 32}) {
+        failures += split_case(4098, 1024, 1024, 2050, t, true, true, 8710U + t);
+        failures += split_case(8192, 2048, 2048, 4096, t, false, false, 8810U + t);
+    }
     // A partial channel block and each tail length of the four-token stripe.
     for (const int t : {33, 34, 35, 36}) {
         failures += split_case(1030, 258, 258, 514, t, true, true, 8200U + t);
