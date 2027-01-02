@@ -1,4 +1,5 @@
 #include "models/qwen3_5/execution/text.h"
+#include "models/qwen3_5/program/joint_inputs.h"
 #include "models/qwen3_5/execution/prefill_cuts.h"
 #include "models/qwen3_5/program/internal.h"
 #include "models/qwen3_5/program/prompt_columns.h"
@@ -2886,9 +2887,7 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
     }
     cudaStream_t s = ctx_.stream;
     std::vector<std::int32_t> ids;
-    std::vector<std::int32_t> positions_host;
-    std::vector<std::int32_t> rope_host;
-    std::vector<std::int32_t> table_rows_host;
+    std::vector<PromptStart> starts;
     std::vector<std::int32_t> ends_host; // of the rows that take a token: its position
     std::uint32_t visible = 0;
     bool turned           = false; // a row's rotation is not at its positions
@@ -2901,11 +2900,8 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
         append_row_parts(row, static_cast<std::int32_t>(ids.size()));
         const auto first = row.token_ids.begin() + row.begin;
         ids.insert(ids.end(), first, first + row.tokens);
-        for (std::uint32_t at = row.begin; at < row.begin + row.tokens; ++at) {
-            positions_host.push_back(static_cast<std::int32_t>(at));
-            rope_host.push_back(static_cast<std::int32_t>(at) + row.rope_delta);
-        }
-        table_rows_host.push_back(row.kv_table_row);
+        starts.push_back({static_cast<int>(ids.size() - row.tokens), static_cast<int>(ids.size()),
+                          static_cast<int>(row.begin), row.rope_delta, row.kv_table_row, 0});
         if (row.finalizes()) {
             ends_host.push_back(static_cast<std::int32_t>(row.begin + row.tokens));
         }
@@ -2922,12 +2918,12 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
     const auto roots  = workspace::text_prefill_roots(work_, config_, len, turned ? 1 : 0, 0);
     Tensor ids_device = roots.ids;
     Tensor positions  = roots.positions;
-    copy_from_host(ids.data(), ids_device, s);
-    copy_from_host(positions_host.data(), positions, s);
     Tensor rope_positions = turned ? roots.rope_positions : positions;
-    if (turned) { copy_from_host(rope_host.data(), rope_positions, s); }
     Tensor table_rows = work_.alloc(DType::I32, {static_cast<std::int32_t>(rows.size())});
-    copy_from_host(table_rows_host.data(), table_rows, s);
+    upload_joint_inputs(ids, starts, static_cast<int*>(ids_device.data),
+                        static_cast<int*>(positions.data),
+                        turned ? static_cast<int*>(rope_positions.data) : nullptr,
+                        static_cast<int*>(table_rows.data), nullptr, s);
 
     struct RowsScope {
         std::vector<AttendedRow>& rows;

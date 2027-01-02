@@ -78,6 +78,11 @@ ninferno_add_test(ninferno_qwen3_5_pressure_plan_test LABELS host
 # 9B and 35B-A3B geometries on substituted RTX 5090, 4070 Ti, 4060 Ti and 2080 Ti boards; and
 # --plan's dry run over the same model as an artifact's directory sizes the start's capacity
 # (#615 W2). No GPU, no files.
+ninferno_add_test(ninferno_joint_inputs_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_joint_inputs.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_joint_inputs_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_workspace_inputs_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_workspace_inputs.cpp"
   LIBRARIES ninferno_product_plan ninferno_engine ninferno_model_runtime ninferno_core

@@ -598,6 +598,30 @@ Measured against 09c65fda6 on generated inputs. All / 2.697 / 2.221 / 1.214× / 
   1132 cases cleared 1.05x, 10 lost and the weakest reached 0.963x.
   Both arms passed the independent reference and byte checks.
 
+### Send short ragged prefill inputs as one set of kernel arguments
+
+Each joint prefill has three or four blocking pageable H2D submissions for IDs, absolute positions, optional rotated positions, table rows or ring slots. The per-request positions are affine. Carry the IDs once, the starting positions and row ends in a by-value parameter. Fill every output in place on the existing stream without new device storage. Expect 3x on the complete eager upload of 2–8 rows up to 768 IDs. Include the single prompt upload plus position fill and the wider fallback as controls. Require 1.05x on the active grid and unchanged bytes.
+
+For both arms check every output and unused gap against independently expanded host vectors. Include extreme uneven splits, nonzero bases, negative rotary shifts and the 768/769 boundary. The branch test additionally exercises the production host fallback.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 7.403 | 3.339 | 2.220× | 96/96 | 0 | 1.627× |
+| RTX 3080 | 3.740 | 2.625 | 1.425× | 95/96 | 0 | 1.048× |
+| RTX 5080 | 4.262 | 1.742 | 2.451× | 96/96 | 0 | 1.958× |
+| RTX 5090 | 4.266 | 1.587 | 2.690× | 96/96 | 0 | 2.173× |
+| All | 4.737 | 2.219 | 2.137× | 383/384 | 0 | 1.048× |
+
+The key gives token count, batch and input set. Modes 1 and 2 cover Qwen without and with shifted positions. Mode 3 covers the shared path with state slots. Mode 0 is a singleton probe of a different path, outside this patch.
+
+CUDA 12.8.93. Isolated operators from `5860d1f0203847c7fbde28cd0f57d7e5bf802da5` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. Host steady clock with a drained stream before and after each group of identical calls, divided by the number of calls. This includes pageable staging, CPU setup and completion. CUDA events alone would omit some host work. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 561324 and 11 pairs. The lowest primary ratio is on RTX 3080 at `256-8-1`.
+
+The prediction of 3× was optimistic. The result is a secondary improvement. The baseline uses ready CPU vectors, giving no credit for eliminating the host position loops. Start after collecting per-row metadata. Cases beyond 768 compare the same upload helpers. Mode 0 is a separate exploratory kernel comparison. Those controls are pooled below.
+
+The branch test `tests/models/qwen3_5/test_joint_inputs.cpp` passed as a standalone Linux CUDA executable linked with the production CUDA unit on RTX 3060, RTX 3080, RTX 4060 Ti, RTX 5080.
+
+Outside the primary interval, 4.087 to 3.542 µs, 1.154×, 29/84 at 1.05× or better, 41 slower, minimum 0.983×.
+
 ### Use full Q6 and Q8 quartets for narrow prefill tables
 
 - **Regime.** Native Q6 G64 and Q8 G32 embedding gathers, width below 2048 features, at least
