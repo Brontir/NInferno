@@ -266,6 +266,57 @@ void check_mailbox(DeviceContext& device, int tokens, int top_k, bool skew = fal
 
 // A real mapped mailbox, including the no-work path and the first tail
 // after a complete grid. Keep guard values after the actual BF16 output.
+// Count a long prompt with a short last stripe. A late vote sets
+// the top priority. The runners-up stay tied by expert ID.
+void check_prompt_tiles(DeviceContext& device) {
+    constexpr int experts = 512, slots = 4;
+    std::vector<int> ids;
+    for (int t = 0; t < 16384; ++t)
+        for (int e = experts - 1; e >= experts - 8; --e) ids.push_back(e);
+    ids.push_back(experts - 1);
+    auto routes = to_device_i32(ids);
+    std::vector<Byte> source(experts * kSlot);
+    for (int i = 0; i < experts * kSlot; ++i) source[i] = static_cast<Byte>(i / kSlot + i);
+    auto bank  = to_device(source);
+    auto start = static_cast<Entry>(bank.p);
+    std::vector<Entry> tables(6 * experts);
+    for (int e = 0; e < experts; ++e) {
+        tables[e]               = start + e * kSlot;
+        tables[e + 3 * experts] = tables[e] + 32;
+    }
+    auto table = to_device(tables);
+    DeviceBuffer scratch(moe::kStagePlanBytes), staging(slots * kSlot),
+        out(tables.size() * sizeof(Entry));
+    staging.fill(0xcc);
+    moe::StageArgs a;
+    a.ids           = static_cast<int*>(routes.p);
+    a.assignments   = static_cast<int>(ids.size());
+    a.experts       = experts;
+    a.staging       = static_cast<Byte*>(staging.p);
+    a.arena_begin   = a.staging;
+    a.arena_end     = a.staging + slots * kSlot;
+    a.staging_slots = slots;
+    a.slot_bytes    = kSlot;
+    a.plan          = scratch.p;
+    a.at[3]         = 32;
+    a.chunks[0] = a.chunks[3] = 1;
+    a.chunks_per_expert       = 2;
+    for (int b = 0; b < 2; ++b) {
+        a.tables[b] = static_cast<const Entry*>(table.p) + b * 3 * experts;
+        a.out[b]    = static_cast<Entry*>(out.p) + b * 3 * experts;
+    }
+    moe::launch_stage(a, 4, false, device.stream);
+    device.synchronize();
+    std::vector<Byte> expected(slots * kSlot, 0xcc);
+    for (int slot = 0; slot < slots; ++slot) {
+        const int e = slot ? experts - 9 + slot : experts - 1;
+        for (int offset : {0, 32})
+            std::copy_n(source.begin() + e * kSlot + offset, 16,
+                        expected.begin() + slot * kSlot + offset);
+    }
+    if (from_device<Byte>(staging, expected.size()) != expected)
+        throw std::runtime_error("incorrect prompt-tile staging order");
+}
 void check_response(DeviceContext& device, int count) {
     using Box = ops::host_moe::Mailbox;
     PinnedHostBuffer box(sizeof(Box) + count * sizeof(float));
@@ -475,6 +526,7 @@ int main() {
         check_heat(device);
         for (int slots : {127, 255, 256, 257, 319, 511, 513, 896}) { check_heat(device, slots); }
         check_mailbox(device, 1, 8);
+        check_prompt_tiles(device);
         check_mailbox(device, 5, 8);
         check_mailbox(device, 16, 8);
         check_mailbox(device, 13, 8, true);
