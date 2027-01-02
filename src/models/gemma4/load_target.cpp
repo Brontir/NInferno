@@ -83,8 +83,8 @@ VisionIds demand_vision(Demands& demands, const VisionConfig& v) {
     ids.position_table = demands.direct("vision/position_table",
                                         {2 * static_cast<std::uint64_t>(v.table_size), h},
                                         QType::BF16);
-    ids.std_bias  = demands.direct("vision/std_bias", {h}, QType::BF16);
-    ids.std_scale = demands.direct("vision/std_scale", {h}, QType::BF16);
+    ids.std_bias        = demands.direct("vision/std_bias", {h}, QType::BF16);
+    ids.std_scale       = demands.direct("vision/std_scale", {h}, QType::BF16);
     for (std::int32_t i = 0; i < v.layers; ++i) {
         const auto p = "vision/layers/" + std::to_string(i) + "/";
         VisionLayerIds l;
@@ -115,8 +115,8 @@ VisionWeights prepare_vision(const Prepare& prepare, const VisionIds& ids) {
     const auto& table = prepare.view(ids.position_table);
     w.position_table   = weight_tensor(table, {static_cast<std::int32_t>(table.shape[1]),
                                                static_cast<std::int32_t>(table.shape[0])});
-    w.std_bias        = prepare.tensor(ids.std_bias);
-    w.std_scale       = prepare.tensor(ids.std_scale);
+    w.std_bias         = prepare.tensor(ids.std_bias);
+    w.std_scale        = prepare.tensor(ids.std_scale);
     for (const auto& l : ids.layers) {
         VisionLayer layer;
         layer.input_norm          = prepare.tensor(l.input_norm);
