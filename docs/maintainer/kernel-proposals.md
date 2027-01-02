@@ -3978,6 +3978,27 @@ repeated, mixed and disjoint expert choices. No model-specific approximation.
   over 30 S4 calls per graph at T3,4,7,8. Four matched groups in
   B/A/A/B order. No whole-request speed claim.
 
+### Finish a one-tile proposal head locally
+
+- **Regime.** Mapped and plain draft_choices heads with 8 through 4096 valid rows. Wider heads
+  are controls.
+- **Counted law.** One block already owns the entire sorted list and its exact sum. Omit
+  publishing the sole list, two device fences, ticket, global record load and the second list
+  and normalization reductions. Keep the final score conversion, adjustment and reordering in
+  common and preserve non-finite arithmetic.
+- **Prediction.** Expect more than 30 percent on one tile. Measure larger heads unchanged and
+  include weighted proposals.
+- **Check.** Compare every emitted id and probability bit and the counters on repeated graph
+  runs. Independently check top-eight sets by host ordering and unadjusted probabilities in
+  FP64. Exercise remapping and biased noise, ties, NaN and boundary lengths. Require exact
+  results and a conservative gain of 5% across the primary grid on at least two GPUs. Reject
+  repeatable control regressions above 2% in the aggregate. Report slower cells and controls
+  separately.
+- **Measured.** Confirmation on 4 GPUs gave 8.142 to 6.237 us, 1.305x paired and 1.297x
+  against the faster stock repeat. 1344/1344 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.201x on RTX 3060 at `4095_0_24_3_8`. Other confirmation groups
+  include wider 0.998x paired and 0.993x strict (491/608 slower, minimum 0.949x).
+
 ### Single-tile Q8 HC up for a short fast call
 
 - **Regime.** AP, the rank-256 hyper-connection mix of a Qwen4 35B-A3B
