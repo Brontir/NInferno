@@ -148,6 +148,11 @@ set_tests_properties(
   ninferno_qwen3_5_state_image_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+ninferno_add_test(ninferno_sparse_bias_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_sparse_bias.cpp"
+  LIBRARIES ninferno_model_runtime ninferno_core)
+set_tests_properties(ninferno_sparse_bias_test PROPERTIES SKIP_RETURN_CODE 77)
+
 ninferno_add_test(ninferno_qwen3_5_state_image_layout_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_state_image_layout.cpp"
   LIBRARIES ninferno_engine ninferno_core)
