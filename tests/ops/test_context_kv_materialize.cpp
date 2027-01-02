@@ -513,6 +513,26 @@ int main() {
         fixture.reset_cache();
         failures += run_case(fixture, "zero projection", 3, 3, {0, 1, 3}, {-1, 7, 2},
                              {-1, -1, -1, 2047, -1, -1, 262142, 262143, 262144}, 0, true, true);
+        // Shift only the last layer's V scale plane. A multiple of four bytes
+        // is admitted even when a shared 16-byte copy would be misaligned.
+        {
+            auto& view         = fixture.views.back().value_weight;
+            const auto saved   = view.scales;
+            const auto& weight = fixture.storage.back().value_host;
+            const auto* scales = weight.payload.data() + weight.scale_plane_offset;
+            std::vector<std::uint8_t> copy(weight.scale_plane_bytes + 4);
+            std::copy_n(scales, weight.scale_plane_bytes, copy.begin() + 4);
+            auto buffer = to_device(copy);
+            view.scales = static_cast<const std::uint8_t*>(buffer.p) + 4;
+            for (int width : {1, 16, 24, 31}) {
+                fixture.reset_cache();
+                std::vector<int> positions(width);
+                for (int i = 0; i < width; ++i) positions[i] = 2046 + i;
+                failures +=
+                    run_case(fixture, "shifted scales", width, 1, {width}, {3}, positions, 0x714U);
+            }
+            view.scales = saved;
+        }
         for (int batch = 1; batch <= 8; ++batch) {
             const auto capacity = ops::context_kv_materialize_workspace_capacity_bytes(
                 batch, 1, batch == 1 ? 2048 : 16);
