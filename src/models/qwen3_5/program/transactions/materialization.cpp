@@ -1700,26 +1700,36 @@ void ProgramImpl::keep_restored_checkpoints() {
             state_store->residency(restored) != StateReplicaResidency::HostOnly) {
             continue;
         }
-        if (state_store->device_free().count == 0) {
-            const std::vector<StateImageHandle> device_images = state_store->movable_checkpoints();
-            if (device_images.empty() ||
-                !state_store->used_before(device_images.front(), restored)) {
+        const StateImageHandle image = sequence.state.write;
+        bool free                    = state_store->device_free().count != 0;
+        if (!free) {
+            // The first in turn that can go without a copy, of those used before this one.
+            StateImageHandle goes;
+            for (const StateImageHandle other : state_store->movable_checkpoints()) {
+                if (goes.valid() || !state_store->used_before(other, restored)) { break; }
+                if (state_store->host_images(other) != 0 ||
+                    (state_store->has_copy_ahead(other) && !state_store->copy_ahead_runs(other))) {
+                    goes = other;
+                }
+            }
+            if (!goes.valid()) {
+                restored_lacks_image_ = true;
                 continue;
             }
-            const StateImageHandle oldest = device_images.front();
-            if (!state_store->drop_device_replica(oldest)) {
-                if (!state_store->has_copy_ahead(oldest) || state_store->copy_ahead_runs(oldest)) {
-                    restored_lacks_image_ = true;
-                    continue;
-                }
-                std::optional<StateImageTransfer> move =
-                    state_store->begin_device_to_host(oldest, device.transfer_stream);
-                if (!move) { continue; }
-                state_store->publish_transfer(std::move(*move), /*keep_source_replica=*/false);
+            free = state_store->drop_device_replica(goes);
+            if (!free) {
                 ++moves_ahead_;
+                std::optional<StateImageTransfer> move =
+                    state_store->begin_device_to_host(goes, device.transfer_stream);
+                if (move) {
+                    state_store->publish_transfer(std::move(*move), /*keep_source_replica=*/false);
+                    free = true;
+                } else {
+                    state_store->trade_places(restored, image, goes, device.stream);
+                }
             }
         }
-        (void)state_store->keep_restored(restored, sequence.state.write, device.stream);
+        if (free) { (void)state_store->keep_restored(restored, image, device.stream); }
         for (std::uint32_t other = 0; other < max_concurrency; ++other) {
             if (active_continuations[other] < continuation_capacity) {
                 refresh_state_views(active_sequence(other));
