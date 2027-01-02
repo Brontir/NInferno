@@ -814,6 +814,32 @@ Measured against 09c65fda6 on generated inputs. All / 4.452 / 3.699 / 1.204× / 
   groups include offset 1.000x paired and 0.996x strict (63/72 slower, minimum 0.980x), short
   1.000x paired and 0.992x strict (424/480 slower, minimum 0.923x).
 
+### Run short sparse Qwen4 prompt continuations as one INT8 batch
+
+- **Regime.** Four to eight concurrent text continuations of equal width
+  (one to four tokens each), starting after the dense cut, through 16,383
+  visible keys. The gap map has no row for this six-launch sequence.
+- **Law.** The joint prompt has already packed contiguous row IDs, positions,
+  projections and gates. A loop serializes one prepare, score, select, KV
+  append, ordered INT8 row attention and merge per sequence. Use their
+  existing batch axes instead. Every attended row follows its own mask and
+  INT8 reduction. Skip unequal lengths, dense or crossing segments, calls
+  with unsupported metadata or insufficient plan capacity, and BF16/FP8 KV.
+- **Prediction.** 2–6× over the serialized six-launch chain on RTX 5090,
+  bounded by aggregate cache bandwidth. No credit for the unchanged dense
+  layers, indexer projection, state commit or output projection.
+- **Acceptance.** Compare all new pools, queries, key/value bytes, scales,
+  selected rows and projected attention outputs to the independent calls
+  byte for byte. Check full masks against host partial sorting with causal
+  tails. Measure ABBA/BAAB eager and graph pairs, padded table rows and
+  mixed starting lengths. Require ≥1.05× paired geometric mean and inspect
+  every slower cell. Report two and three clients as controls.
+
+- **Result.** RTX 5090, CUDA 12.8. Over 640 target cases 89.5185 to
+  19.0377 µs, paired 4.7023×, strict 4.7002×. 640 met
+  1.05×, 0 lost and the weakest reached 2.7378×. See the draft
+  for controls and caveats.
+
 ### Transpose Q scales once per eight rows in parallel INT8 prompt attention
 
 - **Regime.** The parallel D256 INT8 prompt kernel encodes each query
