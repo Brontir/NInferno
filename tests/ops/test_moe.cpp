@@ -2035,7 +2035,7 @@ int check_combine_order(int tokens, int hidden) {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
     DeviceContext context;
-    for (const int k : {1, 2, 3, 4, 6, 7, 8, 9, 12}) {
+    for (int k = 1; k <= 16; ++k) {
         const int slots = tokens * k;
         std::vector<std::uint16_t> y(slots * hidden), out(tokens * hidden), expected(out.size());
         std::vector<std::uint16_t> shared(out.size()), gate(tokens);
@@ -4421,8 +4421,14 @@ int main(int argc, char** argv) {
         if (runs("layers")) {
             // Partial CTA, decode, and both sides of the 96-CTA boundary.
             // Cross it once by adding a token and once by adding eight columns.
-            for (const auto& [tokens, hidden] :
-                 {std::pair{3, 520}, {1, 2048}, {16, 2816}, {17, 2816}, {24, 2048}, {24, 2056}}) {
+            for (const auto& [tokens, hidden] : {std::pair{3, 520},
+                                                 {1, 2048},
+                                                 {4, 2048},
+                                                 {5, 2048},
+                                                 {16, 2816},
+                                                 {17, 2816},
+                                                 {24, 2048},
+                                                 {24, 2056}}) {
                 failures += check_combine_order(tokens, hidden);
             }
         }
