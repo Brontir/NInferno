@@ -244,6 +244,20 @@ int main() {
         failures += run_case("target_logprobs tile extremes", rows + 7, rows, 5,
                              make_extreme_logits(rows + 7, rows, 5));
     }
+    // Every warp mixes lanes that set new maxima and lanes that add
+    // ordinary contributions. Cross two eight-round tiles and a short tail.
+    {
+        constexpr int rows = 4111, stride = rows + 5;
+        auto logits = make_uniform_logits(stride, rows, 3, 0.0F);
+        for (int c = 0; c < 3; ++c) {
+            for (int r = 0; r < rows; ++r) {
+                const int step         = r / 256;
+                const float v          = static_cast<float>(step + 1) * 0.25F;
+                logits[c * stride + r] = f32_to_bf16((r + c + step) % 2 ? v : -v);
+            }
+        }
+        failures += run_case("target_logprobs mixed updates", stride, rows, 3, logits);
+    }
     failures += run_validation_cases();
 
     std::cout << (failures ? "FAIL" : "OK") << " target_logprobs\n";

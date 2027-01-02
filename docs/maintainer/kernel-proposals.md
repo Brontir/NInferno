@@ -182,6 +182,26 @@ length, so the sliding gain alone would overstate the benefit.
   build can beat this on some workloads. Keep the existing shared layout
   and build. No change in checked split or output bytes.
 
+### Share the exponential in each target log-probability update
+
+- **Regime.** BF16 known targets in prefill or scoring over 131072 to 262144 finite logits.
+- **Counted law.** On a rising maximum the local update evaluates exp(old - x), followed by an
+  exp(0) contribution. Other lanes use exp(x - old) only. Form one exponential of the smaller
+  minus the larger, apply the old scaling or the old contribution, and keep the original
+  sequence of rounded products and sums.
+- **Prediction.** Expect 8 to 20% less time for whole target log-probability kernels with random
+  finite logits. Little benefit for a column of ties.
+- **Check.** Require identical output bits and FP64 log-softmax agreement on finite rows,
+  including long rises, narrow distributions and partial tiles. Require exact results and at
+  least 5% paired speedup on multiple GPUs in the stated regime. Report slower cells and
+  controls separately.
+- **Measured.** Confirmation on 6 GPUs gave 38.658 to 30.006 us, 1.289x paired and 1.286x
+  against the faster stock repeat. 96/96 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.086x on RTX 3070 at `248077_248077_64_0_0`. Other confirmation
+  groups include flat 1.213x (0/48 slower, minimum 1.166x), narrow 1.313x (0/48 slower,
+  minimum 1.253x), peaked 1.308x (0/48 slower, minimum 1.252x), sweep 1.641x (0/48 slower,
+  minimum 1.570x).
+
 ### Prepare Gemma 4 shared-KV queries without the cache writer
 
 - **Regime.** After the last KV owner, E2B and E4B have 20 and 18
