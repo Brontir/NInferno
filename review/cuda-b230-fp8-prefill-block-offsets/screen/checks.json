@@ -1,0 +1,12 @@
+{
+  "RTX_4060_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4060 Ti sm89 sms 34",
+    "check": "PASS stock byte checks, padded rows, poison, guards, CPU sampled tokens."
+  },
+  "RTX_5070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5070 Ti sm120 sms 70",
+    "check": "PASS stock byte checks, padded rows, poison, guards, CPU sampled tokens."
+  }
+}
