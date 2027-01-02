@@ -2062,6 +2062,13 @@ int main(int argc, char** argv) {
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 127);
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 128);
     failures += full_append_case(2, KvCacheStorage::Fp8E4M3Row256, 129);
+    // Single-request packets must keep all E4M3 and FP16 scale
+    // bits, including the offset view which falls back to scalar loads.
+    for (int heads : {2, 4}) {
+        for (int t : {15, 16, 17, 257})
+            failures += full_append_case(heads, KvCacheStorage::Fp8E4M3Row256, t);
+        failures += full_append_case(heads, KvCacheStorage::Fp8E4M3Row256, 257, true);
+    }
     // Two-warp FP8 blocks start at eight rows and end at one CTA per SM.
     for (const int tokens : {1, 2, last_short, last_short + 1}) {
         failures += full_append_case(4, KvCacheStorage::Fp8E4M3Row256, tokens);
