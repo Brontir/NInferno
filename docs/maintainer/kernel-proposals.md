@@ -423,6 +423,26 @@ The 16-value variant lost up to 15% at 3073..4096 channels on an Ampere board wi
 
 Measured against 81784a18b on generated inputs. All / 8.200 / 6.000 / 1.367× / 5161/5184 / 11 / 0.974× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). An earlier version retained up to sixteen products. The RTX 3070 slowed to 0.851× at width 3073 with one group and 257 tokens. This version keeps the old CTA above 3072 on every device. Controls above this cutoff use the original kernel in both arms. Per-run cells include repeat board classes. The distribution of large group widths in serving traffic is unknown.
 
+### Retain QSA pools once across a ragged dense joint prefill
+
+- **Regime.** Joint calls with two through eight Qwen4 clients and all rows using dense causal attention. One RoPE axis and no padded positions. Seek 3x for four to eight clients supplying up to 256 columns each, include longer rows through the dense boundary and groups of two. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_qsa/index.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Keep the key projection scratch at its old offset. Issue pooled-key updates in a single grid, passing separate metadata for every segment. Use the existing four-rank FP32 warp order and retain the previous member zero position when completing a partial pool. Omit query projection and all per-client normalized queries. Measure without crediting the saved projection. Compare also to a pool-only call per client.
+- **Prediction.** 0.12 to 0.45 of serialized production preparation, 0.17 to 0.6 of the stronger hypothetical serialized pool-only mode on four or more clients. The longest rows are bounded by memory bandwidth. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 780 target cases, median stage time moved from
+  11.3129 to 2.1618 us. The geometric mean paired speedup was 4.262x.
+  The confirmation ranged from 4.089x to 4.830x per GPU.
+  780 cases cleared 1.05x, 0 lost and the weakest reached 1.702x.
+  Both arms passed the independent reference and byte checks.
+  On four to eight clients through 256 columns the confirmation measured 5.268x over 256 cases.
+
 ### Omit the Qwen4 index query on wide all-dense passes
 
 - **Regime.** Qwen4 single or uniform-batch dense calls with at least eight columns per SM. A heterogeneous joint call, an invariant route and every sparse transition keep the full index preparation. The gap map has no isolated row for this attention-side

@@ -1776,6 +1776,28 @@ void TextContext::qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std
                      : q4_index_keys_.data != nullptr ? q4_index_keys_.slice(2, fidx, 1).view({dim, T})
                                                       : work_.alloc(DType::BF16, {dim, T});
     Tensor queries = work_.alloc(DType::BF16, {dim * heads, T});
+    // Every output column was supplied by dense attention. Keep
+    // the original allocation order but skip the unused projection.
+    if (ph == Phase::Prefill && !mtp && attended_rows_.size() >= 2 && attended_rows_.size() <= 8 &&
+        std::all_of(attended_rows_.begin(), attended_rows_.end(), [](const AttendedRow& row) {
+            return row.dense == row.count && row.count >= 1 && row.count <= 2051;
+        })) {
+        ops::Qwen4QsaRows prompts[8]{};
+        int first = 0, i = 0;
+        for (const auto& row : attended_rows_) {
+            if (row.begin != first) throw std::logic_error("QSA joint prompts must be contiguous");
+            prompts[i++] = qwen4_qsa_rows(row).rows;
+            first += row.count;
+        }
+        auto call = work_.scope();
+        ops::linear(hidden, indexer.key.weight, keys, indexer.key.policy, work_, s);
+        const ops::Qwen4QsaIndexNorms norms{indexer.query_norm, indexer.key_norm,
+                                            config_.rms_norm_eps,
+                                            config_.rope_parameters->rope_theta};
+        ops::qwen4_qsa_joint_pools(keys, norms, {prompts, attended_rows_.size()},
+                                   qwen4_qsa_cache(fidx, false, 1), s);
+        return;
+    }
     {
         auto call = work_.scope();
         // The entire output already came from dense causal attention.

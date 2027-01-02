@@ -115,6 +115,14 @@ struct Qwen4QsaSelection {
     std::int32_t max_keys = 0;
 };
 
+/// Retain the completed pools of two to eight joint text prompts.
+/// index_k is their packed BF16 [128, sum(width)] projection. Each
+/// descriptor denotes a distinct sequence with all rows live, one
+/// rotary axis, widths 1..2051 and disjoint writable cache rows.
+void qwen4_qsa_joint_pools(const Tensor& index_k, const Qwen4QsaIndexNorms& norms,
+                           std::span<const Qwen4QsaRows> prompts, const Qwen4QsaIndexCache& cache,
+                           cudaStream_t stream);
+
 /// The rows a selection's scores hold at a time (#1577): all W while their scores take at most
 /// kQwen4QsaScoreBudgetBytes, else as many as fit, a multiple of 16 (at least 16). A prefill
 /// chunk's scores grew with chunk x context (4096 x 844K keys: 3.3 GiB) though only the bitmap
