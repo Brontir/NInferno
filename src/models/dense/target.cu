@@ -370,8 +370,20 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
     const cudaStream_t s     = device_.stream;
     std::int32_t t           = ids.ne[0];
     const std::int32_t batch = kv.batch;
-    if (static_cast<std::int32_t>(kv.layers.size()) != c_.layers || batch < 1 || t % batch != 0) {
+    const auto bound = [&](std::span<const ops::Gemma4KvLayer> layers) {
+        return static_cast<std::int32_t>(layers.size()) == c_.layers;
+    };
+    if (batch < 1 || t % batch != 0 || (kv.parts.empty() && !bound(kv.layers))) {
         throw std::invalid_argument("dense forward: KV bindings do not match the layers or T");
+    }
+    if (!kv.parts.empty()) {
+        std::int64_t columns = 0;
+        for (const KvPart& part : kv.parts) {
+            columns = part.columns > 0 && bound(part.layers) ? columns + part.columns : t + 1LL;
+        }
+        if (columns != t || batch != 1 || kv.places != nullptr || kv.last_output) {
+            throw std::invalid_argument("dense forward: the parts do not make up the call");
+        }
     }
     for (const auto& group : c_.rope_groups) {
         if (!group.long_inv_freq.empty() && session_context <= 0) {
@@ -555,12 +567,27 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
             prep.positions    = pos;
             if (kv.places != nullptr) { prep.places = *kv.places; }
             prep.q_out        = work_.alloc(DType::BF16, {d, c_.query_heads, t});
-            prep.cache        = kv.layers[i];
             // The decode graph stays one chain: prefetching the output projection's weights into
             // L2 on a side branch forked here measured 0.4-1.1 % slower (RTX 5090, a 30B NVFP4
             // model), since any fork widens every kernel boundary of the layer and the GEMM gains
             // little from L2-resident weights.
-            ops::dense_qkv_prepare(prep, s);
+            if (kv.parts.empty()) {
+                prep.cache = kv.layers[i];
+                ops::dense_qkv_prepare(prep, s);
+            }
+            for (std::int32_t p = 0, first = 0; p < static_cast<std::int32_t>(kv.parts.size());
+                 first += kv.parts[p++].columns) {
+                const std::int32_t n      = kv.parts[p].columns;
+                ops::DenseQkvPrepare part = prep;
+                part.q_src                = prep.q_src.slice(1, first, n);
+                part.k_src                = prep.k_src.slice(1, first, n);
+                part.v_src                = prep.v_src.slice(1, first, n);
+                part.positions            = pos.slice(0, first, n);
+                part.q_out                = prep.q_out.slice(2, first, n);
+                part.cache                = kv.parts[p].layers[i];
+                part.join_previous        = prep.join_previous && p == 0;
+                ops::dense_qkv_prepare(part, s);
+            }
             if (dump_call) { dump(*dump_call, prep.q_out, i, "q"); }
             if (kv.last_output && i + 1 == c_.layers && t > 1 && !dump_call) {
                 const auto keep = [&](Tensor& columns, int dim) {
@@ -576,8 +603,25 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                 envelope.max_tokens = 1;
             }
 
-            Tensor context = work_.alloc(DType::BF16, {d, c_.query_heads, t});
-            {
+            Tensor context      = work_.alloc(DType::BF16, {d, c_.query_heads, t});
+            const Tensor* sinks = layer.sinks.data != nullptr ? &layer.sinks : nullptr;
+            for (std::int32_t p = 0, first = 0; p < static_cast<std::int32_t>(kv.parts.size());
+                 first += kv.parts[p++].columns) {
+                const KvPart& part = kv.parts[p];
+                const ops::Gemma4AttentionEnvelope own{part.max_visible_keys, part.columns};
+                const std::int32_t window = part.layers[i].window;
+                auto attention_scope      = work_.scope();
+                WorkspaceArena scratch(work_.alloc_bytes(std::max<std::size_t>(
+                    ops::gemma4_attention_batch_workspace_bytes(work_, 1, d, c_.query_heads,
+                                                                c_.kv_heads, own, window),
+                    256)));
+                Tensor out = context.slice(2, first, part.columns);
+                ops::gemma4_attention(prep.q_out.slice(2, first, part.columns),
+                                      pos.slice(0, first, part.columns), part.layers[i],
+                                      c_.attention_scale, own, scratch, out, s,
+                                      ops::Gemma4AttentionMask::Causal, sinks);
+            }
+            if (kv.parts.empty()) {
                 // Ops that own a workspace see all of it as theirs; give them a carved span.
                 auto attention_scope = work_.scope();
                 WorkspaceArena scratch(work_.alloc_bytes(std::max<std::size_t>(
@@ -585,7 +629,6 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                                                                 c_.kv_heads, envelope,
                                                                 kv.layers[i].window),
                     256)));
-                const Tensor* sinks = layer.sinks.data != nullptr ? &layer.sinks : nullptr;
                 if (batch == 1) {
                     ops::gemma4_attention(prep.q_out, attention_pos, kv.layers[i],
                                           c_.attention_scale, envelope, scratch, context, s,

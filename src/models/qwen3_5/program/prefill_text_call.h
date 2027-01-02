@@ -23,6 +23,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace ninferno::models::qwen3_5::execution {
 
@@ -110,6 +111,117 @@ void finish_prefill_text(PrefillContext& state, const PrefillTextCall& call,
     } else {
         ops::argmax(logits, core.io.token, public_tokens, s);
     }
+}
+
+// A call over the prompts of several requests (ModelExecution::prefill_joint), whose columns follow
+// one another.
+struct JointPrefillInputs {
+    Tensor ids;
+    Tensor positions;
+    Tensor table_rows;                  // I32 [rows]: each one's row of the cache's batch tables
+    Tensor state_slots;                 // I32 [rows]: and its state image
+    std::uint32_t max_visible_keys = 0; // of any row
+};
+
+// Empties the work arena, settles the rows' forks (each destination takes its source's rings, then
+// runs in place) and uploads the call's inputs.
+[[nodiscard]] inline JointPrefillInputs begin_joint_prefill(std::span<JointPrefillRow> rows) {
+    if (rows.empty()) { throw std::invalid_argument("a joint prefill call has no rows"); }
+    ExecutionCore& core  = rows.front().state.execution;
+    const cudaStream_t s = core.device.stream;
+    std::vector<std::int32_t> ids, positions, table_rows, state_slots;
+    JointPrefillInputs out;
+    for (const JointPrefillRow& row : rows) {
+        const std::uint32_t base = row.state.text_kv_base;
+        if (row.tokens == 0 || base > row.ids.size() || row.ids.size() - base < row.tokens) {
+            throw std::invalid_argument("a joint prefill row is outside its prompt");
+        }
+        core.state_images.copy_rings(row.state.state_source_slot, row.state.state_destination_slot,
+                                     s);
+        const auto first = row.ids.begin() + base;
+        ids.insert(ids.end(), first, first + row.tokens);
+        for (std::uint32_t i = 0; i < row.tokens; ++i) {
+            positions.push_back(static_cast<std::int32_t>(base + i));
+        }
+        table_rows.push_back(row.state.text_kv_table_row);
+        state_slots.push_back(row.state.state_destination_slot);
+        out.max_visible_keys = std::max(out.max_visible_keys, base + row.tokens);
+    }
+    if (ids.size() > core.prefill_chunk) {
+        throw std::invalid_argument("joint prefill rows exceed the prefill chunk");
+    }
+    core.work.reset();
+    const auto upload = [&](const std::vector<std::int32_t>& host) {
+        Tensor device = core.work.alloc(DType::I32, {static_cast<std::int32_t>(host.size())});
+        CUDA_CHECK(cudaMemcpyAsync(device.data, host.data(), device.bytes(), cudaMemcpyHostToDevice,
+                                   s));
+        return device;
+    };
+    out.ids         = upload(ids);
+    out.positions   = upload(positions);
+    out.table_rows  = upload(table_rows);
+    out.state_slots = upload(state_slots);
+    return out;
+}
+
+// Each row's columns of the tapped features go to its own drafter context:
+// append(state, features, positions).
+template <class Append>
+void append_joint_prefill_context(std::span<JointPrefillRow> rows, const Tensor& features,
+                                  const Tensor& positions, Append append) {
+    std::int32_t column = 0;
+    for (JointPrefillRow& row : rows) {
+        const auto count = static_cast<std::int32_t>(row.tokens);
+        auto scope       = row.state.execution.work.scope();
+        const Tensor own = features.slice(1, column, count);
+        const Tensor at  = positions.slice(0, column, count);
+        append(row.state, own, at);
+        column += count;
+    }
+}
+
+// The first tokens of the rows whose prompts end in the call, in their order, where a round leaves
+// its rows': `hidden` are the call's normed columns. Returns how many there are.
+template <class Head>
+std::int32_t finish_joint_prefill(std::span<const JointPrefillRow> rows, const Tensor& hidden,
+                                  std::int32_t public_tokens, Head head) {
+    ExecutionCore& core  = rows.front().state.execution;
+    const cudaStream_t s = core.device.stream;
+    auto& out            = *core.io.ordinary;
+    std::vector<std::int32_t> ends;
+    std::int32_t column = 0;
+    for (const JointPrefillRow& row : rows) {
+        column += static_cast<std::int32_t>(row.tokens);
+        if (!row.finalizes()) { continue; }
+        const Tensor last = hidden.slice(1, column - 1, 1);
+        const Tensor kept = out.hidden.slice(1, static_cast<std::int32_t>(ends.size()), 1);
+        CUDA_CHECK(
+            cudaMemcpyAsync(kept.data, last.data, last.bytes(), cudaMemcpyDeviceToDevice, s));
+        ends.push_back(static_cast<std::int32_t>(row.ids.size()));
+    }
+    const auto taking = static_cast<std::int32_t>(ends.size());
+    if (taking == 0) { return 0; }
+    // A round's head, as after a prompt read alone (finish_prefill_text).
+    const ops::ScopedPrefillRoutes speed_routes(false);
+    auto scope    = core.work.scope();
+    Tensor logits = out.logits.slice(1, 0, taking);
+    head(core.work, out.hidden.slice(1, 0, taking), logits);
+    ops::suppress_tokens(logits, core.model.traits().suppressed_tokens, s);
+    Tensor positions = core.work.alloc(DType::I32, {taking});
+    CUDA_CHECK(cudaMemcpyAsync(positions.data, ends.data(), positions.bytes(),
+                               cudaMemcpyHostToDevice, s));
+    std::int32_t taken = 0;
+    for (const JointPrefillRow& row : rows) {
+        if (!row.finalizes()) { continue; }
+        auto sampler = core.work.scope();
+        Tensor one   = logits.slice(1, taken, 1);
+        Tensor token = out.sampled_tokens.slice(0, taken, 1);
+        ops::sample(one, token, public_tokens, row.state.sampling, positions.slice(0, taken, 1),
+                    ops::kSamplePurposePrefill, core.work, s);
+        ops::token_logprobs(one, token, public_tokens, row.state.sampling, out.logprobs + taken, s);
+        ++taken;
+    }
+    return taking;
 }
 
 } // namespace ninferno::models::qwen3_5::execution

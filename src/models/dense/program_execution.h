@@ -72,6 +72,8 @@ public:
                        std::uint32_t nominal_length, std::optional<std::uint32_t> split_frontier,
                        bool finalize_at_end) const override;
 
+    void prefill_joint(std::span<program::JointPrefillRow> rows) const override;
+
     void output_logits(const Tensor& hidden, Tensor& logits, WorkspaceArena& work,
                        cudaStream_t) const override;
 
