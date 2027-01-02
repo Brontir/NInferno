@@ -93,6 +93,65 @@ __global__ __launch_bounds__(kThreads) void quantize_kernel(const __nv_bfloat16*
     if (tid == 0 && token < tokens) { to.factors[token] = inverse; }
 }
 
+// The two planes use a tiled scale stride even on a partial token or K tile.
+// Padding rows need zero scales only, with no row reduction or code stores.
+template <Nvfp4ScaleLayout Layout>
+__global__ __launch_bounds__(384) void pack_scale_tile(const __nv_bfloat16* __restrict__ x, int ldx,
+                                                       int k, int tokens, Planes to) {
+    const int token = blockIdx.x, tid = threadIdx.x;
+    const int row = first_row(token);
+    if (token >= tokens) {
+        const int written = div_up(k, kNvfp4ScaleTileValues) * kNvfp4ScaleTileGroups;
+        for (int g = tid; g < written; g += blockDim.x) {
+            to.scales[nvfp4_a4_scale_offset<Layout>(k, row, g)]             = 0;
+            to.scales[nvfp4_a4_scale_offset<Layout>(k, row + kTogether, g)] = 0;
+        }
+        return;
+    }
+    const int group = tid;
+    const bool live = group < k / 16;
+    float2 v[8];
+    float most = 0.0F;
+    if (live) {
+        const auto* from = x + static_cast<std::int64_t>(token) * ldx + group * 16;
+        const uint4 a = load_vec<uint4>(from), b = load_vec<uint4>(from + 8);
+        const unsigned words[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+#pragma unroll
+        for (int p = 0; p < 8; ++p) {
+            v[p] = bf16x2_bits_to_float2(words[p]);
+            most = fmaxf(most, fmaxf(fabsf(v[p].x), fabsf(v[p].y)));
+        }
+    }
+    const unsigned peak = __reduce_max_sync(0xffffffffU, __float_as_uint(most));
+    __shared__ unsigned part[12];
+    const int lane = tid & 31;
+    if (lane == 0) part[tid / 32] = peak;
+    __syncthreads();
+    const unsigned row_max =
+        __reduce_max_sync(0xffffffffU, lane < blockDim.x / 32 ? part[lane] : 0U);
+    const int written = div_up(k, kNvfp4ScaleTileValues) * kNvfp4ScaleTileGroups;
+    if (group >= written) return;
+    const auto [factor, inverse] = nvfp4_term_factor(__uint_as_float(row_max));
+    Nvfp4QuantizedK16 terms[kNvfp4Terms]{};
+    if (live) {
+#pragma unroll
+        for (int p = 0; p < 8; ++p) {
+            v[p].x *= factor;
+            v[p].y *= factor;
+        }
+        take_terms(v, terms);
+    }
+#pragma unroll
+    for (int t = 0; t < kNvfp4Terms; ++t) {
+        const int at = row + t * kTogether;
+        if (live)
+            store_vec(to.codes + static_cast<std::int64_t>(at) * (k / 2) + group * 8,
+                      make_uint2(terms[t].codes_lo, terms[t].codes_hi));
+        to.scales[nvfp4_a4_scale_offset<Layout>(k, at, group)] = terms[t].scale;
+    }
+    if (group == 0) to.factors[token] = inverse;
+}
+
 // The tile's tokens where its rows are two of each.
 template <class S>
 struct TokensOfPairs : S {
@@ -160,9 +219,15 @@ void launch_tile(const GemmArgs& a, WorkspaceArena* workspace, cudaStream_t stre
     const auto planes = allocate_nvfp4_a4_workspace(*workspace, rows, a.k);
     const Planes x{planes.codes, planes.scales,
                    static_cast<float*>(workspace->alloc_bytes(a.tokens * sizeof(float), 256).data)};
-    quantize_kernel<S::kScaleLayout>
-        <<<static_cast<unsigned>(nvfp4_a4_padded_tokens(rows, S::kScaleLayout) / 2), kThreads, 0,
-           stream>>>(static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, x);
+    const int grid  = nvfp4_a4_padded_tokens(rows, S::kScaleLayout) / 2;
+    const int warps = div_up(a.k, 32 * 16);
+    if (warps <= 12) {
+        pack_scale_tile<S::kScaleLayout><<<grid, 32 * warps, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, x);
+    } else {
+        quantize_kernel<S::kScaleLayout><<<grid, kThreads, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(a.x), a.ldx, a.k, a.tokens, x);
+    }
     CUDA_CHECK(cudaGetLastError());
     const Nvfp4A4RowSpan span{a.row_begin, a.rows, E == Epilogue::SwiGlu ? a.up_offset : 0};
     Tile::launch({.x            = x.codes,
