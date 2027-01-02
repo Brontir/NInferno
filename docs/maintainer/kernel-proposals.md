@@ -1058,6 +1058,25 @@ kernel applies on this capture under both guards.
 - Prototype: `moe_bench` (`r8vs.sh`) and nsys on the 5090 and 5070 Ti at C = 4 and 8.
 - Decision: law first, then decide.
 
+### Replicate packed QSA radix buckets over four shared banks
+
+- **Regime.** SM80+ 2049 to 4096 complete QSA pools. Dispatch on the actual score tile only with six or more rows per SM. At four rows per SM, two-sequence cases with short live prefixes lost up to 9.2 percent. Reserve at least six to leave four active waves at two-thirds occupancy. The smaller compact CTA in the earlier train stops at 2048 pools. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_qsa/index.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** At this size four stripes of paired counters occupy the former 16 KiB first-digit budget. Each vote adds one to the upper or lower half of a lane-selected replica. A uint4 resolves all four at once. The total is bounded by 4096, so there is no carry through the 16-bit boundary. Preserve the threshold, zero and ordered tie rules. Two replicas and warp checks lost time on concentrated inputs.
+- **Prediction.** 0.61 to 0.84 of the runtime 1024-thread selector. Include mixed and uniform scores and undersized controls. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 672 target cases, median stage time moved from
+  21.4330 to 15.8560 us. The geometric mean paired speedup was 1.346x.
+  The confirmation ranged from 1.332x to 1.381x per GPU.
+  672 cases cleared 1.05x, 0 lost and the weakest reached 1.105x.
+  Both arms passed the independent reference and byte checks.
+
 ### Keep the shared gate's split-K order while reducing the number of CTAs
 
 - **Regime.** The one-row BF16 projection of a shared expert retains the selected register-MMA
