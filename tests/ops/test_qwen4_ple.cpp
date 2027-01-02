@@ -1011,6 +1011,10 @@ int main(int argc, char** argv) {
     failures += post_beside_companion();
     // The full call shares row factors, its chunks sum them at each tap.
     failures += post_chunked_case({63, 64, 1}, 111u);
+    // Each residue reads a different part of nonzero history. Use an
+    // incomplete final tile and consume the resulting state in a new call.
+    failures += post_chain_case({8, 133, 2, 11}, 2, true, true, 19532u);
+    failures += post_chunked_case({37, 7, 85}, 19533u);
     // Qwen3.8-Flash-Next: H 2560 (10 chunks a stream), 160-value table rows (a second pass of 8
     // lanes).
     kHidden   = 2560;

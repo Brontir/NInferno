@@ -14512,6 +14512,26 @@ increase the spills.
   elements and up the same medians were 17.29 and 6.25 %. Six cold cases
   were slower, all below this size. No added cutoff for small inputs.
 
+### Stream-level PLE statistics and three residue classes for a long plain prompt
+
+The long PLE post stage executes 32 or 40 cooperative blocks per token and two global rendezvous before the tap loop. Each chunk's contributor warps must be summed in order, yet they need no arithmetic inputs from other chunks. Consume one chunk per warp with the original eight ordered stripes and one CTA per stream to compute the two factors directly. A second grid follows independent t mod 3 chains. It reads each four-tap weight once per four outputs. The first tile of a chain owns all old history reads and the three corresponding state stores. Test hidden 2048 and 2560 with 128 or more plain rows per sequence. Predict 1.25x or more in aggregate from less cross-block traffic and fewer duplicated taps. Require exact agreement on state and residual, a CPU oracle and at least 1.05x across GPUs. Compare retaining the original partial stage as well.
+
+Compare every output bit, all nine history planes, untouched slots and trailing bytes against the original. Separately compute dot products, RMS, signed gate, dilated convolution, residual and history in double precision on the host. Require absolute error below 0.0007 on every written value. Validate each arm from the same initial state. Graph timing then advances the same buffers as a continuing call. Inputs for checking and replay are generated.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3080 | 166.607 | 90.421 | 1.843× | 56/56 | 0 | 1.725× |
+| RTX 4060 Ti | 221.231 | 113.526 | 1.949× | 56/56 | 0 | 1.240× |
+| RTX 5080 | 121.741 | 41.757 | 2.915× | 56/56 | 0 | 2.086× |
+| RTX 5090 | 72.963 | 24.754 | 2.947× | 56/56 | 0 | 2.058× |
+| All | 134.514 | 57.074 | 2.357× | 224/224 | 0 | 1.240× |
+
+Cases encode hidden width, rows per sequence, batch and mode. Mode 0 is disjoint with contiguous slots. Mode 3 uses remapped slots, padded key/value stride in confirmation and in-place residuals. Include incomplete tiles, exact multiples, batches up to eight, and up to 2048 rows per sequence. Timings include both launches and the final state update.
+
+CUDA 12.8.93. Isolated operators from `016320005cffdffbe23c87a0277f0f85c59404f3` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. CUDA events bracket graph replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 438917 and 9 pairs. The lowest primary ratio is on RTX 4060 Ti at `2048-2048-1-0`.
+
+Screening retained the 128-thread tile with six outputs per channel. The ordered stream reduction and fused final writes gave 261.488 to 107.633 µs, 2.430×, 64/64 at 1.05× or better, 0 slower, minimum 1.276×. A three-launch version with stock partials gave 261.488 to 121.987 µs, 2.142×, 64/64 at 1.05× or better, 0 slower, minimum 1.276×. The forecast was at least 1.25×. Seven screen variants and all confirmation rows are in the kit.
+
 ### Schedule all nine Qwen4 PLE planes together for cache-sized batched chains
 
 The full parent walk runs even on wide chains above 32768 channel-sequences. Move tokens alongside a nine-warp commit in that regime only if the active read and write windows plus padding fit L2. Reserve ten planes each way. Expect 10 to 25% against current dispatch. Check against the existing short-chain kernel forced on these shapes to separate scheduling from overlap. Include mixed rejected tips, null history and two entries. Keep the existing small path and any non-chain launch. Require exact agreement and at least 5% on two architectures.

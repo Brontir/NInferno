@@ -640,6 +640,106 @@ __global__ void __launch_bounds__(kPostThreads) ple_post_kernel(PostArgs a) {
     }
 }
 
+template <int Chunks>
+__global__ void ple_stream_kernel(PostArgs a) {
+    const int j = blockIdx.x / 4, s = blockIdx.x % 4;
+    const int q = threadIdx.x / 32, lane = threadIdx.x % 32;
+    const int start = (s * Chunks + q) * 256;
+    // Keep the eight warp reductions and the left fold of their lane zeros
+    // in the original order, but let one warp process the entire chunk.
+    float sk = 0, sr = 0, sd = 0, sv[4] = {};
+#pragma unroll
+    for (int w = 0; w < 8; w++) {
+        int c   = start + w * 32 + lane;
+        float k = __bfloat162float(a.key[std::int64_t(j) * a.key_ld + c]);
+        float r = a.r_in[std::int64_t(j) * a.channels + c];
+        float x = warp_sum(k * k), y = warp_sum(r * r),
+              z = warp_sum((k * a.norm_key[c]) * (r * a.norm_query[c]));
+        sk += x;
+        sr += y;
+        sd += z;
+        const float v =
+            __bfloat162float(a.value[std::int64_t(j) * a.value_ld + q * 256 + w * 32 + lane]);
+        sv[w / 2] += warp_sum(v * v);
+    }
+    __shared__ float4 sums[Chunks], squares[Chunks];
+    if (lane == 0) {
+        sums[q]    = make_float4(sk, sr, sd, 0);
+        squares[q] = make_float4(sv[0], sv[1], sv[2], sv[3]);
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float sk = 0, sr = 0, sd = 0, sv = 0;
+#pragma unroll
+        for (int i = 0; i < Chunks; i++) {
+            sk += sums[i].x;
+            sr += sums[i].y;
+            sd += sums[i].z;
+            const float4 v = squares[i];
+            sv += v.x;
+            sv += v.y;
+            sv += v.z;
+            sv += v.w;
+        }
+        const float inv_h = 1.0f / float(a.hidden);
+        float gate, nsc;
+        const float rk    = 1.0f / sqrtf(sk * inv_h + a.eps);
+        const float rq    = 1.0f / sqrtf(sr * inv_h + a.eps);
+        const float sc    = sd * rk * rq / sqrtf(float(a.hidden));
+        const float sg    = sc > 0.0f ? 1.0f : (sc < 0.0f ? -1.0f : 0.0f);
+        gate              = sigmoid(sg * sqrtf(fmaxf(fabsf(sc), 1e-6f)));
+        nsc               = gate / sqrtf(gate * gate * (sv * inv_h) + a.eps);
+        a.part[j * 4 + s] = make_float4(gate, nsc, 0, 0);
+    }
+}
+
+template <int Rows>
+__global__ void ple_chain_sweep_kernel(PostArgs a) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    const int b = blockIdx.z, r = blockIdx.y % 3;
+    const int t = blockIdx.y / 3 * (3 * Rows) + r;
+    if (t >= a.T) return;
+    const int s = c / a.hidden, i = c - s * a.hidden;
+    const int slot = a.slots ? a.slots[b] : b;
+    auto* hist     = a.state + std::int64_t(slot) * a.slot_stride + c;
+    const float wn = a.norm_conv[c];
+    const float4 w = reinterpret_cast<const float4*>(a.conv)[c];
+    auto value     = [&](int row) {
+        return __bfloat162float(a.value[std::int64_t(b * a.T + row) * a.value_ld + i]);
+    };
+    auto norm = [&](int row) { return value(row) * a.part[(b * a.T + row) * 4 + s].y * wn; };
+    float x[Rows + 3];
+#pragma unroll
+    for (int l = 0; l < 3; l++) {
+        x[l] = t < 3 ? hist[std::int64_t(r + 3 * l) * a.channels] : norm(t - 9 + 3 * l);
+    }
+#pragma unroll
+    for (int l = 0; l < Rows; l++) {
+        int row = t + l * 3;
+        if (row < a.T) {
+            const auto part = a.part[(b * a.T + row) * 4 + s];
+            float v         = value(row);
+            x[l + 3]        = v * part.y * wn;
+            float y         = w.w * x[l + 3];
+            y               = fmaf(w.z, x[l + 2], y);
+            y               = fmaf(w.y, x[l + 1], y);
+            y               = fmaf(w.x, x[l], y);
+            const auto at   = std::int64_t(b * a.T + row) * a.channels + c;
+            a.r_out[at]     = a.r_in[at] + (v * part.x + y * sigmoid(y));
+        }
+    }
+    // Only the first tile reads these three planes. Their replacements
+    // depend solely on values and factors from the tail, never on a residual.
+    if (t < 3) {
+#pragma unroll
+        for (int m = 0; m < 3; m++) {
+            int plane                              = r + 3 * m;
+            hist[std::int64_t(plane) * a.channels] = norm(a.T - 9 + plane);
+        }
+    }
+}
+
+
 // A chain gives a closed-form source for every plane. Keep 128 channels
 // together so every read of the old window precedes the in-place writes.
 __global__ void ple_chain_commit_kernel(float* state, std::int64_t slot_stride,
@@ -870,6 +970,23 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     a.chunks      = hidden / kPostThreads;
     a.blocks      = kQwen4PleStreams * a.chunks;
     a.channels    = channels;
+
+    // No speculative record or tree. The first three residue classes
+    // can publish all nine planes from the last nine values directly.
+    if (T >= 128 && T <= 65535 / 3 * 18 && B <= 65535 && !a.parents && !a.normalized &&
+        (a.chunks == 8 || a.chunks == 10)) {
+        if (a.chunks == 8)
+            ple_stream_kernel<8><<<N * 4, 256, 0, stream>>>(a);
+        else
+            ple_stream_kernel<10><<<N * 4, 320, 0, stream>>>(a);
+        CUDA_CHECK(cudaGetLastError());
+        constexpr int tile = 6;
+        const int steps    = 3 * tile;
+        const dim3 grid(channels / 128, 3 * ((T + steps - 1) / steps), B);
+        ple_chain_sweep_kernel<tile><<<grid, 128, 0, stream>>>(a);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
 
     const int items1 = N * a.blocks, items2 = items1;
     // An extra grid barrier only amortizes over several waves of chunks.
