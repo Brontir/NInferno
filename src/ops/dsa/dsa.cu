@@ -638,7 +638,7 @@ __device__ __forceinline__ void select_row(const std::int32_t* positions, int co
     std::uint32_t resident[Tiles == 0 ? 1 : Tiles];
 #pragma unroll
     for (int tile = 0; tile < Tiles; ++tile) {
-        const int i    = tid + tile * kSelectThreads;
+        const int i    = 32 * ((tid >> 5) * Tiles + tile) + (tid & 31);
         resident[tile] = i < n ? order_key(row_scores[i]) : 0U;
     }
     // Radix select: the key of the top_k-th largest score, and how many keys equal to it to take.
@@ -660,7 +660,7 @@ __device__ __forceinline__ void select_row(const std::int32_t* positions, int co
 #pragma unroll
             for (int tile = 0; tile < Tiles; ++tile) {
                 const std::uint32_t k = resident[tile];
-                if (tid + tile * kSelectThreads < n && (k & mask) == prefix)
+                if (32 * ((tid >> 5) * Tiles + tile) + (tid & 31) < n && (k & mask) == prefix)
                     atomicAdd(&hist[(k >> shift) & 255U], 1);
             }
         }
@@ -672,18 +672,56 @@ __device__ __forceinline__ void select_row(const std::int32_t* positions, int co
     const std::uint32_t threshold = s_prefix;
     const int ties                = s_need; // keys equal to the threshold to take, lowest first
     int written = 0, ties_seen = 0;
-    const auto emit = [&](int s, std::uint32_t k) {
-        emit_tile(s, s < n, k, threshold, ties, out, warp_sums, &written, &ties_seen);
-    };
     if constexpr (Tiles == 0) {
         emit_runs(n, row_scores, threshold, ties, out, warp_sums, written, ties_seen);
     } else {
+        // One consecutive run per warp. Each 16-bit field counts at
+        // most 8192 keys including equal scores on the last stripe.
+        constexpr unsigned full = 0xffffffffU;
+        const int lane = tid & 31, warp = tid >> 5;
+        const int first = 32 * warp * Tiles + lane;
+        unsigned gt = 0, eq = 0;
 #pragma unroll
         for (int tile = 0; tile < Tiles; ++tile) {
-            const int base = tile * kSelectThreads;
-            if (base >= n) break;
-            emit(base + tid, resident[tile]);
+            const bool valid = first + 32 * tile < n;
+            gt |= unsigned(valid && resident[tile] > threshold) << tile;
+            eq |= unsigned(valid && resident[tile] == threshold) << tile;
         }
+        unsigned count = (unsigned(__popc(gt)) << 16) + __popc(eq);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        count = __reduce_add_sync(full, count);
+#else
+#    pragma unroll
+        for (int j = 16; j; j >>= 1) count += __shfl_xor_sync(full, count, j);
+#endif
+        if (!lane) warp_sums[warp] = int(count);
+        __syncthreads();
+        unsigned total = unsigned(warp_sums[lane]);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        unsigned prior = __reduce_add_sync(full, lane < warp ? total : 0U);
+        total          = __reduce_add_sync(full, total);
+#else
+#    pragma unroll
+        for (int j = 1; j < 32; j *= 2) {
+            unsigned x = __shfl_up_sync(full, total, j);
+            if (lane >= j) total += x;
+        }
+        unsigned prior = __shfl_sync(full, total, warp) - count;
+        total          = __shfl_sync(full, total, 31);
+#endif
+        const unsigned below = (1U << lane) - 1;
+#pragma unroll
+        for (int tile = 0; tile < Tiles; ++tile) {
+            unsigned a = __ballot_sync(full, gt & 1), e = __ballot_sync(full, eq & 1);
+            int before = int(prior & 0xffffU) + __popc(e & below);
+            int larger = int(prior >> 16) + __popc(a & below);
+            if ((gt & 1) || ((eq & 1) && before < ties))
+                out[larger + min(before, ties)] = first + 32 * tile;
+            prior += (unsigned(__popc(a)) << 16) + __popc(e);
+            gt >>= 1;
+            eq >>= 1;
+        }
+        written = int(total >> 16) + min(int(total & 0xffffU), ties);
     }
     for (int i = written + tid; i < top_k; i += kSelectThreads) out[i] = -1;
     if (tid == 0) counts[t] = written;
