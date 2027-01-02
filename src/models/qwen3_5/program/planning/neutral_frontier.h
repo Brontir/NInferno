@@ -13,11 +13,11 @@ namespace ninferno::models::qwen3_5::runtime_support {
 //   - a static execution frontier of the prompt (its rewrite execution frontiers): every
 //     execution of the prompt, cache on or off, starts its scan anew there, whether a call ends
 //     there or runs over it (ModelTraits::joined_prefill);
-//   - a point on the 64-token grid (a multiple of the Gated DeltaNet scan's 16-token chunk), inside
-//     a static segment that itself starts on the grid, at least kNeutralMinTokens before the
-//     segment's end: the calls on both sides stay on the grid and at least 17 tokens long, so they
-//     take the prefill routes and cut the scan into the same absolute chunks (see
-//     execution::prefill_call_end), at whose ends the scan rounds a BF16 or FP16 state anyway.
+//   - a point on the 64-token grid (a multiple of the Gated DeltaNet scan's 16-token chunk) counted
+//     from the start of its static segment, at least kNeutralMinTokens before the segment's end:
+//     the calls on both sides stay on that grid and at least 17 tokens long, so they take the
+//     prefill routes and cut the scan into the same chunks (see execution::prefill_call_end), at
+//     whose ends the scan rounds a BF16 or FP16 state anyway.
 // A capture or restore frontier anywhere else changes the bytes of the tokens after it.
 inline constexpr std::uint32_t kNeutralGridTokens = 64;
 inline constexpr std::uint32_t kNeutralMinTokens  = 17;
@@ -35,9 +35,11 @@ neutral_prefill_frontier(std::uint32_t frontier, std::uint32_t prompt_tokens,
     const std::uint32_t segment_begin = next == static_frontiers.begin() ? 0U : *(next - 1);
     const std::uint32_t segment_end =
         next == static_frontiers.end() ? prompt_tokens : std::min(*next, prompt_tokens);
-    if (segment_begin % kNeutralGridTokens == 0 && segment_end >= kNeutralMinTokens) {
-        const std::uint32_t limit   = std::min(frontier, segment_end - kNeutralMinTokens);
-        const std::uint32_t aligned = limit / kNeutralGridTokens * kNeutralGridTokens;
+    if (segment_end - segment_begin >= kNeutralMinTokens) {
+        const std::uint32_t limit = std::min(frontier, segment_end - kNeutralMinTokens);
+        const std::uint32_t aligned =
+            segment_begin + (limit > segment_begin ? limit - segment_begin : 0U) /
+                                kNeutralGridTokens * kNeutralGridTokens;
         if (aligned > segment_begin) { return aligned; }
     }
     if (segment_begin != 0) { return segment_begin; }
