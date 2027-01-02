@@ -13,6 +13,67 @@ using namespace ninferno;
 using namespace ninferno::test;
 namespace ex = ninferno::models::qwen3_5::execution;
 
+// Preserve the two working pools and every earlier cut, including
+// uncommitted lanes, the one-axis position and an untouched MTP layer.
+bool check_prompt_images(DeviceContext& device) {
+    constexpr int channels = 8192, rows = 3, columns = 7, layers = 2, slots = 4,
+                  stride = 10 * channels;
+    DeviceBuffer plane(std::size_t(slots) * stride * 4);
+    CUDA_CHECK(cudaMemsetAsync(plane.p, 0, plane.bytes, device.stream));
+    ex::Qwen4RuntimeState state;
+    ex::qwen4_bind_state(state, Tensor(plane.p, DType::FP32, {channels, 10, slots}), 9, layers, 1,
+                         rows);
+    std::vector<std::int32_t> x(columns * 64 * layers);
+    std::iota(x.begin(), x.end(), 1);
+    auto raw = to_device_i32(x), idx = to_device_i32({2, 0});
+    std::vector<int> ranks = {1, 2, 3, 4, 5, 7, 8}, rot = {13, 14, 15, 16, 17, 28, 29};
+    auto p = to_device_i32(ranks), r = to_device_i32(rot);
+    Tensor keys(raw.p, DType::BF16, {128, columns, layers});
+    Tensor at(p.p, DType::I32, {columns}), rope(r.p, DType::I32, {columns});
+    auto aux = [&](int i) { return static_cast<float*>(plane.p) + i * stride + 9 * channels; };
+    const auto* table = static_cast<int*>(idx.p);
+    ex::Qwen4TailPrompt prompts[2]{};
+    prompts[0] = {
+        table, 1, 0, {{aux(1), 2, {10, 9}}, {aux(2), 3, {11, 10}}, {aux(3), 5, {13, 12}}}};
+    prompts[1] = {table + 1, 0, 5, {{aux(0), 7, {35, 34}}}};
+    if (ex::qwen4_publish_prompt_tails(state, keys, at, rope, {prompts, 1}, device.stream))
+        return false;
+    if (!ex::qwen4_publish_prompt_tails(state, keys, at, rope, prompts, device.stream))
+        return false;
+    device.synchronize();
+    std::vector<int> wanted(slots * stride, 0);
+    for (int q = 0; q < 2; q++) {
+        const auto& prompt = prompts[q];
+        std::vector<std::vector<int>> kept(layers, std::vector<int>(256, 0));
+        int pos = 0, begin = prompt.begin;
+        for (const auto& part : prompt.cuts) {
+            if (!part.aux) break;
+            const int base = static_cast<int>(part.aux - static_cast<float*>(plane.p));
+            std::copy_n(part.tokens, 2, wanted.begin() + base);
+            for (int l = 0; l < layers; l++) {
+                for (int t = begin; t < part.end; t++) {
+                    if (ranks[t] / 4 != ranks[part.end - 1] / 4) continue;
+                    if (ranks[t] % 4 == 0) pos = rot[t];
+                    std::copy_n(x.begin() + 64 * (l * columns + t), 64,
+                                kept[l].begin() + 64 * (ranks[t] % 4));
+                }
+                std::copy_n(kept[l].begin(), 256, wanted.begin() + base + 64 + 256 * l);
+                std::fill_n(wanted.begin() + base + 64 + (layers + 1) * 256 + 3 * l, 3, pos);
+            }
+            begin = part.end;
+        }
+        for (int l = 0; l < layers; l++) {
+            const int row = q ? 0 : 2;
+            auto got      = from_device<int>(state.tail_keys[l].data, rows * 256);
+            if (!std::equal(kept[l].begin(), kept[l].end(), got.begin() + row * 256)) return false;
+            if (from_device<int>(state.tail_positions1[l].data, rows)[row] != pos) return false;
+        }
+    }
+    const auto tokens = from_device<int>(state.token_history.data, 4);
+    return tokens == std::vector<int>{35, 34, 13, 12} &&
+           from_device<int>(plane, wanted.size()) == wanted;
+}
+
 // Store two live sequences into permuted slots, clear the working buffers,
 // then restore to different rows. Invalid mappings must remain untouched.
 bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp, bool restore = false) {
@@ -125,6 +186,7 @@ bool check_slot_transfer(DeviceContext& device, int channels, bool keep) {
 
 int main() {
     DeviceContext device;
+    if (!check_prompt_images(device)) return 1;
     for (int channels : {1024, 8192, 8196})
         for (bool keep : {false, true})
             if (!check_slot_transfer(device, channels, keep)) {
