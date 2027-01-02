@@ -956,15 +956,14 @@ void Gemma4Execution::prefill_joint(std::span<program::JointPrefillRow> rows) co
     std::vector<std::int32_t> outputs; // the last column of each row
     std::int32_t column = 0;
     for (std::size_t r = 0; r < rows.size(); ++r) {
-        const auto at               = static_cast<std::int32_t>(r);
+        const auto at                        = static_cast<std::int32_t>(r);
         const program::PrefillContext& state = rows[r].state;
-        parts.push_back(
-            {.layers           = held_by(state, state.state_destination_slot,
-                                         bindings(cache, core.state_images, tables,
-                                                  call.table_rows.slice(0, at, 1),
-                                                  call.state_slots.slice(0, at, 1))),
-             .columns          = static_cast<std::int32_t>(rows[r].tokens),
-             .max_visible_keys = state.text_kv_base + rows[r].tokens});
+        parts.push_back({.layers           = held_by(state, state.state_destination_slot,
+                                                     bindings(cache, core.state_images, tables,
+                                                              call.table_rows.slice(0, at, 1),
+                                                              call.state_slots.slice(0, at, 1))),
+                         .columns          = static_cast<std::int32_t>(rows[r].tokens),
+                         .max_visible_keys = state.text_kv_base + rows[r].tokens});
         column += parts.back().columns;
         outputs.push_back(column - 1);
     }
@@ -972,11 +971,11 @@ void Gemma4Execution::prefill_joint(std::span<program::JointPrefillRow> rows) co
         bindings(cache, core.state_images, tables, call.table_rows, call.state_slots);
     Tensor hidden = core.prefill_hidden.slice(1, 0, column);
     {
-        auto scope          = core.work.scope();
-        const Tensor normed = pass_.forward(
-            core.work, call.ids, call.positions,
-            {.outputs = outputs, .output_layers = output_layers, .parts = parts},
-            {.max_visible_keys = call.max_visible_keys, .max_tokens = column});
+        auto scope = core.work.scope();
+        const Tensor normed =
+            pass_.forward(core.work, call.ids, call.positions,
+                          {.outputs = outputs, .output_layers = output_layers, .parts = parts},
+                          {.max_visible_keys = call.max_visible_keys, .max_tokens = column});
         for (std::size_t r = 0; r < outputs.size(); ++r) {
             const Tensor from = normed.slice(1, static_cast<std::int32_t>(r), 1);
             CUDA_CHECK(cudaMemcpyAsync(hidden.slice(1, outputs[r], 1).data, from.data, from.bytes(),

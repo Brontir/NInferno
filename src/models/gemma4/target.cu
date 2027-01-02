@@ -276,7 +276,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
     const cudaStream_t s     = device_.stream;
     std::int32_t t           = x.ne[1];
     std::int32_t batch       = kv.batch;
-    const auto bound = [&](std::span<const ops::Gemma4KvLayer> bindings) {
+    const auto bound         = [&](std::span<const ops::Gemma4KvLayer> bindings) {
         return static_cast<std::int32_t>(bindings.size()) == c_.layers;
     };
     if (batch < 1 || t % batch != 0 || (kv.parts.empty() && !bound(kv.layers))) {
@@ -417,7 +417,8 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
             // Pages take a call straight as long as it ends within their rows: nothing is
             // overwritten yet.
             Tensor context = work_.alloc(DType::BF16, {d, c_.query_heads, t});
-            // The columns [first, first + n) of a one-row call, over the keys and values of `binding`.
+            // The columns [first, first + n) of a one-row call, over the keys and values of
+            // `binding`.
             const auto attend = [&](const ops::Gemma4KvLayer& binding, std::int32_t first,
                                     std::int32_t n, ops::Gemma4AttentionEnvelope own) {
                 const bool turns =
