@@ -3457,6 +3457,32 @@ Measured against 81784a18b on generated inputs. All / 3.446 / 3.050 / 1.130× / 
   slower, minimum 0.933x), greedy 1.094x (12/126 slower, minimum 0.941x), raw 0.991x (161/210
   slower, minimum 0.907x), short-prefix 1.003x (76/196 slower, minimum 0.959x).
 
+### Delay global expert offsets until sparse MoE index publication
+
+- **Regime.** Q4 and NVFP4 prefill maps above eight route tiles.
+  One block scans a 256-expert matrix up to 512 tiles deep twice.
+  It writes absolute bases before a separate launch consumes them
+  for the permutation.
+- **Prediction.** Process groups of experts in parallel. Each
+  group writes inclusive counts in a single pass. The last row
+  contains everything needed to recover the global offsets with
+  the index launch. Keep the two launches, existing scratch and
+  exact route order. Expect 30% savings over 512 tokens and
+  increasing benefits with slice length.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Confirmation.** Eight neighboring experts per 256-thread
+  block supplied the highest sustained gain. Keep the existing
+  single-segment path through sixteen route tiles, then switch to
+  the two-stage inclusive map. Probe different slice lengths,
+  varied local rank permutations and aliased map buffers.
+- **Measured.** Final operator comparison across 5 boards in the selected regime,
+  1.877x, 1020/1020 at 1.05x or better, 0 below 1.0x, minimum 1.085x. The weakest cell was RTX 4060 Ti slice0 K=32, rows=135.
+- **Scope.** The 129–512 range gave 1.335x, 480/480 at 1.05x or better, 0 below 1.0x, minimum 1.085x.
+  Full 4096-token slices gave 3.857x, 20/20 at 1.05x or better, 0 below 1.0x, minimum 2.936x.
+
 ### W. W4A4 128 x 128 tile: two K tiles a stage, token-fast grid (#1262, PR #1269): built before its entry
 - **Process breach, stated first.** The variant was built and timed before this entry existed
   (codex review of #1269). Its predictions were written in the session notes before each
