@@ -329,6 +329,25 @@ The 16-value variant lost up to 15% at 3073..4096 channels on an Ampere board wi
 
 Measured against 81784a18b on generated inputs. All / 8.200 / 6.000 / 1.367× / 5161/5184 / 11 / 0.974× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). An earlier version retained up to sixteen products. The RTX 3070 slowed to 0.851× at width 3073 with one group and 257 tokens. This version keeps the old CTA above 3072 on every device. Controls above this cutoff use the original kernel in both arms. Per-run cells include repeat board classes. The distribution of large group widths in serving traffic is unknown.
 
+### Omit the Qwen4 index query on wide all-dense passes
+
+- **Regime.** Qwen4 single or uniform-batch dense calls with at least eight columns per SM. A heterogeneous joint call, an invariant route and every sparse transition keep the full index preparation. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/models/qwen3_5/execution/text.cpp at 09c65fda6. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The original approach traded some sub-0.2-us delays in small-grid preparation for one omitted query projection. Require two pooled-key CTAs per SM even without counting this projection. A fully dense call has already written every attention output. Its only live index data are raw and pooled keys. Feed the original MTP pool-only operation and leave linear scratch offsets unchanged.
+- **Prediction.** 0.2 to 0.7 of preparation time before the additional query projection saving. Check later sparse score and mask. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 808 target cases, median stage time moved from
+  4.7627 to 2.1307 us. The geometric mean paired speedup was 2.565x.
+  The confirmation ranged from 1.940x to 3.556x per GPU.
+  808 cases cleared 1.05x, 0 lost and the weakest reached 1.195x.
+  Both arms passed the independent reference and byte checks.
+
 ### Prepare Gemma 4 shared-KV queries without the cache writer
 
 - **Regime.** After the last KV owner, E2B and E4B have 20 and 18
