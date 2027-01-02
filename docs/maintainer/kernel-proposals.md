@@ -6896,6 +6896,12 @@ This retains the selector's existing price for GGML preparation.
 - **Tradeoff.** Shortening both tiles regressed down for concentrated routing on the
   RTX 5070 Ti. The divisor specialization alone gave under one percent on gate/up on
   both boards. Evaluate the combined change with the original 64-column down tile.
+### Put four short GDP groups into two warps on busy grids
+
+The grouped and contiguous paths profit from packed half warps. Use four groups for widths up to 128 when groups divide by four and there are at least 16 original group CTAs per SM. All other calls keep the one-warp layout. Compare generated data and output guards with the previous kernel across all widths up to 128, padded strides, partial and odd group counts. Require >=5% on two architectures and exact results, predict 20 to 70% on long prompts.
+
+Measured against 81784a18b on generated inputs. All / 5.861 / 3.728 / 1.572× / 1543/1620 / 10 / 0.944× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The strided subset alone reaches 1.573× in 810 active cases, minimum 0.946×. The harness launches on an ordinary stream. It does not time the dependent scan or any overlap with projection.
+
 ### BU. Reduce a gated expert pair across its actual slots
 
 - **Regime.** The 32-lane R8 gate/up kernel has one warp per row.
@@ -7760,12 +7766,6 @@ This retains the selector's existing price for GGML preparation.
   four narrow schedules the same mixed and fixed workloads
   gave 1.093x and 1.004x. The 2x2 schedule is still faster
   in some high-reuse cases. This change leaves it available.
-
-### Put four short GDP groups into two warps on busy grids
-
-The grouped and contiguous paths profit from packed half warps. Use four groups for widths up to 128 when groups divide by four and there are at least 16 original group CTAs per SM. All other calls keep the one-warp layout. Compare generated data and output guards with the previous kernel across all widths up to 128, padded strides, partial and odd group counts. Require >=5% on two architectures and exact results, predict 20 to 70% on long prompts.
-
-Measured against 81784a18b on generated inputs. All / 5.861 / 3.728 / 1.572× / 1543/1620 / 10 / 0.944× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The strided subset alone reaches 1.573× in 810 active cases, minimum 0.946×. The harness launches on an ordinary stream. It does not time the dependent scan or any overlap with projection.
 
 ### CH. Reuse an activation slab across the four grouped Down row warps
 
