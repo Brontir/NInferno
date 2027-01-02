@@ -30,9 +30,10 @@ enum class StateFamily : std::uint8_t {
 // The copies from the context a family's rounds verify (SpeculativeOptions::ngram_draft_tokens).
 enum class CopyRounds : std::uint8_t {
     None,
-    Tree,  // in the tree of its drafter: MTP's, whose columns the host chooses, and a DFlash drafter's
-           // where the round chooses them (side drafts); past that tree one row's copy alone
-    Alone, // Tree, and behind a DFlash drafter without side drafts one row's copy alone, a plain chain
+    Tree,  // in the tree of its drafter: MTP's, whose columns the host chooses, and a DFlash
+           // drafter's where the round chooses them (side drafts); past that tree one row's copy alone
+    Alone, // Tree, and behind a DFlash drafter without side drafts one row's copy alone, a plain
+           // chain
 };
 
 // Whether the family's prefill calls join (ModelTraits::joined_prefill): one runs over the prompt's
