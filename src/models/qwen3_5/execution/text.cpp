@@ -2657,12 +2657,15 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 const std::size_t last = static_cast<std::size_t>(ngram) * (len - 1);
                 ple_token_tail[0]      = ple_context_host[last];
                 ple_token_tail[1]      = ngram > 1 ? ple_context_host[last + 1] : -1;
-                CUDA_CHECK(cudaMemcpyAsync(hist + 2 * linear_state_destination_slot_,
-                                           ple_token_tail, sizeof(ple_token_tail),
-                                           cudaMemcpyHostToDevice, s));
                 if (q4_pieces_.empty()) {
+                    const Qwen4TokenTail tail{ple_token_tail[0], ple_token_tail[1]};
                     qwen4_state_store(q4_state(), slot_ptr, state_rows.rows.table_rows, 1,
-                                      state_rows.rows.rope_positions.ne[2], s);
+                                      state_rows.rows.rope_positions.ne[2], s, false,
+                                      {.prompt = &tail});
+                } else {
+                    CUDA_CHECK(cudaMemcpyAsync(hist + 2 * linear_state_destination_slot_,
+                                               ple_token_tail, sizeof(ple_token_tail),
+                                               cudaMemcpyHostToDevice, s));
                 }
             } else {
                 run_layers(x, Phase::Prefill, tap);

@@ -3722,6 +3722,21 @@ Measured against 81784a18b on generated inputs. All / 3.446 / 3.050 / 1.130× / 
 - **Decision.** Kept, as an intercept in `generic::run`; its route on the selector side (describe,
   goldens, manifests) is #1265.
 
+### Publish the two prompt token IDs with the Qwen4 auxiliary row
+
+- **Regime.** Ordinary single-sequence Qwen4 prefill without a cut in the state image.
+  No separate gap-map row. The last two token IDs are known on the host. A pageable
+  two-word copy immediately precedes the state store.
+- **Law.** The token part of the store reads back exactly those two words. Pass both
+  values in kernel arguments, update the working history and the persistent row together,
+  retaining every QSA layer write. Cut one transfer and the read-after-write dependency.
+- **Prediction.** Over 1.5x for the complete host-to-state submission and execution on
+  RTX 5090 with one or three axes. Require >=1.05x aggregate with full byte equivalence.
+  Include pinned and pageable controls. Split images stay on their existing path.
+
+Measured with two RTX 5090 hosts. 3.807 to 1.913 µs, strict 1.982x across 48
+cases, floor 1.835x, 48 at or above 1.05x, 0 slower. The pageable result clears 1.5x.
+
 ### Elect only draft ids that can affect the two token stripes of a warp
 
 - **Regime.** Speculative partial sampling with count-based penalties at K=7 through 15, with
