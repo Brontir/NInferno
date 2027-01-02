@@ -1428,9 +1428,12 @@ int batched_select_hidden_case(int width, int batch) {
     return failures;
 }
 
-int select_scatter_case(int rows, int shift) {
-    constexpr int width = 8, batch = 4, capacity = 9;
-    const std::vector<std::int32_t> selectors{0, 7, 3, 6}, slots{6, 1, 7, 2};
+int select_scatter_case(int rows, int shift, int width = 8) {
+    constexpr int batch = 4, capacity = 9;
+    // A terminal partial row can select an earlier column than its
+    // neighbors. Keep both that row and the continuation store exact.
+    const std::vector<std::int32_t> selectors{0, width - 1, width / 2 - 1, width - 2},
+        slots{6, 1, 7, 2};
     std::vector<std::uint16_t> hidden(rows * width * batch + shift),
         selected(rows * batch + shift, 0xdead), store(rows * capacity + shift, 0xbeef);
     for (std::size_t i = 0; i < hidden.size(); ++i)
@@ -1511,6 +1514,9 @@ int transforms_conformance() {
     failures += select_scatter_case(4096, 0);
     failures += select_scatter_case(4096, 1);
     failures += select_scatter_case(1027, 0);
+    failures += select_scatter_case(5120, 0, 16);
+    failures += select_scatter_case(2816, 1, 4);
+    failures += select_scatter_case(4096, 0, 2);
     return failures;
 }
 

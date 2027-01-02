@@ -6247,6 +6247,27 @@ over 65 calls. At T4096 with 121000 visible keys it gained 7.55 to
   - The served-round share is to be measured with nsys on a DFlash2 run. Both are follow-ups in
     #1626.
 
+### Reuse the fused continuation op after a partial speculative commit
+
+- **Regime.** Qwen-family partial terminal correction in MTP and masked draft verification.
+  Hidden [D,T,B] and index vectors are contiguous frame slices. The selected columns and
+  continuation store are separate outputs. Measure all tested widths and batches on both aligned
+  and offset views.
+- **Counted law.** The correction currently reads the selected hidden slice, writes the
+  temporary and then reads the same bytes from that temporary to update the continuation store.
+  Use the existing op that writes both destinations in one launch. Preserve host selector
+  staging and the following state repair.
+- **Prediction.** Expect more than 20 percent lower GPU time for the select/scatter pair. Only
+  partial terminal commits pay these costs.
+- **Check.** Check every hidden byte, selected row, touched and untouched state slots and both
+  index vectors against the host. Include first, last and mixed accepted indices and a scatter
+  into non-monotone distinct destinations. Require exact results and a conservative gain of 5%
+  across the primary grid on at least two GPUs. Reject repeatable control regressions above 2%
+  in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 2.452 to 1.349 us, 1.817x paired and 1.806x
+  against the faster stock repeat. 3270/3270 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.511x on RTX 5080 at `2048_16_16_1_16`.
+
 ### Fuse Gemma 4 prefill tile bases with the assignment scatter
 
 The prefill slice launches the packed scan from #2017, writes
