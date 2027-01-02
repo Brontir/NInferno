@@ -16,27 +16,29 @@ using namespace ninferno::test::linear;
 
 // Each group spans the seven E2M1 rounding boundaries and both
 // endpoints. Their products with an E4M3 scale are exactly BF16.
-int check_a4_midpoints() {
+int check_a4_midpoints(int rows) {
     using namespace ninferno::test;
     constexpr int k          = 2112;
+    const int n              = rows * k;
     constexpr float points[] = {0.25F, 0.75F, 1.25F, 1.75F, 2.5F, 3.5F, 5.0F, 6.0F};
     const auto scale         = [](int group) {
         const int bits = group % 126 + 1;
         const int e    = bits >> 3;
         return std::ldexp(static_cast<float>((bits & 7) + (e ? 8 : 0)), (e ? e : 1) - 10);
     };
-    std::vector<float> x(k);
-    for (int g = 0; g < k / 16; ++g) {
+    std::vector<float> x(n);
+    for (int g = 0; g < n / 16; ++g) {
         for (int p = 0; p < 8; ++p) {
             x[16 * g + 2 * p]     = points[p] * scale(g);
             x[16 * g + 2 * p + 1] = -x[16 * g + 2 * p];
         }
     }
     auto input = to_device_bf16(x);
-    Tensor activation(input.p, DType::BF16, {k, 1});
-    DeviceBuffer codes(k / 2), scales(k / 16);
+    Tensor activation(input.p, DType::BF16, {k, rows});
+    DeviceBuffer codes(n / 2), scales(n / 16);
     const ops::detail::Nvfp4A4Workspace workspace{static_cast<std::uint8_t*>(codes.p),
-                                                  static_cast<std::uint8_t*>(scales.p), k / 16};
+                                                  static_cast<std::uint8_t*>(scales.p),
+                                                  static_cast<std::size_t>(n / 16)};
     for (float multiplier : {std::nextafter(1.0F, 0.0F), 1.0F, std::nextafter(1.0F, 2.0F)}) {
         Weight w{};
         w.k                   = k;
@@ -44,9 +46,9 @@ int check_a4_midpoints() {
         ops::detail::launch_nvfp4_a4_quantize(activation, w, workspace,
                                               ops::detail::Nvfp4ScaleLayout::RowMajor, nullptr);
         cuda_synchronize();
-        const auto packed  = from_device<std::uint8_t>(codes, k / 2);
-        const auto encoded = from_device<std::uint8_t>(scales, k / 16);
-        for (int g = 0; g < k / 16; ++g) {
+        const auto packed  = from_device<std::uint8_t>(codes, n / 2);
+        const auto encoded = from_device<std::uint8_t>(scales, n / 16);
+        for (int g = 0; g < n / 16; ++g) {
             for (int p = 0; p < 8; ++p) {
                 const float value = (x[16 * g + 2 * p] * multiplier) / scale(g);
                 const int code =
@@ -71,7 +73,7 @@ int run_nvfp4_a4() {
     }
     for (int t : {63, 97, 193, 385, 1023, 1024})
         invocations.push_back({t, CallForm::Policy, ops::LinearPolicy::AllowA4, true});
-    int failures = check_a4_midpoints();
+    int failures = check_a4_midpoints(1) + check_a4_midpoints(17) + check_a4_midpoints(33);
     failures += run_shape("NVFP4_A4", ActivationCompute::A4, make_nvfp4_weight,
                           {14336, 5120, 719U, Comparison::Sampled, true, invocations});
     failures += run_shape("NVFP4_A4", ActivationCompute::A4, make_nvfp4_weight,
