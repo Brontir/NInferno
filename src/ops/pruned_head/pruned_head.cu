@@ -1,18 +1,22 @@
 // Kernels of ninferno/ops/pruned_head.h: a head's Q6 copy with its rows' errors, a column's bar,
 // the rows that reach it in any column, and their logits.
 //
-// The bound, roundings included. Let u = 2^-22, four times the FP32 unit roundoff (a tensor core
-// may round inside a product of sixteen), and g = k u: whatever its order, a computed sum of k
-// products lies within g |a| |h| of <a, h>. With rnd() the rounding to BF16, which is monotone, a
-// logit of the head is rnd(s) with s <= <w, h> + g |w| |h|, and the copy's is
-// a = rnd(s'), s' >= <q, h> - g |q| |h|, |s'| <= |a| / (1 - 2^-8). So
+// The bound, roundings included. Let u = 2^-24. A tensor core of Ampere and Ada adds eight products
+// to the sum in one step, cutting each addend at u of the largest and the result at 2 u; one of
+// Blackwell adds sixteen and cuts at u / 2 (Khattak and Mikaitis, Accurate Models of NVIDIA Tensor
+// Cores, arXiv 2512.07004, table 3). That is ten u of the sum of the terms' magnitudes for eight
+// products at most, and the warps' sums are added in 32 more roundings at most. So a computed sum
+// of k products lies within g |a| |h| of <a, h>, g = (5/4 k + 32) u. With rnd() the rounding to
+// BF16, which is monotone, a logit of the head is rnd(s) with s <= <w, h> + g |w| |h|, and the
+// copy's is a = rnd(s'), s' >= <q, h> - g |q| |h|, |s'| <= |a| / (1 - 2^-8). So
 //
 //     s  <=  a + |a| 2^-8 / (1 - 2^-8) + (|e| + g |w| + g |q|) |h|  =:  top(row, column).
 //
 // fill_head_bound() stores the bracket. The bar comes from k rows' products computed here: their
-// logits are at least rnd(d - 2 g |w| |h|), and the lowest of these is B. A row with
-// rnd(top) < B is below the k-th best strictly, so a tie is never left out. A comparison with NaN
-// is false and keeps the row, so a column with a value that is not finite keeps them all.
+// logits are at least rnd(d - (g + g') |w| |h|), g' the same of this sum's own chain, and the
+// lowest of these is B. A row with rnd(top) < B is below the k-th best strictly, so a tie is never
+// left out. A comparison with NaN is false and keeps the row, so a column with a value that is not
+// finite keeps them all.
 #include "ops/pruned_head/pruned_head_launch.h"
 
 #include "core/device.h"
@@ -30,7 +34,12 @@
 namespace ninferno::ops::detail {
 namespace {
 
-constexpr float kSumRoundoff = 0x1p-22F;
+constexpr float kRoundoff = 0x1p-24F;
+
+// g of a sum of k products by the tensor cores.
+__device__ __forceinline__ float sum_error(int k) {
+    return (1.25F * static_cast<float>(k) + 32.0F) * kRoundoff;
+}
 // 2^-8 / (1 - 2^-8), and room for the roundings of top() itself.
 constexpr float kCopyRoundoff = 0.00393F;
 constexpr unsigned kLowest    = 0xff7fff7fU; // two BF16, the lowest finite value
@@ -39,6 +48,7 @@ constexpr int kBoundThreads = 256; // eight rows, a warp each
 constexpr int kGroup        = 64;  // values a scale
 constexpr int kBarThreads   = 256;
 constexpr int kBarWarps     = kBarThreads / 32;
+constexpr int kBarEach      = 4; // rows a thread of it offers
 // Four rows a thread: one vector of errors and one of a column's logits.
 constexpr int kMarkThreads = 128;
 constexpr int kMarkRows    = 4;
@@ -118,7 +128,7 @@ __global__ __launch_bounds__(kBoundThreads) void head_bound_kernel(const __nv_bf
     if (lane != 0) return;
     // |q| <= |w| + |e|. The last factor covers the roundings of these sums, of top()'s and of |h|.
     const float e   = sqrtf(error);
-    const float sum = static_cast<float>(k) * kSumRoundoff * (2.0F * sqrtf(norm) + e);
+    const float sum = sum_error(k) * (2.0F * sqrtf(norm) + e);
     out.errors[row] = (e + sum) * 1.001F;
 }
 
@@ -171,11 +181,13 @@ __device__ __forceinline__ bool suppressed(const HeadReading& reading, int token
     return false;
 }
 
-// One CTA a column: of each thread's rows the best by the copy, of these the best `cap`, and the
-// least of those rows' products with the head. A lane that reports log probabilities or has a token
+// One CTA a column: of each thread's rows the best few by the copy, of these the best `cap`, and
+// the least of those rows' products with the head. Any rows give a bar; the nearer they are to the
+// column's `cap` best, the higher it is. A lane that reports log probabilities or has a token
 // mask keeps every row, and so does one that may raise a logit, which the bound does not hold for.
+template <int Each>
 __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a) {
-    __shared__ int order[kBarThreads];
+    __shared__ int order[kBarThreads * Each];
     __shared__ int seeds[kSamplerCandidateCap];
     __shared__ float part[kBarWarps];
     __shared__ int unsafe;
@@ -208,8 +220,23 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     }
 
     const int* turns     = a.best + static_cast<std::int64_t>(column) * a.turns;
-    int best             = INT_MIN;
-    int row              = -1;
+    int best[Each], row[Each];
+#pragma unroll
+    for (int i = 0; i < Each; ++i) {
+        best[i] = INT_MIN;
+        row[i]  = -1;
+    }
+    const auto keep = [&](int value, int token) {
+#pragma unroll
+        for (int i = 0; i < Each; ++i) {
+            if (value <= best[i]) continue;
+            const int lower = best[i], of = row[i];
+            best[i] = value;
+            row[i]  = token;
+            value   = lower;
+            token   = of;
+        }
+    };
     if (!adjusts && a.reading.suppressed_count == 0) {
         // Every row may be taken: no look at a list keeps the loads apart. Four turns a vector, and
         // of equal logits the first turn's stays.
@@ -219,9 +246,8 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 const int token = (first + j) * 16 + (items[j] & 15);
-                if (items[j] > best && token < a.reading.token_domain) {
-                    best = items[j];
-                    row  = token;
+                if (items[j] > best[Each - 1] && token < a.reading.token_domain) {
+                    keep(items[j], token);
                 }
             }
         }
@@ -242,27 +268,32 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
                     const int value = i == 0 ? v[j].x : i == 1 ? v[j].y : i == 2 ? v[j].z : v[j].w;
                     const int turn  = first + j * 4 * kBarThreads + i;
                     const int token = turn * 16 + (value & 0xffff);
-                    if (value > best && token < a.reading.token_domain &&
+                    if (value > best[Each - 1] && token < a.reading.token_domain &&
                         !suppressed(a.reading, token) &&
                         (!adjusts || unadjusted(a, cfg, column, token))) {
-                        best = value;
-                        row  = token;
+                        keep(value, token);
                     }
                 }
             }
         }
     }
     // One comparison ranks the threads' rows, the lower thread first among equals: ranked() leaves
-    // bits 4 to 15 free, so the place moves up and the thread, counted down, goes below it.
-    static_assert(kBarThreads == 256);
-    const int key = (best & ~0xffff) | ((best & 15) << 8) | (255 - tid);
+    // bits 4 to 15 free, so the place moves up, and the thread and its row's number, counted down,
+    // go below it.
+    static_assert(kBarThreads * Each <= 4096);
+    int key[Each];
+#pragma unroll
+    for (int i = 0; i < Each; ++i)
+        key[i] = (best[i] & ~0xffff) | ((best[i] & 15) * (kBarThreads * Each)) |
+                 ((kBarThreads - 1 - tid) * Each + Each - 1 - i);
     if (cap == 1) {
         // Only the largest key survives. The norm barrier below also publishes the
         // eight warp winners. Flip the sign bit for the unsigned reduction.
-        const unsigned winner = lanes_max<0xffffffffU>(static_cast<unsigned>(key) ^ 0x80000000U);
+        const unsigned winner = lanes_max<0xffffffffU>(static_cast<unsigned>(key[0]) ^ 0x80000000U);
         if (lane == 0) order[warp] = static_cast<int>(winner ^ 0x80000000U);
     } else {
-        order[tid] = key;
+#pragma unroll
+        for (int i = 0; i < Each; ++i) order[tid + i * kBarThreads] = key[i];
     }
 
     const auto* h =
@@ -280,18 +311,26 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     for (int w = 0; w < kBarWarps; ++w) norm += part[w];
     norm = sqrtf(norm);
 
-    int rank = 0;
+    int rank[Each]{};
     if (cap == 1) {
         int winner = order[0];
 #pragma unroll
         for (int w = 1; w < kBarWarps; ++w) winner = max(winner, order[w]);
-        rank = key != winner;
+        rank[0] = key[0] != winner;
+#pragma unroll
+        for (int i = 1; i < Each; ++i) rank[i] = cap;
     } else {
 #pragma unroll 16
-        for (int other = 0; other < kBarThreads; ++other) rank += order[other] > key;
+        for (int other = 0; other < kBarThreads * Each; ++other) {
+            const int of = order[other];
+#pragma unroll
+            for (int i = 0; i < Each; ++i) rank[i] += of > key[i];
+        }
     }
     __syncthreads();
-    if (rank < cap) seeds[rank] = row; // -1: fewer than `cap` rows to take one from
+#pragma unroll
+    for (int i = 0; i < Each; ++i)
+        if (rank[i] < cap) seeds[rank[i]] = row[i]; // -1: fewer than `cap` rows to take one from
     if (lane == 0) part[warp] = CUDART_INF_F;
     __syncthreads();
 
@@ -317,9 +356,10 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
         }
         dot = warp_sum(dot);
         own = warp_sum(own);
-        // 2 g |w| |h|, with room for its own roundings. A NaN makes `least` one for good.
-        const float logit =
-            dot - 2.01F * static_cast<float>(a.k) * kSumRoundoff * sqrtf(own) * norm;
+        // A lane adds four pairs a load and the warp five times more: k / 64 additions and ten.
+        // With room for the roundings of the bound itself. A NaN makes `least` one for good.
+        const float chain = (static_cast<float>(a.k) / 64.0F + 10.0F) * kRoundoff;
+        const float logit = dot - 1.01F * (sum_error(a.k) + chain) * sqrtf(own) * norm;
         least = logit >= least ? least : logit;
     }
     if (lane == 0) part[warp] = least;
@@ -469,12 +509,12 @@ __device__ __forceinline__ void tile_sums(const generic::GemmArgs& args, const i
     }
 }
 
-// A turn's candidate: the upper half of its logit's FP32 bits above its row in the turn. As an int
-// it orders like the logit, but for two negative ones, and a bar may come from any rows.
+// A turn's candidate: the upper half of its logit's FP32 bits above its row in the turn, a negative
+// logit's magnitude inverted. As an int it orders like the logit: a column may have fewer positive
+// logits than a lane reads.
 __device__ __forceinline__ int ranked(int row, float logit, int place) {
-    return row < 0 ? INT_MIN
-                   : static_cast<int>((__float_as_uint(logit) & 0xffff0000U) |
-                                      static_cast<unsigned>(place));
+    const int bits = __float_as_int(logit);
+    return row < 0 ? INT_MIN : ((bits ^ ((bits >> 31) & 0x7fffffff)) & ~0xffff) | place;
 }
 
 // The copy's product with every row, or the head's with the rows kept (every row where they are too
@@ -607,7 +647,8 @@ void head_bound_launch(const void* head, std::int32_t rows, std::int32_t k,
 void pruned_head_launch(const PrunedHeadCall& call, SumOrder order, HeadCopyTile copy, int sm_count,
                         cudaStream_t stream) {
     launch_copy(call, copy, sm_count, stream);
-    head_bar_kernel<<<static_cast<unsigned>(call.columns), kBarThreads, 0, stream>>>(call);
+    head_bar_kernel<kBarEach>
+        <<<static_cast<unsigned>(call.columns), kBarThreads, 0, stream>>>(call);
     CUDA_CHECK(cudaGetLastError());
     head_mark_kernel<<<static_cast<unsigned>(div_up(call.rows, kMarkThreads * kMarkRows)),
                        kMarkThreads, 0, stream>>>(call);

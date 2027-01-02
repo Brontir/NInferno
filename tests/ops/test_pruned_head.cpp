@@ -390,6 +390,21 @@ int adversaries() {
         run("greedy, last warp across zero", head, x, 1, 1, 1);
     }
     {
+        // Three logits above zero and the others below it, a hundredth apart: the best below zero
+        // are those nearest to it.
+        Bits weights(static_cast<std::size_t>(kRows) * kWidth);
+        for (int r = 0; r < kRows; ++r) {
+            const float below   = -0.5F - 0.01F * static_cast<float>(r * 37 % kRows);
+            weights[r * kWidth] = f32_to_bf16(r % 16000 == 500 ? 1.0F : below);
+        }
+        Head head(weights);
+        head.make();
+        Bits x(kWidth);
+        x[0] = f32_to_bf16(1.0F);
+        run("most below zero, best 20", head, x, 20, 20, 60);
+        run("most below zero, best 64", head, x, 64, 64, 160);
+    }
+    {
         // A hundred rows equal to the best one, which come before and after it: all tie.
         Head head(plain);
         for (int i = 0; i < 100; ++i) {
