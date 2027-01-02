@@ -459,7 +459,7 @@ target_workspace_plan(const Model& model, std::int32_t public_tokens,
     {
         const ops::ScopedPrefillRoutes prefill(true);
         out.text_prefill =
-            DensePass::workspace_bytes(model, context, chunk, batch, Activations::Prompt) +
+            DensePass::workspace_bytes(model, context, chunk, 1, Activations::Prompt) +
             ops::sampling_workspace_capacity_bytes(public_tokens, 1, 1);
     }
     out.ordinary_round = DensePass::workspace_bytes(model, context, batch, batch) +

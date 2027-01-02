@@ -346,7 +346,7 @@ public:
         // plus the sampler of the rows it draws for.
         {
             const ops::ScopedPrefillRoutes prefill(true);
-            out.text_prefill = Target::workspace_bytes(model_, context, chunk, batch, coded) +
+            out.text_prefill = Target::workspace_bytes(model_, context, chunk, 1, coded) +
                                ops::sampling_workspace_capacity_bytes(traits_.public_tokens, 1, 1);
         }
         out.ordinary_round =
