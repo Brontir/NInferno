@@ -662,8 +662,12 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
             model.output_logits(hidden, logits, work, device.stream);
             CUDA_CHECK(cudaMemcpyAsync(target_ids.data, staged_targets.data(), target_ids.bytes(),
                                                     cudaMemcpyHostToDevice, device.stream));
-            ops::target_logprobs(logits, target_ids, model.traits().public_tokens, logprobs,
-                                 device.stream);
+            // The given-id route emits the target too, after uploading
+            // this tile's reference ids. Keep one normalization pass.
+            if (given_k == 0) {
+                ops::target_logprobs(logits, target_ids, model.traits().public_tokens, logprobs,
+                                     device.stream);
+            }
             // The distribution detail (ScoreDetailRequest): this tile's columns are targets
             // output.size() .. + columns.
             const auto read_back = [&](const Tensor& t, auto& into, std::size_t count) {
@@ -687,7 +691,8 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
                 CUDA_CHECK(cudaMemcpyAsync(ids.data,
                                            request.given_ids.data() + output.size() * given_k,
                                            ids.bytes(), cudaMemcpyHostToDevice, device.stream));
-                ops::gather_logprobs(logits, model.traits().public_tokens, ids, lps, device.stream);
+                ops::target_logprobs(logits, target_ids, model.traits().public_tokens, logprobs,
+                                     ids, lps, device.stream);
                 read_back(lps, detail.given_logprobs, given_k * staged_columns);
             }
             CUDA_CHECK(cudaMemcpyAsync(score_logprobs_host->data(), logprobs.data, logprobs.bytes(),

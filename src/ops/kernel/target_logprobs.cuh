@@ -38,11 +38,12 @@ __device__ __forceinline__ float target_logprobs_block_max(float value) {
     return result;
 }
 
-template <int BlockSize>
+template <int BlockSize, bool Given = false>
 __launch_bounds__(BlockSize) __global__
     void target_logprobs_kernel(const __nv_bfloat16* logits, const std::int32_t* target_ids,
-                                float* output, std::int32_t valid_rows,
-                                std::int32_t physical_rows) {
+                                float* output, std::int32_t valid_rows, std::int32_t physical_rows,
+                                const std::int32_t* ids = nullptr, float* detail = nullptr,
+                                int k = 0) {
     const std::int32_t column = static_cast<std::int32_t>(blockIdx.x);
     const std::int64_t base   = static_cast<std::int64_t>(column) * physical_rows;
 
@@ -91,6 +92,22 @@ __launch_bounds__(BlockSize) __global__
     if (threadIdx.x == 0) {
         const float target = __bfloat162float(logits[base + target_ids[column]]);
         output[column]     = target - maximum - logf(sum);
+    }
+    if constexpr (Given) {
+        // Lane zero of the down-shuffle and xor trees adds the same
+        // terms in the same order within each warp. Across warps, gather
+        // uses a serial sum and subtracts a precomputed log normalizer.
+        // Match it even when its last bit differs from the target.
+        if (threadIdx.x < static_cast<unsigned>(k)) {
+            float total = 0.0F;
+#pragma unroll
+            for (int w = 0; w < BlockSize / kWarpSize; ++w) total += warp_sums[w];
+            const float lse   = maximum + logf(total);
+            const auto offset = static_cast<std::int64_t>(column) * k + threadIdx.x;
+            const int id      = ids[offset];
+            detail[offset] = id >= 0 && id < valid_rows ? __bfloat162float(logits[base + id]) - lse
+                                                        : -CUDART_INF_F;
+        }
     }
 }
 

@@ -44,4 +44,10 @@ namespace ninferno::ops {
 void target_logprobs(const Tensor& logits, const Tensor& target_ids, std::int32_t valid_rows,
                      Tensor& output, cudaStream_t stream);
 
+// Also gather ids [K,C] into given [K,C] under gather_logprobs'
+// input and numeric contract. Outputs must be disjoint from one
+// another and from every input. No workspace or persistent state.
+void target_logprobs(const Tensor& logits, const Tensor& target_ids, std::int32_t valid_rows,
+                     Tensor& output, const Tensor& ids, Tensor& given, cudaStream_t stream);
+
 } // namespace ninferno::ops
