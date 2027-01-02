@@ -407,6 +407,45 @@ Measured with the same dispatch above. The separate fill result is recorded in t
   0.999x paired and 0.996x strict (346/540 slower, minimum 0.973x), singleton 1.260x paired
   and 1.253x strict (173/576 slower, minimum 0.945x).
 
+### Run Qwen4 GDN prompt convolution across interior checkpoints
+
+- **Regime.** Qwen4-35B-A3B checkpoint prefill on RTX 5090, BF16
+  split Q/K/V with 8192 source channels. The pending independent-row
+  convolution rejects any interior state boundary. At least one real
+  capture must be present. No map cell exists for the call sequence.
+- **Law.** A convolution checkpoint is just the latest three *raw*
+  inputs at that stop. It never needs a preceding checkpoint's output.
+  Let CTAs take adjacent strips with three left neighbours, so a temporal
+  tile can straddle any cut. Publish every cut directly from its owner's
+  initial history and original inputs. Only the first tile reads or writes
+  mutable history so an exactly in-place first destination is safe.
+  For four clients and two cuts each, eight launches become one.
+- **Prediction.** 0.13–0.40 of existing time for four through eight
+  clients with 1–32 columns per piece. Include one and two clients
+  as controls. Compare the forced batched short-kernel extension at
+  every eligible piece width as well. Require >=1.05x aggregate with
+  every output and snapshot byte matching serial and a separate
+  FP64 four-tap check. Include aliasing and noncontiguous state slots.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 37011, 41421. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 29.038 | 3.776 | 7.692 | 7.686 | 216/216 | 0 | 3.882 |
+| Seed 37011 | 35.954 | 4.050 | 8.880 | 8.872 | 108/108 | 0 | 4.508 |
+| Seed 41421 | 23.453 | 3.521 | 6.663 | 6.658 | 108/108 | 0 | 3.882 |
+| Four clients | 20.460 | 3.507 | 5.835 | 5.831 | 72/72 | 0 | 3.882 |
+| Eight clients | 39.223 | 4.059 | 9.667 | 9.658 | 72/72 | 0 | 4.828 |
+| Up to 8 per part | 28.803 | 3.214 | 8.961 | 8.955 | 120/120 | 0 | 4.561 |
+| 9–32 per part | 29.336 | 4.619 | 6.354 | 6.349 | 96/96 | 0 | 3.882 |
+| One or two clients | 6.855 | 3.221 | 2.129 | 2.127 | 144/144 | 0 | 1.196 |
+| Forced waves 4–8 clients | 6.649 | 3.212 | 2.070 | 2.068 | 120/120 | 0 | 1.385 |
+| Forced waves 1–2 clients | 5.372 | 3.009 | 1.785 | 1.783 | 80/80 | 0 | 1.328 |
+| Graph replay | 16.481 | 4.710 | 3.500 | 3.498 | 216/216 | 0 | 2.002 |
+| Lower per-cell gain across eligible algorithms | 12.860 | 3.775 | 3.408 | 3.404 | 216/216 | 0 | 1.385 |
+
+The primary result took 0.130 of serial wall time, at the edge of the predicted 0.13–0.40 range. The lower per-cell gain over the two algorithms is 3.404× overall. Where the proposed short kernel can be manually extended, the improvement over that alternative alone is 2.068×. This is the convolution stage only.
+
 ### Retire the longest walks early for a single Inkling prompt
 
 - **Regime.** Inkling 2 full prompt G3, single sequence only. Require a wide grid larger than the SM count, retaining the existing two-page override. Controls include interleaved requests and sliding windows. The gap map has no isolated row for this attention-side

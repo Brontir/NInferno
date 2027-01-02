@@ -88,6 +88,66 @@ struct CausalConvSplitOutputRuntime {
 
 } // namespace detail
 
+struct CausalConvHistoryGrid {
+    struct Prompt {
+        const __nv_bfloat16* source;
+        __nv_bfloat16* snapshots[3];
+        int end[3];
+        int count, begin;
+    };
+
+    Prompt prompts[8];
+};
+
+__global__ void
+causal_conv1d_history_kernel(const __nv_bfloat16* x, const __nv_bfloat16* w,
+                             const __grid_constant__ CausalConvHistoryGrid grid,
+                             detail::CausalConvSplitOutputRuntime<__nv_bfloat16> out) {
+    constexpr int channels = 8192, steps = 8;
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const auto& row = grid.prompts[blockIdx.y];
+    const int c     = blockIdx.x * blockDim.x + threadIdx.x;
+    const int at    = blockIdx.z * steps;
+    const int n     = row.end[row.count - 1];
+    if (at >= n) return;
+    const auto* base = x + row.begin * channels + c;
+    const auto read  = [&](int relative) {
+        return relative < 0 ? row.source[(relative + 3) * channels + c] : base[relative * channels];
+    };
+    auto a = read(at - 3), b = read(at - 2), d = read(at - 1);
+    const auto w0 = w[c], w1 = w[c + channels], w2 = w[c + 2 * channels], w3 = w[c + 3 * channels];
+    const auto col = out.column(c);
+#pragma unroll
+    for (int j = 0; j < steps; j++) {
+        const int t  = at + j;
+        const auto v = base[(t < n ? t : 0) * channels];
+        if (t < n) {
+            float f = 0.f;
+            f += __bfloat162float(w0) * __bfloat162float(a);
+            f += __bfloat162float(w1) * __bfloat162float(b);
+            f += __bfloat162float(w2) * __bfloat162float(d);
+            f += __bfloat162float(w3) * __bfloat162float(v);
+            *col.at(row.begin + t) = __float2bfloat16_rn(silu(f));
+            a                      = b;
+            b                      = d;
+            d                      = v;
+        }
+    }
+    // The histories are independent of every computed output. Only tile
+    // zero sees any mutable input. Walk back so the first state can alias
+    // the source, loading its three words before the stores.
+    if (at == 0) {
+        for (int p = row.count - 1; p >= 0; p--) {
+            const auto end = row.end[p];
+            const auto a0 = read(end - 3), b0 = read(end - 2), c0 = read(end - 1);
+            auto* dst         = row.snapshots[p] + c;
+            dst[0]            = a0;
+            dst[channels]     = b0;
+            dst[2 * channels] = c0;
+        }
+    }
+}
+
 template <class Output>
 __global__ void causal_conv1d_prefill_kernel(const __nv_bfloat16* x, const __nv_bfloat16* weight,
                                              const __nv_bfloat16* conv_state, Output out,

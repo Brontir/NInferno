@@ -59,4 +59,23 @@ void causal_conv1d_silu_snapshot(const Tensor& x, const Tensor& weight, Tensor& 
                                  const Tensor& snapshot_base_slots, Tensor& out,
                                  cudaStream_t stream);
 
+// Independent sequences, each with up to three consecutive checkpointed
+// pieces. Lengths count columns in the individual piece. The first state
+// may alias its original input. Every other snapshot must be disjoint.
+struct CausalConvHistoryRows {
+    struct Prompt {
+        Tensor input;
+        Tensor snapshots[3];
+        int lengths[3];
+        int count;
+    };
+
+    Prompt rows[8];
+    int count;
+};
+
+[[nodiscard]] bool try_causal_conv1d_histories(const Tensor& x, const Tensor& weight,
+                                               const CausalConvHistoryRows& prompts, Tensor& q,
+                                               Tensor& k, Tensor& v, cudaStream_t stream);
+
 } // namespace ninferno::ops

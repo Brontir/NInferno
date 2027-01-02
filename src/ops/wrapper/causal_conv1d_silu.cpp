@@ -352,4 +352,59 @@ void causal_conv1d_silu_snapshot(const Tensor& x, const Tensor& weight, Tensor& 
                                           initial_state_slots, snapshot_base_slots, out, stream);
 }
 
+bool try_causal_conv1d_histories(const Tensor& x, const Tensor& weight,
+                                 const CausalConvHistoryRows& prompts, Tensor& q, Tensor& k,
+                                 Tensor& v, cudaStream_t stream) {
+    if (prompts.count < 4 || prompts.count > 8 || x.ne[0] != 8192 || q.ne[0] != 2048 ||
+        k.ne[0] != 2048 || v.ne[0] != 4096 || x.dtype != DType::BF16 || weight.dtype != DType::BF16)
+        return false;
+    int columns  = 0;
+    bool capture = false;
+    for (int i = 0; i < prompts.count; i++) {
+        const auto& row = prompts.rows[i];
+        if (row.count < 1 || row.count > 3) return false;
+        capture |= row.count > 1;
+        for (int j = 0; j < row.count; j++) {
+            if (row.lengths[j] < 1 || row.lengths[j] > 32) return false;
+            columns += row.lengths[j];
+        }
+    }
+    if (!capture || columns != x.ne[1]) return false;
+    require_x_shape(x);
+    require_weight_shape(weight, x.ne[0]);
+    require_split_partition(x, q, k, v);
+    const Tensor* inputs[] = {&x, &weight, &q, &k, &v};
+    for (const Tensor* arg : inputs) {
+        require_accessible(*arg, "checkpoint operand");
+        require_pair_aligned(*arg, "checkpoint operand");
+    }
+    for (int i = 0; i < prompts.count; i++) {
+        const auto& row = prompts.rows[i];
+        for (int j = -1; j < row.count; j++) {
+            const auto& state = j < 0 ? row.input : row.snapshots[j];
+            if (state.dtype != DType::BF16) return false;
+            require_state_shape(state, x.ne[0]);
+            require_accessible(state, "checkpoint history");
+            require_pair_aligned(state, "checkpoint history");
+            if (j >= 0) require_split_nonoverlap(x, weight, row.input, state, q, k, v);
+        }
+    }
+    for (int i = 0; i < prompts.count; i++) {
+        const auto& row = prompts.rows[i];
+        for (int j = 0; j < row.count; j++) {
+            const auto& dest = row.snapshots[j];
+            for (int u = 0; u < prompts.count; u++) {
+                const auto& other = prompts.rows[u];
+                if (!(u == i && j == 0 && dest.data == row.input.data) &&
+                    overlaps(dest, other.input))
+                    return false;
+                for (int p = 0; p < other.count; p++)
+                    if ((u != i || p != j) && overlaps(dest, other.snapshots[p])) return false;
+            }
+        }
+    }
+    detail::causal_conv1d_histories_launch(x, weight, prompts, q, k, v, stream);
+    return true;
+}
+
 } // namespace ninferno::ops

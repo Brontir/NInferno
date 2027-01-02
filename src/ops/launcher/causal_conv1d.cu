@@ -352,4 +352,35 @@ void causal_conv1d_snapshot_launch(const Tensor& x, const Tensor& weight, Tensor
     CUDA_CHECK(cudaGetLastError());
 }
 
+void causal_conv1d_histories_launch(const Tensor& x, const Tensor& weight,
+                                    const CausalConvHistoryRows& prompts, Tensor& q, Tensor& k,
+                                    Tensor& v, cudaStream_t stream) {
+    CausalConvHistoryGrid grid{};
+    int at = 0, max_length = 0;
+    for (int i = 0; i < prompts.count; i++) {
+        const auto& row = prompts.rows[i];
+        auto& r         = grid.prompts[i];
+        r.begin         = at;
+        r.source        = static_cast<const __nv_bfloat16*>(row.input.data);
+        r.count         = row.count;
+        for (int j = 0; j < row.count; j++) {
+            at += row.lengths[j];
+            r.end[j]       = at - r.begin;
+            r.snapshots[j] = static_cast<__nv_bfloat16*>(row.snapshots[j].data);
+        }
+        max_length = std::max(max_length, at - r.begin);
+    }
+    const CausalConvSplitOutputRuntime<__nv_bfloat16> out{static_cast<__nv_bfloat16*>(q.data),
+                                                          static_cast<__nv_bfloat16*>(k.data),
+                                                          static_cast<__nv_bfloat16*>(v.data),
+                                                          2048,
+                                                          2048,
+                                                          4096};
+    causal_conv1d_history_kernel<<<dim3(8192 / 128, prompts.count, (max_length + 7) / 8), 128, 0,
+                                   stream>>>(static_cast<const __nv_bfloat16*>(x.data),
+                                             static_cast<const __nv_bfloat16*>(weight.data), grid,
+                                             out);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail
