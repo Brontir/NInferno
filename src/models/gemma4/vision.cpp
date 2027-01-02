@@ -3,8 +3,10 @@
 #include "core/arena.h"
 #include "core/checked.h"
 #include "core/layout.h"
+#include "ninferno/ops/add_bias.h"
 #include "ninferno/ops/gemma4_fused.h"
 #include "ninferno/ops/gemma4_vision.h"
+#include "ninferno/ops/layer_norm.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rmsnorm.h"
@@ -19,6 +21,7 @@ namespace ninferno::models::gemma4 {
 namespace {
 
 constexpr std::size_t kAlignment = 256;
+constexpr float kLayerNormEps    = 1e-5F; // torch.nn.LayerNorm's, which the 12B's norms leave as is
 
 struct Layout {
     TensorRegion patches, positions;
@@ -32,6 +35,38 @@ std::size_t capacity(const Projection& p, std::int32_t first, std::int32_t last)
     return std::max<std::size_t>(1, ops::linear_workspace_capacity_bytes(
                                         p.weight.qtype, p.weight.n, p.weight.k, p.policy, first,
                                         last));
+}
+
+struct UnifiedLayout {
+    TensorRegion patches, positions, normed_patches, x, normed, no_gain;
+    LayoutRegion patch_scratch, projection_scratch;
+    std::size_t bytes = 0;
+};
+
+UnifiedLayout build_unified_layout(const VisionConfig& c, const VisionWeights& w,
+                                   std::int32_t patches) {
+    const std::int32_t pool = c.pooling * c.pooling;
+    if (patches <= 0 || patches % pool != 0) {
+        throw std::invalid_argument("gemma4 vision: the patch count must be whole pooling cells");
+    }
+    const std::int32_t tokens = patches / pool;
+    LayoutBuilder b;
+    const auto add = [&](DType dtype, std::initializer_list<std::int32_t> shape,
+                         const char* label) {
+        return b.add_tensor(dtype, shape, kAlignment, label);
+    };
+    UnifiedLayout out;
+    out.patches        = add(DType::BF16, {c.patch_width(), tokens}, "vision patches");
+    out.positions      = add(DType::I32, {2, tokens}, "vision positions");
+    out.normed_patches = add(DType::BF16, {c.patch_width(), tokens}, "vision normed patches");
+    out.x              = add(DType::BF16, {c.hidden_size, tokens}, "vision embedding");
+    out.normed         = add(DType::BF16, {c.hidden_size, tokens}, "vision normed");
+    out.no_gain        = add(DType::BF16, {c.hidden_size}, "vision unit gain");
+    out.patch_scratch  = b.add(capacity(w.patch_embedding, 1, tokens), kAlignment, "patch scratch");
+    out.projection_scratch =
+        b.add(capacity(w.projection, 1, tokens), kAlignment, "projection scratch");
+    out.bytes = b.finish(kAlignment, "gemma4 vision workspace");
+    return out;
 }
 
 Layout build_layout(const VisionConfig& c, const VisionWeights& w, std::int32_t patches) {
@@ -93,7 +128,50 @@ VisionEncoder::VisionEncoder(const VisionConfig& config, const VisionWeights& we
 }
 
 std::size_t VisionEncoder::workspace_bytes(std::int32_t max_patches) const {
-    return build_layout(config_, weights_, max_patches).bytes;
+    return config_.unified ? build_unified_layout(config_, weights_, max_patches).bytes
+                           : build_layout(config_, weights_, max_patches).bytes;
+}
+
+// modeling_gemma4_unified.py, Gemma4UnifiedVisionEmbedder.forward.
+void VisionEncoder::encode_unified(const VisionImage& image, Tensor& output, DeviceSpan workspace,
+                                   cudaStream_t stream) const {
+    const VisionConfig& c      = config_;
+    const UnifiedLayout layout = build_unified_layout(c, weights_, image.width * image.rows);
+    if (workspace.data == nullptr || workspace.bytes < layout.bytes) {
+        throw std::invalid_argument("gemma4 vision: the workspace is too small for this image");
+    }
+    const auto project = [&](const Tensor& x, const Projection& p, Tensor& out,
+                             const LayoutRegion& region) {
+        WorkspaceArena scratch(region.bind(workspace));
+        ops::linear(x, p.weight, out, p.policy, scratch, stream);
+    };
+    Tensor patches        = layout.patches.bind(workspace);
+    Tensor normed_patches = layout.normed_patches.bind(workspace);
+    Tensor positions      = layout.positions.bind(workspace);
+    Tensor x              = layout.x.bind(workspace);
+    Tensor normed         = layout.normed.bind(workspace);
+    copy_from_host(image.patches.data(), patches, stream);
+    ops::layer_norm(patches, weights_.patch_norm, weights_.patch_norm_bias, kLayerNormEps,
+                    normed_patches, stream);
+    project(normed_patches, weights_.patch_embedding, x, layout.patch_scratch);
+    ops::add_bias(weights_.patch_embedding_bias, x, stream);
+    ops::layer_norm(x, weights_.embedding_norm, weights_.embedding_norm_bias, kLayerNormEps, normed,
+                    stream);
+    const Tensor table = weights_.position_table.reshape({c.hidden_size, 2 * c.table_size});
+    ops::gemma4_vision_add_position(table, image.width / c.pooling, positions, normed, stream);
+    ops::layer_norm(normed, weights_.position_norm, weights_.position_norm_bias, kLayerNormEps, x,
+                    stream);
+    // The projection's norm has no weight: a gain of 1 + 0.
+    Tensor no_gain = layout.no_gain.bind(workspace);
+    if (cudaMemsetAsync(no_gain.data, 0, no_gain.bytes(), stream) != cudaSuccess) {
+        throw std::runtime_error("gemma4 vision: image encoding failed");
+    }
+    ops::rmsnorm(x, no_gain, c.rms_norm_eps, true, normed, stream);
+    project(normed, weights_.projection, output, layout.projection_scratch);
+    // Keep the borrowed host image alive until its upload has completed.
+    if (cudaStreamSynchronize(stream) != cudaSuccess) {
+        throw std::runtime_error("gemma4 vision: image encoding failed");
+    }
 }
 
 void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan workspace,
@@ -113,7 +191,8 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
         throw std::invalid_argument("gemma4 vision: the image has too many patches");
     }
     const auto patches = static_cast<std::int32_t>(count);
-    if (image.patches.size() != std::size_t(patches) * std::size_t(c.patch_width())) {
+    const std::size_t values = std::size_t(patches) * std::size_t(c.patch_values());
+    if (image.patches.size() != values) {
         throw std::invalid_argument("gemma4 vision: the patch buffer does not match its grid");
     }
     const std::int32_t tokens = soft_tokens(patches);
@@ -125,6 +204,7 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
             std::to_string(output.ne[0]) + ", " + std::to_string(output.ne[1]) + ", " +
             std::to_string(output.ne[2]) + "] given");
     }
+    if (c.unified) { return encode_unified(image, output, workspace, stream); }
     const Layout layout = build_layout(c, weights_, patches);
     if (workspace.data == nullptr || workspace.bytes < layout.bytes) {
         throw std::invalid_argument("gemma4 vision: the workspace is too small for this image");

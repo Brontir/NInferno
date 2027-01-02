@@ -902,7 +902,8 @@ public:
         if (options.max_context == 0) {
             throw std::invalid_argument("frontend max_context must be nonzero");
         }
-        processor.style = options.vision_style;
+        processor.style           = options.vision_style;
+        processor.merged_patches  = options.vision_merged_patches;
         const std::uint64_t merge = fi::vision_merge(processor.style);
         const std::uint64_t vision_tokens =
             std::min<std::uint64_t>(options.max_context, kMaximumPromptVisionTokens);
