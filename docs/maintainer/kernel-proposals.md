@@ -6872,6 +6872,29 @@ than a second Y load. Include the strongest two independent controls,
 odd and even K, nonzero gates, residuals, partial warps and exact
 ordered sums. Reject a result that only beats the generic loop.
 
+### Read the token embedding in the MTP input RMS block
+
+- **Regime.** Qwen-family text MTP stem with up to 16 columns of BF16, Q6 or Q8 token
+  embeddings, 1024 through 8192 features with complete 128-feature scale tiles. Longer calls use
+  the two original launches.
+- **Counted law.** Embedding and packed offset RMS are separate launches. The latter already
+  assigns one block to each half of a row. Gather the embedding in the first half, preserve BF16
+  at the decoder boundary and the original pair partition and scale order. Reuse the direct-gain
+  concatenation kernel with an offset specialization. Eliminate an entire global intermediate
+  write and read and one launch.
+- **Prediction.** Expect more than thirty percent on small MTP batches, where one fewer launch
+  offsets sharing the decoded quartets within a block. Wider and larger requests are more
+  sensitive to instruction count.
+- **Check.** Compare every BF16 output bit against embedding followed by the strongest packed
+  input kernel. Check host unpack and FP64 offset RMS, sentinels, gains, repeated and mixed ids
+  and the longest supported width. Require exact results and a conservative gain of 5% across
+  the primary grid on at least two GPUs. Reject repeatable control regressions above 2% in the
+  aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 2.454 to 1.903 us, 1.290x paired and 1.286x
+  against the faster stock repeat. 3063/3150 primary cells reached 1.05x, 13 were slower. The
+  lowest primary ratio was 0.979x on RTX 3060 at `8192_1_1_1_18`. Other confirmation groups
+  include long 1.000x paired and 0.998x strict (592/900 slower, minimum 0.984x).
+
 ### Shrink the one-token physical gather and test an earlier epilogue load
 
 At T1 the 64-thread shared gather won against preloaded slot-pair

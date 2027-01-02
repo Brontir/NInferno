@@ -1,5 +1,6 @@
 #include "core/weight.h"
 #include "ninferno/ops/embedding.h"
+#include "ninferno/ops/mtp_pack.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
 #include "core/device.h"
@@ -816,7 +817,7 @@ int test_fp8() {
     return failures;
 }
 
-int check_embed_join(const Weight& table, int d, int t) {
+int check_embed_join(const Weight& table, int d, int t, bool offset = false) {
     constexpr float eps = 1.e-6F;
     std::vector<std::int32_t> ids(t);
     for (int i = 0; i < t; ++i) ids[i] = i % 3 == 0 ? 6 : i % 3;
@@ -834,16 +835,21 @@ int check_embed_join(const Weight& table, int d, int t) {
     Tensor out(got.data(), DType::BF16, {2 * d, t});
     Tensor ref(expected.data(), DType::BF16, {2 * d, t});
     const auto run = [&](const Tensor& x, float epsilon) {
+        if (offset)
+            return ops::try_embedding_mtp_pack(input, table, wa, x, wb, epsilon, out, nullptr);
         return ops::try_embedding_norm_concat(input, table, wa, x, wb, epsilon, out, nullptr);
     };
     got.fill(0xd7);
     Tensor alias(out.data, DType::BF16, {d, t});
     if (run(alias, eps) || run(hidden, 0.0F)) return 1;
     const bool joined = run(hidden, eps);
-    if (joined != (d > 2048 && d <= 3072 && t <= 16)) return 1;
+    if (joined != ((offset ? d >= 1024 && d <= 8192 : d > 2048 && d <= 3072) && t <= 16)) return 1;
     if (!joined) return got.verify_guards("declined embedding join");
     ops::embedding(input, table, e, nullptr);
-    if (!ops::try_rmsnorm_concat(e, wa, hidden, wb, eps, ref, nullptr)) return 1;
+    if (offset) {
+        if (!ops::try_mtp_norm_pack(e, hidden, wa, wb, eps, ref, nullptr)) return 1;
+    } else if (!ops::try_rmsnorm_concat(e, wa, hidden, wb, eps, ref, nullptr))
+        return 1;
     cuda_synchronize();
     return verify_exact("embedding + norm concat",
                         from_device<std::uint16_t>(expected.data(), 2 * d * t),
@@ -853,7 +859,7 @@ int check_embed_join(const Weight& table, int d, int t) {
 
 int test_embed_join() {
     int failures = 0;
-    for (int d : {2048, 2176, 2688, 3072, 3200}) {
+    for (int d : {1024, 2048, 2176, 2688, 3072, 3200, 4096, 5120, 6144, 8192}) {
         Q8Table q8(d, 7, {1, 2, 6});
         Q6Table q6(d, 7, {1, 2, 6});
         std::vector<float> weights(7 * d);
@@ -870,6 +876,9 @@ int test_embed_join() {
             failures += check_embed_join(dense, d, t);
             failures += check_embed_join(q8.weight(), d, t);
             failures += check_embed_join(q6.weight(), d, t);
+            failures += check_embed_join(dense, d, t, true);
+            failures += check_embed_join(q8.weight(), d, t, true);
+            failures += check_embed_join(q6.weight(), d, t, true);
         }
     }
     return failures;

@@ -475,6 +475,11 @@ void TextContext::mtp_forward_stem(const Tensor& ids, const Tensor& hidden,
     Tensor flat_hidden = hidden.view({dimension(config_.hidden_size), T});
 
     auto roots = workspace::mtp_stem(work_, config_, T, input_embeddings == nullptr);
+    Tensor fc_in = roots.packed_input;
+    const bool fused =
+        input_embeddings == nullptr &&
+        ops::try_embedding_mtp_pack(flat_ids, *embed_, mtp_->embedding_norm, flat_hidden,
+                                    mtp_->hidden_norm, config_.rms_norm_eps, fc_in, s);
     Tensor emb;
     if (input_embeddings != nullptr) {
         if (input_embeddings->dtype != DType::BF16 ||
@@ -485,14 +490,13 @@ void TextContext::mtp_forward_stem(const Tensor& ids, const Tensor& hidden,
             throw std::invalid_argument("MTP input embeddings shape mismatch");
         }
         emb = input_embeddings->view({dimension(config_.hidden_size), T});
-    } else {
+    } else if (!fused) {
         emb = roots.embedding;
         ops::embedding(flat_ids, *embed_, emb, s);
     }
 
-    Tensor fc_in = roots.packed_input;
-    if (!ops::try_mtp_norm_pack(emb, flat_hidden, mtp_->embedding_norm, mtp_->hidden_norm,
-                                config_.rms_norm_eps, fc_in, s)) {
+    if (!fused && !ops::try_mtp_norm_pack(emb, flat_hidden, mtp_->embedding_norm, mtp_->hidden_norm,
+                                          config_.rms_norm_eps, fc_in, s)) {
         Tensor e = roots.normalized_embedding;
         Tensor h = roots.normalized_hidden;
         ops::rmsnorm(emb, mtp_->embedding_norm, config_.rms_norm_eps, true, e, s);

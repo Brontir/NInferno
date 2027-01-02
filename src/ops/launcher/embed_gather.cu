@@ -226,25 +226,37 @@ void embed_gather_fp8_launch(const Tensor& ids, const Weight& table, Tensor& out
 
 void embed_norm_concat_launch(const Tensor& ids, const Weight& table, const Tensor& wa,
                               const Tensor& hidden, const Tensor& wb, float eps, Tensor& out,
-                              cudaStream_t stream) {
+                              bool offset, cudaStream_t stream) {
     const dim3 grid(ids.ne[0], 2);
-    const auto run = [&]<EmbeddingCodec Codec>() {
-        embed_norm_concat_kernel<Codec>
-            <<<grid, 256, 0, stream>>>(static_cast<const std::int32_t*>(ids.data),
-                                       static_cast<const std::uint8_t*>(table.qdata),
-                                       static_cast<const std::uint8_t*>(table.qhigh),
-                                       static_cast<const std::uint8_t*>(table.scales),
-                                       static_cast<const __nv_bfloat162*>(wa.data),
-                                       static_cast<const __nv_bfloat162*>(hidden.data),
-                                       static_cast<const __nv_bfloat162*>(wb.data),
-                                       static_cast<__nv_bfloat162*>(out.data), hidden.ne[0], eps);
+    const auto run = [&]<EmbeddingCodec Codec, bool Offset, int Block, int Passes>() {
+        embed_norm_concat_kernel<Codec, Offset, Block, Passes>
+            <<<grid, Block, 0, stream>>>(static_cast<const std::int32_t*>(ids.data),
+                                         static_cast<const std::uint8_t*>(table.qdata),
+                                         static_cast<const std::uint8_t*>(table.qhigh),
+                                         static_cast<const std::uint8_t*>(table.scales),
+                                         static_cast<const __nv_bfloat162*>(wa.data),
+                                         static_cast<const __nv_bfloat162*>(hidden.data),
+                                         static_cast<const __nv_bfloat162*>(wb.data),
+                                         static_cast<__nv_bfloat162*>(out.data), hidden.ne[0], eps);
+    };
+    const auto dispatch = [&]<EmbeddingCodec Codec>() {
+        // Match the BF16 pair ownership and block reduction in mtp_norm_pack.
+        const int d = hidden.ne[0];
+        if (!offset)
+            run.template operator()<Codec, false, 256, 6>();
+        else if (d == 5120)
+            run.template operator()<Codec, true, 256, 10>();
+        else if (d <= 3072)
+            run.template operator()<Codec, true, 256, 6>();
+        else
+            run.template operator()<Codec, true, 512, 8>();
     };
     if (table.qtype == QType::BF16)
-        run.template operator()<EmbeddingCodec::Bf16>();
+        dispatch.template operator()<EmbeddingCodec::Bf16>();
     else if (table.qtype == QType::Q6_G64_FP16)
-        run.template operator()<EmbeddingCodec::Q6>();
+        dispatch.template operator()<EmbeddingCodec::Q6>();
     else
-        run.template operator()<EmbeddingCodec::Q8>();
+        dispatch.template operator()<EmbeddingCodec::Q8>();
     CUDA_CHECK(cudaGetLastError());
 }
 
