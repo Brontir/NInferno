@@ -37,8 +37,8 @@
 // one launch. Or a launch before the tile (generic_ring_quantize.cuh). The codes are the same
 // bytes. The memory a tile leaves sums in is the arena's signals (ArenaPage), which hold kMissing
 // between calls, where the reader sets back what it took (ring_sets_back): in a tile of the first
-// kind and in one of 16 bits up to 64 columns, of which a prompt has one every 32 tokens. Before
-// the others the quantizer sets that memory.
+// kind and in one of 16 bits but the widest; a prompt has one every 32 tokens. Before the others
+// the quantizer sets that memory.
 //
 // Launch order. The quantizer waits for the kernel that wrote x, then lets the tile start: the tile
 // copies its first weights before it waits for the kernel ahead of it. It lets the next kernel
@@ -615,6 +615,18 @@ struct ExactSums {
         }
     }
 
+    // Sets share `mine` of the memory back, once its sums are in the outputs: before, a tile of 80
+    // columns on sm_120a has no register left for it.
+    template <class Parts>
+    __device__ __forceinline__ void set_back(const Parts& parts_of, int lane, int mine) const {
+        uint4* const part = parts_of(mine);
+#pragma unroll
+        for (int n = 0; n < kTiles; ++n) {
+#pragma unroll
+            for (int i = 0; i < 2; ++i) *sum_at(part + 32 * n, lane, i) = -1;
+        }
+    }
+
     // Sum i of the lane whose four words of a part are at `part`: a warp's first sums lie side by
     // side, then its second.
     __device__ __forceinline__ static long long* sum_at(uint4* part, int lane, int i) {
@@ -1062,6 +1074,9 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
         const int warp = row_at / 16 + l.warp;
         return x.parts + static_cast<std::size_t>((i * (Rows / 16) + warp) * kTiles) * 32 + l.lane;
     };
+    // A tile past kRingMaxColumns sets its sums' memory back once its outputs are stored.
+    constexpr bool kSetsBack = Direct || M::kSetsBack;
+    constexpr bool kLate     = kSetsBack && Columns > kRingMaxColumns;
     // Ends a tile whose units of this share are done: into the outputs with the sums of the shares
     // it goes on in, or for the CTA it began in. The first half of a pair speaks for both.
     const auto close = [&](int tile) {
@@ -1074,11 +1089,14 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
             if (begin < first) {
                 sums.leave(parts_of, l.lane, mine, [&] { return share_of(begin); });
             } else {
-                sums.template gather<Direct || M::kSetsBack>(parts_of, l.lane, mine,
-                                                             share_of(begin + grid.steps - 1));
+                const int last = share_of(begin + grid.steps - 1);
+                sums.template gather<kSetsBack && !kLate>(parts_of, l.lane, mine, last);
                 int skip = 0;
                 if constexpr (Args::kPasses) skip = pass_of(a) * a.tokens;
                 a.store(tile * Rows + row_at + l.warp * 16 + l.q, l, sums, skip);
+                if constexpr (kLate) {
+                    if (last > mine) sums.set_back(parts_of, l.lane, mine);
+                }
             }
         }
         sums.clear();
