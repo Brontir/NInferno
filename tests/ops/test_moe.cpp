@@ -3472,7 +3472,10 @@ int check_prestage_order() {
         DeviceBuffer table(6 * e * sizeof(Ptr)), slots(e * sizeof(int));
         std::vector<std::uint8_t> data(16 * e), packed(16 * cap), expected(16 * cap);
         for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<std::uint8_t>(i / 16);
-        bank.copy_from_host(data.data(), bank.bytes);
+        cudaStream_t stream = nullptr;
+        check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "create stream");
+        check(cudaMemcpyAsync(bank.p, data.data(), bank.bytes, cudaMemcpyHostToDevice, stream),
+              "upload bank");
         std::vector<Ptr> source(6 * e, nullptr);
         std::vector<int> order(e, -1), got(e);
         int next = 0;
@@ -3483,7 +3486,8 @@ int check_prestage_order() {
             order[i] = next;
             std::copy_n(data.data() + 16 * i, 16, expected.data() + 16 * next++);
         }
-        table.copy_from_host(source.data(), table.bytes);
+        check(cudaMemcpyAsync(table.p, source.data(), table.bytes, cudaMemcpyHostToDevice, stream),
+              "upload table");
         m::StageArgs a{};
         a.experts       = e;
         a.plan          = plan.p;
@@ -3495,11 +3499,14 @@ int check_prestage_order() {
         a.staging_slots = cap;
         a.slot_bytes    = 16;
         a.chunks[0] = a.chunks_per_expert = 1;
-        m::launch_prestage(a, static_cast<int*>(slots.p), 1, nullptr);
-        check(cudaMemcpy(got.data(), slots.p, slots.bytes, cudaMemcpyDeviceToHost),
+        m::launch_prestage(a, static_cast<int*>(slots.p), 1, stream);
+        check(cudaMemcpyAsync(got.data(), slots.p, slots.bytes, cudaMemcpyDeviceToHost, stream),
               "prestage order");
-        check(cudaMemcpy(packed.data(), staging.p, staging.bytes, cudaMemcpyDeviceToHost),
+        check(cudaMemcpyAsync(packed.data(), staging.p, staging.bytes, cudaMemcpyDeviceToHost,
+                              stream),
               "prestage payload");
+        check(cudaStreamSynchronize(stream), "wait for results");
+        check(cudaStreamDestroy(stream), "destroy stream");
         if (got != order || packed != expected) {
             std::cerr << "Prestage order or copied bytes differ at E=" << e << "\n";
             return 1;
