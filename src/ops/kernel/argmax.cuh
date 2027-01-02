@@ -6,6 +6,7 @@
 // value/lower-id maximum per column.
 
 #include "ops/common/score_id_order.cuh"
+#include "ninferno/ops/sampling.h"
 
 #include <cuda/atomic>
 #include <cuda_bf16.h>
@@ -57,15 +58,21 @@ __launch_bounds__(kArgmaxBlock) __global__
 }
 
 template <int Items>
-struct alignas(2 * Items) ArgmaxPack {
+struct alignas(Items > 8 ? 16 : 2 * Items) ArgmaxPack {
     __nv_bfloat16 values[Items];
 };
 
-template <int Items, bool Striped = false, int Tile = kArgmaxBlock>
+template <int Items, bool Striped = false, int Tile = kArgmaxBlock, bool Verify = false>
 __launch_bounds__(Tile / Items) __global__
     void argmax_tiled_atomic_kernel(const __nv_bfloat16* logits, std::int32_t* out,
-                                    std::int32_t valid_rows, std::int32_t physical_rows) {
-    const std::int32_t t          = static_cast<std::int32_t>(blockIdx.y);
+                                    std::int32_t valid_rows, std::int32_t physical_rows,
+                                    const SamplingConfig* cfg = nullptr) {
+    // Positive-temperature acceptance uses the sampling lists directly.
+    // All threads in a CTA verify the same request.
+    if constexpr (Verify) {
+        if (__ldg(&cfg[blockIdx.z].temperature) > 0.0F) return;
+    }
+    const std::int32_t t          = Verify ? blockIdx.z * gridDim.y + blockIdx.y : blockIdx.y;
     const std::int64_t base       = static_cast<std::int64_t>(t) * physical_rows;
     const std::int32_t tile_start = static_cast<std::int32_t>(blockIdx.x) * Tile;
 

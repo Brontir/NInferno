@@ -1123,7 +1123,7 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
         if constexpr (requires { tap.capture_positions(cache_positions, stream); }) {
             tap.capture_positions(cache_positions, stream);
         }
-        ops::argmax(flat_logits, flat_tokens, public_tokens, stream);
+        ops::speculative_argmax(flat_logits, flat_tokens, public_tokens, width, sampling, stream);
     }
     work_.reset();
 }
