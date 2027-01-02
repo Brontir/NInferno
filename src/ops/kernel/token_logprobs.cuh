@@ -97,25 +97,41 @@ __device__ __forceinline__ void logprob_stripes(const __nv_bfloat16* x, int begi
 // first_id >= token_domain and cannot lower the initial bound.
 __device__ __noinline__ void logprob_single(const __nv_bfloat16* x, int token_domain,
                                             const int* sampled, TokenLogprobs* out, int row,
-                                            float* warp_m, float* warp_s, int& best) {
+                                            float* warp_m, float* warp_s, int& best,
+                                            bool identify) {
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
     int first_id   = threadIdx.x;
     float m        = -CUDART_INF_F;
     float s        = 0.0f;
     if (threadIdx.x == 0) best = token_domain;
-    logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
-        if (live) {
-            const float value = logprob_value(raw);
-            if (value > m) {
-                s        = s * expf(m - value) + 1.0f;
-                m        = value;
-                first_id = v;
-            } else if (value > -CUDART_INF_F) {
-                s += expf(value - m);
-            }
+    // The running maximum does not depend on the sum. Issue independent
+    // loads, then form all eight prefix maxima before the ordered additions.
+    constexpr int width = 8;
+    const auto add      = [&](float value, float before, int id) {
+        if (value == -CUDART_INF_F) return;
+        const float weight = expf(-fabsf(value - before));
+        const bool rises   = value > before;
+        s                  = rises ? s * weight + 1.0F : s + weight;
+        first_id           = rises ? id : first_id;
+    };
+    int id = threadIdx.x;
+    for (; id + (width - 1) * kLogprobBlock < token_domain; id += width * kLogprobBlock) {
+        float values[width], previous[width];
+#pragma unroll
+        for (int j = 0; j < width; ++j) {
+            values[j]   = logprob_value(x[id + j * kLogprobBlock]);
+            previous[j] = m;
+            m           = fmaxf(m, values[j]);
         }
-    });
+#pragma unroll
+        for (int j = 0; j < width; ++j) { add(values[j], previous[j], id + j * kLogprobBlock); }
+    }
+    for (; id < token_domain; id += kLogprobBlock) {
+        const float value = logprob_value(x[id]);
+        add(value, m, id);
+        m = fmaxf(m, value);
+    }
     const float local_max = m;
     for (int offset = 16; offset > 0; offset >>= 1) {
         logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, offset),
@@ -143,6 +159,10 @@ __device__ __noinline__ void logprob_single(const __nv_bfloat16* x, int token_do
         }
     }
     __syncthreads();
+    if (!identify) {
+        if (threadIdx.x == 0) out[row].count = 0;
+        return;
+    }
     if (local_max == warp_s[0]) atomicMin(&best, first_id);
     __syncthreads();
     if (threadIdx.x == 0) {
@@ -177,8 +197,8 @@ __launch_bounds__(kLogprobBlock) __global__
     __shared__ int picked_count;
     __shared__ unsigned long long picked[kMaximumTopLogprobs];
 
-    if (top == 1) {
-        logprob_single(x, token_domain, sampled, out, row, warp_m, warp_s, picked_count);
+    if (top <= 1) {
+        logprob_single(x, token_domain, sampled, out, row, warp_m, warp_s, picked_count, top == 1);
         return;
     }
     if (top > 0) {
@@ -254,14 +274,9 @@ __launch_bounds__(kLogprobBlock) __global__
             const int token   = sampled[row];
             out[row].sampled  = token >= 0 && token < token_domain ? logprob_value(x[token]) - total
                                                                    : -CUDART_INF_F;
-            if (top == 0) {
-                out[row].count = 0;
-            } else {
-                warp_m[0] = total;
-            }
+            warp_m[0]         = total;
         }
     }
-    if (top == 0) { return; }
     __syncthreads();
     const float lse = warp_m[0];
 
