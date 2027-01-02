@@ -52,8 +52,9 @@ struct PrunedHeadCall {
     // What the copy leaves of a whole head's time (head_copy_leaves).
     float leaves = 0.0F;
     // The bound's scratch: the rounds still to sit out, those the next rest has and the credit,
-    // which outlive the call; the count of the rows kept (below zero: all, unlisted) and their
-    // list; a column's |h| and bar; the best row of each turn of sixteen in each column.
+    // for calls of this width, which outlive the call; the count of the rows kept (below zero: all,
+    // unlisted) and their list; a column's |h| and bar; the best row of each turn of sixteen in
+    // each column.
     std::int32_t* rest  = nullptr;
     std::int32_t* pause = nullptr;
     float* credit       = nullptr;

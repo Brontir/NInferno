@@ -85,7 +85,7 @@ void fill_head_bound(const Weight& head, const HeadBound& bound, cudaStream_t st
     const auto g = head_copy_geometry(head.n, head.k);
     // The copy is the bound's own: its planes are written here alone.
     auto* bytes = static_cast<std::uint8_t*>(const_cast<void*>(bound.copy.payload));
-    CUDA_CHECK(cudaMemsetAsync(bound.scratch.data, 0, 3 * sizeof(std::int32_t), stream));
+    CUDA_CHECK(cudaMemsetAsync(bound.scratch.data, 0, 9 * sizeof(std::int32_t), stream));
     detail::head_bound_launch(head.qdata, head.n, head.k,
                               {.codes  = bytes,
                                .high   = bytes + g.high_offset,
@@ -133,10 +133,12 @@ void detail::pruned_head_in_order(const Tensor& hidden, const Weight& head, cons
     call.columns = columns;
     call.reading = reading;
     call.turns   = head_bound_turns(head.n);
-    call.rest    = reinterpret_cast<std::int32_t*>(scratch);
-    call.pause   = call.rest + 1;
-    call.credit  = reinterpret_cast<float*>(scratch) + 2;
-    call.count   = call.rest + 3;
+    // Wide rounds may lose where narrow ones of the same chats gain: each width's count is its own.
+    const int width = columns <= 8 ? 0 : columns <= 16 ? 1 : 2;
+    call.rest       = reinterpret_cast<std::int32_t*>(scratch) + 3 * width;
+    call.pause      = call.rest + 1;
+    call.credit     = reinterpret_cast<float*>(call.rest) + 2;
+    call.count      = reinterpret_cast<std::int32_t*>(scratch) + 9;
     scratch += 256;
     call.norms = reinterpret_cast<float*>(scratch);
     call.bars  = call.norms + kPrunedHeadColumns;
