@@ -3257,6 +3257,29 @@ values and the unchanged forced route in the same trials.
   292 cases cleared 1.05x, 1 lost and the weakest reached 0.998x.
   Both arms passed the independent reference and byte checks.
 
+### Keep enough independent blocks on Q8 prefill octets signedlarger
+
+- **Regime.** Native Q8 G32 embeddings with at least 2048 complete 1024-value groups of output.
+  Above 2048 features, bypass dedicated width 5120. Include the prior 1024-block regime as a
+  control.
+- **Counted law.** The earlier 128-lane layout gave 1.107x strict but 62 slower primary cases
+  out of 540, mostly near the 1024-block boundary. Compare 128 lanes and 64 lanes to distribute
+  work more evenly. Use the same input threshold for all GPUs to maintain at least 4 MiB of
+  output in full groups. Compare a native half-scale load only on aligned scales.
+- **Prediction.** Expect 8 to 20% lower time on large prompts and fewer slow cases. Track the
+  prior 2 to 4 MiB range separately for the trade-off.
+- **Check.** Recheck the independent scalar unpack, sign, FP16 scale, repeated id, destination
+  guards, 1024- and 2048-block boundaries and nearby token counts. Require exact results and a
+  conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
+  control regressions above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 13.070 to 11.624 us, 1.124x paired and 1.116x
+  against the faster stock repeat. 343/480 primary cells reached 1.05x, 21 were slower. The
+  lowest primary ratio was 0.972x on RTX 4060 Ti at `3072_2_768_0_0`. Other confirmation
+  groups include bypass 1.000x paired and 0.992x strict (274/340 slower, minimum 0.943x),
+  offset 1.000x paired and 0.996x strict (94/120 slower, minimum 0.984x), short 0.999x paired
+  and 0.991x strict (332/410 slower, minimum 0.858x), transition 1.001x paired and 0.988x
+  strict (253/310 slower, minimum 0.881x).
+
 ### Queue each lane's four exact keys before selecting eight experts
 
 The first lane-local map by itself is insufficient and was also
