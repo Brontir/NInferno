@@ -293,6 +293,38 @@ __global__ void embed_gather_q6_octets(const std::int32_t* ids, const std::uint8
     *reinterpret_cast<Values*>(dest) = values;
 }
 
+// A signed eight-code packet stays inside one 32-value group.
+__global__ void embed_gather_q8_octets(const std::int32_t* ids, const std::uint8_t* codes,
+                                       const std::uint8_t* scales, __nv_bfloat16* out, int width,
+                                       int stride) {
+    const int k = (blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    if (k >= width) return;
+    const auto offset = static_cast<std::int64_t>(ids[blockIdx.y]) * stride + k;
+    const auto group  = offset / 32;
+    const auto bits = static_cast<std::uint16_t>(scales[2 * group] | (scales[2 * group + 1] << 8));
+    const float scale = __half2float(__ushort_as_half(bits));
+
+    struct alignas(16) Values {
+        __nv_bfloat162 pairs[4];
+    };
+
+    Values values;
+    const auto w = reinterpret_cast<const uint2*>(codes)[offset / 8];
+#pragma unroll
+    for (int p = 0; p < 4; ++p) {
+        // Toggle the sign bit before adding the half exponent. At
+        // 1024 the interval between consecutive half values is one.
+        const unsigned u = (p < 2 ? w.x : w.y) ^ 0x80808080u;
+        const auto pair  = __byte_perm(u, 0x64646464u, 0x4140u + 514u * (p & 1));
+        const auto v =
+            __halves2half2(__ushort_as_half(pair & 0xffffu), __ushort_as_half(pair >> 16));
+        const auto f    = __half22float2(__hsub2(v, __float2half2_rn(1152.f)));
+        values.pairs[p] = __floats2bfloat162_rn(f.x * scale, f.y * scale);
+    }
+    auto* dest                       = out + static_cast<std::int64_t>(blockIdx.y) * width + k;
+    *reinterpret_cast<Values*>(dest) = values;
+}
+
 // Ordered groups of four never straddle a scale. Q6 stores their
 // two high bits in the same byte, Q8 stores four signed bytes inline.
 template <bool Six>
