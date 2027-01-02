@@ -1887,6 +1887,37 @@ __maxnreg__(Registers) void gemma4_attention_combine_kernel(const Gemma4Attentio
         return *reinterpret_cast<const float4*>(args.partial_acc + (warp_row + i * warp_step) * D +
                                                 feature);
     };
+    if constexpr (Warps == 4 && Batch == 4) {
+        // Own a stripe of 32 features across all sixteen splits.
+        // The two FMAs in each chain precede the sum over chains.
+        const int col     = static_cast<int>(blockIdx.x) * 128 + tid;
+        const auto stat   = first_row + lane * split_stride;
+        const float peak  = lane < active ? args.partial_m[stat] : NegInf;
+        const float count = lane < active ? args.partial_l[stat] : 0.f;
+        float x[16]{};
+#pragma unroll
+        for (int i = 0; i < 16; ++i)
+            if (i < active && col < D)
+                x[i] = args.partial_acc[(first_row + i * split_stride) * D + col];
+        const float top    = warp_max(peak);
+        const float w      = peak == NegInf ? 0.f : exp2_approx(peak - top);
+        const float next_w = __shfl_xor_sync(kFullWarpMask, w, 8);
+        const float next_l = __shfl_xor_sync(kFullWarpMask, count, 8);
+        const float mass   = __fmaf_rn(next_w, next_l, __fmaf_rn(w, count, 0.f));
+        float sum = 0.f, total = 0.f;
+#pragma unroll
+        for (int i = 0; i < 8; i++) {
+            const float lo = __shfl_sync(kFullWarpMask, w, i);
+            const float hi = __shfl_sync(kFullWarpMask, w, i + 8);
+            sum += __fmaf_rn(hi, x[i + 8], __fmaf_rn(lo, x[i], 0.f));
+            total += __shfl_sync(kFullWarpMask, mass, i);
+        }
+        if (args.sinks) total += exp2_approx(args.sinks[head] * kLog2E - top);
+        if (col < D)
+            row_.out[(static_cast<std::int64_t>(token) * args.q_heads + head) * D + col] =
+                __float2bfloat16_rn(sum * (1.f / total));
+        return;
+    }
     float m_own = NegInf;
     float l_own = 0.0f;
     if (live(lane)) {
