@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ops/common/bf16_vector.cuh"
+
 #include <cuda_bf16.h>
 
 #include <cstdint>
@@ -106,29 +108,42 @@ __global__ void vision_pos_embed_add_kernel(const __nv_bfloat16* table, const st
 // One CTA owns a tile in one patch. Each warp has uniform corner reads.
 // Preserve both BF16 rounding steps, including the patch bias before adding
 // the interpolated position. The caller guarantees valid corner indices.
-__global__ void vision_pos_embed_add_bias_kernel(const __nv_bfloat162* table,
+template <int Pairs>
+__global__ void vision_pos_embed_add_bias_kernel(const Bf16PairPack<Pairs>* table,
                                                  const std::int32_t* indices, const float* weights,
-                                                 const __nv_bfloat162* bias, __nv_bfloat162* x,
-                                                 int pairs, int patches) {
+                                                 const Bf16PairPack<Pairs>* bias,
+                                                 Bf16PairPack<Pairs>* x, int groups, int patches) {
     const int row = blockIdx.x * blockDim.x + threadIdx.x;
-    if (row >= pairs) { return; }
+    if (row >= groups) { return; }
     for (std::int64_t patch = blockIdx.y; patch < patches; patch += gridDim.y) {
-        const auto i      = patch * pairs + row;
-        const auto v      = x[i];
-        const auto b      = bias[row];
-        const auto biased = __floats2bfloat162_rn(__low2float(v) + __low2float(b),
-                                                  __high2float(v) + __high2float(b));
-        float lo          = 0.0f;
-        float hi          = 0.0f;
+        const auto i = patch * groups + row;
+        auto v       = x[i];
+        const auto b = bias[row];
+        float lo[Pairs]{}, hi[Pairs]{};
+#pragma unroll
+        for (int p = 0; p < Pairs; ++p) {
+            v.pair[p] = __floats2bfloat162_rn(__low2float(v.pair[p]) + __low2float(b.pair[p]),
+                                              __high2float(v.pair[p]) + __high2float(b.pair[p]));
+        }
 #pragma unroll
         for (int corner = 0; corner < 4; ++corner) {
             const auto c       = 4 * patch + corner;
-            const auto offset  = static_cast<std::int64_t>(indices[c]) * pairs + row;
-            const float2 value = __bfloat1622float2(table[offset]);
-            lo += value.x * weights[c];
-            hi += value.y * weights[c];
+            const auto offset  = static_cast<std::int64_t>(indices[c]) * groups + row;
+            const auto values  = table[offset];
+            const float weight = weights[c];
+#pragma unroll
+            for (int p = 0; p < Pairs; ++p) {
+                const float2 a = __bfloat1622float2(values.pair[p]);
+                lo[p] += a.x * weight;
+                hi[p] += a.y * weight;
+            }
         }
-        x[i] = __floats2bfloat162_rn(__low2float(biased) + lo, __high2float(biased) + hi);
+#pragma unroll
+        for (int p = 0; p < Pairs; ++p) {
+            v.pair[p] = __floats2bfloat162_rn(__low2float(v.pair[p]) + lo[p],
+                                              __high2float(v.pair[p]) + hi[p]);
+        }
+        x[i] = v;
     }
 }
 
