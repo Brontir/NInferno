@@ -426,6 +426,72 @@ void launch_combine_k(const CombineArgs& args, cudaStream_t stream) {
     CUDA_CHECK(cudaGetLastError());
 }
 
+// Read the slot map up front and expose all expert packets before
+// consuming the first rank. Each thread owns consecutive BF16 pairs.
+template <int K>
+__global__ __launch_bounds__(kCombineThreads) void combine_window_kernel(CombineArgs a) {
+    pdl::wait_for_dependencies();
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    constexpr int Pairs = 2, width = Pairs * 2;
+    using Packet = uint2;
+    const int t  = blockIdx.y;
+    const int h  = (static_cast<int>(blockIdx.x) * kCombineThreads + threadIdx.x) * width;
+    if (h >= a.hidden) return;
+    const auto offset = static_cast<std::int64_t>(t) * a.hidden + h;
+    const auto base   = static_cast<std::int64_t>(t) * K;
+    int slot[K];
+    float weight[K];
+#pragma unroll
+    for (int i = 0; i < K; ++i) {
+        slot[i]   = a.slot_of[base + i];
+        weight[i] = a.weights[base + i];
+    }
+    const auto* y = static_cast<const __nv_bfloat16*>(a.y);
+    auto* out     = static_cast<__nv_bfloat16*>(a.out) + offset;
+    Packet shared{}, residual{};
+    if (a.shared)
+        shared =
+            *reinterpret_cast<const Packet*>(static_cast<const __nv_bfloat16*>(a.shared) + offset);
+    if (a.add_residual) residual = *reinterpret_cast<const Packet*>(out);
+    const float logit =
+        a.shared_gate ? __bfloat162float(static_cast<const __nv_bfloat16*>(a.shared_gate)[t]) : 0.f;
+    Packet raw[K];
+#pragma unroll
+    for (int i = 0; i < K; ++i)
+        raw[i] =
+            *reinterpret_cast<const Packet*>(y + static_cast<std::int64_t>(slot[i]) * a.hidden + h);
+    const float gate  = a.shared_gate ? 1.f / (1.f + expf(-logit)) : 1.f;
+    float2 sum[Pairs] = {};
+    const auto read   = [](const Packet& p, int j) {
+        return __bfloat1622float2(reinterpret_cast<const __nv_bfloat162*>(&p)[j]);
+    };
+#pragma unroll
+    for (int i = 0; i < K; ++i) {
+#pragma unroll
+        for (int j = 0; j < Pairs; ++j) {
+            const auto v = read(raw[i], j);
+            sum[j].x     = fmaf(weight[i], v.x, sum[j].x);
+            sum[j].y     = fmaf(weight[i], v.y, sum[j].y);
+        }
+    }
+    Packet result;
+#pragma unroll
+    for (int j = 0; j < Pairs; ++j) {
+        if (a.shared) {
+            const auto v = read(shared, j);
+            sum[j].x     = fmaf(gate, v.x, sum[j].x);
+            sum[j].y     = fmaf(gate, v.y, sum[j].y);
+        }
+        if (a.add_residual) {
+            const auto v = read(residual, j);
+            sum[j].x += v.x;
+            sum[j].y += v.y;
+        }
+        reinterpret_cast<__nv_bfloat162*>(&result)[j] = __floats2bfloat162_rn(sum[j].x, sum[j].y);
+    }
+    *reinterpret_cast<Packet*>(out) = result;
+}
+
 // At full fan-in the wide gather holds 8 x 16 bytes of Y per thread.
 // On small grids, give each lane just one pair. This cuts the live Y to
 // 32 bytes and exposes up to four times as many CTAs. Visit adjacent runs
@@ -643,6 +709,24 @@ void launch_combine(const CombineArgs& args, cudaStream_t stream) {
             combine_pairs_kernel<<<grid, kCombineThreads, 0, stream>>>(args);
             CUDA_CHECK(cudaGetLastError());
         }
+        return;
+    }
+    // Keep the short physical-order exchanges above eight ranks. In
+    // the same small-grid regime as the paired gather, expose all ranks
+    // at once and give a lane two pairs.
+    if (args.top_k >= 1 && args.top_k <= 16 && args.top_k != 8 &&
+        (args.top_k < 8 || args.tokens > 4) && args.hidden % 8 == 0 &&
+        static_cast<std::int64_t>(args.tokens) * wide_runs <= max_wide_ctas) {
+        static const auto window = std::array{
+            combine_window_kernel<1>,  combine_window_kernel<2>,  combine_window_kernel<3>,
+            combine_window_kernel<4>,  combine_window_kernel<5>,  combine_window_kernel<6>,
+            combine_window_kernel<7>,  combine_window_kernel<8>,  combine_window_kernel<9>,
+            combine_window_kernel<10>, combine_window_kernel<11>, combine_window_kernel<12>,
+            combine_window_kernel<13>, combine_window_kernel<14>, combine_window_kernel<15>,
+            combine_window_kernel<16>};
+        const dim3 grid((args.hidden / 4 + kCombineThreads - 1) / kCombineThreads, args.tokens);
+        CUDA_CHECK(pdl::launch({grid, dim3(kCombineThreads), 0, stream}, args.pdl != 0, false,
+                               window[args.top_k - 1], args));
         return;
     }
     switch (args.top_k) {
