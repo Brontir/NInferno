@@ -20,7 +20,8 @@ the variant attached takes the class's profile of the published drafters.
 configuration within 2% of the best here, over what a serving Engine runs; src/spec/profile.h),
 else the same configurations; each with the watchdog floor measured here (tokens per round at
 which a round costs what plain decode of its tokens does: a ratio, so the best guess for another
-GPU, and without it an unmeasured GPU runs with no working watchdog), without the measured speeds.
+GPU, and without it an unmeasured GPU runs with no working watchdog) and the speeds measured here,
+of which a start reads the gain: without one it drafts for a single chat alone (#2712).
 Without portable choices, a profile's "served" choices (what a serving Engine runs,
 src/spec/engine_support.h) are carried the same way; its "fit_fallback" (src/spec/profile.h) is
 carried either way. A tune published before spec-tune wrote portable choices is brought up to date
@@ -115,6 +116,9 @@ import sys
 from pathlib import Path
 
 CHOICE_KEYS = ("config", "drafter", "floor_tokens_per_round")
+# What a choice gained where it was measured. The "*" fallback carries them too: a start scales that
+# gain by its own card's price of the joint verify, and drafts for one chat alone without it (#2712).
+GAIN_KEYS = ("acceptance", "plain_tok_s", "speedup", "tok_s", "tokens_per_round")
 
 
 def revision_of(profile: dict) -> str:
@@ -170,8 +174,8 @@ def write_registry(registry: dict, before: dict | None, path: Path) -> None:
 
 
 def fallback_of(profile: dict) -> dict:
-    """The "*" profile carrying `profile`'s portable choices (else its choices) and floors."""
-    strip = lambda c: {k: c[k] for k in CHOICE_KEYS if k in c}
+    """The "*" profile carrying `profile`'s portable choices (else its choices), floors and gains."""
+    strip = lambda c: {k: c[k] for k in CHOICE_KEYS + GAIN_KEYS if k in c}
     portable = profile.get("portable")
     which = "the shallowest choices within 2% of the best" if portable else "the choices"
     out = {
