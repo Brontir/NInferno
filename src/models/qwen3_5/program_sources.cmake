@@ -19,6 +19,7 @@ target_sources(ninferno_model_runtime PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/program/transactions/capture.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/graphs.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/lent_prompt.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/program/long_penalty.cu"
   "${CMAKE_CURRENT_LIST_DIR}/program/decode.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/prefill.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/program/planning/request_plan.cpp"
