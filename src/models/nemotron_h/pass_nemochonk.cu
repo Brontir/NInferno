@@ -402,6 +402,51 @@ __global__ void gdp_expand_kernel(GdpInput<Record>* __restrict__ conv, std::int6
     }
 }
 
+// The non-recording long path reads Q only on the last step. A warp
+// handles a complete head, and the step coordinate is independent of
+// the head group. Each vector stays within one contiguous channel row.
+template <int Warps>
+__global__ void gdp_warp_kernel(const __nv_bfloat16* __restrict__ conv, std::int64_t conv_ld,
+                                const __nv_bfloat16* __restrict__ proj, std::int64_t proj_ld,
+                                int beta_row, int decay_row, int heads, int nh, int dv, int tokens,
+                                bool step_major, const float* __restrict__ a_log,
+                                const float* __restrict__ dt_bias, __nv_bfloat16* __restrict__ qe,
+                                __nv_bfloat16* __restrict__ ke, __nv_bfloat16* __restrict__ ve,
+                                float* __restrict__ ge, float* __restrict__ be) {
+    const int t = blockIdx.z, j = blockIdx.y;
+    const int hh = blockIdx.x * Warps + threadIdx.x / 32;
+    if (hh >= heads) return;
+    const int lane   = threadIdx.x % 32;
+    auto* c          = conv + static_cast<std::int64_t>(t) * conv_ld;
+    const int q_rows = heads * 128;
+    const int k_rows = heads * nh * 128;
+    {
+        const std::int64_t col = step_major ? static_cast<std::int64_t>(j) * tokens + t
+                                            : static_cast<std::int64_t>(t) * nh + j;
+        const int d            = 4 * lane;
+        const auto o           = (col * heads + hh) * 128 + d;
+        const int key          = (hh * nh + j) * 128 + d;
+        const int value        = (hh * nh + j) * dv + d;
+        const uint2 zero       = {0, 0};
+        *reinterpret_cast<uint2*>(qe + o) =
+            j == nh - 1 ? *reinterpret_cast<const uint2*>(c + hh * 128 + d) : zero;
+        *reinterpret_cast<uint2*>(ke + o) = *reinterpret_cast<const uint2*>(c + q_rows + key);
+        *reinterpret_cast<uint2*>(ve + o) =
+            d < dv ? *reinterpret_cast<const uint2*>(c + q_rows + k_rows + value) : zero;
+        if (lane == 0) {
+            const __nv_bfloat16* p = proj + static_cast<std::int64_t>(t) * proj_ld;
+            be[col * heads + hh]   = sigmoidf_(__bfloat162float(p[beta_row + hh * nh + j]));
+            float g                = 0.0F;
+            if (j == 0) {
+                const float a  = __bfloat162float(p[decay_row + hh]) + dt_bias[hh];
+                const float sp = a > 20.0F ? a : log1pf(expf(a));
+                g              = -expf(a_log[hh]) * sp;
+            }
+            ge[col * heads + hh] = g;
+        }
+    }
+}
+
 // Expose independent steps while the grid is short. Preserve the original
 // loop on longer calls where one block per token and head fills the device.
 bool gdp_split(int blocks, int nh) { return blocks < 256 && nh > 1 && nh <= 65535; }
@@ -413,6 +458,18 @@ void gdp_expand(GdpInput<Record>* conv, std::int64_t conv_ld, const __nv_bfloat1
                 __nv_bfloat16* qe, __nv_bfloat16* ke, __nv_bfloat16* ve, float* ge, float* be,
                 cudaStream_t s) {
     const int blocks = tokens * heads;
+    if constexpr (!Record) {
+        const auto addr =
+            reinterpret_cast<std::uintptr_t>(conv) | reinterpret_cast<std::uintptr_t>(qe) |
+            reinterpret_cast<std::uintptr_t>(ke) | reinterpret_cast<std::uintptr_t>(ve);
+        if (blocks >= 256 && tokens <= 65535 && nh >= 2 && nh <= 4 && dv % 4 == 0 &&
+            conv_ld % 4 == 0 && (addr & 7U) == 0) {
+            gdp_warp_kernel<4><<<dim3((heads + 3) / 4, nh, tokens), 128, 0, s>>>(
+                conv, conv_ld, proj, proj_ld, beta_row, decay_row, heads, nh, dv, tokens,
+                step_major, a_log, dt_bias, qe, ke, ve, ge, be);
+            return;
+        }
+    }
     const bool split = gdp_split(blocks, nh);
     const dim3 grid(blocks, split ? nh : 1);
     const auto kernel = split ? gdp_expand_kernel<true, Record> : gdp_expand_kernel<false, Record>;

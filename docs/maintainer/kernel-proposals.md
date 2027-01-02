@@ -536,6 +536,12 @@ Measured against 09c65fda6 on generated inputs. All / 2.697 / 2.221 / 1.214× / 
   Every Q and K field matched. These are isolated operation timings.
   The fitted constant is recorded in fitted_holdouts.h.
 
+### Assign an entire 128-channel GDP step to a warp
+
+The long expansion from GDP to GDN visits householder steps serially and lets a single lane compute softplus. Spread steps across the grid, use one warp and four BF16 channels per lane for complete K/Q stripes and a padded V. Test both slot-major and step-major outputs, against both stock grids. Expect >1.2x if serial address and gate dependencies matter on long prompts. Only non-recording calls with aligned channels can switch.
+
+Measured against 09c65fda6 on generated inputs. All / 7.300 / 4.809 / 1.518× / 2315/2420 / 12 / 0.972× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). A screening pass tried one, two, four and eight warps per CTA. Four warps preserved the original thread count and gave a consistent improvement across generations. Small calls on Blackwell were close to parity, so the existing short route remains. The change only targets expansion. It does not time the projection, GDN recurrence or layers around it.
+
 ### Bound the candidate count with the weakest qualifying warp champion
 
 - **Regime.** Two to twenty raw log probabilities over 131072 to 262144 BF16 values.
