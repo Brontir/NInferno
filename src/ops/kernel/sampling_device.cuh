@@ -272,6 +272,46 @@ __device__ inline void sampling_store_tile_topk(unsigned long long (&keys)[kSamp
     }
 }
 
+// Two descending half-runs per warp. A loser of two oppositely
+// paired lists of sixteen is already outside the first sixteen.
+template <class Key>
+__device__ __forceinline__ Key sampling_tile_sixteen(Key a, Key b, Key* scratch) {
+    const int lane    = threadIdx.x & 31;
+    const int warp    = threadIdx.x >> 5;
+    const auto finish = [&](Key x) {
+#pragma unroll
+        for (int delta = 8; delta; delta /= 2) {
+            const Key other = __shfl_xor_sync(0xffffffffu, x, delta);
+            x               = lane & delta ? min(x, other) : max(x, other);
+        }
+        return x;
+    };
+#pragma unroll
+    for (int width = 2; width <= 16; width *= 2) {
+#pragma unroll
+        for (int delta = width / 2; delta; delta /= 2) {
+            const bool low = bool(lane & width) != bool(lane & delta);
+            const Key x    = __shfl_xor_sync(0xffffffffu, a, delta);
+            const Key y    = __shfl_xor_sync(0xffffffffu, b, delta);
+            a              = low ? min(a, x) : max(a, x);
+            b              = low ? max(b, y) : min(b, y);
+        }
+    }
+    a = finish(max(a, b));
+    a = finish(max(a, __shfl_xor_sync(0xffffffffu, a, 31)));
+#pragma unroll
+    for (int n = kSamplingTileWarps; n > 1; n /= 2) {
+        if (warp < n && lane < 16) scratch[warp * 16 + lane] = a;
+        __syncthreads();
+        if (warp < n / 2) {
+            const Key* pair = scratch + warp * 32;
+            a               = finish(max(pair[lane], pair[31 - lane]));
+        }
+        scratch += n * 16;
+    }
+    return a;
+}
+
 template <class Key>
 __device__ __forceinline__ void sampling_store_tile(Key (&keys)[kSamplerItemsPerThread], int cap,
                                                     int tile_start, SamplingWorkspace workspace,
@@ -280,27 +320,31 @@ __device__ __forceinline__ void sampling_store_tile(Key (&keys)[kSamplerItemsPer
     const int lane = threadIdx.x & 31;
     // Create a bitonic 64-key run from two oppositely ordered halves in each warp.
     Key a = keys[0], b = keys[1];
-#pragma unroll
-    for (int width = 2; width <= 32; width *= 2) {
-#pragma unroll
-        for (int delta = width / 2; delta; delta /= 2) {
-            const Key other_a = __shfl_xor_sync(0xffffffffu, a, delta);
-            const Key other_b = __shfl_xor_sync(0xffffffffu, b, delta);
-            const bool low    = bool(lane & width) != bool(lane & delta);
-            a                 = low ? min(a, other_a) : max(a, other_a);
-            b                 = low ? max(b, other_b) : min(b, other_b);
-        }
-    }
-    // At most a warp of survivors per tile. The two halves are
-    // oppositely sorted, so each pair's loser has at least 32
-    // keys ahead of it. Discard it before sorting the winning run.
-    if (cap <= 32) {
-        a = max(a, b);
-        sampling_order_run<32>(a, b);
-        sampling_merge_lists<kSamplingTileWarps, 32>(scratch, a, b);
+    if (cap <= 16) {
+        a = sampling_tile_sixteen(a, b, scratch);
     } else {
-        sampling_order_run(a, b);
-        sampling_merge_lists<kSamplingTileWarps>(scratch, a, b);
+#pragma unroll
+        for (int width = 2; width <= 32; width *= 2) {
+#pragma unroll
+            for (int delta = width / 2; delta; delta /= 2) {
+                const Key other_a = __shfl_xor_sync(0xffffffffu, a, delta);
+                const Key other_b = __shfl_xor_sync(0xffffffffu, b, delta);
+                const bool low    = bool(lane & width) != bool(lane & delta);
+                a                 = low ? min(a, other_a) : max(a, other_a);
+                b                 = low ? max(b, other_b) : min(b, other_b);
+            }
+        }
+        // At most a warp of survivors per tile. The two halves are
+        // oppositely sorted, so each pair's loser has at least 32
+        // keys ahead of it. Discard it before sorting the winning run.
+        if (cap <= 32) {
+            a = max(a, b);
+            sampling_order_run<32>(a, b);
+            sampling_merge_lists<kSamplingTileWarps, 32>(scratch, a, b);
+        } else {
+            sampling_order_run(a, b);
+            sampling_merge_lists<kSamplingTileWarps>(scratch, a, b);
+        }
     }
     if (threadIdx.x >= 32) return;
 #pragma unroll

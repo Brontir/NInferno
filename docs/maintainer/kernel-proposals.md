@@ -912,6 +912,25 @@ names, grids, blocks and call counts and average two run medians per arm.
   including odd and unaligned inputs, overlap, invalid axes and grids
   exceeding 65,535 positions in either direction.
 
+### Prune sampler runs at the first adequate width
+
+- **Regime.** Partial sampling kernel over BF16 row tiles, requested top-k from 2 through 16.
+- **Counted law.** For two oppositely sorted lists of length 16, each lost comparison already
+  has sixteen keys ahead of it. Discard these early, reduce the half-warp survivors into sixteen
+  warp winners and continue with the usual merge tree. This saves five compare-exchange layers
+  per input and shrinks intermediate lists.
+- **Prediction.** Expect 8 to 20% off the complete partial kernel for small supports, including
+  adjusted rows. Measure the effect on larger supports too.
+- **Check.** Check every retained key and final token, compare tile leaders to a host ordering,
+  and include tied scores, bias, tails and controls at 1, 20, 32, 33 and 64. Require exact
+  results and at least 5% paired speedup on multiple GPUs in the stated regime. Report slower
+  cells and controls separately.
+- **Measured.** Confirmation on 6 GPUs gave 13.107 to 11.879 us, 1.104x paired and 1.097x
+  against the faster stock repeat. 676/768 primary cells reached 1.05x, 7 were slower. The
+  lowest primary ratio was 0.972x on RTX 4070 Ti at `151936_297_1_0_8`. Other confirmation
+  groups include singleton 0.995x (105/192 slower, minimum 0.938x), wide 0.995x (529/768
+  slower, minimum 0.909x).
+
 ### E. Narrow-T (17-64) register-MMA load chain: a deeper ring or split loads (#619 step 12)
 - Regime: the register MMA at T 17-64. On four cards the winner is latency-bound at 2-4 warps per
   SMSP, with DRAM at 28-50 % and tensor at 25-63 %.
