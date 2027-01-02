@@ -285,6 +285,47 @@ __global__ void embed_gather_packed_kernel(const std::int32_t* ids, generic::Gem
     }
 }
 
+// Four adjacent nibble pairs share one group scale. Signed codes
+// toggle their sign bit to make a biased unsigned integer. A U4
+// group already supplies its zero point. All these differences
+// are exact in half precision at the unit spacing around 1024.
+template <WeightCodec Codec>
+__global__ void embed_gather_nibbles(const int* ids, generic::GemmArgs a, __nv_bfloat16* out) {
+    constexpr bool five       = Codec == WeightCodec::Q5;
+    constexpr bool asymmetric = Codec != WeightCodec::Q4 && !five;
+    constexpr int group       = Codec == WeightCodec::U4ZpG32 ? 32
+                                : Codec == WeightCodec::U4Zp  ? 128
+                                                              : 64;
+    constexpr unsigned bias   = asymmetric ? 0 : five ? 16 : 8;
+    const int k               = (blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    if (k >= a.k) return;
+    const auto t        = static_cast<std::int64_t>(blockIdx.y);
+    const auto row      = static_cast<std::int64_t>(ids[t]);
+    const auto g        = row * a.groups_per_row + k / group;
+    const float scale   = generic::half_bits(reinterpret_cast<const unsigned short*>(a.scales)[g]);
+    const auto base     = asymmetric ? (row * a.k + k) / 8 : g * 8 + (k % 64) / 8;
+    const unsigned word = reinterpret_cast<const unsigned*>(a.codes)[base];
+    const unsigned high = five ? a.high[base] : 0u;
+    const auto zero     = __float2half2_rn(1024.f + float(asymmetric ? a.high[g] : bias));
+
+    struct alignas(16) Values {
+        __nv_bfloat162 pairs[4];
+    };
+
+    Values result;
+#pragma unroll
+    for (int p = 0; p < 4; ++p) {
+        const unsigned byte = (word >> (8 * p)) & 255u;
+        const unsigned x    = ((byte & 15u) | (((high >> (2 * p)) & 1u) << 4)) ^ bias;
+        const unsigned y    = ((byte >> 4) | (((high >> (2 * p + 1)) & 1u) << 4)) ^ bias;
+        const auto code =
+            __halves2half2(__ushort_as_half(0x6400u | x), __ushort_as_half(0x6400u | y));
+        const auto v    = __half22float2(__hsub2(code, zero));
+        result.pairs[p] = __floats2bfloat162_rn(v.x * scale, v.y * scale);
+    }
+    *reinterpret_cast<Values*>(out + t * a.k + k) = result;
+}
+
 // Generate dispatch from the same format facts as generic::codec_of.
 // A new generic codec uses its existing decode_element without another list.
 template <WeightCodec Codec>
@@ -315,6 +356,19 @@ bool launch_packed(const std::int32_t* ids, const generic::GemmArgs& a, WeightCo
     }
     const auto launch = [&]<std::size_t Index>() {
         constexpr auto entry = kFormatFacts[Index].codec;
+        if constexpr (entry.has_value() &&
+                      (*entry == WeightCodec::Q4 || *entry == WeightCodec::Q5 ||
+                       *entry == WeightCodec::U4ZpG32 || *entry == WeightCodec::U4ZpG64 ||
+                       *entry == WeightCodec::U4Zp)) {
+            if (codec == *entry && wide && static_cast<std::int64_t>(a.k) * tokens >= 1048576 &&
+                a.k % 8 == 0 && address % 16 == 0 &&
+                reinterpret_cast<std::uintptr_t>(a.codes) % 4 == 0) {
+                constexpr int size = 128;
+                const dim3 grid((a.k / 8 + size - 1) / size, tokens);
+                embed_gather_nibbles<*entry><<<grid, size, 0, stream>>>(ids, a, out);
+                return true;
+            }
+        }
         // TQ1_0 packs five trits across planes of different lengths.
         // Keep its scalar decoder: pairing regressed on short requests.
         if constexpr (entry.has_value() &&
