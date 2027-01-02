@@ -1369,6 +1369,9 @@ int main() {
     failures += depth_mix_case(2304, 2, 1, 2, 603U);
     failures += depth_mix_case(2304, 3, 3, 4, 604U);
     failures += depth_mix_case(2560, 7, 4, 4, 605U);
+    // Include a padded state count and a long grid on the 3/4-query paths.
+    failures += depth_mix_case(2304, 769, 3, 3, 191U);
+    failures += depth_mix_case(2304, 773, 2, 4, 192U);
     failures += depth_mix_case(2304, 385, 3, 1, 92u);
     failures += depth_mix_case(3072, 385, 8, 1, 93u);
     for (int t = 1; t <= 9; ++t) failures += controller_down_case(4608, 64, t);

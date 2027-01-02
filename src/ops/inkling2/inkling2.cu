@@ -214,6 +214,78 @@ __global__ void depth_mix_token_kernel(MixParams p, int chunks) {
     }
 }
 
+// Whole-token mix. Keep the 256-channel sum boundaries and the
+// eight-warp addition order, even when distributing over more warps.
+template <int Live, int Q>
+__global__ void depth_resident_kernel(const __grid_constant__ MixParams p) {
+    constexpr int Threads = 384, H = 2304, Rows = H / Threads, Fields = Live * (1 + Q);
+    static_assert(H % Threads == 0);
+    constexpr int Pitch = Fields | 1;
+    __shared__ float field[H / 32][Pitch], factor[Q][Live];
+    const int tid = threadIdx.x, lane = tid % 32;
+    const auto offset = std::int64_t(blockIdx.x) * H;
+    float x[Rows][Live];
+#pragma unroll
+    for (int i = 0; i < Rows; i++) {
+        const int col = tid + i * Threads;
+        float q[Q];
+#pragma unroll
+        for (int j = 0; j < Q; j++) q[j] = p.query[col + j * H];
+#pragma unroll
+        for (int st = 0; st < Live; st++) {
+            const float a  = st < p.count ? bf(p.states[st], offset + col) : 0.f;
+            x[i][st]       = a;
+            const float sq = warp_sum(a * a);
+            if (lane == 0) field[col / 32][st] = sq;
+#pragma unroll
+            for (int j = 0; j < Q; j++) {
+                const float dot = warp_sum(a * q[j]);
+                if (lane == 0) field[col / 32][st + (j + 1) * Live] = dot;
+            }
+        }
+    }
+    __syncthreads();
+    if (tid < 9 * Fields) {
+        const int c = tid / Fields, which = tid % Fields;
+        float sum = 0.f;
+#pragma unroll
+        for (int w = 0; w < 8; w++) sum += field[c * 8 + w][which];
+        field[c * 8][which] = sum;
+    }
+    __syncthreads();
+    if (tid < 32 * Q) {
+        const int q = tid / 32;
+        float sq = 0.f, dot = 0.f;
+        if (lane < p.count) {
+#pragma unroll
+            for (int c = 0; c < 9; c++) {
+                sq += field[c * 8][lane];
+                dot += field[c * 8][(q + 1) * Live + lane];
+            }
+        }
+        const float inv   = rsqrtf(sq / p.hidden + 1.e-6f);
+        const float score = lane < p.count ? dot * inv * rsqrtf(float(p.hidden)) : -INFINITY;
+        const float top   = warp_max(score);
+        const float e     = lane < p.count ? expf(score - top) : 0.f;
+        float z           = 0.f;
+#pragma unroll
+        for (int j = 0; j < Live; j++) z += __shfl_sync(0xffffffffU, e, j);
+        if (lane < Live) factor[q][lane] = lane < p.count ? e / z * inv : 0.f;
+    }
+    __syncthreads();
+#pragma unroll
+    for (int q = 0; q < Q; q++) {
+#pragma unroll
+        for (int row = 0; row < Rows; row++) {
+            float y = 0.f;
+#pragma unroll
+            for (int j = 0; j < Live; j++) { y += factor[q][j] * x[row][j]; }
+            y                                      = __fadd_rn(y, 0.f);
+            p.out[q][offset + row * Threads + tid] = __float2bfloat16(y);
+        }
+    }
+}
+
 // Two kernels, a block a chunk of kMixThreads channels a token (9 blocks a token at H 2304, where
 // one block a token took 9.8 us a call on the RTX 4090: its loop over H waited on the loads one
 // after another). The first gathers every sum the weights need over its chunk (each state's sum of
@@ -1902,6 +1974,18 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
     const dim3 grid((hidden + kMixThreads - 1) / kMixThreads, tokens);
     float* part     = static_cast<float*>(scratch.data);
     constexpr int S = kInkling2MaxMixStates, Q = kInkling2MaxMixQueries;
+    // Keep at least one full wave of 384-thread CTAs. Narrow rows
+    // retain the chunk parallelism, including the paired output gather.
+    if (hidden == 2304 && (p.queries == 3 || p.queries == 4) && p.count >= 2 && p.count <= 4 &&
+        tokens >= 4 * device_sms()) {
+        const auto kernel =
+            p.count <= 2
+                ? (p.queries == 3 ? depth_resident_kernel<2, 3> : depth_resident_kernel<2, 4>)
+                : (p.queries == 3 ? depth_resident_kernel<4, 3> : depth_resident_kernel<4, 4>);
+        kernel<<<tokens, 384, 0, stream>>>(p);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     // A wide grid can replace cross-block partials with a shared score
     // table. Narrow batches still use the parallelism of multiple chunks.
     if (p.queries == 1 && p.count <= 8 && hidden >= 1024 && hidden <= 3072 &&
