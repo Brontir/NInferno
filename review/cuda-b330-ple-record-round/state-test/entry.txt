@@ -1,0 +1,13 @@
+int main(){
+ int failures=0;
+ for(int h:{2048,2560}){
+  kHidden=h;kChannels=4*kHidden;
+  for(int n:{3,4,5,8,15,16,32,63,64})
+  for(int b:{1,3,4,8})failures+=post_round_case(n,b,false,9813u+n+b*3,b==8);
+  failures+=post_round_case(8,3,true,1288u);
+  failures+=post_round_case(3,8,false,5110u);
+  failures+=post_chain_case({1,1,1,128,256,2,4,1},2,true,true,8399u);
+ }
+ std::cout << "post cases failed " << failures << std::endl;
+ return failures!=0;
+}
