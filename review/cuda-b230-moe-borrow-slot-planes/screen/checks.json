@@ -1,0 +1,27 @@
+{
+  "RTX_4070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4070 Ti sm89 sms 60",
+    "check": "PASS lend, restore plans, table slots, payload, guards and owners."
+  },
+  "RTX_5070_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5070 Ti sm120 sms 70",
+    "check": "PASS lend, restore plans, table slots, payload, guards and owners."
+  },
+  "RTX_3080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3080 sm86 sms 68",
+    "check": "PASS lend, restore plans, table slots, payload, guards and owners."
+  },
+  "RTX_4060_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4060 Ti sm89 sms 34",
+    "check": "PASS lend, restore plans, table slots, payload, guards and owners."
+  },
+  "RTX_5080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5080 sm120 sms 84",
+    "check": "PASS lend, restore plans, table slots, payload, guards and owners."
+  }
+}
