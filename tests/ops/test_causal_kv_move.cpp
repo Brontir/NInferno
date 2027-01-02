@@ -211,6 +211,10 @@ int main() {
     failures += run_case(KvCacheStorage::Int8Group64, 2, 3, seed++, 128, 5);
     failures += run_case(KvCacheStorage::BFloat16, 2, 7, seed++, 128, 7);
     failures += run_case(KvCacheStorage::BFloat16, 2, 3, seed++, 96, 8);
+    // Boundaries of a single table ballot and a single plane stripe.
+    failures += run_case(KvCacheStorage::Int8Group64, 2, 4, seed++, 256, 31);
+    failures += run_case(KvCacheStorage::BFloat16, 2, 8, seed++, 256, 32);
+    failures += run_case(KvCacheStorage::BFloat16, 2, 9, seed++, 256, 31);
     failures += run_case(KvCacheStorage::BFloat16, 2, 3, seed++, 256, 33);
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " causal_kv_move (" << failures
               << " failures)\n";
