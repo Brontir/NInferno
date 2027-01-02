@@ -1416,9 +1416,8 @@ private:
                     throw std::logic_error("output policy returned an invalid licensed prefix");
                 }
                 // A stop string may end the answer before the dictated tokens do.
-                dictated[row].resize(decision.accepted_tokens > count
-                                         ? decision.accepted_tokens - count
-                                         : 0);
+                dictated[row].resize(
+                    decision.accepted_tokens > count ? decision.accepted_tokens - count : 0);
                 decision.accepted_tokens = std::min(decision.accepted_tokens, count);
                 if (decision.prefix_execution_split_after > count) {
                     decision.prefix_execution_split_after.reset();
@@ -1550,9 +1549,8 @@ private:
                     }
                     continue;
                 }
-                const std::uint32_t accepted =
-                    decisions[row].accepted_tokens +
-                    static_cast<std::uint32_t>(dictated[row].size());
+                const std::uint32_t accepted = decisions[row].accepted_tokens +
+                                               static_cast<std::uint32_t>(dictated[row].size());
                 request->budget->commit(accepted);
                 if (decode_round) { Scheduling::consume_service_work(*request, accepted); }
                 // The constraint advances only along the committed prefix: rejected drafts

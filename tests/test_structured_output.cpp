@@ -1936,7 +1936,8 @@ void dictated_drafts_contract() {
     check(silent.dictate({}, chain).length == 0, "dictated drafts: none without a tokenizer");
 }
 
-// The rest of an answer behind which the grammar leaves no choice (RequestConstraint::dictated_end).
+// The rest of an answer behind which the grammar leaves no choice
+// (RequestConstraint::dictated_end).
 void dictated_end_contract() {
     GrammarVocabulary words = vocabulary();
     words.encode            = [](std::string_view text) { return bytes_of(text); };
