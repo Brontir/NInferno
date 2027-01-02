@@ -1,0 +1,28 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__b1b3023c_7_main_cu_94f9b01921consume_direct_kernelILi256EEEvNS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__b1b3023c_7_main_cu_94f9b01921consume_direct_kernelILi256EEEvNS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 1024 bytes smem
+ptxas info    : Compile time = 12.257 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__b1b3023c_7_main_cu_94f9b01915consume_job_setENS2_9StageArgsEPKiS6_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__b1b3023c_7_main_cu_94f9b01915consume_job_setENS2_9StageArgsEPKiS6_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 1 barriers, 1024 bytes smem
+ptxas info    : Compile time = 9.125 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__b1b3023c_7_main_cu_94f9b01924consume_prestaged_kernelENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__b1b3023c_7_main_cu_94f9b01924consume_prestaged_kernelENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 4128 bytes smem
+ptxas info    : Compile time = 12.179 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__b1b3023c_7_main_cu_94f9b01916consume_parallelENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__b1b3023c_7_main_cu_94f9b01916consume_parallelENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 1 barriers
+ptxas info    : Compile time = 7.931 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__b1b3023c_7_main_cu_94f9b01911mark_routesENS2_9StageArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__b1b3023c_7_main_cu_94f9b01911mark_routesENS2_9StageArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 1 barriers, 2048 bytes smem
+ptxas info    : Compile time = 2.197 ms
+NVIDIA GeForce RTX 5090 sm120 sms 170
+PASS independent CPU pointers, counters, all slots, late and partial active sets, graph guards.

@@ -1,0 +1,91 @@
+--- a/src/ops/moe/moe_stage.cu
++++ b/src/ops/moe/moe_stage.cu
+@@ -1141,6 +1141,23 @@
+     publish_prestaged(a, used);
+ }
+ 
++// Every emitted job covers a positive run of one expert. Repeated
++// jobs are idempotent and a prestaged lookup only needs membership.
++__global__ __launch_bounds__(kStageThreads) void consume_job_set(StageArgs a, const int* jobs,
++                                                                 const int* total) {
++    pdl::trigger_dependents();
++    pdl::wait_for_dependencies();
++    const int tid = threadIdx.x;
++    const int n   = *total;
++    __shared__ int used[kStageThreads];
++    used[tid] = 0;
++    __syncthreads();
++#pragma unroll 4
++    for (int j = tid; j < n; j += kStageThreads) atomicExch(used + jobs[j], 1);
++    __syncthreads();
++    publish_prestaged(a, used[tid] != 0);
++}
++
+ // Wide call consuming a previously prestaged bank. With no staging destination
+ // or admission left, an uncovered expert stays at its original address.
+ __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageArgs a) {
+@@ -1633,6 +1650,18 @@
+                 pdl::launch({dim3(1), dim3(512), 0, stream}, pdl, false, consume_parallel, args));
+             return;
+         }
++        // The producer has already compacted positive jobs for this
++        // exact call. Keep the ID scan for tiled calls without jobs.
++        if (jobs && args.experts == kStageThreads && jobs->top_k == 8 && jobs->job_columns >= 32 &&
++            jobs->ids == args.ids && jobs->assignments == args.assignments &&
++            jobs->experts == args.experts && args.assignments >= 8192 &&
++            args.assignments <= 32768 && jobs->job_expert && jobs->job_total &&
++            (args.planes == 6 || (args.planes == 9 && args.out[2]))) {
++            CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false,
++                                   consume_job_set, args, jobs->job_expert, jobs->job_total));
++            return;
++        }
++
+         static_assert(kStageMaxExperts == 1024);
+         const auto consume     = args.experts > 512             ? consume_direct_kernel<1024>
+                                  : args.experts > kStageThreads ? consume_direct_kernel<512>
+--- a/tests/ops/test_moe_staging.cpp
++++ b/tests/ops/test_moe_staging.cpp
+@@ -157,6 +157,12 @@
+         do {
+             wide.insert(wide.end(), ids.begin(), ids.end());
+         } while (wide.size() < (prompt ? 131073u : 6 * ids.size()));
++        if (experts == 256) {
++            // Existing and missing experts, including several jobs of a hot expert.
++            while (wide.size() < 32768) wide.insert(wide.end(), ids.begin(), ids.end());
++            wide.resize(32768);
++        }
++
+         DeviceBuffer routes = to_device_i32(wide), stats(8 * sizeof(unsigned long long));
+         stats.fill();
+         a.ids              = static_cast<int*>(routes.p);
+@@ -165,8 +171,28 @@
+         a.prestage         = copies;
+         a.prestage_slot_of = static_cast<int*>(map.p);
+         a.stats            = static_cast<unsigned long long*>(stats.p);
+-        moe::launch_stage(a, 4, false, device.stream);
+-        device.synchronize();
++        if (experts == 256) {
++            const int n = a.assignments;
++            DeviceBuffer scratch_jobs((5 * n + 1) * sizeof(int));
++            auto* p = static_cast<int*>(scratch_jobs.p);
++            moe::PlanArgs jobs;
++            jobs.ids          = a.ids;
++            jobs.experts      = experts;
++            jobs.top_k        = 8;
++            jobs.assignments  = n;
++            jobs.packed_token = p;
++            jobs.slot_of      = p + n;
++            jobs.job_expert   = p + 2 * n;
++            jobs.job_begin    = p + 3 * n;
++            jobs.job_count    = p + 4 * n;
++            jobs.job_total    = p + 5 * n;
++            moe::launch_plan(jobs, device.stream);
++            moe::launch_stage(a, 4, false, device.stream, &jobs);
++            device.synchronize();
++        } else {
++            moe::launch_stage(a, 4, false, device.stream);
++            device.synchronize();
++        }
+         std::vector<unsigned long long> counters(8);
+         const int offset = a.admits ? 0 : 4;
+         ++counters[offset];
