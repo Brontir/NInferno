@@ -2858,6 +2858,32 @@ Measured against 81784a18b on generated inputs. All / 3.446 / 3.050 / 1.130× / 
   qualified against llama.cpp mainline (`docs/maintainer/inkling2-model.md`). The packed
   projection waits for the A/B above.
 
+### Feed Gemma 4 prefill output rows from paired metadata packets
+
+- **Regime.** The BF16 result of each packed expert is read through
+  an index permutation. Every warp in a 352-thread CTA issues the same
+  eight independent index and weight requests. A partial slice can
+  occupy only a handful of SMs before these dependent loads.
+- **Prediction.** Read the aligned rank metadata as two packets of
+  four records and assign whole warp spans of channels to blocks.
+  Compare several widths against the existing single-token CTA. Expect
+  10–30% shorter reductions on partial slices at 17–128 tokens.
+  Keep all eight FP32 FMAs per channel in rank order.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Revision.** Four outputs per lane avoid repeated dependent
+  loads in a long chain. A single token CTA with grouped metadata
+  alone generally lost. The split hurts at high occupancy. Use it
+  only where a CTA per token occupies at most half the SMs. Test
+  around this limit with a fresh seed and also rotate the BF16
+  banks over 128 MiB to expose any DRAM regression.
+- **Measured.** Final operator comparison across 7 runs on 6 GPU models in the selected regime,
+  1.261x, 439/446 at 1.05x or better, 6 below 1.0x, minimum 0.984x. The weakest cell was RTX 3080 activeDRAMrandom K=2816, rows=34.
+- **Working set.** Warm activation planes — 1.266x, 432/432 at 1.05x or better, 0 below 1.0x, minimum 1.066x.
+  Rotating over 128 MiB — 1.103x, 7/14 at 1.05x or better, 6 below 1.0x, minimum 0.984x.
+
 ### Overlap two native E4M3 packet conversions on paged batch prefill
 
 - **Regime.** Native E4M3 targets, D256 FP8 batch append, 128 to 1024 columns, 2 or 4 heads. The gap map has no isolated row for this attention-side
