@@ -497,9 +497,12 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
 // these two share sectors, and between two of them L1 has lost the line: IQ2_S took 481 us run by
 // run and 371 at once (RTX 4070 Ti SUPER, 135 tokens). The loads of the others at once hold up the
 // reads of shared memory and the products: 1,152 and 1,018 us in NVFP4 (RTX 3060).
-template <class C>
-inline constexpr bool kAtOnce = std::is_same_v<C, Iq2SFrag> || std::is_same_v<C, Iq2SPublished> ||
-                                std::is_same_v<C, wide::Iq2Xs>;
+// The gate and up of IQ3_S on RTX 50 want it too (RTX 5090, 32 tokens: 136 and 117 us).
+template <class C, Stage S>
+inline constexpr bool kAtOnce =
+    std::is_same_v<C, Iq2SFrag> || std::is_same_v<C, Iq2SPublished> ||
+    std::is_same_v<C, wide::Iq2Xs> ||
+    (std::is_same_v<C, wide::Iq3S> && S != Stage::Down && NINFERNO_BUILD_ARCH >= 120);
 
 // wide_tile for a job of one or two eights. A run's products are so few that the next one's weights
 // are late if the run asks for them: here it asks for the same run of the next superblock. The sums
@@ -582,7 +585,7 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
         const bool last = s + 1 == superblocks;
         // Past the last superblock nobody uses what is asked for: it comes from this one.
         const int onward = last ? s : s + 1;
-        if constexpr (kAtOnce<C>) {
+        if constexpr (kAtOnce<C, S>) {
             if (!last) ask(s + 1, next);
         }
         typename C::Scales scales[kSixteens][2];
@@ -622,7 +625,7 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
                         if (of >= 0 && of < 2 * Eights) {
                             ask_x(u == 3 ? onward : s, 2 * ((u + 1) & 3) + of % 2, of / 2);
                         }
-                        if constexpr (kAtOnce<C>) continue;
+                        if constexpr (kAtOnce<C, S>) continue;
                         if (k < 4) ask_run(onward, next, u, k / 2, k % 2);
                         if (u == 0 && k >= 8 * Eights - 2) {
                             ask_head(onward, next, k & 1, 0);
