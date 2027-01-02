@@ -900,6 +900,9 @@ int main() {
     }
     // A wide standalone norm has no inverse-RMS output.
     failures += standalone_cases(33, 7551);
+    // A wide MTP batch reaches the packed carry even on a large GPU.
+    failures += standalone_cases(48, 9355);
+    failures += standalone_cases(113, 9356);
     // The head mixes (no inject rows): the model's (Q8_0) and the MTP head's (Q5_K in UD-IQ3).
     {
         const Pair head = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr);

@@ -951,6 +951,12 @@ kernel applies on this capture under both guards.
 - Prototype: `gemma4_attention_bench` on the 3060 at 24K, then `mdecl.sh`.
 - Decision: open. It is a B1 byte class, so the choice must be a fact of the arch.
 
+### Keep the MTP channel pairs within the cache budget
+
+Four-block occupancy alone left 213 of 788 slower, concentrated in Ampere memory-bound cases. The optimization shares sigmoid work but saves no compulsory bytes. Keep scalar code when the input, block, gates and output footprints together exceed L2. Confirm one-token fallback and both sides of the measured cache boundary on new seeds. Expect 5 to 30% on cache-resident batches, identical bytes, positive per-family means and at least two generations above 5%.
+
+Measured against 4f786813b on generated inputs. All / 5.421 / 4.661 / 1.163× / 729/956 / 136 / 0.917× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The first pair path lost about 8% on short calls. With only an occupancy check, 213 of 788 cases lost time, especially on Ampere beyond L2. The confirmation adds the working-set guard and uses fresh seeds. Some Ampere means are still close to parity. This measures a warm cache and excludes the upstream FFN.
+
 ### Keep two logical workers per lane in Gemma 4 vision residual normalization
 
 - **Prediction before timing on 0d77e5400.** Keep the eight original
