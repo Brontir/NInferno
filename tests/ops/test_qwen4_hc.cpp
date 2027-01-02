@@ -883,8 +883,6 @@ int main() {
         failures += verify_reduction("hc_group_norm H=" + std::to_string(hidden),
                                      from_device_bf16(y, n), ref, kBf16Out);
     }
-    // A wide standalone norm has no inverse-RMS output.
-    failures += standalone_cases(33, 7551);
     // The head mixes (no inject rows): the model's (Q8_0) and the MTP head's (Q5_K in UD-IQ3).
     {
         const Pair head = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr);
@@ -895,6 +893,9 @@ int main() {
         for (int t : {1, 8}) { failures += mix_case(mtp, Qwen4HcEntry::Combine, t, 7100 + t); }
     }
     for (int t : {1, 12, 17}) { failures += standalone_cases(t, 8000 + t); }
+
+    // A wide standalone norm has no inverse-RMS output.
+    failures += standalone_cases(33, 7551);
 
     if (failures != 0) {
         std::cerr << "qwen4_hc: " << failures << " failure(s)\n";
