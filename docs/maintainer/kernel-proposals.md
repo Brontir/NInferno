@@ -6867,6 +6867,32 @@ Keep the original byte, gain and round-value acceptance.
 - **Measured.** Final operator comparison across 4 boards in the selected regime,
   1.721x, 921/921 at 1.05x or better, 0 below 1.0x, minimum 1.092x. The weakest cell was RTX 5090 pad256 K=2816, rows=135.
 
+### Publish expert-cache loans for several prefill layers in one grid
+
+- **Regime.** A wider prompt using borrowed offloaded expert slots
+  calls the single-layer publication path once per affected layer,
+  prior to its first prefill step. The owner-per-slot path accelerates
+  a single layer. With a 256-expert Qwen4 trunk, that produces one CTA
+  per layer out of 170 SMs on RTX 5090, each in a separate launch.
+- **Prediction.** Collect up to 16 independent layer prefixes in one
+  grid. A compact descriptor holds plane strides, bank and table
+  addresses and the pointer to the live owner array. Stay within
+  4 KiB of launch arguments and issue one CTA per layer. Expect 3–10×
+  over 4–32 affected layers for the lend metadata operation, with
+  full and partial final layers and a residual group under four.
+  No change to the take-back copies or cache admission.
+- **Acceptance.** Compare submission plus completion at the eager
+  metadata boundary and report graph replay as a control. Require
+  a strict geometric mean above 1.05× on RTX 5090 with new inputs,
+  exact pointer, empty-slot, missing-plane and guard checks against
+  the CPU and a repeat of current dispatch. Keep calls below four
+  layers on their usual launches. This does not predict prompt
+  throughput or the frequency of loans in served requests.
+- **Measured.** RTX 5090 at SM120a, CUDA 12.8.93, 240 held-out
+  cells, 40.362 → 5.622 µs, strict 7.174×, 240/240 reached 1.05×,
+  0 slower, floor 3.332×. The exact oracle passed.
+  Graph replay is a control. The primary metric includes eager submission.
+
 ### Publish all borrowed expert planes from one owner lookup per cache slot
 
 - **Regime.** A prompt can borrow VRAM cache slots from the offloaded experts.

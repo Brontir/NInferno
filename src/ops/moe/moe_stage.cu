@@ -1355,6 +1355,27 @@ __global__ __launch_bounds__(kStageThreads) void lend_kernel(StageArgs a, int fi
     }
 }
 
+// One independent CTA per layer. Ownership is live device state,
+// read in stream order. The descriptor only carries its address.
+static_assert(sizeof(LoanBatch) <= 4096);
+
+__global__
+__launch_bounds__(kStageThreads) void lend_layers(const __grid_constant__ LoanBatch batch) {
+    const LoanEntry& row = batch.layers[blockIdx.x];
+    for (int slot = threadIdx.x; slot < row.count; slot += blockDim.x) {
+        const int e = row.owner[slot];
+        if (e < 0) continue;
+#pragma unroll
+        for (int q = 0; q < kExpertPlanes; ++q) {
+            if (q >= row.planes) continue;
+            const auto* source       = row.source[q];
+            const std::size_t stride = row.stride[q];
+            row.table[q / 3][(q % 3) * row.experts + e] =
+                source && stride ? source + static_cast<std::size_t>(e) * stride : nullptr;
+        }
+    }
+}
+
 // Load each owner once. On return an empty slot still needs a source,
 // although none of the table entries will name the copy.
 template <bool Back>
@@ -1780,6 +1801,11 @@ void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream) {
     stage_plan_kernel<false><<<1, kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
     stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_loan_batch(const LoanBatch& layers, int count, cudaStream_t stream) {
+    lend_layers<<<count, kStageThreads, 0, stream>>>(layers);
     CUDA_CHECK(cudaGetLastError());
 }
 
