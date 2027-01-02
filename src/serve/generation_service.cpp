@@ -623,6 +623,10 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
             product::plan_host_table(engine_options_of(options_)) != HostTablePlacement::Disk;
         auto subject =
             product::speculation_subject(options_.artifact_path, gpu, options_.spec_profile);
+        subject = product::subject_by_memory(std::move(subject), engine_options_of(options_),
+                                             {.given       = options_.speculative,
+                                              .thinking    = gpu.thinks,
+                                              .per_request = options_.per_request_speculation});
         if (options_.speculation_mode) {
             subject = product::subject_of_mode(std::move(subject), *options_.speculation_mode);
         }

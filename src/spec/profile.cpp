@@ -914,9 +914,15 @@ std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& c
         if (m.rounds > 0 && nearer(m.config, nearest)) { nearest = m.config; }
     }
     if (nearest.enabled()) {
-        for (const auto& [key, m] : aggregate(profile.measurements)) {
+        // Its own measurements alone: a pair's profile holds thousands, and a start asks here for
+        // every depth at every load.
+        std::vector<Measurement> own;
+        for (const Measurement& m : profile.measurements) {
+            if (m.config == nearest) { own.push_back(m); }
+        }
+        for (const auto& [key, m] : aggregate(own)) {
             const double weight = section_weight(key.second, profile.thinking_share);
-            if (key.first != nearest.label() || m.rounds <= 0 || weight <= 0) { continue; }
+            if (m.rounds <= 0 || weight <= 0) { continue; }
             out.push_back(chain_rounds(chain_tokens(m), nearest.k, config, weight));
             out.back().family = key.second;
         }
