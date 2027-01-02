@@ -144,7 +144,7 @@ struct AcceptExpected {
 constexpr int kQwenSparseRows     = 248320;
 constexpr int kQwenSparseDomain   = 248077;
 constexpr int kSparseCandidates   = 16;
-constexpr int kTargetCandidateCap = 20;
+constexpr int kTargetCandidateCap = kMaximumTopK;
 
 struct SparseAcceptSuite {
     const int kSparseDrafts;
@@ -726,6 +726,31 @@ struct SparseAcceptSuite {
                                               " B=" + std::to_string(kSparseBatch),
                                           targets, logits, drafts, ids, q, extents, lengths,
                                           anchors, configs, history, {false});
+    }
+
+    // One draft, four requests. The first two take a bonus, the
+    // others reject id 100 and remove ids 0..14 from the residual.
+    // The chosen uniform forces a rank beyond lane 31 in every row.
+    int wide_terminal_case() {
+        std::vector<int> targets(8, 0), drafts(4, 100), ids(4 * 16);
+        const std::vector<int> extents{0, 0, 1, 1}, lengths(4, 7000), anchors(4, -1);
+        const std::vector<float> q(ids.size(), 1.0F / 16);
+        const std::vector<std::uint16_t> logits(8 * kSparsePhysicalRows, f32_to_bf16(0.0F));
+        const std::vector<int> counts(4 * kSparseTokenDomain, 0);
+        std::vector<ops::SamplingConfig> configs(4);
+        for (int row = 0; row < 4; ++row) {
+            ids[16 * row] = 100;
+            for (int j = 1; j < 16; ++j) ids[16 * row + j] = j - 1;
+            auto& cfg         = configs[row];
+            cfg.top_k         = row % 2 ? 64 : 33;
+            cfg.temperature   = 1.0F;
+            const int purpose = extents[row] ? ops::kSamplePurposeSpeculativeCorrection
+                                             : ops::kSamplePurposeSpeculativeBonus;
+            cfg.seed          = find_seed_for_uniform(lengths[row] + 1, purpose, 0.980F, 0.982F);
+        }
+        return execute_sparse_accept_case("sparse terminal past lane 31", targets, logits, drafts,
+                                          ids, q, extents, lengths, anchors, configs, counts,
+                                          {false});
     }
 
     int repeated_history_case(bool stochastic) {
@@ -1527,6 +1552,7 @@ int main(int argc, char** argv) {
             ++failures;
         } catch (const std::invalid_argument&) {}
     }
+    failures += SparseAcceptSuite(1, 4, 4096, 4096).wide_terminal_case();
     for (int k : {1, 7, 15}) {
         SparseAcceptSuite suite(k, 8);
         failures += suite.sparse_general_mixed_case();
