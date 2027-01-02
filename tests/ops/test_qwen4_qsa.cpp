@@ -839,6 +839,52 @@ int check_prepare_tails(cudaStream_t stream, int width = 3) {
                                      expected, {1.0e-4, 1.0e-4});
 }
 
+int check_joint_pools(cudaStream_t stream) {
+    Case c;
+    c.width    = 73;
+    c.axes     = 1;
+    c.contexts = {1, 2, 3, 4};
+    c.seed     = 9401;
+    Fixture f(c);
+    const int widths[] = {73, 31, 14, 1};
+    std::vector<int> positions;
+    std::vector<float> input;
+    for (int i = 0; i < 4; i++) {
+        const int start = i + 1;
+        f.generate(i, 0, start + widths[i]);
+        f.build_history(i, start, stream);
+        for (int t = 0; t < widths[i]; t++) {
+            positions.push_back(start + t);
+            auto it = f.seqs[i].raw_k.begin() + (start + t) * 128;
+            input.insert(input.end(), it, it + 128);
+        }
+    }
+    const auto dk = upload_bf16(input.data(), input.size()), pos = to_device_i32(positions);
+    const int tokens = static_cast<int>(positions.size());
+    Tensor k(dk.p, DType::BF16, {128, tokens}), p(pos.p, DType::I32, {tokens}),
+        idx(f.d_table_rows.p, DType::I32, {4});
+    ops::Qwen4QsaRows prompts[4]{};
+    const auto clear = [&]() {
+        CUDA_CHECK(cudaMemsetAsync(f.d_pooled.p, 0x7f, f.d_pooled.bytes, stream));
+    };
+    clear();
+    int off = 0;
+    for (int i = 0; i < 4; i++) {
+        const auto row = p.slice(0, off, widths[i]);
+        prompts[i]     = {row, row, {}, idx.slice(0, i, 1)};
+        Tensor query;
+        ops::qwen4_qsa_index_prepare(Tensor{}, k.slice(1, off, widths[i]), f.norms(), prompts[i],
+                                     f.index_cache(), query, stream);
+        off += widths[i];
+    }
+    cuda_synchronize(stream);
+    const auto ref = from_device<std::uint16_t>(f.d_pooled.p, f.d_pooled.bytes / 2);
+    clear();
+    ops::qwen4_qsa_joint_pools(k, f.norms(), prompts, f.index_cache(), stream);
+    cuda_synchronize(stream);
+    return ref != from_device<std::uint16_t>(f.d_pooled.p, f.d_pooled.bytes / 2);
+}
+
 // Four full pool warps per CTA plus a trailing pool. The ordinary
 // joint path must agree with the masked path when all rows are live.
 int check_prepare_wide(cudaStream_t stream) {
@@ -2002,6 +2048,7 @@ int main(int argc, char** argv) {
                         : 0;
 
     if (only.empty() || only == "prepare_wide") failures += check_prepare_wide(stream);
+    if (only.empty() || only == "prepare_joint") failures += check_joint_pools(stream);
     // 2040: the first rows see every key, the last ones a selection.
     if (only.empty() || std::string("exact_widths").find(only) != std::string::npos)
         for (const auto storage : {KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256})
