@@ -407,6 +407,14 @@ int full_append_case(int kv_heads, KvCacheStorage storage, int tokens = 3,
         host_v[full_input_index(kFullGroup + i, 0, 0, kv_heads)] = 0.0f;
     }
     if (storage == KvCacheStorage::Nvfp4Group16) {
+        // The rotation divides an impulse by 16 and the raw group
+        // scale divides it by another 6. Cover E4M3 midpoints across
+        // the subnormal boundary with exactly representable inputs.
+        for (int t = 1; t <= 16 && t < tokens; t++) {
+            const float impulse = (static_cast<float>(t) - 0.5f) * 0.1875f;
+            for (int d = 0; d < kFullHeadDim; d++)
+                host_v[full_input_index(d, 1, t, kv_heads)] = d == 1 ? impulse : 0.f;
+        }
         // An impulse transforms to constant groups. Alternating signs exercise
         // both signs of the same represented magnitude.
         for (int d = 0; d < kFullHeadDim; ++d) {

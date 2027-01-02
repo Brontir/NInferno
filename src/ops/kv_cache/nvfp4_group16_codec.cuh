@@ -4,6 +4,7 @@
 // every represented value is exactly E2M1(code) * E4M3(scale) for its contiguous G16 group.
 
 #include "ops/common/e2m1.cuh"
+#include "ops/common/e4m3_encode.cuh"
 #include "ops/common/memory.cuh"
 #include "ops/kernel/paged_kv_address.cuh"
 #include "ops/linear/nvfp4/nvfp4_codec.cuh"
@@ -155,8 +156,17 @@ kv_cache_store_packet_nvfp4(float2 (&pairs)[4], float largest, std::uint8_t* cod
         const float raw = __fdiv_rn(largest, kKVCacheNvfp4MaxFinite);
         const float bounded =
             fminf(kKVCacheNvfp4ScaleMaximum, fmaxf(kKVCacheNvfp4ScaleMinimum, raw));
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+        // Every scale is nonnegative and finite. Codes below eight
+        // are multiples of 2^-9, normal codes need only rebiasing.
+        scale = detail::float_to_e4m3(bounded);
+        const float represented =
+            scale < 8 ? static_cast<float>(scale) * 0x1p-9f
+                      : __uint_as_float((static_cast<unsigned>(scale) + ((127U - 7U) << 3)) << 20);
+#else
         scale                   = __nv_cvt_float_to_fp8(bounded, __NV_SATFINITE, __NV_E4M3);
         const float represented = detail::decode_nvfp4_e4m3(scale);
+#endif
         word                    = kv_cache_nvfp4_pack_scaled(pairs, represented, largest);
     }
     const auto offset =

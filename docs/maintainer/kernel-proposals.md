@@ -9845,6 +9845,28 @@ Measured against 4f786813b on generated inputs. All / 2.844 / 2.516 / 1.130× / 
   cases in 160, worst 0.955× at T=12 on a 3090. It measures the
   device pointer table and excludes transfers. This change does
   not repair a schedule that was already slower than another.
+### Encode the NVFP4 packet scale through the FP32 E4M3 path
+
+- **Regime.** Packed NVFP4 group scales on architectures below SM89. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/kv_cache/nvfp4_group16_codec.cuh at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Every scale lies in [2^-9,448]. Reuse the exact E4M3 integer encoder
+  on architectures where toolkit conversion goes through double and
+  expand this nonnegative scale with a fixed exponent bias. Keep the
+  midpoint comparisons and representable boundaries unchanged.
+- **Prediction.** 0.73 to 0.92 of the original time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 774 target cases, median stage time moved from
+  4.2927 to 3.9353 us. The geometric mean paired speedup was 1.091x.
+  The confirmation ranged from 1.087x to 1.092x per GPU.
+  766 cases cleared 1.05x, 0 lost and the weakest reached 1.014x.
+  Both arms passed the independent reference and byte checks.
+
 ### CO. Reuse E4M3 as a low-exponent FP32, before multiplying NVFP4 levels
 - **Regime.** A16 NVFP4 on native BF16 tensor instructions without an E4M3 converter.
   At production-linked H=2816 and 2048, the complete-tile CTA table is 1.059x over
