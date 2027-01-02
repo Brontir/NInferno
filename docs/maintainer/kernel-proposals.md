@@ -4021,6 +4021,12 @@ They exclude host dispatch time, overlap and request throughput.
 - **Measured.** Final operator comparison across 3 boards in the selected regime,
   1.435x, 2285/2328 at 1.05x or better, 0 below 1.0x, minimum 1.007x. The weakest cell was RTX 4060 Ti stage6h0d4a128s128 K=512, rows=4096.
 
+### Redistribute GDN packet and control work in a four-warp tile
+
+Single-head prepare assigns eight warps per tile but only two do the MMA work and one owns the solve. Have four warps load two 128-thread stripes, overlapping the paired rows. Compare a staged control packet with direct publication. Estimate at least 5% on grids large enough to keep the smaller CTA busy. Require identical bytes on both normalization modes and on partial chunks across GPU generations.
+
+Measured against 09c65fda6 on generated inputs. All / 17.091 / 15.395 / 1.110× / 762/1166 / 40 / 0.958× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). A parallel row solve lost time in the first screen. Keeping the original serial arithmetic and eliminating a cross-warp handoff was more effective. Cases well above the minimum grid can saturate bandwidth, leaving little separation. Only the preparation kernel is timed, excluding recurrence.
+
 ### Fused BF16 GDN control, independent norm packets and warp partials
 
 Forecast on 2206ee76a before code. The registered 5120 / 48 launch reached 1.63% of a 4090
