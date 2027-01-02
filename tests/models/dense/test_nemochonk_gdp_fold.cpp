@@ -13,7 +13,7 @@ using namespace ninferno::test;
 
 int main() {
     DeviceContext device;
-    constexpr int heads = 24, width = 4;
+    constexpr int heads = 24, width = 12;
     Config c{};
     c.gdp              = {heads, 128, 64, 3};
     const int channels = c.gdp.conv_channels();
@@ -28,7 +28,9 @@ int main() {
     DeviceBuffer state(builder.finish(256)), scratch(gdp_fold_scratch_bytes(c, width));
     LinearAttentionStatePool pool({state.p, state.bytes}, layout);
     // Keep the recurrent update neutral. The convolution records hold the inputs,
-    // with three distinct history columns followed by the four draft columns.
+    // with three distinct history columns followed by draft columns.
+    // Ten accepted tokens still fit the split grid. Eleven and twelve
+    // exercise the separate window commit and long expansion.
     DeviceBuffer zeros(heads * sizeof(float)), values(width * channels * 2);
     zeros.fill(0);
     values.fill(0);

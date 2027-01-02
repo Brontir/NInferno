@@ -336,19 +336,20 @@ template <bool Record>
 using GdpInput = std::conditional_t<Record, __nv_bfloat16, const __nv_bfloat16>;
 
 template <bool Split, bool Record>
-__global__ void gdp_expand_kernel(GdpInput<Record>* __restrict__ conv, std::int64_t conv_ld,
-                                  const __nv_bfloat16* __restrict__ proj, std::int64_t proj_ld,
-                                  int beta_row, int decay_row, int heads, int nh, int dv,
-                                  int tokens, bool step_major, const float* __restrict__ a_log,
-                                  const float* __restrict__ dt_bias, __nv_bfloat16* __restrict__ qe,
-                                  __nv_bfloat16* __restrict__ ke, __nv_bfloat16* __restrict__ ve,
-                                  float* __restrict__ ge, float* __restrict__ be) {
-    const int t            = blockIdx.x / heads;
-    const int hh           = blockIdx.x % heads;
+__device__ __forceinline__ void
+expand_steps(GdpInput<Record>* __restrict__ conv, std::int64_t conv_ld,
+             const __nv_bfloat16* __restrict__ proj, std::int64_t proj_ld, int beta_row,
+             int decay_row, int heads, int nh, int dv, int tokens, bool step_major,
+             const float* __restrict__ a_log, const float* __restrict__ dt_bias,
+             __nv_bfloat16* __restrict__ qe, __nv_bfloat16* __restrict__ ke,
+             __nv_bfloat16* __restrict__ ve, float* __restrict__ ge, float* __restrict__ be,
+             int item, int step) {
+    const int t            = item / heads;
+    const int hh           = item % heads;
     auto* c                = conv + static_cast<std::int64_t>(t) * conv_ld;
     const int q_rows       = heads * 128;
     const int k_rows       = heads * nh * 128;
-    for (int j = Split ? int(blockIdx.y) : 0; j < nh; j += Split ? nh : 1) {
+    for (int j = Split ? int(step) : 0; j < nh; j += Split ? nh : 1) {
         const std::int64_t col = step_major ? static_cast<std::int64_t>(j) * tokens + t
                                             : static_cast<std::int64_t>(t) * nh + j;
         for (int d = threadIdx.x; d < 128; d += blockDim.x) {
@@ -382,6 +383,19 @@ __global__ void gdp_expand_kernel(GdpInput<Record>* __restrict__ conv, std::int6
 // Expose independent steps while the grid is short. Preserve the original
 // loop on longer calls where one block per token and head fills the device.
 bool gdp_split(int blocks, int nh) { return blocks < 256 && nh > 1 && nh <= 65535; }
+
+template <bool Split, bool Record>
+__global__ void gdp_expand_kernel(GdpInput<Record>* __restrict__ conv, std::int64_t conv_ld,
+                                  const __nv_bfloat16* __restrict__ proj, std::int64_t proj_ld,
+                                  int beta_row, int decay_row, int heads, int nh, int dv,
+                                  int tokens, bool step_major, const float* __restrict__ a_log,
+                                  const float* __restrict__ dt_bias, __nv_bfloat16* __restrict__ qe,
+                                  __nv_bfloat16* __restrict__ ke, __nv_bfloat16* __restrict__ ve,
+                                  float* __restrict__ ge, float* __restrict__ be) {
+    expand_steps<Split, Record>(conv, conv_ld, proj, proj_ld, beta_row, decay_row, heads, nh, dv,
+                                tokens, step_major, a_log, dt_bias, qe, ke, ve, ge, be, blockIdx.x,
+                                blockIdx.y);
+}
 
 template <bool Record = false>
 void gdp_expand(GdpInput<Record>* conv, std::int64_t conv_ld, const __nv_bfloat16* proj,
@@ -424,10 +438,9 @@ __global__ void gdp_logit_record_kernel(const __nv_bfloat16* __restrict__ proj,
 
 // A row's conv window after `n` accepted inputs: the last 3 of {window[source], u[0..n)}; one
 // thread a channel (in place when source is dest). Windows are BF16 [C, 3] a slot.
-__global__ void gdp_conv_commit_kernel(const __nv_bfloat16* source, __nv_bfloat16* dest,
-                                       const __nv_bfloat16* __restrict__ inputs, int channels,
-                                       int n) {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+__device__ __forceinline__ void commit_column(const __nv_bfloat16* source, __nv_bfloat16* dest,
+                                              const __nv_bfloat16* __restrict__ inputs,
+                                              int channels, int n, int c) {
     if (c >= channels) { return; }
     __nv_bfloat16 out[3];
     for (int i = 0; i < 3; ++i) {
@@ -436,6 +449,31 @@ __global__ void gdp_conv_commit_kernel(const __nv_bfloat16* source, __nv_bfloat1
                               : inputs[static_cast<std::int64_t>(at - 3) * channels + c];
     }
     for (int i = 0; i < 3; ++i) { dest[i * channels + c] = out[i]; }
+}
+
+__global__ void gdp_conv_commit_kernel(const __nv_bfloat16* source, __nv_bfloat16* dest,
+                                       const __nv_bfloat16* __restrict__ inputs, int channels,
+                                       int n) {
+    commit_column(source, dest, inputs, channels, n, blockIdx.x * blockDim.x + threadIdx.x);
+}
+
+// The raw column record and the projection replay occupy distinct planes.
+// First expand each step as usual. Extra blocks commit the three taps
+// independently, without a second launch or a read from another CTA.
+__global__ void expand_and_commit(const __nv_bfloat16* source, __nv_bfloat16* dest,
+                                  const __nv_bfloat16* inputs, const __nv_bfloat16* outs, int C,
+                                  int n, int H, int nh, int dv, const float* a_log,
+                                  const float* dt_bias, __nv_bfloat16* qe, __nv_bfloat16* ke,
+                                  __nv_bfloat16* ve, float* ge, float* be) {
+    const int blocks = H * n * nh;
+    if (blockIdx.x >= blocks) {
+        const int c = (blockIdx.x - blocks) * blockDim.x + threadIdx.x;
+        commit_column(source, dest, inputs, C, n, c);
+        return;
+    }
+    const int j = int(blockIdx.x) / (n * H);
+    expand_steps<true, false>(outs, C, outs, C, 0, H * nh, H, nh, dv, n, false, a_log, dt_bias, qe,
+                              ke, ve, ge, be, int(blockIdx.x) - j * n * H, j);
 }
 
 // One slot's recurrent state to / from a contiguous buffer (the slot read from the device).
@@ -842,8 +880,6 @@ void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecord
         const auto* outs        = cbf(rec.value) + col0 * C;
         Tensor source_window    = pool.conv_slot(layer, src);
         Tensor dest_window      = pool.conv_slot(layer, dst);
-        gdp_conv_commit_kernel<<<(C + kThreads - 1) / kThreads, kThreads, 0, s>>>(
-            cbf(source_window), bf(dest_window), inputs, C, n);
         const Tensor source = pool.recurrent_slot(layer, src).view({128, 128, H});
         Tensor destination  = pool.recurrent_slot(layer, dst).view({128, 128, H});
         DeviceArena arena(scratch);
@@ -854,9 +890,19 @@ void gdp_verify_fold(const Config& c, const GdpWeights& m, const GdnReplayRecord
         Tensor oe                = arena.alloc(DType::BF16, {128, H, steps});
         Tensor ge                = arena.alloc(DType::FP32, {H, steps});
         Tensor be                = arena.alloc(DType::FP32, {H, steps});
-        gdp_expand(outs, C, outs, C, 0, g.beta_rows(), H, nh, g.value_dim, n, false, cf(m.a_log),
-                   cf(m.dt_bias), bf(qe), bf(ke), bf(ve), static_cast<float*>(ge.data),
-                   static_cast<float*>(be.data), s);
+        if (nh >= 2 && nh <= 4 && H > 0 && n <= 255 / H && gdp_split(n * H, nh)) {
+            const int blocks = n * H * nh + (C + 127) / 128;
+            expand_and_commit<<<blocks, 128, 0, s>>>(
+                cbf(source_window), bf(dest_window), inputs, outs, C, n, H, nh, g.value_dim,
+                cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke), bf(ve), static_cast<float*>(ge.data),
+                static_cast<float*>(be.data));
+        } else {
+            gdp_conv_commit_kernel<<<(C + kThreads - 1) / kThreads, kThreads, 0, s>>>(
+                cbf(source_window), bf(dest_window), inputs, C, n);
+            gdp_expand(outs, C, outs, C, 0, g.beta_rows(), H, nh, g.value_dim, n, false,
+                       cf(m.a_log), cf(m.dt_bias), bf(qe), bf(ke), bf(ve),
+                       static_cast<float*>(ge.data), static_cast<float*>(be.data), s);
+        }
         if (ops::try_gdp_commit(ke, ve, ge, be, source, destination, s)) { continue; }
         WorkspaceArena ws(arena.alloc_bytes(std::max<std::size_t>(
             ops::gated_delta_net_workspace_capacity_bytes(H, H, steps, steps), 256)));
