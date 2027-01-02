@@ -384,6 +384,29 @@ Measured against 4f786813b on generated inputs. All / 10.119 / 7.069 / 1.431× /
   lowest primary ratio was 1.013x on RTX 3090 at `248320_0_24_1_0`. Other confirmation groups
   include greedy 1.130x (0/120 slower, minimum 1.028x).
 
+### Bound FOLD window reads by live octets in dual panels
+
+- **Regime.** DFlash FOLD at D128 with 32 slots per plan and no more than three row CTAs per SM. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  dense/context/fold.cuh at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The dual-branch path helps full histories. With one visible tile the
+  window-only path still issued 32 broadcasts, costing up to 26%.
+  Dispatch by live octets before prefetch, so a short call can issue
+  only eight vector reads. Retain the predicates on all live writes.
+  Both branches execute concurrently when the history exceeds the window.
+- **Prediction.** 0.55 to 0.88 of current time on either branch mix. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 2156 target cases, median stage time moved from
+  2.9908 to 2.1449 us. The geometric mean paired speedup was 1.346x.
+  The confirmation ranged from 1.298x to 1.408x per GPU.
+  2100 cases cleared 1.05x, 7 lost and the weakest reached 0.953x.
+  Both arms passed the independent reference and byte checks.
+
 ### Transpose Q scales once per eight rows in parallel INT8 prompt attention
 
 - **Regime.** The parallel D256 INT8 prompt kernel encodes each query
