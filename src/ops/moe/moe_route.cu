@@ -291,6 +291,160 @@ void launch_vote_window(const PlanArgs& a, cudaStream_t stream) {
     CUDA_CHECK(cudaGetLastError());
 }
 
+||||||| parent of 7d66b180a (perf(cuda): build long MoE route maps from 64 disjoint slices)
+
+// Equalize 64 independent segments, keeping every segment
+// large enough to hold the complete expert histogram in slot_of.
+template <int Span>
+__global__ __launch_bounds__(256) void route_bins(PlanArgs a) {
+    __shared__ int hist[512];
+    const int tid    = threadIdx.x;
+    const int stride = a.assignments / 64;
+    const int more   = a.assignments % 64;
+    const int lo     = blockIdx.x * stride + min(int(blockIdx.x), more);
+    const int hi     = lo + stride + int(int(blockIdx.x) < more);
+    hist[tid] = hist[tid + 256] = 0;
+    __syncthreads();
+#pragma unroll
+    for (int i = 0; i < Span; i += 256)
+        if (lo + i + tid < hi) atomicAdd(hist + a.ids[lo + i + tid], 1);
+    __syncthreads();
+    for (int e = tid; e < a.experts; e += 256) a.slot_of[lo + e] = hist[e];
+    for (int i = blockIdx.x * 256 + tid; i < a.zero_count; i += gridDim.x * 256)
+        a.zero_tickets[i] = 0;
+}
+
+// One lane per expert retains its prefixes across the block scan.
+// Four words per expert encode global slot and job bases, the
+// preceding assignment count and total count in this expert.
+__global__ __launch_bounds__(512) void route_prefix(PlanArgs a) {
+    __shared__ int2 sums[16];
+    const int tid = threadIdx.x, warp = tid / 32, lane = tid % 32;
+    const int width = a.job_columns;
+    int count       = 0;
+    int before[64];
+    const int stride = a.assignments / 64, more = a.assignments % 64;
+#pragma unroll
+    for (int i = 0; i < 64; i++) {
+        before[i] = count;
+        if (tid < a.experts) count += a.slot_of[i * stride + min(i, more) + tid];
+    }
+    const int jobs = (count + width - 1) / width;
+    int x = count, y = jobs;
+#pragma unroll
+    for (int j = 1; j < 32; j *= 2) {
+        int u = __shfl_up_sync(0xffffffffu, x, j), v = __shfl_up_sync(0xffffffffu, y, j);
+        if (lane >= j) {
+            x += u;
+            y += v;
+        }
+    }
+    if (lane == 31) sums[warp] = {x, y};
+    __syncthreads();
+    x -= count;
+    y -= jobs;
+#pragma unroll
+    for (int w = 0; w < 15; w++) {
+        int2 t = sums[w];
+        if (w < warp) {
+            x += t.x;
+            y += t.y;
+        }
+    }
+    if (tid >= a.experts) return;
+    if (tid == a.experts - 1) *a.job_total = y + jobs;
+#pragma unroll
+    for (int i = 0; i < 64; i++) {
+        auto* p = a.slot_of + i * stride + min(i, more) + tid;
+
+        p[0]    = x;
+        p[512]  = y;
+        p[1024] = before[i];
+        p[1536] = count;
+    }
+}
+
+template <int Span>
+__global__ __launch_bounds__(512) void route_scatter(PlanArgs a) {
+    __shared__ int ranks[16][512];
+    const int tid = threadIdx.x, lane = tid % 32, warp = tid / 32;
+    const int stride = a.assignments / 64;
+    const int more   = a.assignments % 64;
+    const int lo     = blockIdx.x * stride + min(int(blockIdx.x), more);
+    const int hi     = lo + stride + int(int(blockIdx.x) < more);
+    for (int e = lane; e < a.experts; e += 32) ranks[warp][e] = 0;
+    const int width       = (hi - lo + 15) / 16;
+    const int first       = lo + warp * width;
+    const int last        = min(hi, first + width);
+    constexpr int entries = Span / 512;
+    int ids[entries], pos[entries];
+    __syncwarp();
+#pragma unroll
+    for (int j = 0; j < entries; j++) {
+        int index       = first + j * 32 + lane;
+        const int e     = index < last ? a.ids[index] : -1;
+        ids[j]          = e;
+        const auto mask = __match_any_sync(0xffffffffu, e);
+        const int c     = __popc(mask & ((1u << lane) - 1));
+        const int p     = e < 0 ? 0 : ranks[warp][e];
+        __syncwarp();
+        if (e >= 0 && !c) ranks[warp][e] = p + __popc(mask);
+        pos[j] = p + c;
+        __syncwarp();
+    }
+    __syncthreads();
+    // Every CTA reads its entire metadata before its own slot_of
+    // segment can become output. No other CTA reads this segment.
+    __shared__ int3 state[512];
+    if (tid < a.experts) {
+        auto* p = a.slot_of + lo + tid;
+        int start;
+
+        state[tid] = {p[0], p[512], p[1536]};
+        start      = p[1024];
+
+#pragma unroll
+        for (int w = 0; w < 16; w++) {
+            int n         = ranks[w][tid];
+            ranks[w][tid] = start;
+            start += n;
+        }
+    }
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < entries; j++)
+        if (ids[j] >= 0) {
+            int x             = first + j * 32 + lane;
+            const int e       = ids[j];
+            const auto info   = state[e];
+            const int rel     = ranks[warp][e] + pos[j];
+            const int slot    = info.x + rel;
+            const int columns = a.job_columns;
+            // The first assignment of each job is its unique writer.
+            if (!(rel & (columns - 1))) {
+                int job           = info.y + (rel >> (__ffs(columns) - 1));
+                a.job_expert[job] = e;
+                a.job_begin[job]  = slot;
+                a.job_count[job]  = min(columns, info.z - rel);
+            }
+            a.packed_token[slot] = x / a.top_k;
+            a.slot_of[x]         = slot;
+        }
+}
+
+template <int Span>
+void launch_tiled_plan(const PlanArgs& a, cudaStream_t stream) {
+    static_assert(Span == 4096 || Span == 8192);
+    // The host ensures that each segment holds at least 2048 entries.
+    constexpr int blocks = 64;
+    route_bins<Span><<<blocks, 256, 0, stream>>>(a);
+    CUDA_CHECK(cudaGetLastError());
+    route_prefix<<<1, 512, 0, stream>>>(a);
+    CUDA_CHECK(cudaGetLastError());
+    route_scatter<Span><<<blocks, 512, 0, stream>>>(a);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 // A call of at most kPlanWarps tokens selects and plans in one CTA, one launch fewer: warp t
 // selects token t as select_kernel's warp does, and after the barrier the CTA plans, up to 128
 // assignments as a short call does (plan_short), more as plan_kernel does.
@@ -844,6 +998,14 @@ std::size_t plan_shared_bytes(int experts) {
 void launch_plan(const PlanArgs& args, cudaStream_t stream) {
     const std::size_t smem = plan_shared_bytes(args.experts);
     if (vote_plan_fits(args)) return launch_vote_plan(args, stream);
+    // Long resident prompts can reuse disjoint pieces of slot_of.
+    // Preserve the general job loop for non-power-of-two widths.
+    const int width = args.job_columns;
+    if (args.experts <= 512 && args.assignments >= 131072 && args.assignments <= 524288 &&
+        (width == 8 || width == 16 || width == 32 || width == 64)) {
+        if (args.assignments <= 262144) return launch_tiled_plan<4096>(args, stream);
+        return launch_tiled_plan<8192>(args, stream);
+    }
     // At least eight independent windows. Double the warp count once the
     // grid would require another round, where the expert counters still
     // fit without opting into extra shared memory.
