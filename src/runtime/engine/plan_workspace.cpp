@@ -302,9 +302,8 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
     } catch (const std::exception&) {
         return {std::nullopt, "the output head's format " + m.head_format + " is not one a start reads"};
     }
-    const gemma4::WorkspaceLinear head{
-        head_qtype, static_cast<std::int32_t>(m.head_rows != 0 ? m.head_rows : m.vocab),
-        c.hidden_size, policy_of(head_qtype)};
+    const gemma4::WorkspaceLinear head{head_qtype, static_cast<std::int32_t>(m.rows_of_head()),
+                                       c.hidden_size, policy_of(head_qtype)};
     const auto chunk   = static_cast<std::int32_t>(std::min(rung.prefill_chunk, rung.max_context));
     const auto batch   = static_cast<std::int32_t>(concurrency);
     const auto context = static_cast<std::int32_t>(rung.max_context);

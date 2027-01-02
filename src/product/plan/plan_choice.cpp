@@ -345,7 +345,8 @@ choice::ModelFacts choice_model_of(const PlanSourceFacts& facts) {
     out.layers            = static_cast<std::uint32_t>(s.num_hidden_layers);
     out.revisit_share     = s.revisit_share;
     out.prompt_params        = s.prompt_params;
-    out.head_params = static_cast<double>(s.vocab_size) * static_cast<double>(s.hidden_size);
+    out.head_params       = static_cast<double>(s.vocab_size) * static_cast<double>(s.hidden_size);
+    out.bf16_head_rows       = m.head_format == "bf16" ? static_cast<double>(m.rows_of_head()) : 0;
     out.decode_graph         = s.decode_graph;
     out.added_weight_kernels = s.added_weight_kernels;
     out.added_small_kernels  = s.added_small_kernels;
@@ -768,6 +769,13 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
     return std::isfinite(out) ? std::optional(std::exp(out)) : std::nullopt;
 }
 
+bool holds_one_request(const runtime::PlanRung& rung, const runtime::RequestNeed& need,
+                       bool automatic_context) noexcept {
+    return rung.max_context >= (automatic_context
+                                    ? std::min(need.context, runtime::kExpertOffloadLaneTokens)
+                                    : need.context);
+}
+
 StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
                      PlannedSpeculation planned, const std::string& label) {
     const runtime::DryRunPlan& plan = planned.plan;
@@ -778,7 +786,7 @@ StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
         out.rung = chosen->rung;
         const auto need    = runtime::request_need(plan.axes, runtime::kWholeModelLaneTokens);
         out.holds_requests = need.held_by(chosen->rung);
-        out.holds_one      = chosen->rung.max_context >= need.context;
+        out.holds_one = holds_one_request(chosen->rung, need, inputs.options.max_context_automatic);
         out.need_pages     = need.kv_pages;
     }
     if (plan.expert_cache_mib) {
