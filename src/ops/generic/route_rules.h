@@ -210,6 +210,11 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "on the RTX 3090 by 2 %; at 12 to 32 on none of five (RTX 3060, 4070 Ti). Nothing timed at 9 "
      "to 11. No choice of a route: the widths a duel is held at under the rule",
      ""},
+    {"kRingU4ZpTokens", Basis::Measured, "generic_ring.h",
+     "inline constexpr std::int32_t kRingU4ZpTokens = 17;", 17, "ad102:128sm", "RTX 4090",
+     "until #2685: the int8 tile of the AWQ formats against the pick, 12288x4096 SwiGLU at 2 to 16 "
+     "tokens +16 to +32 %, 64 gate rows fewer a quarter faster; nothing timed at 17 to 23",
+     ""},
     {"kRingMaxColumns", Basis::Structural, "generic_ring_shape.h",
      "inline constexpr int kRingMaxColumns = 64;", 64, "none recorded", "none recorded",
      "the widest tile the kernel is compiled for, one CTA of 256 threads an SM: a lane's sums of "
