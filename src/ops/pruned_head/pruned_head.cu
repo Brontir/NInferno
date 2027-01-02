@@ -178,7 +178,9 @@ __device__ __forceinline__ bool suppressed(const HeadReading& reading, int token
 // mask keeps every row, and so does one that may raise a logit, which the bound does not hold for.
 template <int Each>
 __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a) {
+    static_assert(Each == 4 && kBarThreads == 256);
     __shared__ int order[kBarThreads * Each];
+    __shared__ int lists[(2 * kBarWarps - 2) * kSamplerCandidateCap];
     __shared__ int seeds[kSamplerCandidateCap];
     __shared__ float part[kBarWarps];
     __shared__ int unsafe;
@@ -284,7 +286,7 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
         if (lane == 0) order[warp] = static_cast<int>(winner ^ 0x80000000U);
     } else {
 #pragma unroll
-        for (int i = 0; i < Each; ++i) order[tid + i * kBarThreads] = key[i];
+        for (int i = 0; i < Each; ++i) order[tid * Each + i] = row[i];
     }
 
     const auto* h =
@@ -302,26 +304,41 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
     for (int w = 0; w < kBarWarps; ++w) norm += part[w];
     norm = sqrtf(norm);
 
-    int rank[Each]{};
     if (cap == 1) {
         int winner = order[0];
 #pragma unroll
         for (int w = 1; w < kBarWarps; ++w) winner = max(winner, order[w]);
-        rank[0] = key[0] != winner;
-#pragma unroll
-        for (int i = 1; i < Each; ++i) rank[i] = cap;
+        if (key[0] == winner) seeds[0] = row[0];
     } else {
-#pragma unroll 16
-        for (int other = 0; other < kBarThreads * Each; ++other) {
-            const int of = order[other];
+        // Sort the even lists down and the odd ones up. The slot in a key
+        // is unique even for a missing row, so ties retain their old order.
 #pragma unroll
-            for (int i = 0; i < Each; ++i) rank[i] += of > key[i];
+        for (int width = 2; width <= 32; width *= 2) {
+#pragma unroll
+            for (int delta = width / 2; delta; delta /= 2) {
+                const bool low = bool(lane & width) != bool(lane & delta);
+#pragma unroll
+                for (int i = 0; i < Each; ++i) {
+                    const int peer = __shfl_xor_sync(0xffffffffU, key[i], delta);
+                    key[i]         = low != bool(i & 1) ? min(peer, key[i]) : max(peer, key[i]);
+                }
+            }
+        }
+        // Two descending lists of 64. Reverse the second, discard the lower
+        // half and merge the surviving run with the other warps' runs.
+        sampling_order_run(key[0], key[1]);
+        sampling_order_run(key[2], key[3]);
+        int lo = max(key[0], __shfl_xor_sync(0xffffffffU, key[3], 31));
+        int hi = max(key[1], __shfl_xor_sync(0xffffffffU, key[2], 31));
+        sampling_order_run(lo, hi);
+        sampling_merge_lists<kBarWarps>(lists, lo, hi);
+        if (warp == 0) {
+            constexpr int mask = kBarThreads * Each - 1;
+            if (lane < cap) seeds[lane] = order[~lo & mask];
+            if (lane + 32 < cap) seeds[lane + 32] = order[~hi & mask];
         }
     }
     __syncthreads();
-#pragma unroll
-    for (int i = 0; i < Each; ++i)
-        if (rank[i] < cap) seeds[rank[i]] = row[i]; // -1: fewer than `cap` rows to take one from
     if (lane == 0) part[warp] = CUDART_INF_F;
     __syncthreads();
 

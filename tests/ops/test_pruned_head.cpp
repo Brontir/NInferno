@@ -402,7 +402,8 @@ int adversaries() {
         head.make();
         Bits x(kWidth);
         x[0] = f32_to_bf16(1.0F);
-        for (const int count : {1, 20, 64}) {
+        // A partial first warp, its last slot and both sides of the second warp.
+        for (const int count : {1, 2, 20, 31, 32, 33, 63, 64}) {
             run(std::to_string(above) + " above zero, best " + std::to_string(count), head, x,
                 count, count, count + 100);
         }
