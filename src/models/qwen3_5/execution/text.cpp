@@ -858,10 +858,7 @@ void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& 
         ops::draft_choices(drafted, rows, ids, proposal_tokens, *choices, work_, ctx_.stream);
         return;
     }
-    ops::argmax(drafted, proposal_tokens, rows, ctx_.stream);
-    if (ids != nullptr) {
-        ops::proposal_remap_token_ids(proposal_tokens, ids, proposal_head_n_, ctx_.stream);
-    }
+    ops::argmax(drafted, proposal_tokens, rows, ids, ctx_.stream);
 }
 
 void TextContext::mtp_forward_batch(const Tensor& ids, const Tensor& hidden,

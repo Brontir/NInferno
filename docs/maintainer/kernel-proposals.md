@@ -4387,6 +4387,29 @@ Keep the original byte, gain and round-value acceptance.
   fixed CPU set per layer, never cached) to make CPU experts deterministic; overlap of prefill
   copies with compute; the miss price in the cost model.
 
+### Map the winning ranked-head row in one vector pass
+
+- **Regime.** Qwen and Gemma proposal heads with an explicit row-to-id map. One CTA reads at
+  most 8192 aligned logits, with complete eight-element packets. Count longer heads and
+  misaligned views, including the rejected 8193 to 32768 region, as controls.
+- **Counted law.** The first mapped-head trial passed at short widths but lost on longer rows
+  requiring repeated CTA passes. Restrict the fused route to one aligned packet per thread. Keep
+  row indices until a single winning lane owns the final vocabulary lookup. Select a smaller CTA
+  for a subkilopacket column.
+- **Prediction.** Expect more than 25 percent on the one-pass region. Outside it retain the
+  atomic winner and separate mapping launch.
+- **Check.** Check every id against host tie resolution before applying the nonmonotone map,
+  preserve logits and ids, mix stale and winning output cells, signed zeros and arbitrary BF16
+  payloads. Include both map boundaries and displaced views. Require exact results and a
+  conservative gain of 5% across the primary grid on at least two GPUs. Reject repeatable
+  control regressions above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 3 GPUs gave 2.619 to 1.402 us, 1.868x paired and 1.857x
+  against the faster stock repeat. 756/756 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.147x on RTX 3080 at `8184_8184_2_2_0`. Other confirmation groups
+  include long 0.999x paired and 0.992x strict (75/108 slower, minimum 0.959x), offset 1.001x
+  paired and 0.995x strict (125/270 slower, minimum 0.968x), transition 0.999x paired and
+  0.993x strict (156/270 slower, minimum 0.957x).
+
 ### Let one CTA publish the entire masked draft row
 
 On DFlash and DFlash2, full or clipped proposals, batch 1 to 8, the anchor lookup gates metadata writes and scatters positions across 1 to 16 CTAs. Dedicate one CTA to the 1 to 16 metadata pairs, entirely parallel to the dependent table reads. Dense masks now use the same four-column reuse as the quantized ones. Count one extra CTA per group with only the first doing work. After the failed single-CTA broadcast screen, expect 7 to 17% across BF16, Q6, Q8 and FP8 widths 4 to 16 on RTX 30 through 50. Require 5% geometric on multiple generations for actual rows, exact CPU outputs and no mean loss above 1% in any device group. Check boundary widths separately and rotate source rows.
