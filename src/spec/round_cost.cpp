@@ -500,11 +500,10 @@ struct StepPrices::Impl {
                joint_seconds(chain, router.work + routed.work, shared.seconds, shared.work);
     }
 
-    // Whether the experts run on the grouped kernels of Gemma 4 26B, which are made for these
-    // shapes in NVFP4 and for calls past its decode rounds (ops/gemma4_moe: kSmallTMax,
-    // kJobColumns). They read an expert once for all of its rows in the call.
-    [[nodiscard]] static bool grouped_experts(const PassFacts& pass, std::int32_t rows) {
-        if (rows <= 16 || pass.experts != 128 || pass.experts_used != 8) { return false; }
+    // Whether the experts run on the kernels of Gemma 4 26B, which are made for these shapes in NVFP4
+    // (ops/gemma4_moe). They read an expert once for all of its rows in the call.
+    [[nodiscard]] static bool gemma4_experts(const PassFacts& pass) {
+        if (pass.experts != 128 || pass.experts_used != 8) { return false; }
         bool any = false;
         for (const LinearGroup& g : pass.linears) {
             if (!g.expert) { continue; }
@@ -517,6 +516,13 @@ struct StepPrices::Impl {
         return any;
     }
 
+    // The rate those kernels read at: from 2 to 16 rows (its kSmallTMax) they widen every value to
+    // FP32 and an SM takes in kGemma4SmallBytes a clock, past that the DRAM's.
+    [[nodiscard]] double gemma4_expert_rate(std::int32_t rows) const {
+        return rows <= 16 ? std::min(card.dram_bytes_per_s, kGemma4SmallBytes * clocks_per_s())
+                          : card.dram_bytes_per_s;
+    }
+
     // The routed experts a call of `rows` rows reads. A call reads and decodes each once a
     // tile of the rows routed to it, so they are priced as one matrix of them all over the rows of
     // the tiles they run; at the DRAM rate of their bytes where that has no price. The matrix is
@@ -527,8 +533,11 @@ struct StepPrices::Impl {
         const double share =
             moe_read_fraction(pass, moe_chain_rows(rows / streams, sides), streams);
         const double read  = std::max(1.0, share * pass.experts);
-        const double bytes = share * pass.expert_bytes * pass.expert_runs / card.dram_bytes_per_s;
-        if (grouped_experts(pass, rows)) { return {.seconds = bytes, .work = bytes}; }
+        const double bytes = share * pass.expert_bytes * pass.expert_runs;
+        const auto at_rate = [&](double rate) {
+            return Chain{.seconds = bytes / rate, .work = bytes / rate};
+        };
+        if (rows > 1 && gemma4_experts(pass)) { return at_rate(gemma4_expert_rate(rows)); }
         const auto tiles   = moe_expert_tiles(double(rows) * pass.experts_used / read);
         const auto seconds = [&](std::int64_t size) {
             const auto banks = experts_of(pass, size, card);
@@ -546,7 +555,7 @@ struct StepPrices::Impl {
             static_cast<std::int64_t>(std::bit_floor(static_cast<std::uint64_t>(read)));
         const double few  = seconds(below);
         const double more = few > 0 ? seconds(2 * below) : 0;
-        if (more <= 0) { return {.seconds = bytes, .work = bytes}; }
+        if (more <= 0) { return at_rate(card.dram_bytes_per_s); }
         const double all = std::lerp(few, more, read / double(below) - 1);
         return {.seconds = all, .work = std::clamp((more - few) * read / double(below), 0.0, all)};
     }
