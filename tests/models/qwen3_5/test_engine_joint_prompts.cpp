@@ -141,6 +141,16 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
         asks.push_back(
             {.text = std::move(text), .tokens = i == 3 ? 1U : tokens, .constrained = i == 3});
     }
+    // What each request goes on from where they come one at a time.
+    std::vector<std::uint32_t> reused;
+    {
+        Served apart(options_with(drafter));
+        for (const Ask& ask : asks) { (void)apart.run(ask.text, ask.tokens, true, options_of(ask)); }
+        for (const Ask& ask : next) {
+            reused.push_back(apart.run(ask.text, ask.tokens, true, options_of(ask)).reused_prompt_tokens);
+        }
+    }
+    check(*std::max_element(reused.begin(), reused.end()) == 64, name + ": nothing was kept");
     std::uint32_t seed = 7000;
     for (const auto* round : {&asks, &next}) {
         const std::size_t calls = engine.model().joint_calls, rows = engine.model().joint_rows;
@@ -151,10 +161,10 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
         for (std::size_t i = 0; i < round->size(); ++i) {
             const Ask& ask   = (*round)[i];
             const auto alone = engine.run(ask.text, ask.tokens, false, options_of(ask));
-            // What each kept inside its prompt is there for the next, which shares 66 tokens.
-            check(round == &asks || i % 2 != 0 || together[i].reused_prompt_tokens == 64,
+            check(round == &asks || together[i].reused_prompt_tokens == reused[i],
                   name + ": prompt " + std::to_string(i) + " goes on from " +
-                      std::to_string(together[i].reused_prompt_tokens) + " tokens, not 64");
+                      std::to_string(together[i].reused_prompt_tokens) + " tokens, not " +
+                      std::to_string(reused[i]));
             check(same_answer(together[i], alone),
                   name + ": prompt " + std::to_string(i) + " has another answer than alone: '" +
                       together[i].content + "', not '" + alone.content + "' " +
