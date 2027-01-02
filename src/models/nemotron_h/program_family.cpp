@@ -65,7 +65,8 @@ public:
     NemotronExecution(const Model& model, const MtpWeights* mtp, DeviceContext& device,
                       std::int32_t public_tokens, std::vector<TokenId> suppressed_tokens,
                       ActivationMode activations, EnginePurpose purpose)
-        : model_(model), c_(model.config()), pass_(model, device), mtp_(mtp),
+        : model_(model), c_(model.config()), pass_(model, device),
+          verify_head_(model.weights().output_head.weight), mtp_(mtp),
           invariant_(activations == ActivationMode::Exact), purpose_(purpose),
           traits_{.hidden            = c_.hidden_size,
                   .output_rows       = c_.vocab_size,
@@ -87,6 +88,8 @@ public:
                 gdp_fold_scratch_bytes(c_, spec::engine_support("nemotron_h").mtp_depth + 1));
         }
     }
+
+    [[nodiscard]] models::VerifyHead* verify_head() const override { return &verify_head_; }
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
 
@@ -399,12 +402,19 @@ private:
                 CUDA_CHECK(cudaMemcpyAsync(fb.target_hidden.data, normed.data,
                                            fb.target_hidden.bytes(), cudaMemcpyDeviceToDevice, s));
             }
-            program::mtp_verify_accept(fb, frame.sampling, traits_, columns,
-                                       static_cast<std::int32_t>(state.text_cache.max_context()),
-                                       state.continuation_hidden_store, core.work, s,
-                                       [this](auto& work, const Tensor& hidden, Tensor& logits) {
-                                           pass_.head(work, hidden, logits);
-                                       });
+            // The argmax and the acceptance are all that reads these logits.
+            ops::HeadReading reading{.token_domain = traits_.public_tokens,
+                                     .configs      = frame.sampling,
+                                     .lane_columns = width,
+                                     .ids = static_cast<const std::int32_t*>(fb.verify_ids.data)};
+            const bool bounded = reading.suppress(traits_.suppressed_tokens);
+            program::mtp_verify_accept(
+                fb, frame.sampling, traits_, columns,
+                static_cast<std::int32_t>(state.text_cache.max_context()),
+                state.continuation_hidden_store, core.work, s,
+                [&](auto& work, const Tensor& hidden, Tensor& logits) {
+                    pass_.head(work, hidden, logits, {&verify_head_, bounded ? &reading : nullptr});
+                });
 
             // Alignment: the head over every verify column, the target hidden at p paired with
             // the licensed token at p + 1; only the licensed columns store their keys and values.
@@ -505,8 +515,9 @@ private:
                     core.work, tokens, positions, bound,
                     {.max_visible_keys = envelope.max_visible_keys, .max_tokens = 1});
             },
-            [this](auto& work, const Tensor& hidden, Tensor& logits) {
-                pass_.head(work, hidden, logits);
+            [this](auto& work, const Tensor& hidden, Tensor& logits,
+                   const ops::HeadReading* reading) {
+                pass_.head(work, hidden, logits, {&verify_head_, reading});
             });
     }
 
@@ -515,6 +526,7 @@ private:
     std::int32_t multiprocessors_ = 0;
     const Config& c_;
     Pass pass_;
+    mutable models::VerifyHead verify_head_; // mutable: its bound is reserved at the start
     const MtpWeights* mtp_ = nullptr;
     std::optional<MtpPass> mtp_pass_;
     bool invariant_;

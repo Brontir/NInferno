@@ -27,9 +27,9 @@ namespace ninferno::models {
     return (ops::head_bound_bytes(rows, k).total() + kPage - 1) / kPage * kPage;
 }
 
-// The target's output head in a verify round, which reads each column's best tokens alone: with a
-// bound beside it (ops/pruned_head.h) most of its rows are left out. The bound takes device memory
-// that the context could have, so whoever plans the memory decides on it.
+// The target's output head in a decode step and a round's verify, which read each column's best
+// tokens alone: with a bound beside it (ops/pruned_head.h) most of its rows are left out. The bound
+// takes device memory that the context could have, so whoever plans the memory decides on it.
 class VerifyHead {
 public:
     explicit VerifyHead(const Weight& head) : head_(head) {}
@@ -55,6 +55,17 @@ private:
     Weight head_;
     DeviceBuffer storage_;
     std::optional<ops::HeadBound> bound_;
+};
+
+// A head's call whose logits are read for `reading` alone; without one, or without a head, the
+// whole head is multiplied.
+struct HeadRead {
+    const VerifyHead* head          = nullptr;
+    const ops::HeadReading* reading = nullptr;
+
+    // VerifyHead::project for a target that caps its logits at `softcap` (0: none) afterwards.
+    [[nodiscard]] bool project(const Tensor& hidden, Tensor& logits, float softcap,
+                               const WorkspaceArena& workspace, cudaStream_t stream) const;
 };
 
 } // namespace ninferno::models

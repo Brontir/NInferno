@@ -104,7 +104,7 @@ __global__ __launch_bounds__(kBoundThreads) void head_bound_kernel(const __nv_bf
         const float s                = __half2float(scale);
         const unsigned c0            = static_cast<unsigned>(copy_code(w[0], s));
         const unsigned c1            = static_cast<unsigned>(copy_code(w[1], s));
-        const std::int64_t group     = row * (k / kGroup) + g;
+        const std::int64_t group     = row * out.groups + g;
         out.codes[group * 32 + lane] = static_cast<std::uint8_t>((c0 & 15U) | ((c1 & 15U) << 4));
         // The codes' top two bits, in the values' order: eight lanes a word.
         const unsigned high = ((c0 >> 4) & 3U) | (((c1 >> 4) & 3U) << 2);
