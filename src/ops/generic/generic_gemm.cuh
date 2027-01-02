@@ -126,6 +126,14 @@ __device__ __forceinline__ unsigned codes02_bf16(unsigned w, unsigned offset) {
     return *reinterpret_cast<const unsigned*>(&r);
 }
 
+// codes02_bf16 in FP16: byte 0x64 above a code c is 1024 + c, and `offset` the pair of 1024 + bias.
+__device__ __forceinline__ unsigned codes02_f16(unsigned w, unsigned offset) {
+    const unsigned v = (w & 0x00ff00ffU) | 0x64006400U;
+    const __half2 r =
+        __hsub2(*reinterpret_cast<const __half2*>(&v), *reinterpret_cast<const __half2*>(&offset));
+    return *reinterpret_cast<const unsigned*>(&r);
+}
+
 // Four byte codes of w (each < 128) as BF16 pairs of code - Bias: lo holds bytes 0, 1 and hi bytes
 // 2, 3. Byte 0x43 above a code c makes the BF16 value 128 + c exactly (exponent 2^7, mantissa c),
 // and one BF16x2 subtraction of 128 + Bias leaves the small integer c - Bias, also exact. Two byte
@@ -614,34 +622,56 @@ struct Q8Decoder {
     __device__ static __forceinline__ float row_scale(const GemmArgs&, int) { return 1.0F; }
 };
 
+// NINFERNO-SPECIAL(arch:sm75): the U4 zero-point decoders build FP16 codes on Turing too
+// (kF16Operands, #2678).
+//
 // U4 G128 with zero points: a lane's run is 32 codes (sixteen bytes) of one group, so a K step of
 // 128 values is exactly one group; (code - zero) is exact in BF16 and the group scale multiplies
 // the step's FP32 partial. Word w of the run holds values 8w .. 8w + 7, value v in nibble v % 8.
 struct U4ZpDecoder {
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = 32;
     static constexpr bool kStepScale = true;
     struct Run {
         uint4 codes;
-        unsigned offset; // BF16 pair of 128 + zero (the format keeps zero < 128)
+        unsigned offset; // run_offset(zero)
         unsigned scale;
     };
     __device__ static __forceinline__ unsigned offset_of(unsigned zero) {
         const __nv_bfloat162 v = __float2bfloat162_rn(128.0F + static_cast<float>(zero));
         return *reinterpret_cast<const unsigned*>(&v);
     }
+
+    // What codes02 takes the zero point (< 128) off with: the pair of 128 + zero in BF16, or of
+    // 1024 + zero in FP16 (kF16).
+    __device__ static __forceinline__ unsigned run_offset(unsigned zero) {
+        if constexpr (kF16) {
+            return (0x6400U | zero) * 0x10001U;
+        } else {
+            return offset_of(zero);
+        }
+    }
+
+    __device__ static __forceinline__ unsigned codes02(unsigned w, unsigned offset) {
+        if constexpr (kF16) {
+            return codes02_f16(w, offset);
+        } else {
+            return codes02_bf16(w, offset);
+        }
+    }
     __device__ static __forceinline__ Run load(const GemmArgs& a, int row, int k0) {
         const std::int64_t gid = static_cast<std::int64_t>(row) * a.groups_per_row + (k0 >> 7);
         const auto* scales = reinterpret_cast<const unsigned short*>(a.scales);
         return {ld_stream_v4(a.codes + static_cast<std::int64_t>(row) * (a.k / 2) + k0 / 2),
-                offset_of(a.high[gid]), scales[gid]};
+                run_offset(a.high[gid]), scales[gid]};
     }
     __device__ static __forceinline__ Run zero() {
-        return {make_uint4(0, 0, 0, 0), offset_of(0), 0};
+        return {make_uint4(0, 0, 0, 0), run_offset(0), 0};
     }
     // A zero-code run (masked) must contribute nothing: its zero point is 0.
     __device__ static __forceinline__ Run masked(const GemmArgs& a, int row, int step_k0) {
         const std::int64_t gid = static_cast<std::int64_t>(row) * a.groups_per_row + (step_k0 >> 7);
-        return {make_uint4(0, 0, 0, 0), offset_of(0),
+        return {make_uint4(0, 0, 0, 0), run_offset(0),
                 reinterpret_cast<const unsigned short*>(a.scales)[gid]};
     }
     // Values 4j .. 4j + 3 are nibbles 4*(j % 2) .. + 3 of word j / 2: the even nibbles of a word
@@ -651,8 +681,8 @@ struct U4ZpDecoder {
         const unsigned even = w & 0x0f0f0f0fU;        // nibbles 0, 2, 4, 6
         const unsigned odd  = (w >> 4) & 0x0f0f0f0fU; // nibbles 1, 3, 5, 7
         const unsigned b    = 2U * static_cast<unsigned>(j & 1);
-        lo = codes02_bf16(__byte_perm(even, odd, b | ((b + 4U) << 8)), r.offset);
-        hi = codes02_bf16(__byte_perm(even, odd, (b + 1U) | ((b + 5U) << 8)), r.offset);
+        lo                  = codes02(__byte_perm(even, odd, b | ((b + 4U) << 8)), r.offset);
+        hi                  = codes02(__byte_perm(even, odd, (b + 1U) | ((b + 5U) << 8)), r.offset);
     }
     __device__ static __forceinline__ float step_scale(const Run& r) {
         return __half2float(__ushort_as_half(static_cast<unsigned short>(r.scale)));
@@ -666,6 +696,7 @@ struct U4ZpDecoder {
 template <int G>
 struct U4ZpSmallDecoder {
     static_assert(G == 32 || G == 64);
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = G / 4;
     static constexpr bool kStepScale = true;
     struct Run {
@@ -682,15 +713,15 @@ struct U4ZpSmallDecoder {
         } else {
             codes = ld_stream_v2(p);
         }
-        return {codes, U4ZpDecoder::offset_of(a.high[gid]),
+        return {codes, U4ZpDecoder::run_offset(a.high[gid]),
                 reinterpret_cast<const unsigned short*>(a.scales)[gid]};
     }
     __device__ static __forceinline__ Run zero() {
-        return {make_uint2(0, 0), U4ZpDecoder::offset_of(0), 0};
+        return {make_uint2(0, 0), U4ZpDecoder::run_offset(0), 0};
     }
     __device__ static __forceinline__ Run masked(const GemmArgs& a, int row, int step_k0) {
         const std::int64_t gid = static_cast<std::int64_t>(row) * a.groups_per_row + step_k0 / G;
-        return {make_uint2(0, 0), U4ZpDecoder::offset_of(0),
+        return {make_uint2(0, 0), U4ZpDecoder::run_offset(0),
                 reinterpret_cast<const unsigned short*>(a.scales)[gid]};
     }
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
@@ -698,8 +729,8 @@ struct U4ZpSmallDecoder {
         const unsigned even = w & 0x0f0f0f0fU;
         const unsigned odd  = (w >> 4) & 0x0f0f0f0fU;
         const unsigned b    = 2U * static_cast<unsigned>(j & 1);
-        lo = codes02_bf16(__byte_perm(even, odd, b | ((b + 4U) << 8)), r.offset);
-        hi = codes02_bf16(__byte_perm(even, odd, (b + 1U) | ((b + 5U) << 8)), r.offset);
+        lo = U4ZpDecoder::codes02(__byte_perm(even, odd, b | ((b + 4U) << 8)), r.offset);
+        hi = U4ZpDecoder::codes02(__byte_perm(even, odd, (b + 1U) | ((b + 5U) << 8)), r.offset);
     }
     __device__ static __forceinline__ float step_scale(const Run& r) {
         return __half2float(__ushort_as_half(static_cast<unsigned short>(r.scale)));
@@ -719,6 +750,7 @@ using U4ZpG64Decoder = U4ZpSmallDecoder<64>;
 template <int G>
 struct U4ZpQuadDecoder {
     static_assert(G == 32 || G == 64);
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = 32;
     static constexpr bool kStepScale = true;
     static constexpr int kSplits     = 128 / G;
@@ -753,9 +785,11 @@ struct U4ZpQuadDecoder {
     }
     // K is whole steps (the dispatch's condition), so no lane of a step is past K.
     __device__ static __forceinline__ Run masked(const GemmArgs&, int, int) { return zero(); }
-    // BF16 128 + zero, twice: exponent 7 with the zero point (< 128) as mantissa.
+
+    // U4ZpDecoder::run_offset from the bits: the exponent of 128 (BF16) or 1024 (FP16) with the
+    // zero point (< 128) as mantissa.
     __device__ static __forceinline__ unsigned offset(const Run& r, int g) {
-        const unsigned h = 0x4300U | ((r.zeros >> (8 * g)) & 0xffU);
+        const unsigned h = (kF16 ? 0x6400U : 0x4300U) | ((r.zeros >> (8 * g)) & 0xffU);
         return h | (h << 16);
     }
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
@@ -764,8 +798,8 @@ struct U4ZpQuadDecoder {
         const unsigned odd  = (w >> 4) & 0x0f0f0f0fU;
         const unsigned b    = 2U * static_cast<unsigned>(j & 1);
         const unsigned off  = offset(r, j / (G / 16));
-        lo = codes02_bf16(__byte_perm(even, odd, b | ((b + 4U) << 8)), off);
-        hi = codes02_bf16(__byte_perm(even, odd, (b + 1U) | ((b + 5U) << 8)), off);
+        lo = U4ZpDecoder::codes02(__byte_perm(even, odd, b | ((b + 4U) << 8)), off);
+        hi = U4ZpDecoder::codes02(__byte_perm(even, odd, (b + 1U) | ((b + 5U) << 8)), off);
     }
     __device__ static __forceinline__ float sub_scale(const Run& r, int g) {
         const unsigned w = (g >> 1) == 0 ? r.scales.x : r.scales.y;
