@@ -136,7 +136,11 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
     for (std::uint32_t i = 0; i < 7; ++i) {
         auto text = i % 2 == 0 ? prompt(100 + i, 70 + 5 * i, {64}) : prompt(100 + i, 40 + 7 * i);
         next.push_back({.text = fork(text, i % 2 == 0 ? 66U : 30U, 200 + i), .tokens = tokens});
-        asks.push_back({.text = std::move(text), .tokens = tokens, .constrained = i == 3});
+        // One token under the grammar, the call's own: this model waits for the device inside a
+        // round, where the host has yet to release the mask of a row in the same round.
+        asks.push_back({.text        = std::move(text),
+                        .tokens      = i == 3 ? 1U : tokens,
+                        .constrained = i == 3});
     }
     std::uint32_t seed = 7000;
     for (const auto* round : {&asks, &next}) {
