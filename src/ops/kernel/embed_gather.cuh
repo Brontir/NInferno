@@ -256,6 +256,43 @@ __global__ void embed_gather_dense_vectors(const std::int32_t* ids, const uint4*
     out[t * vectors + index] = table[static_cast<std::int64_t>(ids[t]) * vectors + index];
 }
 
+// Two adjacent high bytes and one low word share an FP16 group scale.
+__global__ void embed_gather_q6_octets(const std::int32_t* ids, const std::uint8_t* codes,
+                                       const std::uint8_t* high, const std::uint8_t* scales,
+                                       __nv_bfloat16* out, int width, int stride) {
+    const int k = (blockIdx.x * blockDim.x + threadIdx.x) * 8;
+    if (k >= width) return;
+    const auto offset = static_cast<std::int64_t>(ids[blockIdx.y]) * stride + k;
+    const auto group  = offset / 64;
+    const auto bits = static_cast<std::uint16_t>(scales[2 * group] | (scales[2 * group + 1] << 8));
+    const float scale = __half2float(__ushort_as_half(bits));
+    const unsigned lo = reinterpret_cast<const unsigned*>(codes)[offset / 8];
+    const unsigned hi = reinterpret_cast<const std::uint16_t*>(high)[offset / 8];
+
+    struct alignas(16) Values {
+        __nv_bfloat162 pairs[4];
+    };
+
+    Values values;
+    // One byte for each pair of high fields.
+    unsigned h          = (hi | (hi << 8)) & 0x00ff00ffu;
+    h                   = (h | (h << 4)) & 0x0f0f0f0fu;
+    const unsigned even = ((lo & 0x0f0f0f0fu) | ((h << 4) & 0x30303030u)) ^ 0x20202020u;
+    const unsigned odd  = (((lo >> 4) & 0x0f0f0f0fu) | ((h << 2) & 0x30303030u)) ^ 0x20202020u;
+#pragma unroll
+    for (int p = 0; p < 4; ++p) {
+        // Half at 1024 has a unit ulp. Both signed codes are exact
+        // after removing the 1024+32 offset. Keep the scale in FP32.
+        const unsigned u  = __byte_perm(even, odd, 0x0400u + 257u * p);
+        const auto v      = __halves2half2(__ushort_as_half(0x6400u | (u & 63u)),
+                                           __ushort_as_half(0x6400u | ((u >> 16) & 63u)));
+        const float2 pair = __half22float2(__hsub2(v, __float2half2_rn(1056.f)));
+        values.pairs[p]   = __floats2bfloat162_rn(pair.x * scale, pair.y * scale);
+    }
+    auto* dest                       = out + static_cast<std::int64_t>(blockIdx.y) * width + k;
+    *reinterpret_cast<Values*>(dest) = values;
+}
+
 // Ordered groups of four never straddle a scale. Q6 stores their
 // two high bits in the same byte, Q8 stores four signed bytes inline.
 template <bool Six>

@@ -155,6 +155,19 @@ void embed_gather_q6_launch(const Tensor& ids, const Weight& table, Tensor& out,
     const auto* codes    = static_cast<const std::uint8_t*>(table.qdata);
     const auto* high     = static_cast<const std::uint8_t*>(table.qhigh);
     const auto* scales   = static_cast<const std::uint8_t*>(table.scales);
+    // A block writes at most 2 KiB. Keep at least 1024 blocks
+    // of work for the eight-wide path, including repeated ids.
+    if (n >= 1024 * 1024 && table.padded_shape[1] % 64 == 0 && T <= kMaxGridYZ && d >= 2048 &&
+        d % 8 == 0 && reinterpret_cast<std::uintptr_t>(codes) % 4 == 0 &&
+        reinterpret_cast<std::uintptr_t>(high) % 2 == 0 &&
+        reinterpret_cast<std::uintptr_t>(out.data) % 16 == 0) {
+        const dim3 grid(div_up(d / 8, kBlock), T);
+        embed_gather_q6_octets<<<grid, kBlock, 0, stream>>>(
+            static_cast<const std::int32_t*>(ids.data), codes, high, scales,
+            static_cast<__nv_bfloat16*>(out.data), d, table.padded_shape[1]);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     if (launch_quartets<true>(ids, table, out, stream)) return;
     if (d == table.padded_shape[1] && d % kEmbedGatherQ6Group == 0) {
         embed_gather_q6_grouped_kernel<<<grid_for_q6_grouped(d, T), kQ6GroupedBlock, 0, stream>>>(

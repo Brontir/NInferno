@@ -733,6 +733,12 @@ int test_q6() {
     failures += run_quantized_case("embedding Q6 [248320,5120] T=7", table, repeated_ids(7), kQ6D);
     failures +=
         run_quantized_case("embedding Q6 [248320,5120] T=128", table, repeated_ids(128), kQ6D);
+    // 204 and 205 tokens straddle the 2 MiB BF16 output threshold.
+    failures += run_quantized_case("embedding Q6 below 2 MiB", table, repeated_ids(204), kQ6D);
+    failures += run_quantized_case("embedding Q6 over 2 MiB graph", table, repeated_ids(205), kQ6D,
+                                   true, 0, true);
+    failures +=
+        run_quantized_case("embedding Q6 long offset", table, repeated_ids(512), kQ6D, false, 2);
     failures += masked_quantized_case(table, kQ6D, kVocab - 1, kMaskToken);
     return failures;
 }
