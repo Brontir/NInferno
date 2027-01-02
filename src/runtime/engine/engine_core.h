@@ -1801,7 +1801,9 @@ private:
     [[nodiscard]] JointPrompts joint_prompts() const {
         JointPrompts out;
         if (scheduler_.concurrent_prefill() || max_concurrency_ == 1 ||
-            !instance_.program->joins_prompts() || !joint_prompts_pay_) {
+            !instance_.program->joins_prompts() || !joint_prompts_pay_ ||
+            (instance_.program->prompt_states_on_host() &&
+             requests_served() < kJointPromptRequests)) {
             return out;
         }
         bool shared = false;
@@ -1835,6 +1837,14 @@ private:
 
     [[nodiscard]] std::uint32_t joint_prompt_limit() const noexcept {
         return std::min(kJointPromptTokens, instance_.program->prefill_chunk());
+    }
+
+    // Those with a lane and those that wait for one.
+    [[nodiscard]] std::size_t requests_served() const {
+        const auto lanes = static_cast<std::size_t>(std::count_if(
+            slots_.begin(), slots_.end(), [](const auto& request) { return request != nullptr; }));
+        std::lock_guard lock(queue_mutex_);
+        return lanes + pending_.size();
     }
 
     [[nodiscard]] bool have_waiting_requests() const {

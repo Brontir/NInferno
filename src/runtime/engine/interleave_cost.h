@@ -184,8 +184,12 @@ inline constexpr std::uint64_t kJointPromptWaitNs = 5'000'000;
 // to 3.3 times them, and together 42 to 68 % where it is 6.5 times (decisions 498 and 505): a call
 // has to be worth the two four times.
 [[nodiscard]] inline bool joint_prompts_pay(std::uint64_t copy_ns, std::uint64_t call_ns) noexcept {
-    return interleave_detail::mul(copy_ns, 8) <= call_ns;
+    return interleave_detail::mul(copy_ns, 4) <= call_ns;
 }
+
+// And how many requests a server has to have for that. One alone has nobody to share with, and of
+// two the one that came first waits longer than the shared call saves.
+inline constexpr std::size_t kJointPromptRequests = 3;
 
 // The widest call that tells it, in tokens.
 inline constexpr std::uint32_t kShortPromptTokens = 256;
