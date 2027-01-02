@@ -38,11 +38,11 @@ enum class CopyRounds : std::uint8_t {
 // Whether the family's prefill calls join (ModelTraits::joined_prefill): one runs over the prompt's
 // execution boundaries and the captures of a turn. Elsewhere each of them ends a call, the
 // boundaries behind the last message too (a plan's tail calls). Not Qwen4, whose n-gram and indexer
-// states a call past a capture would have to leave twice, nor the families whose recurrent or
-// convolution states run in one piece a call (Nemotron-H, Inkling 2).
+// states a call past a capture would have to leave twice, nor Inkling 2, whose convolution states
+// run in one piece a call (nor NemoChonk: joins_prefill).
 [[nodiscard]] constexpr bool family_joins_prefill(StateFamily family) noexcept {
     return family == StateFamily::Qwen35 || family == StateFamily::DenseDecoder ||
-           family == StateFamily::Gemma4;
+           family == StateFamily::Gemma4 || family == StateFamily::NemotronH;
 }
 
 // Whether the attention of the family's prefill gives a token the same bytes in a call of any width
@@ -141,5 +141,12 @@ struct StateShape {
 
     friend bool operator==(const StateShape&, const StateShape&) = default;
 };
+
+// The same of a model: not NemoChonk, which shares Nemotron-H's family and whose recurrence and
+// indexer run in one piece a call.
+[[nodiscard]] constexpr bool joins_prefill(const StateShape& shape) noexcept {
+    return family_joins_prefill(shape.family) &&
+           (shape.family != StateFamily::NemotronH || shape.indexer_width == 0);
+}
 
 } // namespace ninferno::models
