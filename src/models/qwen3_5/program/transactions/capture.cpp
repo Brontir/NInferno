@@ -420,12 +420,12 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
                         permit_shared_publication, waiting_admissions);
     if (!pressure && assessment.implementation->anchor_goes_first) {
         SequenceState& owner = active_sequence(ContractAccess::lane(offer).value);
-        const auto anchor    = std::find_if(
-            owner.long_anchors.begin(), owner.long_anchors.end(),
-            [&](const LongAnchorCheckpoint& item) {
-                return item.frontier == private_replacement->frontier &&
-                       item.ordinal == private_replacement->ordinal;
-            });
+        const auto anchor =
+            std::find_if(owner.long_anchors.begin(), owner.long_anchors.end(),
+                         [&](const LongAnchorCheckpoint& item) {
+                             return item.frontier == private_replacement->frontier &&
+                                    item.ordinal == private_replacement->ordinal;
+                         });
         (void)release_checkpoint_reference(anchor->state);
         owner.long_anchors.erase(anchor);
         private_replacement.reset();
