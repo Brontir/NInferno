@@ -283,7 +283,7 @@ constexpr int kMmaKeys     = 64;
 constexpr int kMmaKeyTiles = 8;
 constexpr int kMmaStride   = kDim + 8; // BF16 values a staged row: 68 words, conflict-free reads
 
-template <int FixedHeads, int RowTiles, int Tiles = kMmaKeyTiles>
+template <int FixedHeads, int RowTiles, int Tiles = kMmaKeyTiles, bool StagePair = false>
 __global__ __launch_bounds__(128) void score_mma_kernel(
     const __nv_bfloat16* q, const __nv_bfloat16* head_weights, float weight_scale, int head_count,
     const std::int32_t* positions, int width, int column0, int row_columns, int groups,
@@ -291,7 +291,11 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     const int heads    = FixedHeads ? FixedHeads : head_count;
     constexpr int Rows = 16 * RowTiles;
     constexpr int Keys = kMmaKeys * RowTiles / 4; // of a warp
-    __shared__ __align__(16) __nv_bfloat16 sa[Rows * kMmaStride];
+    // A partitioned query panel is shorter than a key page. Use
+    // a full page here when the panel becomes the other key buffer.
+    constexpr bool Pipeline = NINFERNO_HAS_CP_ASYNC && (FixedHeads == 4 || FixedHeads == 8) &&
+                              (RowTiles == 4 || StagePair);
+    __shared__ __align__(16) __nv_bfloat16 sa[(Pipeline ? kMmaKeys : Rows) * kMmaStride];
     __shared__ __align__(16) __nv_bfloat16 sb[kMmaKeys * kMmaStride];
     __shared__ float sw[kMmaRows];
     __shared__ int s_n[kMmaRows];
@@ -345,11 +349,9 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     }
     const int row0 = warp % RowTiles * 16;
     const int key0 = warp / RowTiles * Keys;
-    // A wide panel holds 64 query rows, exactly the size of one key page.
+    // The widened storage holds 64 rows, exactly the size of one key page.
     // Once each warp has read its query fragments, use that storage as the
     // other side of a two-page key pipeline.
-    constexpr bool Pipeline =
-        NINFERNO_HAS_CP_ASYNC && RowTiles == 4 && (FixedHeads == 4 || FixedHeads == 8);
     static_assert(kMmaKeys == (1 << kGemma4PageTokensLog2));
     const auto issue = [&](int s0, __nv_bfloat16* dst) {
         const auto* start = row_at(keys, a, binding, s0, kDim);
@@ -412,8 +414,8 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
                 for (int n = 0; n < Keys / 8; n += 2) {
                     unsigned bf[4];
                     const auto* ptr = current +
-                                      (n * 8 + (lane & 7) + 8 * (lane >> 4)) * kMmaStride + k +
-                                      (lane & 8);
+                                      (key0 + n * 8 + (lane & 7) + 8 * (lane >> 4)) * kMmaStride +
+                                      k + (lane & 8);
                     ldmatrix_x4(bf[0], bf[1], bf[2], bf[3], smem_addr(ptr));
 #pragma unroll
                     for (int pair = 0; pair < 2; pair++) {
@@ -1364,6 +1366,20 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
                     score  = score_mma_kernel<4, 2, 2>;
                 }
             }
+#if NINFERNO_HAS_CP_ASYNC
+            // Two key pages use 34 KiB. Keep at most two such CTAs
+            // per SM. An expanded two-page grid retains its old kernel.
+            const auto full   = (max_keys - 1) / (kMmaKeys * kMmaKeyTiles) + 1;
+            const auto blocks = static_cast<std::int64_t>(full) * grid.y;
+            if (max_keys > top_k && grid.x == full && blocks > sms && blocks <= 2LL * sms) {
+                if (heads == 4 && row_columns <= 4)
+                    score = score_mma_kernel<4, 1, 8, true>;
+                else if (heads == 4 && row_columns <= 8)
+                    score = score_mma_kernel<4, 2, 8, true>;
+                else if (heads == 8 && row_columns <= 2)
+                    score = score_mma_kernel<8, 1, 8, true>;
+            }
+#endif
             score<<<grid, 128, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(q.data),
                 static_cast<const __nv_bfloat16*>(head_weights.data), weight_scale, heads,

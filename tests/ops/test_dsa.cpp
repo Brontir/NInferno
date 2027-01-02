@@ -585,6 +585,10 @@ int main(int argc, char** argv) {
     run_case(4096, 3, 2048, 151U);
     run_case(8192, 2, 2048, 157U);
     run_case(8193, 2, 2048, 163U, false, kHq, true);
+    // Two 16-row panels and a partial final page, for the pair
+    // of key buffers on devices in the resident two-CTA band.
+    run_case(13057, 5, 2048, 561U, false, kHq, false, 4);
+    run_case(21913, 1, 2048, 562U, false, kHq, true, 8);
     run_case(24000, 2, 2048, 33U); // a column's scores over several blocks
     run_case(9000, 6, 2048, 34U);  // a panel of 32 query rows, partly full and full
     run_case(9000, 8, 2048, 35U);
