@@ -1,0 +1,1 @@
+Build from the branch using the include paths and linked files listed in build.sh. Generate the same registry headers and GPU facts as the normal project configuration, place them in the include path, and pass the SM suffix as $1. The standalone build used the repository JSON as a raw string in the project template and the bundled nlohmann header.
