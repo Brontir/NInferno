@@ -607,7 +607,7 @@ std::size_t nemochonk_call_bytes(const Model& model, std::int32_t tokens) {
 std::size_t nemochonk_side_bytes(const Model& model, std::int32_t tokens) {
     const Config& c      = model.config();
     const std::int64_t h = c.hidden_size, t = tokens;
-    std::size_t side     = 0;
+    std::size_t side = 0;
     for (const auto& layer : model.weights().layers) {
         if (layer.shortcut) {
             side = std::max(side, shortcut_routed_bytes(c, *layer.shortcut, tokens) + 256);
