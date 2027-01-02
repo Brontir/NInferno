@@ -1,0 +1,209 @@
+--- a/src/ops/kernel/token_logprobs.cuh
++++ b/src/ops/kernel/token_logprobs.cuh
+@@ -14,6 +14,7 @@
+ #include <math_constants.h>
+ 
+ #include <cstdint>
++#include <type_traits>
+ 
+ namespace ninferno::ops {
+ 
+@@ -95,16 +96,11 @@
+ // Each thread visits ids in increasing order. Keep the first maximum
+ // even when all live values map to minus infinity. Inactive stripes have
+ // first_id >= token_domain and cannot lower the initial bound.
+-__device__ __noinline__ void logprob_single(const __nv_bfloat16* x, int token_domain,
+-                                            const int* sampled, TokenLogprobs* out, int row,
+-                                            float* warp_m, float* warp_s, int& best,
+-                                            bool identify) {
+-    const int lane = threadIdx.x & 31;
+-    const int warp = threadIdx.x >> 5;
+-    int first_id   = threadIdx.x;
+-    float m        = -CUDART_INF_F;
+-    float s        = 0.0f;
+-    if (threadIdx.x == 0) best = token_domain;
++__device__ __forceinline__ void logprob_lane(const __nv_bfloat16* x, int token_domain, int first,
++                                             float& m, float& s, int& first_id) {
++    first_id = first;
++    m        = -CUDART_INF_F;
++    s        = 0.0f;
+     // The running maximum does not depend on the sum. Issue independent
+     // loads, then form all eight prefix maxima before the ordered additions.
+     constexpr int width = 8;
+@@ -115,7 +111,7 @@
+         s                  = rises ? s * weight + 1.0F : s + weight;
+         first_id           = rises ? id : first_id;
+     };
+-    int id = threadIdx.x;
++    int id = first;
+     for (; id + (width - 1) * kLogprobBlock < token_domain; id += width * kLogprobBlock) {
+         float values[width], previous[width];
+ #pragma unroll
+@@ -132,6 +128,18 @@
+         add(value, m, id);
+         m = fmaxf(m, value);
+     }
++}
++
++__device__ __noinline__ void logprob_single(const __nv_bfloat16* x, int token_domain,
++                                            const int* sampled, TokenLogprobs* out, int row,
++                                            float* warp_m, float* warp_s, int& best,
++                                            bool identify) {
++    const int lane = threadIdx.x & 31;
++    const int warp = threadIdx.x >> 5;
++    float m, s;
++    int first_id;
++    if (threadIdx.x == 0) best = token_domain;
++    logprob_lane(x, token_domain, threadIdx.x, m, s, first_id);
+     const float local_max = m;
+     for (int offset = 16; offset > 0; offset >>= 1) {
+         logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, offset),
+@@ -172,6 +180,85 @@
+     }
+ }
+ 
++// The original first cross-warp offsets are 16 and 8. Therefore warp
++// indices with the same low three bits can finish both in one block.
++inline constexpr int kLogprobGroups = 8;
++static_assert(kLogprobBlock == 32 * 32 && kMaximumTopLogprobs > 2 * kLogprobGroups);
++
++__global__ void logprob_groups(const __nv_bfloat16* logits, int pitch, int domain,
++                               TokenLogprobs* out) {
++    __shared__ float maxima[4], sums[4];
++    __shared__ int best;
++    const int row = blockIdx.y, group = blockIdx.x;
++    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
++    const int first = (group + warp * kLogprobGroups) * 32 + lane;
++    const auto* x   = logits + static_cast<std::int64_t>(row) * pitch;
++    if (threadIdx.x == 0) best = domain;
++    int first_id;
++    float m, s;
++    logprob_lane(x, domain, first, m, s, first_id);
++    const float local = m;
++    for (int offset = 16; offset; offset >>= 1) {
++        logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, offset),
++                      __shfl_down_sync(0xffffffffu, s, offset));
++    }
++    if (lane == 0) {
++        maxima[warp] = m;
++        sums[warp]   = s;
++    }
++    __syncthreads();
++    if (warp == 0) {
++        m = maxima[lane % 4];
++        s = sums[lane % 4];
++        for (int offset = 2; offset; offset >>= 1) {
++            logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, offset),
++                          __shfl_down_sync(0xffffffffu, s, offset));
++        }
++    }
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        maxima[0] = m;
++        // Only slots below count are output. Slot zero is reserved.
++        out[row].values[1 + 2 * group] = m;
++        out[row].values[2 + 2 * group] = s;
++    }
++    __syncthreads();
++    if (local == maxima[0]) atomicMin(&best, first_id);
++    __syncthreads();
++    if (threadIdx.x == 0) out[row].ids[1 + group] = best;
++}
++
++__global__ void logprob_join(const __nv_bfloat16* logits, int pitch, int domain, const int* sampled,
++                             bool identify, TokenLogprobs* out) {
++    const int row = blockIdx.x, lane = threadIdx.x;
++    auto& result = out[row];
++    float m = -CUDART_INF_F, s = 0.0F;
++    int best = domain;
++    if (lane < kLogprobGroups) {
++        m                           = result.values[1 + 2 * lane];
++        s                           = result.values[2 + 2 * lane];
++        best                        = result.ids[1 + lane];
++        result.values[1 + 2 * lane] = result.values[2 + 2 * lane] = 0.0f;
++        result.ids[1 + lane]                                      = 0;
++    }
++    for (int offset = kLogprobGroups / 2; offset; offset >>= 1) {
++        const float other = __shfl_down_sync(0xffffffffu, m, offset);
++        const int id      = __shfl_down_sync(0xffffffffu, best, offset);
++        if (other > m || (other == m && id < best)) best = id;
++        logprob_merge(m, s, other, __shfl_down_sync(0xffffffffu, s, offset));
++    }
++    if (lane != 0) return;
++    const auto* x     = logits + static_cast<std::int64_t>(row) * pitch;
++    const float total = m + logf(s);
++    const int token   = sampled[row];
++    result.sampled = token >= 0 && token < domain ? logprob_value(x[token]) - total : -CUDART_INF_F;
++    result.count   = identify ? 1 : 0;
++    if (identify) {
++        result.ids[0]    = best;
++        result.values[0] = logprob_value(x[best]) - total;
++    }
++}
++
+ // Each thread owns every 1024th id. The low ten bits need no storage while
+ // a key stays in that thread. Restore them before comparing different lanes.
+ __device__ __forceinline__ unsigned long long logprob_restore(unsigned part) {
+@@ -186,16 +273,27 @@
+     if ((threadIdx.x & 31u) == 0) atomicMax(high, key);
+ }
+ 
++template <class Request>
+ __launch_bounds__(kLogprobBlock) __global__
+     void token_logprobs_kernel(const __nv_bfloat16* logits, std::int32_t physical_rows,
+                                std::int32_t token_domain, const std::int32_t* sampled,
+-                               const SamplingConfig* configs, std::int32_t alternatives,
+-                               TokenLogprobs* out) {
+-    const int row  = static_cast<int>(blockIdx.x);
+-    const int want = configs != nullptr ? configs[row].logprobs : alternatives;
+-    if (want < 0) { return; }
+-    const int top              = min(min(want, kMaximumTopLogprobs), token_domain);
+-    const __nv_bfloat16* x     = logits + static_cast<std::int64_t>(row) * physical_rows;
++                               const SamplingConfig* configs, Request request, TokenLogprobs* out) {
++    int row    = static_cast<int>(blockIdx.x);
++    int column = row;
++    int want;
++    if constexpr (std::is_same_v<Request, TokenLogprobWindow>) {
++        const auto entry = request.requests[blockIdx.y];
++        if (row >= entry.produced) return;
++        const int base = static_cast<int>(blockIdx.y * gridDim.x);
++        column         = base + (row == entry.produced - 1 ? entry.last_column : row);
++        row += base;
++        want = entry.alternatives;
++    } else {
++        want = configs != nullptr ? configs[row].logprobs : request;
++    }
++    if (want < 0) return;
++    const int top                = min(min(want, kMaximumTopLogprobs), token_domain);
++    const auto* x                = logits + static_cast<std::int64_t>(column) * physical_rows;
+     const int lane             = static_cast<int>(threadIdx.x & 31u);
+     const int warp             = static_cast<int>(threadIdx.x >> 5);
+     constexpr int kBinsPerThread = kLogprobBins / kLogprobBlock;
+--- a/include/ninferno/ops/sampling.h
++++ b/include/ninferno/ops/sampling.h
+@@ -161,6 +161,25 @@
+ void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
+                     std::int32_t alternatives, TokenLogprobs* out, cudaStream_t stream);
+ 
++// Flat [width * count] output, one row per request. Positions before
++// produced - 1 use their own column. The terminal token uses last_column,
++// which can be a side draft. Negative alternatives skip a request.
++struct TokenLogprobWindow {
++    static constexpr int kCapacity = 8;
++
++    struct Request {
++        std::int32_t produced;
++        std::int32_t last_column;
++        std::int32_t alternatives;
++    };
++
++    Request requests[kCapacity];
++    std::int32_t count;
++};
++
++void token_logprobs(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
++                    const TokenLogprobWindow& window, TokenLogprobs* out, cudaStream_t stream);
++
+ // Adds every id in the contiguous non-empty I32 token_ids vector to the contiguous I32
+ // [token_domain] committed count array. IDs must be in [0,token_domain).
+ void increment_token_counts(const Tensor& token_ids, Tensor& token_counts, cudaStream_t stream);
