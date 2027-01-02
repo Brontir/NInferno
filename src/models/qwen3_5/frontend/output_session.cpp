@@ -1127,10 +1127,6 @@ runtime::OutputDecision OutputSession::preview_terminal(FinishReason reason) {
     return runtime::OutputDecision{.accepted_tokens = 0, .finish_reason = reason};
 }
 
-void OutputSession::discard_preview() noexcept {
-    if (impl_ != nullptr) { impl_->preview_ready = false; }
-}
-
 PublishedOutput OutputSession::commit_preview() {
     if (impl_ == nullptr || !impl_->preview_ready) { std::terminate(); }
     using std::swap;
