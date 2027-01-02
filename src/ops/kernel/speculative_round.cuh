@@ -288,7 +288,34 @@ __device__ __forceinline__ void speculative_sparse_warp_accept(
             const float earlier = __shfl_up_sync(0xffffffffU, cdf, offset);
             if (lane >= offset) cdf += earlier;
         }
-        const float mass = __shfl_sync(0xffffffffU, cdf, 31);
+        // A target distribution can retain 64 alternatives. Preserve
+        // the original lower scan, then offset the upper one by its mass.
+        static_assert(kSamplerCandidateCap == 64);
+        float mass         = __shfl_sync(0xffffffffU, cdf, 31);
+        float upper_weight = 0.0F, upper_cdf = 0.0F;
+        int upper_token = 0;
+        if (n > 32) {
+            if (lane + 32 < n) {
+                const int at = sampling_dist_offset(a, lane + 32);
+                upper_token  = workspace.dist_idx[at];
+                upper_weight = workspace.dist_prob[at];
+                if (a < extent) {
+                    const int q_at = (row * k + a) * kSparseSpeculativeCandidates;
+                    upper_weight   = fmaxf(
+                        upper_weight - speculative_sparse_probability(
+                                           candidate_ids + q_at, proposal_q + q_at, upper_token),
+                        0.0F);
+                }
+            }
+            upper_cdf = upper_weight;
+#pragma unroll
+            for (int offset = 1; offset < 32; offset *= 2) {
+                const float earlier = __shfl_up_sync(0xffffffffU, upper_cdf, offset);
+                if (lane >= offset) upper_cdf += earlier;
+            }
+            upper_cdf += mass;
+            mass = __shfl_sync(0xffffffffU, upper_cdf, 31);
+        }
         const int purpose =
             a < extent ? kSamplePurposeSpeculativeCorrection : kSamplePurposeSpeculativeBonus;
         const float u           = sampling_uniform(cfg.seed, old_length + a + 1, purpose, 0);
@@ -296,11 +323,17 @@ __device__ __forceinline__ void speculative_sparse_warp_accept(
         const unsigned positive = __ballot_sync(0xffffffffU, lane < n && weight > 0.0f);
         const unsigned candidates =
             __ballot_sync(0xffffffffU, lane < n && weight > 0.0f && goal < cdf);
-        const int selected = !(mass > 0.0f) ? 0
-                             : candidates   ? __ffs(candidates) - 1
-                             : positive     ? 31 - __clz(positive)
-                                            : 0;
-        terminal           = __shfl_sync(0xffffffffU, token, selected);
+        int selected = !(mass > 0.0f) ? 0
+                       : candidates   ? __ffs(candidates) - 1
+                       : positive     ? 31 - __clz(positive)
+                                      : 0;
+        if (n > 32 && !candidates && mass > 0.0F) {
+            const unsigned live = __ballot_sync(0xffffffffU, upper_weight > 0.0F);
+            const unsigned hits =
+                __ballot_sync(0xffffffffU, upper_weight > 0.0F && goal < upper_cdf);
+            if (live) selected = 32 + (hits ? __ffs(hits) - 1 : 31 - __clz(live));
+        }
+        terminal = __shfl_sync(0xffffffffU, selected < 32 ? token : upper_token, selected & 31);
     }
     speculative_sparse_warp_store(drafts, k, row, a, terminal, lengths, anchors, licensed_tokens,
                                   licensed_counts, accepted);
