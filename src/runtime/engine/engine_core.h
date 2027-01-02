@@ -1316,6 +1316,9 @@ private:
         std::array<FinishReason, kMaximumConcurrency> finish_reasons{};
         std::array<ContinuationAction, kMaximumConcurrency> continuations{};
         std::array<std::size_t, kMaximumConcurrency> generated_sizes{};
+        // The end of an answer whose grammar leaves no choice (RequestConstraint::dictated_end):
+        // behind the tokens that the Program commits, and no step computes it.
+        std::array<std::vector<TokenId>, kMaximumConcurrency> dictated{};
         // A released row commits nothing and leaves the Program: a cancelled one finishes as
         // Cancelled, a faulted one (its round computed a NaN or an infinity) fails.
         enum class RowRelease : std::uint8_t { None, Cancelled, Faulted };
@@ -1381,23 +1384,44 @@ private:
                     decisions[row] = kReleasedRow;
                     continue;
                 }
+                const std::uint32_t remaining = request->budget->remaining();
+                std::vector<TokenId> ending; // the row's tokens with the dictated ones
+                if (request->constraint && remaining > count &&
+                    request->options.execution.sampling.logprobs < 0) {
+                    dictated[row] =
+                        request->constraint->dictated_end(row_tokens, remaining - count);
+                    if (!dictated[row].empty()) {
+                        ending.assign(row_tokens.begin(), row_tokens.end());
+                        ending.insert(ending.end(), dictated[row].begin(), dictated[row].end());
+                    }
+                }
+                const std::span<const TokenId> offered =
+                    ending.empty() ? row_tokens : std::span<const TokenId>(ending);
                 OutputDecision decision;
                 if (!read_output(*request, [&] {
-                        decision =
-                            request->output.preview_model(row_tokens, request->budget->remaining(),
-                                                          request->budget->limit_reason());
+                        decision = request->output.preview_model(offered, remaining,
+                                                                 request->budget->limit_reason());
                     })) {
                     releases[row]  = RowRelease::Faulted;
                     decisions[row] = kReleasedRow;
                     continue;
                 }
-                if (decision.accepted_tokens == 0 || decision.accepted_tokens > count ||
-                    (!decision.finished() && decision.accepted_tokens != count) ||
+                if (decision.accepted_tokens == 0 || decision.accepted_tokens > offered.size() ||
+                    (!decision.finished() &&
+                     (decision.accepted_tokens != count || !ending.empty())) ||
                     (decision.finished() && decision.continuation != ContinuationAction::Decode) ||
                     (decision.prefix_execution_split_after &&
                      (*decision.prefix_execution_split_after == 0 ||
                       *decision.prefix_execution_split_after > decision.accepted_tokens))) {
                     throw std::logic_error("output policy returned an invalid licensed prefix");
+                }
+                // A stop string may end the answer before the dictated tokens do.
+                dictated[row].resize(decision.accepted_tokens > count
+                                         ? decision.accepted_tokens - count
+                                         : 0);
+                decision.accepted_tokens = std::min(decision.accepted_tokens, count);
+                if (decision.prefix_execution_split_after > count) {
+                    decision.prefix_execution_split_after.reset();
                 }
                 decisions[row] = CommitDecision{
                     .accepted_tokens              = decision.accepted_tokens,
@@ -1420,13 +1444,16 @@ private:
                 if (accepted == 0) { continue; }
                 const auto& request = slots_[lane_indices[row]];
                 if (request->generated.size() > request->generated.capacity() ||
-                    accepted > request->generated.capacity() - request->generated.size()) {
+                    accepted + dictated[row].size() >
+                        request->generated.capacity() - request->generated.size()) {
                     throw std::logic_error("admission did not reserve generated-token capacity");
                 }
                 const auto first = pending.tokens().begin() +
                                    static_cast<std::ptrdiff_t>(row * pending.row_stride());
                 request->generated.insert(request->generated.end(), first,
                                           first + static_cast<std::ptrdiff_t>(accepted));
+                request->generated.insert(request->generated.end(), dictated[row].begin(),
+                                          dictated[row].end());
                 if (request->options.execution.sampling.logprobs >= 0) {
                     append_logprobs(
                         *request,
@@ -1523,7 +1550,9 @@ private:
                     }
                     continue;
                 }
-                const std::uint32_t accepted = decisions[row].accepted_tokens;
+                const std::uint32_t accepted =
+                    decisions[row].accepted_tokens +
+                    static_cast<std::uint32_t>(dictated[row].size());
                 request->budget->commit(accepted);
                 if (decode_round) { Scheduling::consume_service_work(*request, accepted); }
                 // The constraint advances only along the committed prefix: rejected drafts

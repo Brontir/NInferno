@@ -1936,6 +1936,64 @@ void dictated_drafts_contract() {
     check(silent.dictate({}, chain).length == 0, "dictated drafts: none without a tokenizer");
 }
 
+// The rest of an answer behind which the grammar leaves no choice (RequestConstraint::dictated_end).
+void dictated_end_contract() {
+    GrammarVocabulary words = vocabulary();
+    words.encode            = [](std::string_view text) { return bytes_of(text); };
+    const ConstraintCompiler compiler(words);
+    // `text` and the stop token, as the grammar ends the answer behind `written` and the round's
+    // `sampled`; "-" where it leaves a choice.
+    const auto ending = [&](const OutputConstraintSpec& spec, std::string_view written,
+                            std::string_view sampled, std::size_t most = 64) {
+        RequestConstraint request(compiler.compile(spec), false);
+        request.commit(bytes_of(written));
+        const auto round                = bytes_of(sampled);
+        const std::vector<TokenId> tail = request.dictated_end(round, most);
+        check(request.dictated_end(round, most) == tail && !request.violated(),
+              "dictated end: the request stays where it was");
+        request.commit(round);
+        if (tail.empty()) { return std::string("-"); }
+        check(tail.back() == kImEnd, "dictated end: the stop token is the last");
+        check(request.dictated_end({}, most) == tail, "dictated end: the same after the commit");
+        request.commit(tail);
+        check(!request.violated() && request.stats().complete,
+              "dictated end: the grammar admits it and is complete");
+        std::string text;
+        for (const TokenId token : std::span(tail).first(tail.size() - 1)) {
+            text.push_back(static_cast<char>(token));
+        }
+        return text;
+    };
+    OutputConstraintSpec choice;
+    choice.kind    = OutputConstraintKind::Choice;
+    choice.choices = {"billing", "bill", "network", "sales"};
+    check(ending(choice, "", "n") == "etwork", "dictated end: one choice is left");
+    check(ending(choice, "net", "work").empty(), "dictated end: nothing but the stop token");
+    check(ending(choice, "", "b") == "-", "dictated end: two choices are left");
+    check(ending(choice, "", "bill") == "-", "dictated end: a choice that could go on");
+    check(ending(choice, "bill", "i") == "ng", "dictated end: the longer of the two");
+    check(ending(choice, "", "") == "-", "dictated end: before the first token");
+    check(ending(choice, "", "n", 7) == "etwork", "dictated end: just room enough");
+    check(ending(choice, "", "n", 6) == "-", "dictated end: no room for the stop token");
+    OutputConstraintSpec regex;
+    regex.kind       = OutputConstraintKind::Regex;
+    regex.definition = "[0-9]{1,3}";
+    check(ending(regex, "1", "2") == "-", "dictated end: one more digit may come");
+    check(ending(regex, "12", "3").empty(), "dictated end: no more digits");
+    const Json schema = {{"type", "object"},
+                         {"properties",
+                          {{"group", {{"type", "string"}, {"enum", {"sales", "network"}}}},
+                           {"note", {{"type", "string"}}}}},
+                         {"required", {"group", "note"}},
+                         {"additionalProperties", false}};
+    check(ending(schema_spec(schema, true), "{\"group\":\"sales\",\"note\":\"ok", "\"") == "}",
+          "dictated end: the last brace");
+    check(ending(schema_spec(schema, true), "{\"group\":\"", "s") == "-",
+          "dictated end: a text of the model's own follows");
+    RequestConstraint silent(ConstraintCompiler(vocabulary()).compile(choice), false);
+    check(silent.dictated_end(bytes_of("n"), 64).empty(), "dictated end: none without a tokenizer");
+}
+
 // A mask kept from an earlier place (TokenMaskMemo of the bundled xgrammar) is the one that place
 // would compute: at every step of a second walk, by another request, each token of the vocabulary
 // is in the mask exactly where the matcher accepts it.
@@ -2016,6 +2074,7 @@ int main() {
     speculative_rows_contract(compiler);
     character_choices_contract(compiler);
     dictated_drafts_contract();
+    dictated_end_contract();
     kept_masks_contract();
     reasoning_gate_contract(compiler);
     self_opened_reasoning_contract();

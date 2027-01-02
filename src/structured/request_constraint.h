@@ -135,6 +135,13 @@ public:
     [[nodiscard]] DictatedChain dictate(std::span<const TokenId> drafts,
                                         std::span<TokenId> chain) noexcept;
 
+    // The rest of the output, its stop token last, where the grammar leaves no choice behind
+    // `sampled` (the round's tokens, not committed yet): one text, and then nothing but the end.
+    // Whatever the model computed, its masks would admit this alone. Empty where there is a choice
+    // or where it takes more than `most` tokens; dictates()'s conditions hold here too.
+    [[nodiscard]] std::vector<TokenId> dictated_end(std::span<const TokenId> sampled,
+                                                    std::size_t most) noexcept;
+
     // Advances with tokens the Engine committed to the sequence (model-sampled or injected).
     void commit(std::span<const TokenId> tokens) noexcept;
 
@@ -196,6 +203,8 @@ private:
     // The dictated bytes from here on, joints among them, and `forced` first.
     [[nodiscard]] std::string dictated_text(std::string text, std::string forced,
                                             std::size_t bytes);
+    // Whether the grammar admits stop tokens and nothing else.
+    [[nodiscard]] bool only_stops(ConstraintMatcher& matcher);
     // The grammar restarts after a reasoning section the model opened.
     void reopen(Track& track);
     void violate(std::string reason) noexcept;
