@@ -1129,6 +1129,42 @@ __global__ __launch_bounds__(kAttnDim) void combine_kernel(const float* partial,
     }
 }
 
+// Multiple heads at intermediate query widths. Each pair of output
+// features can issue all of its loads before the coefficient chain.
+// The producer writes a full pair even for an empty split. Suppress
+// its arithmetic here, retaining the merge order of combine_kernel.
+template <int Max>
+__global__ __launch_bounds__(128) void combine_local_kernel(const float* partial, int splits,
+                                                            int heads, __nv_bfloat16* out) {
+    constexpr int pairs = (kAttnDim + 2) / 2;
+    const int t = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
+    const auto* row =
+        reinterpret_cast<const float2*>(partial) + (std::int64_t(t) * splits * heads + h) * pairs;
+    float2 stats[Max], vals[Max];
+    float m = -INFINITY;
+#pragma unroll
+    for (int r = 0; r < Max; ++r) {
+        if (r < splits) {
+            stats[r] = row[r * heads * pairs];
+            vals[r]  = row[r * heads * pairs + 1 + d];
+            m        = fmaxf(m, stats[r].x);
+        }
+    }
+    float l = 0.f, x = 0.f, y = 0.f;
+#pragma unroll
+    for (int r = 0; r < Max; ++r) {
+        if (r < splits && stats[r].x != -INFINITY) {
+            const float w = __expf(stats[r].x - m);
+            l += stats[r].y * w;
+            x += vals[r].x * w;
+            y += vals[r].y * w;
+        }
+    }
+    auto* dst = out + (std::int64_t(t) * heads + h) * kAttnDim + 2 * d;
+    dst[0]    = __float2bfloat16(l > 0 ? x / l : 0.f);
+    dst[1]    = __float2bfloat16(l > 0 ? y / l : 0.f);
+}
+
 // Sixteen partials fit in half a warp. The producer stores a float pair per
 // lane even in an empty split, and both the record and its pitch are pair-aligned.
 __global__ __launch_bounds__(128) void combine_sixteen_kernel(const float* partial, int heads,
@@ -1491,6 +1527,16 @@ void dsa_sparse_attention(const Tensor& q, const Gemma4KvLayer& kv, std::int32_t
         if (splits == 16 && heads > 1) {
             combine_sixteen_kernel<<<dim3(t, heads), 128, 0, stream>>>(
                 partial, heads, static_cast<__nv_bfloat16*>(out.data));
+            CUDA_CHECK(cudaGetLastError());
+            return;
+        }
+        if (heads > 1 && (reinterpret_cast<std::uintptr_t>(partial) & 7u) == 0) {
+            const auto fold = splits <= 2   ? combine_local_kernel<2>
+                              : splits <= 4 ? combine_local_kernel<4>
+                              : splits <= 8 ? combine_local_kernel<8>
+                                            : combine_local_kernel<15>;
+            fold<<<dim3(t, heads), 128, 0, stream>>>(partial, splits, heads,
+                                                     static_cast<__nv_bfloat16*>(out.data));
             CUDA_CHECK(cudaGetLastError());
             return;
         }
