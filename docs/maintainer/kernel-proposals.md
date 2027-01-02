@@ -928,6 +928,29 @@ The materialized Qwen residual is 0.70x at worst when mapped to a narrow grid an
 
 Measured against 4f786813b on generated inputs. All / 10.119 / 7.069 / 1.431× / 1652/2082 / 109 / 0.911× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). The screen explored streams together and separately at several CTA sizes. In an early in-place check the host readback overwrote the next input. Resetting from a separate immutable host copy fixed the comparison. Discarded that run. Small grids lost as much as 30% without the occupancy guard. At large widths the new path can also become bandwidth limited, notably on Ampere. The operator runs once at the PLE boundary. The benchmark uses the FP32 specialization in isolation.
 
+### Retain continuation checkpoints and check the sampled rows in one prefill grid
+
+After joint prefill, separate copies keep the new sequence tails and possibly the hidden at one or two future capture stops. A separate finite check scans the packed head output of only the finalizing rows. Tile both tasks in one grid, from their distinct inputs. Expect at least 3x on batches of four or more including captures and 1.05x over all cases. Preserve partial batches, separate head faults, guard words and the debug injection path. Measure with the current tiled finite kernel on mapped status. Keep feature transfers separate.
+
+Check all payloads and gaps on a random destination permutation. Before timing finite inputs, inject infinities and NaNs at both ends of alternating head rows and verify mapped statuses after synchronization, including unexamined rows. The key is hidden width, sequence count, layout (0 no future stops, 1 one per row, 2 two per row for up to four rows), and finishing count. The synthetic grid varies retained and checked counts independently to stress the primitive. Some combinations need more capture slots than a given engine plan has.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 18.827 | 2.018 | 9.335× | 630/630 | 0 | 2.105× |
+| RTX 3080 | 14.595 | 2.212 | 6.595× | 630/630 | 0 | 1.457× |
+| RTX 4060 Ti | 28.423 | 2.687 | 10.445× | 630/630 | 0 | 2.360× |
+| RTX 5080 | 30.745 | 3.100 | 9.932× | 630/630 | 0 | 2.271× |
+| RTX 5090 | 28.845 | 2.957 | 9.766× | 630/630 | 0 | 2.277× |
+| All | 23.340 | 2.560 | 9.099× | 3150/3150 | 0 | 1.457× |
+
+All rows, layouts and completion counts on the confirmation grid.
+
+CUDA 12.8.93. Isolated operators from `5860d1f0203847c7fbde28cd0f57d7e5bf802da5` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. Eager stream events bracket a batch of repeated calls, including any device idle bubbles due to submission. The buffers are warm. Timings use finite head values. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 887949 and 11 pairs. The lowest primary ratio is on RTX 3080 at `1024-2-0-0`.
+
+On at least four sequences, 28.645 to 2.563 µs, 11.153×, 2250/2250 at 1.05× or better, 0 slower, minimum 2.921×. Without future checkpoints, 14.199 to 2.543 µs, 5.571×, 1050/1050 at 1.05× or better, 0 slower, minimum 1.457×. The baseline uses the existing tiled finite checker and mapped host memory. Time includes constructing the pointer list, the transfers and the numerical scan. It excludes common view validation, clearing the host flags, settling forks, copying features and transferring the sampler result. Repeated host types in the screen are retained. The standalone test first submitted three finishing rows with only two saved tails and correctly tripped the extent guard. The corrected test supplies the third tail and verifies it as well.
+
+The branch test `tests/models/qwen3_5/test_retain_prefill.cpp` passed as a standalone Linux CUDA executable linked with the production CUDA unit on RTX 3060, RTX 3080, RTX 4060 Ti, RTX 4070 Ti. Additional passes on RTX 5060 Ti, RTX 5080, RTX 5090.
+
 ### Unpack eight Q6 embedding codes with exact half pairs on bulk prefill
 
 - **Regime.** Native Q6 G64 FP16 embeddings in prefill with at least 2 MiB of BF16 writes.
