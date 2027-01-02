@@ -1207,9 +1207,9 @@ void test_shared_checkpoint() {
            "the second image takes both owners of the shared checkpoint");
 }
 
-// The catalog has no place for the request, though the device has room: one conversation goes, and
-// nothing besides it, not even what is worth nothing. The search ends once that is settled, long
-// before its first window does.
+// Neither the catalog nor the device has a place for the request: one conversation goes, and
+// nothing besides it, not even what is worth nothing and would make room on the device. The search
+// ends once that is settled, long before its first window does.
 void test_full_catalog() {
     Memory memory;
     for (std::uint32_t index = 0; index < 20; ++index) {
@@ -1222,8 +1222,8 @@ void test_full_catalog() {
         prefix.credited = false;
         memory.owners.push_back(prefix);
     }
-    memory.image_capacity = memory.images + 1;
-    memory.page_capacity  = memory.pages + 16;
+    memory.image_capacity = memory.images;
+    memory.page_capacity  = memory.pages;
     memory.needed_images  = 1;
     memory.needed_pages   = 10;
     memory.request        = rt::make_prefill_work(0, 640, 0, 0, kPrefillChunk);
