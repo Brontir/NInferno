@@ -407,8 +407,7 @@ void check_answered_before_tuner() {
 // Volta's BF16 verify keeps the register MMA (volta_bf16_route, DECISIONS 345, 395) as long as its
 // tiles are done before the copy and CUTLASS are, past 32 columns the small matrices':
 // eight columns a CTA, K over sixteen warps while its grid fits one wave of the SMs and over eight
-// beyond, sixteen columns where the call fills them. A prefill of the same width does too
-// (kVoltaHmmaMaxTokens, DECISIONS 496), but not under exact activations.
+// beyond, sixteen columns where the call fills them; a prefill of the same width does not.
 void check_volta_bf16_verify() {
     const RegretBoard* volta = nullptr;
     for (const RegretBoard& b : kRegretBoards) {
@@ -430,23 +429,16 @@ void check_volta_bf16_verify() {
             fail(at + ": " + (verify ? generic::route_name(verify->route) : "no route") + ", not " +
                  route);
         }
-        const auto prefill = [&, n = n, tokens = tokens] {
-            return generic::route_answer_query(d, QType::BF16, LinearPolicy::A16Only,
-                                               generic::Epilogue::Store, n, 2048, tokens, true);
-        };
-        if (const auto fast = prefill(); !fast || generic::route_name(fast->route) != route) {
-            fail(at + ": a prefill does not take the verify's route");
-        }
-        const ops::ScopedInvariantRoutes exact(true);
-        if (const auto kept = prefill(); kept && generic::route_name(kept->route) == route) {
-            fail(at + ": a prefill takes the verify's route under exact activations");
+        const auto prefill = generic::route_answer_query(
+            d, QType::BF16, LinearPolicy::A16Only, generic::Epilogue::Store, n, 2048, tokens, true);
+        if (prefill && generic::route_name(prefill->route) == route) {
+            fail(at + ": a prefill takes the verify's route");
         }
     }
     // Past that the tiled route has it, in a build that carries one (CUTLASS): a prefill's answer
-    // under exact activations tells.
+    // tells.
     for (const auto& [n, tokens] : {std::pair{2048, 64}, std::pair{8192, 48}, std::pair{128, 65}}) {
         const auto answer = [&, n = n, tokens = tokens](bool prefill) {
-            const ops::ScopedInvariantRoutes exact(prefill);
             return generic::route_answer_query(d, QType::BF16, LinearPolicy::A16Only,
                                                generic::Epilogue::Store, n, 2048, tokens, prefill);
         };
