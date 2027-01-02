@@ -6140,6 +6140,32 @@ The larger screen on RTX 3060, 4060 Ti and 5090 gave 33.133 to 23.553 µs, 1.407
 
 Outside the primary interval, 9.892 to 8.602 µs, 1.150×, 130/192 at 1.05× or better, 54 slower, minimum 0.826×.
 
+### Validate Qwen4 disk-stage hashes once per engram block
+
+- **Regime.** The Qwen4-35B-A3B disk table on an RTX 5090 host. This is host code only.
+  No gap-map GPU cell. In qwen4_engram.cpp at aeca5ceaa each of warm and gather_into
+  calls the single-column hash for every column.
+- **Law.** 16 heads and a trigram. A 256-column read validates 4096 head ranges and
+  constructs range diagnostics for each call. Check the descriptor just once, compute
+  the two n-gram mixes once per window and retain the same unsigned modulus per head.
+- **Prediction.** 0.08–0.33 of hash-only wall time at 16–4096 columns, tapering at
+  1–8. Exact rows including EOS, missing predecessors, powers of two and large ranges.
+  Require at least 1.05x aggregate on calls of 1–4096 columns. No I/O claim.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 8071, 30343. Host-only timing. Seed 8071 used AMD Ryzen 7 7800X3D, seed 30343 used AMD EPYC 7542, generated inputs, operation-level wall times in microseconds. Each host ran the same shape set with its own inputs.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 22.709 | 5.130 | 4.425 | 4.420 | 30/30 | 0 | 1.062 |
+| Seed 8071 | 15.318 | 2.296 | 6.664 | 6.657 | 15/15 | 0 | 1.062 |
+| Seed 30343 | 33.668 | 11.462 | 2.938 | 2.935 | 15/15 | 0 | 1.141 |
+| 16–4096 columns | 69.760 | 12.108 | 5.754 | 5.752 | 22/22 | 0 | 3.144 |
+| 2–8 columns | 1.461 | 0.545 | 2.677 | 2.674 | 6/6 | 0 | 1.717 |
+| One column | 0.371 | 0.337 | 1.110 | 1.101 | 2/2 | 0 | 1.062 |
+| Boundary controls | 22.758 | 5.214 | 4.359 | 4.357 | 120/120 | 0 | 1.053 |
+
+The 16–4096-column result took 0.174 of baseline, inside the predicted 0.08–0.33 range. A singleton has almost nothing to amortize. The two hosts differ markedly, so report both.
+
 ### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather

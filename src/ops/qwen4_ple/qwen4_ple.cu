@@ -1005,12 +1005,24 @@ void need_columns_bf16(const Tensor& t, int rows, int columns, const char* op, c
 
 } // namespace
 
-void qwen4_ple_hash_rows(const Qwen4PleHash& hash, const std::int32_t* context,
-                         std::int32_t* rows) {
+void qwen4_ple_hash_rows(const Qwen4PleHash& hash, const std::int32_t* context, std::int32_t* rows,
+                         std::int32_t columns) {
     check_hash(hash, "qwen4_ple_hash_rows");
-    long long ctx[kQwen4PleMaxNgram];
-    cut_window(hash, context, ctx);
-    for (int head = 0; head < hash.heads(); ++head) { rows[head] = head_row(hash, ctx, head); }
+    if (columns < 0) throw std::invalid_argument("qwen4_ple_hash_rows: negative column count");
+    for (int j = 0; j < columns; j++) {
+        long long ctx[kQwen4PleMaxNgram];
+        cut_window(hash, context, ctx);
+        // All heads of a given order use the same mixed window.
+        std::uint64_t mixed = std::uint64_t(ctx[0]) * hash.multipliers[0];
+        int head            = 0;
+        for (int i = 1; i < hash.ngram; i++) {
+            mixed ^= std::uint64_t(ctx[i]) * hash.multipliers[i];
+            for (int h = 0; h < hash.heads_per_ngram; ++h, ++head)
+                rows[head] = std::int32_t(mixed % hash.head_vocab[head] + hash.head_offsets[head]);
+        }
+        context += hash.ngram;
+        rows += hash.heads();
+    }
 }
 
 void qwen4_ple_rows(const Qwen4PleHash& hash, const Qwen4PleTokens& tokens, std::int32_t columns,
