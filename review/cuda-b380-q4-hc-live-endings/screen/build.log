@@ -1,0 +1,23 @@
+bench.cu(274): warning #177-D: function "ninferno::ops::hc::<unnamed>::store_bf16" was declared but never referenced
+  __attribute__((device)) __inline__ __attribute__((always_inline)) void store_bf16(std::int8_t* to, const float (&v)[kPart]) {
+                                                                         ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+bench.cu(274): warning #177-D: function "ninferno::ops::hc::<unnamed>::store_bf16" was declared but never referenced
+  __attribute__((device)) __inline__ __attribute__((always_inline)) void store_bf16(std::int8_t* to, const float (&v)[kPart]) {
+                                                                         ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+src/core/per_device.h: In instantiation of 'const T& ninferno::PerDevice<T>::get(Make&&) [with Make = ninferno::allow_dynamic_smem<void (*)(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params)>(ninferno::PerDevice<bool>&, void (*)(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params), std::size_t)::<lambda(int)>; T = bool]':
+src/core/per_device.h:83:15:   required from 'void ninferno::allow_dynamic_smem(ninferno::PerDevice<bool>&, Kernel, std::size_t) [with Kernel = void (*)(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params); std::size_t = long unsigned int]'
+bench.cu:1054:19:   required from 'ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::launch<ninferno::ops::hc::Fmt::Q8, ninferno::ops::hc::Fmt::Q8, 1, ninferno::ops::Qwen4HcEntry::Combine>(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params, int, cudaStream_t)::<lambda(auto:20)> [with auto:20 = std::integral_constant<int, 4>]'
+bench.cu:1073:23:   required from 'void ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::launch(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params, int, cudaStream_t) [with ninferno::ops::hc::Fmt D = ninferno::ops::hc::Fmt::Q8; ninferno::ops::hc::Fmt F = ninferno::ops::hc::Fmt::Q8; int NT = 1; ninferno::ops::Qwen4HcEntry E = ninferno::ops::Qwen4HcEntry::Combine; ninferno::ops::hc::Kept K = ninferno::ops::hc::Kept::Full; cudaStream_t = CUstream_st*]'
+bench.cu:1138:49:   required from 'void ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::launch(const ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params&, int, cudaStream_t) [with ninferno::ops::hc::Fmt D = ninferno::ops::hc::Fmt::Q8; ninferno::ops::hc::Fmt F = ninferno::ops::hc::Fmt::Q8; int NT = 1; cudaStream_t = CUstream_st*]'
+bench.cu:1190:50:   required from 'void ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::launch(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params, cudaStream_t) [with ninferno::ops::hc::Fmt D = ninferno::ops::hc::Fmt::Q8; ninferno::ops::hc::Fmt F = ninferno::ops::hc::Fmt::Q8; cudaStream_t = CUstream_st*]'
+bench.cu:1261:27:   required from here
+src/core/per_device.h:63:29: warning: 'ninferno::PerDevice<bool>::get<ninferno::allow_dynamic_smem<void (*)(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params)>(ninferno::PerDevice<bool>&, void (*)(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params), std::size_t)::<lambda(int)> >(ninferno::allow_dynamic_smem<void (*)(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params)>(ninferno::PerDevice<bool>&, void (*)(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params), std::size_t)::<lambda(int)>&&)::<lambda()>' declared with greater visibility than the type of its field 'ninferno::PerDevice<bool>::get<ninferno::allow_dynamic_smem<void (*)(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params)>(ninferno::PerDevice<bool>&, void (*)(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params), std::size_t)::<lambda(int)> >(ninferno::allow_dynamic_smem<void (*)(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params)>(ninferno::PerDevice<bool>&, void (*)(ninferno::ops::hc::_GLOBAL__N__e04a5abc_8_bench_cu_453fd429::Params), std::size_t)::<lambda(int)>&&)::<lambda()>::<make capture>' [-Wattributes]
+   63 |         std::call_once(slot.once, [&] { slot.value = make(current_device_ordinal()); });
+      |                             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GPU=NVIDIA GeForce RTX 5090 SM=170 runtime=12080 seed=6731 rounds=5
