@@ -1168,6 +1168,24 @@ In the fused 768/1024 vision branch update, the first two Welford subtrees diffe
 
 Measured against 09c65fda6 on generated inputs. All / 4.452 / 3.699 / 1.204× / 142/160 / 0 / 1.007× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). An alternative 128-thread mapping that retained two partial subtrees per lane slowed small grids. The attached CSV retains the two 256-thread arms, and the table reports only the proposed one.
 
+### Stage ragged Qwen4 MTP inputs and the backend rows as one device operation
+
+- **Regime.** Qwen4-35B-A3B joint prompt with MTP, two through eight clients on RTX 5090.
+  No gap-map timing. The joint MTP loop of TextContext::prefill_rows_impl handles each
+  sequence separately, with an independent backend row even for a partial prompt.
+- **Law.** The token column except each row's last is already resident one position ahead.
+  A partial last column comes from the next host token, a final one from the compact draw.
+  Instead of up to three copies per client, publish all boundaries and backend rows in
+  kernel arguments, and reuse the dead, private BF16 head scratch as I32 storage.
+  Preserve the sequential calls of the MTP block and their own KV, positions and tails.
+- **Prediction.** At least 3x over the complete input transfer group, timed eagerly on
+  mixtures of finishing, continuing and single-token rows. Require bitwise agreement on
+  every token and backend row, aggregate gain >=5% and no regression in confirmation.
+  Include independent host allocations and an already-pinned control.
+
+Measured with two RTX 5090 hosts. 19.787 to 2.056 µs, strict 9.610x across 252
+cases, floor 3.002x, 252 at or above 1.05x, 0 slower. The eager input group exceeded the 3x prediction.
+
 ### Gather the winning draft rows in one warp
 
 - **Regime.** DFlash, Gemma and MTP draft top eight. The final block holds up to 256 lists of

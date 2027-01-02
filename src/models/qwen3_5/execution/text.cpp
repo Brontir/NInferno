@@ -3210,6 +3210,30 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
     }
 
     if (mtp_enabled() && io_.mtp.has_value()) {
+        // A joint Qwen4 call has finished reading its private head scratch.
+        // Reuse it for the shifted ID vector and all per-client backend rows.
+        Tensor shifted;
+        Tensor backends;
+        if (config_.qwen4 && rows.size() >= 2 && rows.size() <= 8 &&
+            xh.bytes() >= (rows.size() + ids.size()) * sizeof(int)) {
+            Qwen4Shift shift{};
+            int draw = 0;
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                const auto& r    = rows[i];
+                const auto& span = attended_rows_[i];
+                const bool final = r.finalizes();
+                shift.ends[i]    = {span.begin + span.count - 1, final ? draw++ : -1,
+                                 final ? 0 : r.token_ids[r.begin + r.tokens],
+                                    r.backend_kv_table_row};
+            }
+            shifted  = Tensor(xh.data, DType::I32, {len});
+            backends = Tensor(static_cast<int*>(xh.data) + len, DType::I32,
+                              {static_cast<int>(rows.size())});
+            qwen4_prepare_backend(
+                shift, static_cast<int>(rows.size()), len, static_cast<const int*>(ids_device.data),
+                static_cast<const int*>(out.sampled_tokens.data), static_cast<int*>(shifted.data),
+                static_cast<int*>(backends.data), s);
+        }
         // The drafter's block reads one sequence at a time.
         const std::vector<AttendedRow> spans = std::exchange(attended_rows_, {});
         std::int32_t taken                   = 0;
@@ -3222,22 +3246,29 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
                 static_cast<std::uint32_t>(row.token_ids.size()), row.begin, row.tokens);
             const std::int32_t from_prompt =
                 span.count - static_cast<std::int32_t>(window.final_column_uses_generated_token);
-            Tensor mtp_ids = work_.alloc(DType::I32, {span.count});
-            if (from_prompt != 0) {
-                Tensor known = mtp_ids.slice(0, 0, from_prompt);
-                copy_from_host(row.token_ids.data() + window.shifted_embedding_begin, known, s);
-            }
-            if (final) {
-                CUDA_CHECK(cudaMemcpyAsync(mtp_ids.slice(0, span.count - 1, 1).data,
-                                           out.sampled_tokens.slice(0, taken, 1).data,
-                                           sizeof(std::int32_t), cudaMemcpyDeviceToDevice, s));
+            Tensor mtp_ids;
+            if (shifted.data) {
+                mtp_ids = shifted.slice(0, span.begin, span.count);
+            } else {
+                mtp_ids = work_.alloc(DType::I32, {span.count});
+                if (from_prompt != 0) {
+                    Tensor known = mtp_ids.slice(0, 0, from_prompt);
+                    copy_from_host(row.token_ids.data() + window.shifted_embedding_begin, known, s);
+                }
+                if (final) {
+                    CUDA_CHECK(cudaMemcpyAsync(mtp_ids.slice(0, span.count - 1, 1).data,
+                                               out.sampled_tokens.slice(0, taken, 1).data,
+                                               sizeof(std::int32_t), cudaMemcpyDeviceToDevice, s));
+                }
             }
             ScopedValue<qwen3_5::PagedKVCacheView> cache(mtp_kv_, row.mtp_kv);
             // Qwen4's keeps its keys in the paged store of the backend, its tail in the slot.
             ScopedValue<std::int32_t> own_slot(linear_state_destination_slot_,
                                                row.state_destination_slot);
             Tensor backend_row;
-            if (config_.qwen4) {
+            if (backends.data) {
+                backend_row = backends.slice(0, static_cast<int>(r), 1);
+            } else if (config_.qwen4) {
                 backend_row = work_.alloc(DType::I32, {1});
                 copy_from_host(&row.backend_kv_table_row, backend_row, s);
             }
