@@ -1830,12 +1830,13 @@ int main(int argc, char** argv) {
             }
         // BF16 grouped cache reads with an inert tail. The widest case
         // crosses from the grouped plan into the full tiled producer.
-        for (int w : {9, 48, 256, 257}) {
+        // Several rows take at most 16 columns each (the execution contract).
+        for (int w : {9, 16, 48, 256, 257}) {
             Case probe;
             probe.name     = "bf16_grouped_gate_" + std::to_string(w);
             probe.width    = w;
-            probe.contexts = {2817, 2350};
-            probe.valid    = {w, w - 3};
+            probe.contexts = w <= 16 ? std::vector<int>{2817, 2350} : std::vector<int>{2817};
+            probe.valid    = w <= 16 ? std::vector<int>{w, w - 3} : std::vector<int>{w - 3};
             probe.gate     = true;
             probe.seed     = 15407 + w;
             cases.push_back(probe);
