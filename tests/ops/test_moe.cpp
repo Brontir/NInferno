@@ -32,6 +32,7 @@
 #include "ops/generic/generic_ring.h"
 #include "ops/prefill_widths.h"
 #include "ops/host_moe/expert_fetch.h"
+#include "ops/host_moe/host_moe.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/moe/moe_shared_gate.h"
 #include "ops/quantized_weight.h"
@@ -3400,6 +3401,86 @@ Weight stand_in_weight(QType q, std::int32_t n, std::int32_t k) {
     return qw::make_patterned_weight(q, n, k, 7U, options).device_weight(payload);
 }
 
+// Compare the mailbox selection and ordered entries against a stable CPU sort.
+// The last few experts can fit even after a larger one exceeded the budget.
+int check_cpu_priority() {
+    namespace m     = ops::detail::moe;
+    using Header    = ops::host_moe::Mailbox;
+    using Byte      = std::uint8_t;
+    using Ptr       = const Byte*;
+    constexpr int n = 64, top = 8, tokens = 16, total = top * tokens, hidden = 256;
+    DeviceContext dev;
+    const auto s = dev.stream;
+    DeviceBuffer input(tokens * hidden * 2), state(8), indices(total * 4), weights(total * 4),
+        in(n * 6 * sizeof(Ptr)), out(in.bytes), zero(16), plan(ops::kMoeStagePlanBytes);
+    PinnedHostBuffer mailbox(sizeof(Header) + input.bytes);
+    m::StageArgs a{};
+    a.plan          = plan.p;
+    a.mailbox       = mailbox.device();
+    a.x_offset      = sizeof(Header);
+    a.experts       = n;
+    a.tokens        = tokens;
+    a.top_k         = top;
+    a.hidden        = hidden;
+    a.assignments   = total;
+    a.planes        = 6;
+    a.pcie_share256 = 64;
+    a.x             = static_cast<std::uint16_t*>(input.p);
+    a.state         = static_cast<unsigned*>(state.p);
+    a.ids           = static_cast<int*>(indices.p);
+    a.weights       = static_cast<float*>(weights.p);
+    a.zero          = static_cast<Byte*>(zero.p);
+    a.arena_begin   = a.zero;
+    a.arena_end     = a.zero + 16;
+    std::vector<Ptr> base(n * 6, static_cast<Byte*>(input.p));
+    for (int q = 0; q < 2; ++q) {
+        a.tables[q] = static_cast<Ptr*>(in.p) + 3 * q * n;
+        a.out[q]    = static_cast<Ptr*>(out.p) + 3 * q * n;
+    }
+    std::vector<float> logits(total);
+    std::iota(logits.begin(), logits.end(), 0.f);
+    check(cudaMemcpyAsync(in.p, base.data(), in.bytes, cudaMemcpyHostToDevice, s), "bank");
+    check(cudaMemcpyAsync(weights.p, logits.data(), weights.bytes, cudaMemcpyHostToDevice, s),
+          "weights");
+    check(cudaMemsetAsync(input.p, 0, input.bytes, s), "activations");
+    for (int distinct : {15, 16, 17, 37, 48, 63}) {
+        std::vector<int> ids(total), count(distinct), order(distinct);
+        for (int i = 0; i < total; ++i) {
+            ids[i] = (i + 3) % distinct;
+            ++count[ids[i]];
+        }
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(),
+                         [&](int i, int j) { return count[i] > count[j]; });
+        int slots = 0;
+        std::vector<bool> cpu(distinct);
+        for (int j = distinct / 4; j < distinct; ++j) {
+            int e = order[j];
+            if (slots + count[e] > ops::host_moe::kMaxEntries) continue;
+            slots += count[e];
+            cpu[e] = true;
+        }
+        check(cudaMemsetAsync(state.p, 0, state.bytes, s), "state");
+        check(cudaMemcpyAsync(indices.p, ids.data(), indices.bytes, cudaMemcpyHostToDevice, s),
+              "experts");
+        m::launch_stage(a, 2, false, s);
+        check(cudaStreamSynchronize(s), "mailbox priority");
+        const auto* box = static_cast<const Header*>(mailbox.data());
+        if (box->entries != slots || box->seq != 1) return 1;
+        int j = 0;
+        for (int i = 0; i < total; ++i)
+            if (cpu[ids[i]]) {
+                if (box->expert[j] != ids[i] || box->token[j] != i / top ||
+                    box->weight[j] != logits[i]) {
+                    std::cerr << "CPU priority mismatch with " << distinct << " misses\n";
+                    return 1;
+                }
+                ++j;
+            }
+    }
+    return 0;
+}
+
 // Where a prompt's shared expert runs under the invariant profile (shared_in_ring_passes): behind
 // the experts if a matrix of its gate and up is one of the exact ring's, whichever of the two holds
 // it where they have two formats.
@@ -3791,6 +3872,7 @@ int check_cache_prestage() {
             mapped(w->scales, plane[2] * c.experts);
         }
     }
+    if (check_cpu_priority()) return 1;
     // Eight slots a layer.
     const std::size_t slot = ops::moe_expert_slot(layers[0].weights, c.experts).bytes;
     models::ExpertCache cache({&layers[0].weights, &layers[1].weights, &layers[2].weights},
