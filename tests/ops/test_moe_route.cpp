@@ -287,8 +287,8 @@ void check_fused(DeviceContext& device, int experts, int tokens, int k, bool sig
     }
 }
 
-void check_plan(DeviceContext& device, int experts, int tokens) {
-    constexpr int k = 8, width = 7;
+void check_plan(DeviceContext& device, int experts, int tokens, int width = 7) {
+    constexpr int k = 8;
     const int n    = tokens * k;
     const int jobs = moe::max_jobs(n, experts, width);
     std::vector<std::vector<int>> by_expert(experts);
@@ -376,6 +376,14 @@ int main() {
         for (int e : {127, 128, 129, 255, 256, 257, 511, 512, 513}) {
             for (int t : {15, 16, 17, 31, 32, 33, 63, 64, 65}) check_plan(device, e, t);
         }
+        // A whole stripe, an uneven split, both sides of
+        // the size switch and the unsupported-width fallback.
+        check_plan(device, 128, 16384, 8);
+        check_plan(device, 256, 32767, 16);
+        check_plan(device, 257, 32768, 32);
+        check_plan(device, 512, 32769, 64);
+        check_plan(device, 511, 65535, 8);
+        check_plan(device, 512, 16385);
         // Cross the first window, the wider CTA and the next round at top-8.
         for (int e : {128, 256, 257, 512}) {
             for (int t : {255, 256, 257, 1023, 1024, 1025, 2049}) check_plan(device, e, t);
