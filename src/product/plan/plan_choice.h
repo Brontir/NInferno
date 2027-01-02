@@ -88,6 +88,8 @@ struct StartPlan {
     runtime::PlanRung rung;
     std::uint32_t concurrency = 1;
     bool holds_requests       = false; // kWholeModelLaneTokens each (request_need)
+    bool holds_one            = false; // the context of one request
+    std::uint64_t need_pages  = 0;     // of KV, for all of them
     // Under the expert offload: the routed experts it pins in system RAM, 0 where the host cannot
     // pin every one of them, and whether its cache holds them all (the whole model on the card).
     std::uint64_t pinned_expert_bytes = 0;
@@ -108,8 +110,12 @@ struct StartPlan {
 //
 // For room: the whole model at its least memory (`least`) does not fit, or does not hold what the
 // requests need and the offload holds more. A whole start that holds less than that by its own
-// choice has given the room to a drafter (the pool rule): no reason.
-[[nodiscard]] std::string offload_for_room(const StartPlan& least, const StartPlan& offloaded);
+// choice has given the room to a drafter (the pool rule): no reason. Where the whole model holds
+// one request's context, the requests it has no room for wait and are served all the same: the
+// offload may then be priced slower than `whole`, its own start, by as many times as it holds more
+// of the need, and no more (DECISIONS 509). Without a price, room decides.
+[[nodiscard]] std::string offload_for_room(const StartPlan& least, const StartPlan& offloaded,
+                                           const std::function<StartPlan()>& whole);
 // For price: the offload is priced faster for the requests than the whole model's own start, by
 // more than the two prices err against each other.
 [[nodiscard]] std::string offload_for_price(const StartPlan& whole, const StartPlan& offloaded);
