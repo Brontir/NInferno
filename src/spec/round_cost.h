@@ -91,6 +91,8 @@ struct LinearGroup {
     bool a16 = false;
     MoePart moe = MoePart::None;
     MixPart mix = MixPart::None;
+    // The gates and ups of its layers, which one kernel multiplies together.
+    bool halves = false;
 
     friend bool operator==(const LinearGroup&, const LinearGroup&) = default;
 };

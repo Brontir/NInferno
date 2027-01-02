@@ -154,8 +154,8 @@ double kernel_ns(const CardRates& card, const LinearGroup& group, QType format, 
             return *ns;
         }
     }
-    const ra::Call call{format, generic::Epilogue::Store, std::int32_t(group.n),
-                        std::int32_t(group.k), rows};
+    const auto epilogue = group.halves ? generic::Epilogue::SwiGlu : generic::Epilogue::Store;
+    const ra::Call call{format, epilogue, std::int32_t(group.n), std::int32_t(group.k), rows};
     const auto policy = models::effective_policy(
         group.a16 ? ops::LinearPolicy::A16Only : ops::LinearPolicy::AllowA8, card.activations);
     const ra::Settings settings{.launch    = ra::LaunchMode::Graph,
