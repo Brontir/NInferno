@@ -1,0 +1,27 @@
+{
+  "RTX_3060": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3060 sm86 | host Intel(R) Xeon(R) CPU E5-2620 v3 @ 2.40GHz",
+    "check": "PASS independent bytes and real GGML vec_dot comparison."
+  },
+  "RTX_3080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3080 sm86 | host AMD Ryzen Threadripper PRO 3945WX 12-Cores",
+    "check": "PASS independent bytes and real GGML vec_dot comparison."
+  },
+  "RTX_4060_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4060 Ti sm89 | host AMD Ryzen 9 3900X 12-Core Processor",
+    "check": "PASS independent bytes and real GGML vec_dot comparison."
+  },
+  "RTX_5080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5080 sm120 | host Intel(R) Core(TM) Ultra 5 250K Plus",
+    "check": "PASS independent bytes and real GGML vec_dot comparison."
+  },
+  "RTX_5090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5090 sm120 | host INTEL(R) XEON(R) GOLD 6530",
+    "check": "PASS independent bytes and real GGML vec_dot comparison."
+  }
+}
