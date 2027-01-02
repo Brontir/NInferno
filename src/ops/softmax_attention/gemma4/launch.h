@@ -14,9 +14,6 @@ namespace ninferno::ops::detail {
 
 // Largest T served by the split-K decode route; wider calls take the prefill route.
 inline constexpr std::int32_t kGemma4DecodeMaxTokens = kGemma4DecodeColumns;
-// Narrowest heads whose decode calls take columns beside the chain (gemma4_attention's places), at
-// 128 in a kernel of their own (side_decode.h).
-inline constexpr std::int32_t kGemma4PlacesHeadDim = 128;
 // Largest GQA group (query heads per KV head): a prefill row block must hold at least two tokens.
 inline constexpr std::int32_t kGemma4MaxGroup = 16;
 
