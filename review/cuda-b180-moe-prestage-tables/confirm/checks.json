@@ -4,6 +4,11 @@
     "device": "NVIDIA GeForce RTX 3070 sm86 sms 46",
     "check": "PASS scalar prestage plan, slot order, call tables, counters, guards, held and missed."
   },
+  "RTX_3090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3090 sm86 sms 82",
+    "check": "PASS scalar prestage plan, slot order, call tables, counters, guards, held and missed."
+  },
   "RTX_4070_Ti": {
     "nvcc": "12.8.93",
     "device": "NVIDIA GeForce RTX 4070 Ti sm89 sms 60",
