@@ -1867,12 +1867,14 @@ auto fixed_entry(int entry) {
 }
 
 void launch_entry(EntryNormParams p, int tokens, cudaStream_t stream) {
-    // Cache across the reduction only on small grids, where the extra
-    // registers do not constrain the number of resident blocks.
-    const auto kernel = tokens > 16 || tokens * S > device_class().sms ? entry_norm_kernel<0, -1>
-                        : p.hidden <= 4 * kNormThreads                 ? fixed_entry<1>(p.entry)
-                        : p.hidden <= 8 * kNormThreads                 ? fixed_entry<2>(p.entry)
-                                                                       : entry_norm_kernel<0, -1>;
+    // Plain has neither a block sigmoid nor a residual store. Its two rounds
+    // of values and weights fit across the reduction even on long prompts.
+    const bool stream_inputs = p.entry != static_cast<int>(Qwen4HcEntry::Plain) &&
+                               (tokens > 16 || tokens * S > device_class().sms);
+    const auto kernel = stream_inputs                  ? entry_norm_kernel<0, -1>
+                        : p.hidden <= 4 * kNormThreads ? fixed_entry<1>(p.entry)
+                        : p.hidden <= 8 * kNormThreads ? fixed_entry<2>(p.entry)
+                                                       : entry_norm_kernel<0, -1>;
     CUDA_CHECK(pdl::launch_dependent({dim3(S, tokens), dim3(kNormThreads), 0, stream}, kernel, p));
 }
 
