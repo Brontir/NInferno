@@ -3047,7 +3047,8 @@ private:
                             prompt_joins_round(begin->prompt_tokens - begin->reused_prompt_tokens);
                     }
                 }
-                if (const JointPrompts joint = joint_prompts(); joint.read) {
+                // A prompt that holds the prefill alone goes on as it did before there were joint calls.
+                if (const JointPrompts joint = joint_prompts(); joint.read && joint.lanes > 1) {
                     // It costs the device nothing, but each keeps its state in turn.
                     prefill_runnable = !instance_.program->has_context_transaction();
                     prompt_joins     = true;
