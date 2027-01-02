@@ -161,6 +161,13 @@ int main() {
         expect(read("bf16", kWidest + 4), "a wider round reads the head");
         const auto bounded = step(sp::SpecConfig{}, card, 2);
         expect(!read("bf16", 2), "a plain step reads the copy");
+        for (const auto mode : {ninferno::ActivationMode::Fast, ninferno::ActivationMode::Exact}) {
+            sp::GpuKey start;
+            start.activations = mode;
+            expect((sp::card_rates(start).whole_heads == sp::ModeSet::every()) ==
+                       (mode == ninferno::ActivationMode::Exact),
+                   "a start under exact is priced with the whole head (#2721)");
+        }
         sp::CardRates full = card;
         full.whole_heads.add(sp::Mode::Mtp);
         step(config("mtp:3"), full, 1);

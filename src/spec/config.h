@@ -13,6 +13,7 @@
 // A label optionally ends in "+head" (Qwen's optimized proposal head, --lm-head-draft).
 
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 
@@ -26,6 +27,15 @@ public:
     [[nodiscard]] constexpr bool has(Mode mode) const noexcept { return (bits_ & bit(mode)) != 0; }
 
     constexpr void add(Mode mode) noexcept { bits_ |= bit(mode); }
+
+    // Plain decode and every drafter.
+    [[nodiscard]] static constexpr ModeSet every() noexcept {
+        ModeSet out;
+        for (const Mode mode : {Mode::None, Mode::Mtp, Mode::DFlash, Mode::DFlash2}) {
+            out.add(mode);
+        }
+        return out;
+    }
 
     friend bool operator==(const ModeSet&, const ModeSet&) = default;
 
