@@ -621,6 +621,12 @@ int main(int argc, char** argv) {
     run_case(1023, 2, 64, 90U);
     run_case(1024, 2, 64, 91U);
     run_case(1025, 2, 64, 92U);
+    // Compressed cache rows enter the MMA registers without a widened
+    // shared plane. Exercise odd tails, both head layouts and both stores.
+    run_case(1301, 3, 511, 296U, true, 16);
+    run_case(1301, 3, 512, 297U, true, 12);
+    run_case(1301, 7, 767, 298U, true, 13);
+    run_case(1319, 192, 513, 299U, true, 16);
     // Two batches of keys straddle the warp threshold. Include
     // incomplete CTAs and both cache layouts.
     run_case(1027, 1, 71, 620U);

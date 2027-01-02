@@ -7805,6 +7805,25 @@ model and short prompts only.
     the mean. The depth it ranks first is 0.2 % slower than the fastest on the mean and 4.4 at worst,
     the former price's 1.8 and 14.5 (DECISIONS 126).
 
+### Carry compressed DSA rows from the gather to the MMA operands
+
+- **Regime.** NemoChonk DSA attention, compressed KV planes aligned to 16 bytes, at least 512 selected places and SM80 or later. This includes the 2048-key path and both INT8 and E4M3 row codecs. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/dsa/dsa.cu at 016320005. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Stream the compact codes into a 272-byte padded shared row. Each warp gathers the eight K rows and the 64 V columns that it will consume. Stage both row scales beside the slots. Widen directly into the MMA operands and restore adjacent features at the existing output pair store. Keep the two separate BF16 roundings and the 32-key softmax order. The first prototype exposed a transposed-value byte permutation error before timing. Require byte checks on all partial records and final outputs.
+- **Prediction.** 0.41 to 0.8 of the old attention producer. The shortest splits may be latency bound. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 960 target cases, median stage time moved from
+  74.8693 to 44.4410 us. The geometric mean paired speedup was 1.704x.
+  The confirmation ranged from 1.639x to 1.751x per GPU.
+  945 cases cleared 1.05x, 0 lost and the weakest reached 1.006x.
+  Both arms passed the independent reference and byte checks.
+
 ### Keep HC gamma and residual in registers for plain prompt rows
 
 Only specialize Plain, which has no second write or block sigmoid, through two rounds. The other modes saw 0.60x in the broader screen. For MTP hnorm and plain HC entries expect 7 to 14% on H 2048–4096 after the small-grid path. Require exact answers and 5% on two generations. Repeat with and without inverse RMS storage.
