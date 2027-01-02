@@ -5,6 +5,7 @@
 // distribution oracle built from the BF16 values represented at the public
 // input.  The test never reproduces the device RNG algorithm or uses another
 // production path as a golden.
+#include "core/device.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/types.h"
 #include "ops/op_tester.h"
@@ -896,6 +897,61 @@ int workspace_route_boundary_contract() {
     return failures;
 }
 
+int joint_prefill_contract() {
+    constexpr int batch = 8, domain = 4097, pitch = 4104;
+    std::vector<float> logits(pitch * batch, 0.0F);
+    for (int row = 0; row < batch; ++row) {
+        logits[pitch * row + domain - 1 - row] = 8.0F;
+        logits[pitch * row + domain]           = 64.0F;
+    }
+    std::vector<ops::SamplingConfig> configs(batch);
+    for (int i = 0; i < batch; ++i) {
+        configs[i].logprobs = i % 3 - 1;
+        if (i % 2) {
+            configs[i].temperature = 0.75F;
+            configs[i].top_k       = 1;
+        }
+    }
+    auto cf           = to_device(configs);
+    const auto* table = static_cast<const ops::SamplingConfig*>(cf.p);
+    auto values       = to_device_bf16(logits);
+    auto pos          = to_device(std::vector<int>(batch, 19));
+    Tensor x(values.p, DType::BF16, {pitch, batch});
+    Tensor positions(pos.p, DType::I32, {batch});
+    DeviceContext device;
+    int errors = 0;
+    for (int lanes : {1, 3, batch}) {
+        WorkspaceArena work(ops::sampling_workspace_capacity_bytes(domain, 1, lanes) + 255);
+        for (bool gaps : {false, true}) {
+            std::vector<const ops::SamplingConfig*> ptrs;
+            std::vector<ops::TokenLogprobs> init(batch);
+            for (int i = 0; i < batch; ++i) {
+                ptrs.push_back(table + (gaps ? (i + 5) % batch : i));
+                init[i].count = -9;
+            }
+            auto rec   = to_device(init);
+            auto drawn = to_device(std::vector<int>(batch, -1));
+            Tensor y(drawn.p, DType::I32, {batch});
+            cuda_synchronize();
+            ops::sample_prefill_rows(x, y, domain, ptrs.data(), positions,
+                                     static_cast<ops::TokenLogprobs*>(rec.p), work, device.stream);
+            cuda_synchronize(device.stream);
+            const auto records = from_device<ops::TokenLogprobs>(rec, batch);
+            const auto ids     = from_device<int>(drawn, batch);
+            if (work.used() != 0) ++errors;
+            for (int i = 0; i < batch; ++i) {
+                const int want   = configs[gaps ? (i + 5) % batch : i].logprobs;
+                const auto& item = records[i];
+                if (ids[i] != domain - 1 - i || item.count != (want < 0 ? -9 : want)) ++errors;
+                if (want == 1 && (item.ids[0] != ids[i] || item.values[0] != item.sampled))
+                    ++errors;
+            }
+        }
+    }
+    if (errors) std::cerr << "joint prefill sampling failed: " << errors << '\n';
+    return errors;
+}
+
 int increment_counts_contract() {
     const std::vector<std::int32_t> ids{1, 3, 1, 7};
     const std::vector<std::int32_t> initial{0, 2, 0, 4, 0, 0, 0, 1};
@@ -1599,6 +1655,7 @@ int main() {
     failures += last_greedy_partial_contract();
     failures += last_single_partial_contract();
     failures += workspace_route_boundary_contract();
+    failures += joint_prefill_contract();
     failures += increment_counts_contract();
     // Twelve striped loads end at id 12287. Check both sides of
     // the boundary, a padded tail and equal scores within a warp,

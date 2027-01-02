@@ -145,6 +145,14 @@ struct TokenLogprobs {
     float values[kMaximumTopLogprobs]{};
 };
 
+// Joint prefill only. configs[b] on the host points to that row's device
+// config. Consecutive slots in the same table can run together. As in sample(),
+// rows are independent, including their writable token counts. The arena only
+// needs capacity for one row, larger runs use the available slack.
+void sample_prefill_rows(const Tensor& logits, Tensor& drawn, std::int32_t token_domain,
+                         const SamplingConfig* const* configs, const Tensor& positions,
+                         TokenLogprobs* records, WorkspaceArena& workspace, cudaStream_t stream);
+
 /**
  * For each row b of `logits` (contiguous BF16 [physical_rows,B]) with configs[b].logprobs >= 0,
  * writes out[b]: the log probability of sampled[b] (contiguous I32 [B]) and of the

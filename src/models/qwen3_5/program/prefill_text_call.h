@@ -17,6 +17,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -209,17 +210,13 @@ std::int32_t finish_joint_prefill(std::span<JointPrefillRow> rows, const Tensor&
     Tensor positions = core.work.alloc(DType::I32, {taking});
     CUDA_CHECK(
         cudaMemcpyAsync(positions.data, ends.data(), positions.bytes(), cudaMemcpyHostToDevice, s));
-    std::int32_t taken = 0;
-    for (const JointPrefillRow& row : rows) {
-        if (!row.finalizes()) { continue; }
-        auto sampler = core.work.scope();
-        Tensor one   = logits.slice(1, taken, 1);
-        Tensor token = out.sampled_tokens.slice(0, taken, 1);
-        ops::sample(one, token, public_tokens, row.state.sampling, positions.slice(0, taken, 1),
-                    ops::kSamplePurposePrefill, core.work, s);
-        ops::token_logprobs(one, token, public_tokens, row.state.sampling, out.logprobs + taken, s);
-        ++taken;
-    }
+    std::array<const ops::SamplingConfig*, kMaximumConcurrency> configs{};
+    std::size_t next = 0;
+    for (const JointPrefillRow& row : rows)
+        if (row.finalizes()) configs.at(next++) = row.state.sampling;
+    Tensor tokens = out.sampled_tokens.slice(0, 0, taking);
+    ops::sample_prefill_rows(logits, tokens, public_tokens, configs.data(), positions, out.logprobs,
+                             core.work, s);
     return taking;
 }
 

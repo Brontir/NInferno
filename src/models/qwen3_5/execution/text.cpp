@@ -50,6 +50,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -2975,19 +2976,13 @@ void TextContext::prefill_rows_impl(std::span<const PrefillRow> rows, bool propo
         Tensor ends = work_.alloc(DType::I32, {taking});
         copy_from_host(ends_host.data(), ends, s);
         const auto tokens  = dimension(parameters_.model.resources().public_token_count);
-        std::int32_t taken = 0;
-        for (const PrefillRow& row : rows) {
-            if (!row.finalizes()) { continue; }
-            auto scope         = work_.scope();
-            Tensor row_logits  = logits.slice(1, taken, 1);
-            Tensor row_token   = out.sampled_tokens.slice(0, taken, 1);
-            const Tensor where = ends.slice(0, taken, 1);
-            ops::sample(row_logits, row_token, tokens, row.sampling, where,
-                        ops::kSamplePurposePrefill, work_, s);
-            ops::token_logprobs(row_logits, row_token, tokens, row.sampling, out.logprobs + taken,
-                                s);
-            ++taken;
-        }
+        std::array<const ops::SamplingConfig*, kMaximumConcurrency> configs{};
+        std::size_t next = 0;
+        for (const PrefillRow& row : rows)
+            if (row.finalizes()) configs.at(next++) = row.sampling;
+        Tensor drawn = out.sampled_tokens.slice(0, 0, taking);
+        ops::sample_prefill_rows(logits, drawn, tokens, configs.data(), ends, out.logprobs, work_,
+                                 s);
     }
 
     if (mtp_enabled() && io_.mtp.has_value()) {
