@@ -35,7 +35,6 @@
 #include <cstring>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -913,6 +912,23 @@ MoePlan with_wide_tiles(MoePlan plan, const MoeWeights& w, double slots) {
     return plan;
 }
 
+// `plan` with jobs of 16 slots for a round's MXFP4 experts on the tiles of eight columns. From 32
+// tokens of a gpt-oss round on, more and more experts have over eight tokens, and the two jobs of
+// one read and decoded its weights twice: the step tile takes such a job in one CTA (64 tokens, 32
+// experts, 4 a token: 857 and 732 us on an RTX 3090, 864 and 733 on a 4070 Ti SUPER; 24 tokens 1 %
+// slower). The sums are the same, so a token's bytes are too.
+constexpr double kSixteenSlots = 4;
+
+MoePlan with_sixteens(MoePlan plan, const MoeWeights& w, double slots) {
+    const bool step = build_features().mma_tensor && !plan.w4a8() && !plan.volta_hmma &&
+                      plan.gate_up_r8 < 0 && plan.down_r8 < 0 && plan.job_columns == 8;
+    if (step && slots >= kSixteenSlots && w.gate_up.qtype == QType::MXFP4 &&
+        w.down.qtype == QType::MXFP4) {
+        plan.job_columns = 16;
+    }
+    return plan;
+}
+
 MoeW4a8Buffers w4a8_buffers(const Tensor& codes, const Tensor& scales, const Tensor& sums) {
     return {static_cast<std::int8_t*>(codes.data), static_cast<float*>(scales.data),
             static_cast<float*>(sums.data), static_cast<int>(codes.ne[0])};
@@ -1542,7 +1558,8 @@ MoePlanQuery walk(const MoeWeights& weights, const MoeConfig& config, std::int32
     for (const NamedMoeAuthority& a : kAuthorities) {
         if (!with_tuner && a.name == "tuner") { continue; }
         if (auto answer = a.answer(call)) {
-            return {answer->plan, answer->label, std::move(answer->evidence)};
+            return {with_sixteens(answer->plan, weights, call.slots()), answer->label,
+                    std::move(answer->evidence)};
         }
     }
     fail("moe: no authority answered"); // the decode authority always answers
@@ -1851,13 +1868,10 @@ void check_router_input(const MoeWeights& w, const MoeConfig& c, const Geometry&
 // FUSION-SITE: moe_router_select_plan
 // FUSION-SITE: moe_combine_fused
 void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
-         Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const MoePlan& given,
+         Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const MoePlan& p,
          const Tensor* router_input = nullptr, const RoutedTokens* routed = nullptr,
          CombineConsumer* consumer = nullptr) {
     namespace generic = detail::generic;
-    MoePlan p = given;
-    static const bool lab16 = std::getenv("NINFERNO_LAB_J16") != nullptr;
-    if (lab16 && p.job_columns == 8 && p.gate_up_r8 < 0 && p.down_r8 < 0 && !p.w4a8()) { p.job_columns = 16; }
     const Geometry g = validate(w, c);
     for (const int s : {p.router_schedule, p.gate_up_schedule, p.down_schedule}) {
         if (s < 0 || s >= schedule_count()) { fail("unknown schedule in the plan"); }
