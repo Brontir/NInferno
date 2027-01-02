@@ -158,7 +158,8 @@ void test_burst(ninferno::SpeculativeBackend drafter, const std::string& name,
     for (const auto* round : {&asks, &next}) {
         const std::size_t calls = engine.model().joint_calls, rows = engine.model().joint_rows;
         const auto together = burst(engine, seed++, *round);
-        check(engine.model().joint_calls > calls && engine.model().joint_rows - rows >= 7,
+        // One call reads them all, past the places that are kept inside them.
+        check(engine.model().joint_calls == calls + 1 && engine.model().joint_rows - rows == 7,
               name + ": " + std::to_string(engine.model().joint_rows - rows) + " prompts in " +
                   std::to_string(engine.model().joint_calls - calls) + " joint calls");
         for (std::size_t i = 0; i < round->size(); ++i) {
