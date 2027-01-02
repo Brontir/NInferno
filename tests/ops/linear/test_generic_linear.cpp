@@ -928,6 +928,10 @@ int check_invariance(const Format& f, Op op, std::int32_t out_rows, std::int32_t
             }
         }
     }
+    // Volta's short prefill calls leave these routes outside the invariant profile
+    // (volta_hmma_max_tokens).
+    const ops::ScopedInvariantRoutes invariant(
+        ops::invariant_routes_active() || (in_prefill && !device_class().features.mma_tensor));
     const auto run = [&](generic::Route route, std::int32_t offset, std::int32_t t,
                          std::vector<std::uint16_t>& bits) {
         DeviceBuffer out(static_cast<std::size_t>(out_rows) * t * 2);
