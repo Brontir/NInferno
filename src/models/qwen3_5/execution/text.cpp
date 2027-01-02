@@ -1203,7 +1203,8 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
         for (AttendedRow& row : attended_rows_) {
             row.dense = row.count;
             if (indexer != nullptr) {
-                ScopedEnvelope own(active_causal_attention_envelope_, row.envelope);
+                ScopedValue<const ops::CausalAttentionExecutionEnvelope*> own(
+            active_causal_attention_envelope_, &row.envelope);
                 row.dense = qwen4_dense_rows(row.count, ph, cache.storage);
                 if (row.dense == 0) { continue; }
             }
@@ -1704,7 +1705,8 @@ void TextContext::qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std
     }
     // A joint call: each sequence its own rows, pools and keys.
     for (const AttendedRow& row : attended_rows_) {
-        ScopedEnvelope own(active_causal_attention_envelope_, row.envelope);
+        ScopedValue<const ops::CausalAttentionExecutionEnvelope*> own(
+            active_causal_attention_envelope_, &row.envelope);
         const auto of = [&](const Tensor& t, int at) { return t.slice(at, row.begin, row.count); };
         auto scope    = work_.scope();
         Tensor a_rows = of(a, 2);
