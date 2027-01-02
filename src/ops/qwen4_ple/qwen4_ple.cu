@@ -818,6 +818,63 @@ __global__ void ple_stream_kernel(PostArgs a) {
     }
 }
 
+// Later tiles use only gates and values from this call. The first
+// three warps stage all nine old planes before replacing any of them:
+// a short cut can shift a plane between different dilation residues.
+__global__ void ple_capture_sweep(PostArgs a, const __grid_constant__ Qwen4PleCuts cuts) {
+    constexpr int width = 32, steps = 6;
+    const auto& group = cuts.rows[blockIdx.z];
+    const int first = group.begin, n = group.end[group.count - 1];
+    const int r = threadIdx.x / width, lane = threadIdx.x % width;
+    const int c = blockIdx.x * width + lane, s = c / a.hidden, i = c % a.hidden;
+    const int start = blockIdx.y * 3 * steps;
+    if (start >= n) return;
+    __shared__ float initial[9][width];
+    if (start == 0) {
+#pragma unroll
+        for (int j = 0; j < 3; j++)
+            initial[r + 3 * j][lane] = group.history[0][(r + 3 * j) * a.channels + c];
+        __syncthreads();
+    }
+    const float wn       = a.norm_conv[c];
+    const float4 weights = reinterpret_cast<const float4*>(a.conv)[c];
+    auto value           = [&](int t) {
+        return __bfloat162float(a.value[std::int64_t(first + t) * a.value_ld + i]);
+    };
+    auto normalized = [&](int t) {
+        if (t < 0) return initial[9 + t][lane];
+        return value(t) * a.part[(first + t) * 4 + s].y * wn;
+    };
+    const int t = start + r;
+    float x[steps + 3];
+#pragma unroll
+    for (int j = 0; j < 3; j++) x[j] = normalized(t - 9 + 3 * j);
+#pragma unroll
+    for (int j = 0; j < steps; j++) {
+        const int row = t + 3 * j;
+        if (row < n) {
+            const auto part = a.part[(first + row) * 4 + s];
+            const float v   = value(row);
+            x[j + 3]        = v * part.y * wn;
+            float y         = weights.w * x[j + 3];
+            y               = fmaf(weights.z, x[j + 2], y);
+            y               = fmaf(weights.y, x[j + 1], y);
+            y               = fmaf(weights.x, x[j], y);
+            const auto at   = std::int64_t(first + row) * a.channels + c;
+            a.r_out[at]     = a.r_in[at] + (v * part.x + y * sigmoid(y));
+        }
+    }
+    if (start == 0) {
+        for (int p = 0; p < group.count; p++) {
+#pragma unroll
+            for (int j = 0; j < 3; j++) {
+                const int plane                          = r + 3 * j;
+                group.history[p][plane * a.channels + c] = normalized(group.end[p] - 9 + plane);
+            }
+        }
+    }
+}
+
 template <int Rows>
 __global__ void ple_chain_sweep_kernel(PostArgs a) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1221,6 +1278,34 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     a.chunks      = hidden / kPostThreads;
     a.blocks      = kQwen4PleStreams * a.chunks;
     a.channels    = channels;
+
+    if (state.cuts) {
+        const auto& cuts = *state.cuts;
+        need(B == 1 && hidden == 2048 && !state.slots && !a.parents && !a.normalized &&
+                 cuts.count >= 1 && cuts.count <= 8,
+             op, "expected one to eight plain Qwen4 prompt rows");
+        int columns = 0, longest = 0;
+        for (int b = 0; b < cuts.count; ++b) {
+            const auto& group = cuts.rows[b];
+            need(group.begin == columns && group.count >= 1 && group.count <= 3, op,
+                 "invalid prompt capture range");
+            int last = 0;
+            for (int j = 0; j < group.count; j++) {
+                need(group.history[j] && group.end[j] > last && group.end[j] <= last + 127, op,
+                     "invalid prompt capture");
+                last = group.end[j];
+            }
+            columns += last;
+            longest = std::max(longest, last);
+        }
+        need(columns == T, op, "captured prompts must cover the input");
+        ple_stream_kernel<8><<<N * 4, 256, 0, stream>>>(a);
+        CUDA_CHECK(cudaGetLastError());
+        ple_capture_sweep<<<dim3(channels / 32, (longest + 17) / 18, cuts.count), 96, 0, stream>>>(
+            a, cuts);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
 
     // No speculative record or tree. The first three residue classes
     // can publish all nine planes from the last nine values directly.

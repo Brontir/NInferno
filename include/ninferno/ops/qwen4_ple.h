@@ -149,6 +149,21 @@ struct Qwen4PleWeights {
     float eps = 1e-6F;
 };
 
+/// A packed call with intermediate capture points. Each row has one
+/// original history and up to two extra snapshots. The first pointer is
+/// both input and first output. All outputs are disjoint [4H,9] planes.
+/// Ends are relative to the row's start, in increasing order.
+struct Qwen4PleCuts {
+    struct Row {
+        float* history[3];
+        int end[3];
+        int begin, count;
+    };
+
+    Row rows[8];
+    int count;
+};
+
 /**
  * Each sequence's conv history: the FP32 [4H, 9] plane (channel fastest; column i holds the conv
  * input 9 - i rows before the next row, i = 8 the latest) at data + slot * slot_stride, slot =
@@ -159,6 +174,9 @@ struct Qwen4PleConvState {
     float* data               = nullptr;
     std::int64_t slot_stride  = 0; // floats
     const std::int32_t* slots = nullptr;
+    // Plain post only. For a packed H=2048 capture call (B=1, 1..127 columns per
+    // piece), use the supplied host descriptors in place of data and omit slots.
+    const Qwen4PleCuts* cuts = nullptr;
 };
 
 /**
