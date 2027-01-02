@@ -1159,6 +1159,32 @@ int deterministic_wide_topk_case(int top_k, bool adjusted = false, bool tail = f
                                token_counts, expected);
 }
 
+int verification_winners_case() {
+    constexpr int stride = 131072, width = 8, total = width * 2;
+    std::vector<std::uint16_t> logits(stride * total, f32_to_bf16(-10.0F));
+    std::vector<std::int32_t> expect(total, -11);
+    for (int col = 0; col < total; col++) {
+        logits[stride * col + 83 + col]   = f32_to_bf16(2.0F);
+        logits[stride * col + stride - 2] = f32_to_bf16(2.0F);
+        logits[stride * col + stride - 1] = f32_to_bf16(9.0F);
+    }
+    std::vector<ops::SamplingConfig> cfg(2);
+    cfg[0].temperature = 0.8F;
+    auto c = to_device(cfg), x = to_device(logits), z = to_device(expect);
+    Tensor input(x.p, DType::BF16, {stride, total}), out(z.p, DType::I32, {total});
+    ops::speculative_argmax(input, out, stride - 1, width,
+                            static_cast<const ops::SamplingConfig*>(c.p), nullptr);
+    cuda_synchronize();
+    for (int col = width; col < total; ++col) expect[col] = 83 + col;
+    int failures = verify_exact("sampled scratch and greedy winners",
+                                from_device<std::int32_t>(z, total), expect);
+    ops::speculative_argmax(input, out, stride - 1, width, nullptr, nullptr);
+    cuda_synchronize();
+    for (int col = 0; col < width; ++col) expect[col] = 83 + col;
+    return failures +
+           verify_exact("null greedy verification", from_device<std::int32_t>(z, total), expect);
+}
+
 int greedy_penalty_case(int token_domain) {
     constexpr int k = 2;
     const std::vector<std::int32_t> drafts{1, 1};
@@ -1545,6 +1571,7 @@ int main(int argc, char** argv) {
         std::cout << (failures == 0 ? "PASS" : "FAIL") << " speculative transforms\n";
         return failures == 0 ? 0 : 1;
     }
+    failures += verification_winners_case();
     const std::size_t k63 =
         ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(257, 63, 63, 1, 1);
     if (k63 == 0 || k63 != ops::sampling_workspace_capacity_bytes(257, 64, 64) ||

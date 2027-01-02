@@ -613,6 +613,103 @@ __device__ __forceinline__ void emit_runs(int n, const float* row, unsigned thre
     }
 }
 
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+// A 12-bit digit includes the sign, exponent and three leading mantissa bits.
+// Two ten-bit digits then suffice even if a tie spans the whole column.
+__global__ __launch_bounds__(kSelectThreads) void select_stream_kernel(
+    const std::int32_t* positions, int column0, int top_k, const float* scores, int stride,
+    std::int32_t* indices, std::int32_t* counts) {
+    __shared__ int warp_sums[32];
+    __shared__ std::uint32_t s_prefix;
+    __shared__ int s_need;
+    const int t       = column0 + blockIdx.x;
+    const int tid     = threadIdx.x;
+    const int n       = positions[t] + 1;
+    std::int32_t* out = indices + static_cast<std::int64_t>(t) * top_k;
+    if (n <= top_k) {
+        for (int i = tid; i < top_k; i += kSelectThreads) out[i] = i < n ? i : -1;
+        if (tid == 0) counts[t] = n;
+        return;
+    }
+    const float* row_scores  = scores + static_cast<std::int64_t>(blockIdx.x) * stride;
+    constexpr unsigned full  = 0xffffffffU;
+    constexpr int first_bits = 12;
+    constexpr int first_bins = 1 << first_bits;
+    constexpr int stages     = 3;
+    __shared__ int bins[first_bins];
+    __shared__ int winners;
+    const int warp = tid >> 5, lane = tid & 31;
+    unsigned prefix = 0;
+    int need        = top_k;
+#    pragma unroll
+    for (int pass = 0; pass < stages; ++pass) {
+        const int shift     = pass == 0 ? 32 - first_bits : pass == 1 ? 10 : 0;
+        const int width     = pass == 0 ? first_bits : pass == 1 ? 22 - first_bits : 10;
+        const unsigned mask = pass == 0 ? 0U : ~0U << (width + shift);
+        const int count     = 1 << width;
+        const int items     = count / kSelectThreads;
+#    pragma unroll
+        for (int j = 0; j < items; j++) bins[j * kSelectThreads + tid] = 0;
+        __syncthreads();
+        const auto vote = [&](unsigned k) {
+            if ((k & mask) == prefix) {
+                const int digit = (k >> shift) & (count - 1);
+                atomicAdd(bins + digit, 1);
+            }
+        };
+#    pragma unroll 4
+        for (int j = tid; j < n; j += kSelectThreads) vote(order_key(row_scores[j]));
+        __syncthreads();
+        // One contiguous run of buckets per warp. Descend across
+        // warps, then through their stripes, then through lanes.
+        int sum = 0;
+        int local[first_bins / kSelectThreads];
+#    pragma unroll
+        for (int j = 0; j < items; ++j) {
+            local[j] = bins[count - 1 - (warp * items + j) * 32 - lane];
+            sum += local[j];
+        }
+        int total = __reduce_add_sync(full, sum);
+        if (!lane) warp_sums[warp] = total;
+        __syncthreads();
+        int val    = warp_sums[lane];
+        int before = __reduce_add_sync(full, lane < warp ? val : 0);
+        if (need > before && need <= before + total) {
+#    pragma unroll
+            for (int j = 0; j < items; ++j) {
+                int stripe = __reduce_add_sync(full, local[j]);
+                if (need > before && need <= before + stripe) {
+                    int run = local[j];
+#    pragma unroll
+                    for (int d = 1; d < 32; d <<= 1) {
+                        int a = __shfl_up_sync(full, run, d);
+                        if (lane >= d) run += a;
+                    }
+                    if (need > before + run - local[j] && need <= before + run) {
+                        s_prefix = prefix |
+                                   (unsigned(count - 1 - (warp * items + j) * 32 - lane) << shift);
+                        s_need  = need - before - (run - local[j]);
+                        winners = local[j];
+                    }
+                }
+                before += stripe;
+            }
+        }
+        __syncthreads();
+        prefix = s_prefix;
+        need   = s_need;
+        // A whole bucket fits. The prefix's low bits are zero, so
+        // every member is above it or ties at that lower bound.
+        if (need == winners) break;
+    }
+    int written = 0, ties_seen = 0;
+    const auto threshold = prefix;
+    const int ties       = need;
+    emit_runs(n, row_scores, threshold, ties, out, warp_sums, written, ties_seen);
+    if (!tid) counts[t] = written;
+}
+#endif
+
 // One column a block: the exact top_k of its scores by an 8-bit radix select over the order keys
 // (most significant byte first), then the set in increasing key position.
 template <int Tiles>
@@ -1468,10 +1565,15 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
     // Two or more input tiles must have live scores to amortize
     // staging. max_keys bounds every row in the call. A shorter
     // prefix can use the four-word version even with a larger pitch.
-    const auto select =
+    auto select =
         (top_k >= 2 * kSelectThreads && max_keys > top_k && max_keys <= 8 * kSelectThreads)
             ? select_kernel<true>
             : select_kernel<false>;
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+    if (top_k >= 2 * kSelectThreads && max_keys > 8 * kSelectThreads &&
+        max_keys <= 16 * kSelectThreads && max_keys > top_k)
+        select = select_stream_kernel;
+#endif
     auto* const table = static_cast<SplitChunk*>(workspace.alloc_bytes(split_bytes()).data);
     const int sms     = device_sms();
     // The sets of `columns` columns, whose scores are in the tile.

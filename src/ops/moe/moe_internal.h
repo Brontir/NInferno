@@ -959,6 +959,11 @@ void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
 // the router quantizes beside its own work where the gate/up needs them.
 void launch_projected_router(const GemmArgs& args, cudaStream_t stream);
 
+// Consume projected scores directly in a standalone selection.
+// The expert plan remains a separate launch.
+[[nodiscard]] bool try_projected_selection(const SelectArgs& s, const GemmArgs& a,
+                                           cudaStream_t stream);
+
 // Route choices the test compares with their alternatives, process-wide: the MXFP4 banks'
 // block-scaled MMA against MXFP8 activations (sm_120a family builds; the int8 W4A8 otherwise) and
 // the R8 down stage's fused combine, and the staged router (launch_router_staged) against the

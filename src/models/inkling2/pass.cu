@@ -421,24 +421,35 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                     project(hk, L.key_taps, ktaps, work, s);
                     project(hv, L.value_taps, vtaps, work, s);
                 }
-                by_piece(span, v.slot, 0, 2 * KV, [&](const Piece& piece) {
-                    const std::int32_t rows = whole ? T : piece.columns;
-                    const auto taps         = [&](const Tensor& t) {
-                        return full ? columns_of(t, Hkv * c_.conv_taps, piece.first, rows)
-                                            : Tensor();
+                if (append && m > 128 && span.pieces.size() == 1 && T >= 129 && m <= 65535 &&
+                    Hq % 4 == 0) {
+                    const auto taps = [&](const Tensor& x) {
+                        return full ? columns_of(x, Hkv * c_.conv_taps, span.first, T) : Tensor();
                     };
-                    Tensor k_rows = columns_of(k, KV, piece.first, rows),
-                           v_rows = columns_of(vv, KV, piece.first, rows);
-                    ops::inkling2_conv_pair(k_rows, L.key_conv, taps(ktaps),
-                                            conv_at(piece, v.slot, 0), v_rows, L.value_conv,
-                                            taps(vtaps), conv_at(piece, v.slot, KV), Hkv, s);
-                });
-                if (append && m > 128) {
-                    ops::inkling2_prepare_to_cache(q3, k3, v3, r3, L.query_clip, L.relative_clip,
-                                                   at, prep, s);
+                    ops::inkling2_filter_to_cache(q3, k3, v3, r3, L.query_clip, L.relative_clip, at,
+                                                  prep, L.key_conv, L.value_conv, taps(ktaps),
+                                                  taps(vtaps), conv_at(all, v.slot, 0),
+                                                  conv_at(all, v.slot, KV), s);
                 } else {
-                    ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip, L.relative_clip,
-                                                    at, prep, s);
+                    by_piece(span, v.slot, 0, 2 * KV, [&](const Piece& piece) {
+                        const std::int32_t rows = whole ? T : piece.columns;
+                        const auto taps         = [&](const Tensor& t) {
+                            return full ? columns_of(t, Hkv * c_.conv_taps, piece.first, rows)
+                                                : Tensor();
+                        };
+                        Tensor k_rows = columns_of(k, KV, piece.first, rows),
+                               v_rows = columns_of(vv, KV, piece.first, rows);
+                        ops::inkling2_conv_pair(k_rows, L.key_conv, taps(ktaps),
+                                                conv_at(piece, v.slot, 0), v_rows, L.value_conv,
+                                                taps(vtaps), conv_at(piece, v.slot, KV), Hkv, s);
+                    });
+                    if (append && m > 128) {
+                        ops::inkling2_prepare_to_cache(q3, k3, v3, r3, L.query_clip,
+                                                       L.relative_clip, at, prep, s);
+                    } else {
+                        ops::inkling2_attention_prepare(q3, k3, v3, r3, L.query_clip,
+                                                        L.relative_clip, at, prep, s);
+                    }
                 }
             }
             const Tensor rows_pos = at.view({T, batch});

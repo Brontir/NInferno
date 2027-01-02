@@ -119,6 +119,64 @@ __global__ __launch_bounds__(kThreads, NT == 1 ? 2 : 1) void staged_router_kerne
     }
 }
 
+// Each warp owns 16 experts and eight tokens. In one turn
+// every lane reads one aligned vector from each operand row.
+// Pair both loads before consuming the preceding turn.
+__global__ __launch_bounds__(32) void paired_router(GemmArgs a) {
+    const int tid = threadIdx.x, quad = tid % 4, group = (tid % 32) / 4;
+    const int row0   = blockIdx.x * 16 + group;
+    const int token0 = blockIdx.y * 8;
+    pdl::wait_for_dependencies();
+    if (tid == 0) pdl::trigger_dependents();
+    constexpr int Depth = 8;
+    const int k         = a.w.k;
+    const int t         = min(token0 + group, a.tokens - 1);
+    const auto* x =
+        static_cast<const __nv_bfloat16*>(a.x) + static_cast<std::int64_t>(t) * a.ldx + quad * 8;
+    const auto* w = reinterpret_cast<const __nv_bfloat16*>(a.w.codes) +
+                    static_cast<std::int64_t>(row0) * k + quad * 8;
+
+    struct Tile {
+        uint4 lo, hi, b;
+    };
+
+    using Ring      = Tile[Depth];
+    const auto load = [&](Ring& pipe, int at) {
+#pragma unroll
+        for (int j = 0; j < Depth; ++j) {
+            int p      = at + 32 * j;
+            pipe[j].lo = load_vec<uint4>(w + p);
+            pipe[j].hi = load_vec<uint4>(w + 8 * k + p);
+            pipe[j].b  = load_vec<uint4>(x + p);
+        }
+    };
+    float c[4]         = {};
+    const auto product = [&](const Ring& pipe) {
+#pragma unroll
+        for (int j = 0; j < Depth; ++j) {
+            const auto v = pipe[j];
+            mma_bf16(c[0], c[1], c[2], c[3], v.lo.x, v.hi.x, v.lo.y, v.hi.y, v.b.x, v.b.y);
+            mma_bf16(c[0], c[1], c[2], c[3], v.lo.z, v.hi.z, v.lo.w, v.hi.w, v.b.z, v.b.w);
+        }
+    };
+    Ring pipe[2];
+    constexpr int stride = 32 * Depth;
+    load(pipe[0], 0);
+#pragma unroll 1
+    for (int p = 0; p < k; p += 2 * stride) {
+        load(pipe[1], p + stride);
+        product(pipe[0]);
+        if (p + 2 * stride < k) load(pipe[0], p + 2 * stride);
+        product(pipe[1]);
+    }
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+        const int row = row0 + 8 * (i / 2), token = token0 + quad * 2 + (i & 1);
+        if (token < a.tokens)
+            a.out_f32[static_cast<std::int64_t>(token) * a.rows + row] = c[i] + moe_bias(a, row);
+    }
+}
+
 template <int NT>
 bool launch(const GemmArgs& a, cudaStream_t stream) {
     const std::size_t bytes = static_cast<std::size_t>(8 * NT) * (a.w.k + kPad) * 2;
@@ -143,6 +201,15 @@ bool launch_router_staged(const GemmArgs& a, int sms, cudaStream_t stream) {
         return static_cast<std::int64_t>((a.rows + kRows - 1) / kRows) *
                ((a.tokens + columns - 1) / columns);
     };
+    // Two turns of eight 32-value steps. A warp replaces
+    // each quarter of the CTA up to the narrow grid limit.
+    if (!a.xq && a.rows % 16 == 0 && a.w.k % 512 == 0 &&
+        static_cast<std::size_t>(a.w.k + kPad) * 16 <= kMaxSharedBytesPerBlock &&
+        2 * ctas(8) <= sms) {
+        const dim3 grid(a.rows / 16, (a.tokens + 7) / 8);
+        CUDA_CHECK(pdl::launch({grid, dim3(32), 0, stream}, a.pdl != 0, false, paired_router, a));
+        return true;
+    }
     if (ctas(8) <= sms) { return launch<1>(a, stream); }
     return ctas(16) <= 2 * static_cast<std::int64_t>(sms) && launch<2>(a, stream);
 }

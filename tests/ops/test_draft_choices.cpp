@@ -494,6 +494,13 @@ int main() {
         }
         seed += 20;
     }
+    // One-tile draft selection and the first tiled records. Use a
+    // displaced pitch and repeated, remapped and reweighted draws.
+    for (const int rows : {kBest, 255, 2048, 4095, 4096, 4097}) {
+        failures += run_case(rows, 15, Fill::Ties, true, seed, 3, 5, true);
+        failures += run_case(rows, 7, Fill::Normal, true, seed + 20, 0, 7);
+        seed += 40;
+    }
     failures += run_chain("one chain to the end", {{0.99F}, {0.98F}, {0.97F}, {0.1F}}, 0.7F, 0.2F);
     failures += run_chain("one chain ends", {{0.9F}, {0.8F}, {0.9F}, {0.99F}}, 0.7F, 0.2F);
     failures += run_chain("one unsure draft", {{0.3F}, {0.99F}, {0.99F}}, 0.7F, 0.2F);

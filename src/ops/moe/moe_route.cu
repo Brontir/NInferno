@@ -918,6 +918,42 @@ bool try_projected_plan(const SelectArgs& select, const PlanArgs& plan, const vo
     return true;
 }
 
+namespace {
+
+// Four tokens per CTA. The router already rounded each logit to
+// BF16. Read that row directly, independently of sibling CTAs
+// packing expert activations. One launch covers both consumers.
+__global__ __launch_bounds__(128) void projected_slice(SelectArgs a, GemmArgs g, int slices) {
+    pdl::wait_for_dependencies();
+    if (blockIdx.x < static_cast<unsigned>(slices)) {
+        const int warp = threadIdx.x / 32, lane = threadIdx.x & 31;
+        const int t        = blockIdx.x * 4 + warp;
+        const auto* values = static_cast<const __nv_bfloat16*>(g.x);
+        if (t >= a.tokens) return;
+        select_token_lanes<16, true>(ProjectedRow{a, values}, t, lane);
+        return;
+    }
+    const auto task = static_cast<std::int64_t>(blockIdx.x - slices) * blockDim.x + threadIdx.x;
+    if (task < static_cast<std::int64_t>(a.tokens) * (g.xq_ld / 32)) {
+        quantize_x_task(static_cast<const __nv_bfloat16*>(g.xq), g.xq_ldx, g.xq_k, g.xq_ld, task,
+                        g.xq_codes, g.xq_scales, g.xq_sums, g.xq_lanes, g.xq_group);
+    }
+}
+
+} // namespace
+
+bool try_projected_selection(const SelectArgs& s, const GemmArgs& a, cudaStream_t stream) {
+    if (!s.sigmoid || s.experts <= 256 || s.experts > kWideExperts || s.top_k < 8 || s.top_k > 16 ||
+        s.tokens <= kPlanWarps || s.tokens > 2048)
+        return false;
+    const int slices         = (s.tokens + 3) / 4;
+    const std::int64_t tasks = a.xq ? static_cast<std::int64_t>(a.tokens) * (a.xq_ld / 32) : 0;
+    const auto blocks        = static_cast<unsigned>(slices + (tasks + 127) / 128);
+    CUDA_CHECK(pdl::launch({dim3(blocks), dim3(128), 0, stream}, a.pdl != 0, true, projected_slice,
+                           s, a, slices));
+    return true;
+}
+
 void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStream_t stream,
                         bool pdl) {
     if (select.tokens > kPlanWarps) {

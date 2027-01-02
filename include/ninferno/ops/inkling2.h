@@ -251,6 +251,16 @@ void inkling2_prepare_to_cache(Tensor& q, const Tensor& k, const Tensor& v, Tens
                                const Tensor& positions, const Inkling2PrepareParams& params,
                                cudaStream_t stream);
 
+// One complete prompt piece. As in inkling2_prepare_to_cache, K and V
+// remain immutable. Filter their projections into the cache and advance
+// both convolution rings. Use the same weights and taps as inkling2_conv_pair.
+void inkling2_filter_to_cache(Tensor& q, const Tensor& k, const Tensor& v, Tensor& r,
+                              const Tensor& q_clip, const Tensor& rel_clip, const Tensor& positions,
+                              const Inkling2PrepareParams& params, const Tensor& key_weight,
+                              const Tensor& value_weight, const Tensor& key_taps,
+                              const Tensor& value_taps, const Inkling2ConvState& key_state,
+                              const Inkling2ConvState& value_state, cudaStream_t stream);
+
 // Static pair followed by attention preparation. Q/K/V/R have the shapes
 // above with T*B columns each and distinct storage. The weights and states
 // follow inkling2_conv_pair. A false result leaves all planes untouched.

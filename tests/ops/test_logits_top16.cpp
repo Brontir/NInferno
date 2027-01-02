@@ -100,6 +100,28 @@ int run_case(std::int32_t physical_rows, std::int32_t valid_rows, std::int32_t t
             break;
         }
     }
+    for (std::size_t capacity : {1u, 8448u}) {
+        WorkspaceArena scratch(capacity);
+        device_ids.fill(0xfa);
+        device_scores.fill(0xff);
+        ops::logits_top16(logits_tensor, valid_rows, ids_tensor, scores_tensor, scratch, nullptr);
+        cuda_synchronize();
+        const auto got_ids    = from_device<std::int32_t>(device_ids.data(), expected_ids.size());
+        const auto got_scores = from_device<float>(device_scores.data(), expected_scores.size());
+        failures += verify_exact("top16 with arena", got_ids, expected_ids);
+        for (std::size_t i = 0; i < got_scores.size(); ++i)
+            if (std::bit_cast<std::uint32_t>(got_scores[i]) !=
+                std::bit_cast<std::uint32_t>(expected_scores[i])) {
+                ++failures;
+                break;
+            }
+        if (scratch.used() != 0 || scratch.peak_used() > 8192) ++failures;
+        if (valid_rows >= 65536 && tokens <= 32 && capacity > 8192 && scratch.peak_used() == 0)
+            ++failures;
+    }
+    failures +=
+        verify_exact("top16 unchanged logits",
+                     from_device<std::uint16_t>(device_logits.data(), logits.size()), logits);
     failures += device_logits.verify_guards((label + " logits").c_str());
     failures += device_ids.verify_guards((label + " ids").c_str());
     failures += device_scores.verify_guards((label + " scores").c_str());
@@ -121,6 +143,8 @@ int main() {
     failures += run_case(4096, 4000, 8, true);
     failures += run_case(16, 16, 2, true);
     failures += run_case(1001, 997, 3, true);
+    for (const int n : {4, 5, 8, 9, 16, 17, 32, 33})
+        failures += run_case(65539, 65537, n, true, true);
     failures += run_case(515, 512, 3, false, true);
     failures += run_case(515, 513, 3, false, true);
     failures += run_case(16385, 16378, 5, false, true);

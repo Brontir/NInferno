@@ -281,13 +281,14 @@ int conv_batch_case(int channels, int heads, int tokens, std::uint32_t seed) {
 }
 
 // Calls that follow each other: longer than the ring, within it, and of one token.
-int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed, bool in_place = false) {
+int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed, bool in_place = false,
+              int first = 21) {
     auto weight = std::vector<float>(std::size_t(channels) * 4);
     fill_uniform(weight, seed, -0.8f, 0.8f);
     auto device_weight = to_device_f32(weight);
     ConvRings rings(channels, 8, 1, seed + 1);
     int failures = 0, base = 5, call = 0;
-    for (const int tokens : {in_place ? 21 : 6, 5, 1}) {
+    for (const int tokens : {in_place ? first : 6, 5, 1}) {
         auto x        = bf16_values(std::size_t(channels) * tokens, seed + 10 + call, -2.0f, 2.0f);
         auto taps     = bf16_values(std::size_t(heads) * 4 * tokens, seed + 20 + call, -0.5f, 0.5f);
         auto device_x = to_device_bf16(x), device_taps = to_device_bf16(taps);
@@ -435,6 +436,73 @@ int prepare_append_case(int tokens, bool paged, bool direct = false, int hq = 12
     auto expected = from_device<std::uint16_t>(a, size);
     if (direct) std::copy_n(input.begin(), 2 * c * n, expected.begin());
     return expected != from_device<std::uint16_t>(b, size) ||
+           from_device<std::uint16_t>(left, 2 * plane) !=
+               from_device<std::uint16_t>(right, 2 * plane);
+}
+
+int filter_cache_case(int tokens, bool paged, bool full, int rows) {
+    constexpr int d = 128, dr = 16, hq = 12, hkv = 4, c = d * hkv, batch = 3;
+    const int n = tokens * batch, size = n * (2 * c + (d + dr) * hq), plane = 384 * c * batch;
+    const auto host = bf16_values(size, 753u, -2, 2);
+    auto a = to_device_bf16(host), b = to_device_bf16(host);
+    const auto input = from_device<std::uint16_t>(b, size);
+    std::vector<float> gains(8 * c + (d + dr) * hq);
+    fill_uniform(gains, 754u, -.6f, .6f);
+    auto weights = to_device_f32(gains);
+    auto* w      = static_cast<float*>(weights.p);
+    Tensor kw(w, DType::FP32, {4, c}), vw(w + 4 * c, DType::FP32, {4, c});
+    Tensor qc(w + 8 * c, DType::FP32, {d, hq}), rc(w + 8 * c + d * hq, DType::FP32, {dr, hq});
+    auto indices = conv_positions(
+        paged ? std::vector<int>{63, 61, 62} : std::vector<int>{127, 125, 126}, tokens);
+    auto slots = to_device_i32({2, 0, 1}), counts = to_device_i32({tokens, 0, tokens / 2});
+    auto tables     = to_device_i32({3, 5, 7, 9, 11, 13, 0, 1, 2, 4, 6, 8, 10, 12, 14, 15, 16, 17});
+    auto taps       = to_device_bf16(bf16_values(8 * hkv * n, 713u, -.3f, .3f));
+    const Tensor kt = full ? Tensor(taps.p, DType::BF16, {hkv * 4, tokens, batch}) : Tensor{};
+    const Tensor vt = full ? Tensor(static_cast<std::uint16_t*>(taps.p) + 4 * hkv * n, DType::BF16,
+                                    {hkv * 4, tokens, batch})
+                           : Tensor{};
+    ConvRings sa(2 * c, rows, batch, 714u), sb(2 * c, rows, batch, 714u);
+
+    const Tensor positions(indices.p, DType::I32, {n});
+    const auto empty = std::vector<float>(2 * plane, -7.f);
+    auto left = to_device_bf16(empty), right = to_device_bf16(empty);
+    const auto run = [&](DeviceBuffer& mem, DeviceBuffer& cache, bool together) {
+        auto* x = static_cast<std::uint16_t*>(mem.p);
+        Tensor k(x, DType::BF16, {d, hkv, n}), v(x + c * n, DType::BF16, {d, hkv, n});
+        Tensor q(x + 2 * c * n, DType::BF16, {d, hq, n}),
+            r(x + (2 * c + d * hq) * n, DType::BF16, {dr, hq, n});
+        ops::Gemma4KvLayer layer{};
+        const auto image = [&](int off) {
+            auto* p = static_cast<std::uint16_t*>(cache.p) + off;
+            return paged ? Tensor(p, DType::BF16, {d, 64, 6 * batch, hkv})
+                         : Tensor(p, DType::BF16, {d, 384, hkv, batch});
+        };
+        layer.k      = image(0);
+        layer.v      = image(plane);
+        layer.rows   = Tensor(slots.p, DType::I32, {batch});
+        layer.stored = Tensor(counts.p, DType::I32, {batch});
+        if (paged) layer.block_tables = Tensor(tables.p, DType::I32, {6, batch});
+        ops::Inkling2PrepareParams p{22.627417f, 8.f, 1.e-6f, .1f, 81.f, full, &layer, tokens};
+        const auto ks = (together ? sb : sa)
+                            .state(indices, &slots, rows >= tokens + 3 ? &counts : nullptr),
+                   vs = ks.from(c);
+        if (together) {
+            ops::inkling2_filter_to_cache(q, k, v, r, qc, rc, positions, p, kw, vw, kt, vt, ks, vs,
+                                          nullptr);
+        } else {
+            auto key = k.view({c, tokens, batch}), value = v.view({c, tokens, batch});
+            ops::inkling2_conv_pair(key, kw, kt, ks, value, vw, vt, vs, hkv, nullptr);
+            ops::inkling2_prepare_to_cache(q, k, v, r, qc, rc, positions, p, nullptr);
+        }
+        return true;
+    };
+    if (!run(a, left, false) || !run(b, right, true)) return 1;
+    cuda_synchronize();
+    auto expected = from_device<std::uint16_t>(a, size);
+    std::copy_n(input.begin(), 2 * c * n, expected.begin());
+    return from_device<std::uint16_t>(sa.device, sa.values.size()) !=
+               from_device<std::uint16_t>(sb.device, sb.values.size()) ||
+           expected != from_device<std::uint16_t>(b, size) ||
            from_device<std::uint16_t>(left, 2 * plane) !=
                from_device<std::uint16_t>(right, 2 * plane);
 }
@@ -1291,6 +1359,11 @@ int main() {
     failures += conv_case(2304, 1, false, 61u);
     failures += conv_case(1032, 8, true, 62u, true);
     failures += conv_case(2304, 1, false, 63u, true);
+    // In-place output convolution followed by two short calls consuming its state.
+    failures += conv_case(2304, 1, false, 464u, true, 31);
+    failures += conv_case(2304, 1, false, 465u, true, 32);
+    failures += conv_case(2304, 1, false, 466u, true, 67);
+    failures += conv_case(1032, 1, false, 467u, true, 71);
     failures += conv_batch_case(1024, 8, 2, 65u);
     failures += conv_batch_case(1024, 8, 8, 66u);
     for (int accepted = 1; accepted <= 8; ++accepted) { failures += conv_refused_case(accepted); }
@@ -1329,6 +1402,10 @@ int main() {
     failures += control_case(2304, 9, 196u);
     failures += control_case(2818, 11, 263u);
     failures += control_case(3073, 5, 264u);
+    failures += filter_cache_case(129, false, false, 4);
+    failures += filter_cache_case(177, true, true, 256);
+    failures += filter_cache_case(239, true, false, 8);
+    failures += filter_cache_case(191, false, true, 4);
     for (int t = 1; t <= 8; ++t) {
         failures += conv_prepare_case(t, 24, 8, 16);
         failures += prepare_append_case(t, false);

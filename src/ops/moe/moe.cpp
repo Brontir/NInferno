@@ -2071,7 +2071,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.xq_lanes  = r8_lanes(w.gate_up);
             args.xq_group  = r8_x_group(w.gate_up);
         }
-        if (c.router_input_logits) {
+        if (c.router_input_logits && try_projected_selection(select, args, stream)) {
+            launch_plan(plan, stream);
+            planned = true;
+        } else if (c.router_input_logits) {
             planned = args.xq != nullptr ? try_packed_plan(select, plan, args, stream, pdl)
                                          : try_projected_plan(select, plan, args.x, stream, pdl);
             if (!planned) { launch_projected_router(args, stream); }

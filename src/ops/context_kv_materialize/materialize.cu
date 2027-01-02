@@ -81,18 +81,14 @@ __device__ __forceinline__ void store_key_head(const float* input, DeviceLayerVi
     out[lane + 32] = __floats2bfloat162_rn(y0 * cos0 + x0 * sin0, y1 * cos1 + x1 * sin1);
 }
 
-union alignas(16) Bf16x8 {
-    uint4 raw;
-    __nv_bfloat162 pair[4];
-};
-
 template <int Rows, int Columns, int BlockK>
 union alignas(16) MaterializeStorage {
     struct {
-        __nv_bfloat16 code_values[Rows][BlockK];
-        __nv_bfloat16 activations[Columns][BlockK];
-        std::uint8_t codes[Rows][BlockK];
-        std::uint16_t scales[Rows][BlockK / 32];
+        struct Stage {
+            __nv_bfloat16 activations[Columns][BlockK];
+            std::uint8_t codes[Rows][BlockK];
+            std::uint16_t scales[Rows][BlockK / 32];
+        } stage[2];
     } mainloop;
 
     float scores[Columns][Rows];
@@ -109,12 +105,11 @@ __global__ __launch_bounds__(Rows / 16 * ColumnWarps * 32, 1) void context_kv_mm
     constexpr int kWarpColumns = Columns / kColumnWarps, kTokenMmas = kWarpColumns / 8;
     constexpr int kKTiles = 5120 / kBlockK;
     static_assert((Rows == 64 || Rows == 128) && Columns % (8 * ColumnWarps) == 0);
-    static_assert(5120 % kBlockK == 0 && kThreads <= 1024);
+    static_assert((BlockK == 64 || BlockK == 128) && 5120 % kBlockK == 0 && kThreads <= 1024);
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
     const int warp_row = warp / kColumnWarps, warp_col = warp % kColumnWarps;
     const int gid = lane >> 2, lid = lane & 3;
-    const int a_matrix = lane >> 3, a_rowoff = (lane & 7) + ((a_matrix & 1) << 3);
-    const int a_coloff = (a_matrix >> 1) << 3, b_row = lane & 7, b_coloff = ((lane >> 3) & 1) << 3;
+    const int b_row = lane & 7, b_coloff = ((lane >> 3) & 1) << 3;
     const int column_begin = blockIdx.y * Columns,
               live_columns = min(Columns, max_count * batch - column_begin);
     const int row_begin = blockIdx.x * Rows, layer_index = blockIdx.z >> 1;
@@ -134,7 +129,8 @@ __global__ __launch_bounds__(Rows / 16 * ColumnWarps * 32, 1) void context_kv_mm
             for (int item = tid; item < kItems; item += kThreads) {
                 const int column  = item / (kBlockK / 8);
                 const int k8      = item - column * (kBlockK / 8);
-                auto* destination = &mainloop.activations[column][swizzle_128(column, k8 * 8)];
+                auto* destination =
+                    &mainloop.stage[k_tile & 1].activations[column][swizzle_128(column, k8 * 8)];
                 if (column < live_columns) {
                     cp_async<16, Cache::ca>(destination,
                                             hidden +
@@ -155,40 +151,25 @@ __global__ __launch_bounds__(Rows / 16 * ColumnWarps * 32, 1) void context_kv_mm
                 const int local_row = item / (kBlockK / 16);
                 const int chunk     = item - local_row * (kBlockK / 16);
                 cp_async<16, Cache::cg>(
-                    &mainloop.codes[local_row][chunk * 16],
+                    &mainloop.stage[k_tile & 1]
+                         .codes[local_row][(chunk ^ (local_row & (kBlockK / 16 - 1))) * 16],
                     weight_codes + static_cast<std::int64_t>(row_begin + local_row) * 5120 +
                         k_begin + chunk * 16);
             }
-            for (int local_row = tid; local_row < kBlockRows; local_row += kThreads) {
+            // The op admits four-byte-aligned scales, including for BlockK=128.
+            constexpr int pairs = kBlockK / 64;
+            for (int item = tid; item < kBlockRows * pairs; item += kThreads) {
+                const int local_row = item / pairs, pair = item % pairs;
                 const std::int64_t group =
-                    static_cast<std::int64_t>(row_begin + local_row) * (5120 / 32) + k_begin / 32;
-                cp_async<kBlockK / 32 * sizeof(std::uint16_t)>(
-                    &mainloop.scales[local_row][0], weight_scales + group * sizeof(std::uint16_t));
+                    static_cast<std::int64_t>(row_begin + local_row) * (5120 / 32) + k_begin / 32 +
+                    pair * 2;
+                cp_async<4>(&mainloop.stage[k_tile & 1].scales[local_row][pair * 2],
+                            weight_scales + group * sizeof(std::uint16_t));
             }
         };
 
         // Signed Q8 codes are exactly representable in BF16. Apply the exact stored FP16
         // scale in FP32 after each 32-wide MMA group; never round a scaled weight to BF16.
-        const auto decode_signed_codes = [&]() {
-            constexpr int kChunksPerRow = kBlockK / 8;
-            for (int item = tid; item < kBlockRows * kChunksPerRow; item += kThreads) {
-                const int row      = item / kChunksPerRow;
-                const int chunk    = item - row * kChunksPerRow;
-                const int col      = chunk * 8;
-                const uint2 packed = *reinterpret_cast<const uint2*>(&mainloop.codes[row][col]);
-                Bf16x8 decoded;
-#pragma unroll
-                for (int pair = 0; pair < 4; ++pair) {
-                    const unsigned word = (pair < 2 ? packed.x : packed.y) >> ((pair & 1) * 16);
-                    const int q0        = static_cast<int>(static_cast<std::int8_t>(word & 0xffu));
-                    const int q1 = static_cast<int>(static_cast<std::int8_t>((word >> 8) & 0xffu));
-                    decoded.pair[pair] =
-                        __floats2bfloat162_rn(static_cast<float>(q0), static_cast<float>(q1));
-                }
-                store_vec(&mainloop.code_values[row][swizzle_128(row, col)], decoded.raw);
-            }
-        };
-
         stage_activation(0);
         stage_weight(0);
         cp_commit();
@@ -197,39 +178,44 @@ __global__ __launch_bounds__(Rows / 16 * ColumnWarps * 32, 1) void context_kv_mm
         for (int k_tile = 0; k_tile < kKTiles; ++k_tile) {
             cp_wait<0>();
             __syncthreads();
-            decode_signed_codes();
-            __syncthreads();
+            // The common barrier also retires readers of the previous tile.
+            const int next = k_tile + 1;
+            if (next < kKTiles) {
+                stage_weight(next);
+                stage_activation(next);
+                cp_commit();
+            }
+            const auto& current = mainloop.stage[k_tile & 1];
 
-            // Capture scales before the next async weight stage reuses their shared plane.
             float top_scales[kBlockK / 32], bottom_scales[kBlockK / 32];
 #pragma unroll
             for (int g = 0; g < kBlockK / 32; ++g) {
                 top_scales[g] =
-                    __half2float(__ushort_as_half(mainloop.scales[warp_row * 16 + gid][g]));
+                    __half2float(__ushort_as_half(current.scales[warp_row * 16 + gid][g]));
                 bottom_scales[g] =
-                    __half2float(__ushort_as_half(mainloop.scales[warp_row * 16 + gid + 8][g]));
-            }
-            __syncthreads();
-            const int next = k_tile + 1;
-            if (next < kKTiles) {
-                stage_weight(next);
-                cp_commit();
+                    __half2float(__ushort_as_half(current.scales[warp_row * 16 + gid + 8][g]));
             }
 
-            const auto load_fragments = [&](int k_step, unsigned(&a)[4],
-                                            unsigned(&b)[kTokenMmas][2]) {
-                const int weight_row = warp_row * 16 + a_rowoff;
-                const int weight_col = k_step * 16 + a_coloff;
-                ldmatrix_x4(
-                    a[0], a[1], a[2], a[3],
-                    smem_addr(
-                        &mainloop.code_values[weight_row][swizzle_128(weight_row, weight_col)]));
+            const auto load_fragments = [&](int k_step, unsigned (&a)[4],
+                                            unsigned (&b)[kTokenMmas][2]) {
+                // Rows separated by eight have the same chunk permutation.
+                // Two bytes at each corner produce the m16n8k16 A operand.
+                const int row   = warp_row * 16 + gid;
+                const int col   = (k_step ^ (gid & (kBlockK / 16 - 1))) * 16 + lid * 2;
+                const auto pair = [&](int r, int c) {
+                    return q8_bf16_pair_from_s8(
+                        *reinterpret_cast<const unsigned short*>(&current.codes[r][c]));
+                };
+                a[0] = pair(row, col);
+                a[1] = pair(row + 8, col);
+                a[2] = pair(row, col + 8);
+                a[3] = pair(row + 8, col + 8);
 #pragma unroll
                 for (int token_mma = 0; token_mma < kTokenMmas; ++token_mma) {
                     const int activation_row = warp_col * kWarpColumns + token_mma * 8 + b_row;
                     const int activation_col = k_step * 16 + b_coloff;
                     ldmatrix_x2(b[token_mma][0], b[token_mma][1],
-                                smem_addr(&mainloop.activations[activation_row][swizzle_128(
+                                smem_addr(&current.activations[activation_row][swizzle_128(
                                     activation_row, activation_col)]));
                 }
             };
@@ -263,12 +249,6 @@ __global__ __launch_bounds__(Rows / 16 * ColumnWarps * 32, 1) void context_kv_mm
                     accumulators[t][3] =
                         fmaf(group_acc[t][3], bottom_scales[group], accumulators[t][3]);
                 }
-            }
-
-            if (next < kKTiles) {
-                __syncthreads();
-                stage_activation(next);
-                cp_commit();
             }
         }
 
@@ -391,12 +371,11 @@ struct ContextPrefixColumns {
     }
 };
 
-template <int Columns, int KWarps = 8>
-using GroupedSchedule =
-    Q8A16SlicedKMmaSchedule<Columns, KWarps, 1, 1, Q8ScaleAccess::Shared, Cache::ca, Cache::cg,
-                            Q8ActivationStage::ActiveOnly, 5120>;
+template <int Columns, int KWarps = 8, Q8ScaleAccess Scale = Q8ScaleAccess::Shared>
+using GroupedSchedule = Q8A16SlicedKMmaSchedule<Columns, KWarps, 1, 1, Scale, Cache::ca, Cache::cg,
+                                                Q8ActivationStage::ActiveOnly, 5120>;
 
-template <int Columns, int KWarps = 8>
+template <int Columns, int KWarps = 8, Q8ScaleAccess Scale = Q8ScaleAccess::Shared>
 __global__ __launch_bounds__(KWarps * 32, 1) void context_kv_grouped_kernel(
     const __nv_bfloat16* x, const int* positions, const int* counts, const int* slots,
     DeviceLayers layers, float* scratch, int width, int batch, int min_count, int max_count) {
@@ -407,19 +386,33 @@ __global__ __launch_bounds__(KWarps * 32, 1) void context_kv_grouped_kernel(
     const auto* scales = value ? layer.value_scales : layer.key_scales;
     const MaterializeProjectionEpilogue epilogue{layer, positions, counts,    slots,     scratch, l,
                                                  width, batch,     min_count, max_count, value};
-    q8_a16_sliced_k_mma<GroupedSchedule<Columns, KWarps>, true>(
+    q8_a16_sliced_k_mma<GroupedSchedule<Columns, KWarps, Scale>, true>(
         Q8LinearOperands{x, codes, scales, 1024, 5120, max_count * batch, 5120},
         LinearBf16Output{nullptr, 0}, epilogue, Q8SlicedKIdentityRows{}, 0,
         ContextPrefixColumns{width, max_count});
 }
 
-template <int Columns, int KWarps = 8>
+template <int Columns, int KWarps = 8, Q8ScaleAccess Scale = Q8ScaleAccess::Shared>
 void launch_grouped(const Tensor& x, const Tensor& positions, const Tensor& counts,
                     const Tensor& slots, DeviceLayers layers,
                     ContextKVMaterializeExecutionEnvelope envelope, const Tensor& scratch,
                     cudaStream_t stream) {
-    static constexpr auto kernel = context_kv_grouped_kernel<Columns, KWarps>;
-    const int shared = q8_prepare_shared<GroupedSchedule<Columns, KWarps>::kSharedBytes, kernel>();
+    // RowSplit validation requires alignment for a pair of FP16 scales.
+    // The shared path copies 16 bytes at once. Keep the same reduction
+    // and use 32-bit scale loads if any of the ten planes needs them.
+    if constexpr (Scale == Q8ScaleAccess::Shared) {
+        for (const auto& layer : layers.layer) {
+            const auto address_bits = reinterpret_cast<std::uintptr_t>(layer.key_scales) |
+                                      reinterpret_cast<std::uintptr_t>(layer.value_scales);
+            if (address_bits % 16 != 0) {
+                return launch_grouped<Columns, KWarps, Q8ScaleAccess::Direct>(
+                    x, positions, counts, slots, layers, envelope, scratch, stream);
+            }
+        }
+    }
+    static constexpr auto kernel = context_kv_grouped_kernel<Columns, KWarps, Scale>;
+    const int shared =
+        q8_prepare_shared<GroupedSchedule<Columns, KWarps, Scale>::kSharedBytes, kernel>();
     kernel<<<dim3(64, (envelope.max_count * x.ne[2] + Columns - 1) / Columns, 10), KWarps * 32,
              shared, stream>>>(
         static_cast<const __nv_bfloat16*>(x.data), static_cast<const int*>(positions.data),

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/tensor.h"
+#include "core/arena.h"
 
 #include <cstdint>
 
@@ -22,5 +23,10 @@ namespace ninferno::ops {
  */
 void logits_top16(const Tensor& logits, std::int32_t valid_rows, Tensor& ids, Tensor& scores,
                   cudaStream_t stream);
+
+/// Same ordering and exact score bits. May borrow up to 8 KiB plus
+/// alignment padding from the arena. Falls back when space is tight.
+void logits_top16(const Tensor& logits, std::int32_t valid_rows, Tensor& ids, Tensor& scores,
+                  WorkspaceArena& work, cudaStream_t stream);
 
 } // namespace ninferno::ops

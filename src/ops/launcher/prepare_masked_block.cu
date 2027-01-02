@@ -77,4 +77,38 @@ void masked_embedding_quant_launch(const Tensor& anchors, const Tensor& lengths,
     CUDA_CHECK(cudaGetLastError());
 }
 
+void masked_rms_launch(const Tensor& anchors, const Tensor& lengths, const Tensor& valid_columns,
+                       std::int32_t mask_id, const Weight& table, Tensor& ids, Tensor& positions,
+                       Tensor& out, const Tensor& gain, Tensor& normed, float eps, bool full,
+                       cudaStream_t stream) {
+    const int d     = out.ne[0];
+    const auto rows = masked_rows(anchors, lengths, valid_columns, mask_id, ids, positions);
+    const dim3 grid(rows.width, ids.ne[1]);
+    const auto run = [&]<EmbeddingCodec Codec, int Block, int Passes>() {
+        masked_rms_kernel<Codec, Block, Passes><<<grid, Block, 0, stream>>>(
+            rows, static_cast<const std::uint8_t*>(table.qdata),
+            static_cast<const std::uint8_t*>(table.qhigh),
+            static_cast<const std::uint8_t*>(table.scales),
+            static_cast<const __nv_bfloat162*>(gain.data), static_cast<__nv_bfloat162*>(out.data),
+            static_cast<__nv_bfloat162*>(normed.data), d, eps, full);
+    };
+    const auto use = [&]<EmbeddingCodec Codec>() {
+        if (d == 2048)
+            run.template operator()<Codec, 512, 2>();
+        else if (d <= 3072)
+            run.template operator()<Codec, 256, 6>();
+        else if (d == 5120)
+            run.template operator()<Codec, 256, 10>();
+        else
+            run.template operator()<Codec, 512, 8>();
+    };
+    if (table.qtype == QType::BF16)
+        use.template operator()<EmbeddingCodec::Bf16>();
+    else if (table.qtype == QType::Q6_G64_FP16)
+        use.template operator()<EmbeddingCodec::Q6>();
+    else
+        use.template operator()<EmbeddingCodec::Q8>();
+    CUDA_CHECK(cudaGetLastError());
+}
+
 } // namespace ninferno::ops::detail

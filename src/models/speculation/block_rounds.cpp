@@ -688,10 +688,16 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
     Tensor hn              = work.alloc(DType::BF16, {h, columns});
     const auto normed_rows = target_.draft_embedding_norm();
     const bool behind_norm = normed_rows.weight.data != nullptr;
-    ops::full_masked_embedding(anchors, frontiers, valid, dc.mask_token, target_.draft_table(), ids,
-                               positions, behind_norm ? hn : residual, s);
-    if (behind_norm) { ops::rmsnorm(hn, normed_rows.weight, normed_rows.eps, false, residual, s); }
-    ops::rmsnorm(residual, dw.layers.front().input_norm, eps, false, hn, s);
+    if (behind_norm || !ops::try_masked_embedding_rms(
+                           anchors, frontiers, valid, dc.mask_token, target_.draft_table(), ids,
+                           positions, residual, dw.layers.front().input_norm, hn, eps, true, s)) {
+        ops::full_masked_embedding(anchors, frontiers, valid, dc.mask_token, target_.draft_table(),
+                                   ids, positions, behind_norm ? hn : residual, s);
+        if (behind_norm) {
+            ops::rmsnorm(hn, normed_rows.weight, normed_rows.eps, false, residual, s);
+        }
+        ops::rmsnorm(residual, dw.layers.front().input_norm, eps, false, hn, s);
+    }
 
     const auto depth    = static_cast<std::int32_t>(k);
     const bool sum_tail = !dc.dflash2 && h >= 512 && h <= ops::kRmsnormSumMaxWidth && h % 8 == 0;
@@ -874,7 +880,7 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
     Tensor scores      = work.alloc(DType::FP32, {16, depth, batch_size});
     Tensor flat_ids    = candidates.view({16, drafted});
     Tensor flat_scores = scores.view({16, drafted});
-    ops::logits_top16(logits, shape_.public_tokens, flat_ids, flat_scores, s);
+    ops::logits_top16(logits, shape_.public_tokens, flat_ids, flat_scores, work, s);
     Tensor projected = work.alloc(DType::BF16, {rank, drafted});
     project(work, normed, dw.selector->hidden_projection, projected, s);
     Tensor proposal_q = frame.proposal_q.slice(2, 0, batch_size);
@@ -1060,7 +1066,7 @@ BlockRounds::round(program::DFlashBatchContext& state, std::int32_t batch_size, 
                                   bounded ? &reading : nullptr, s);
             ops::suppress_tokens(logits, shape_.suppressed_tokens, s);
             Tensor argmax = target_tokens.view({columns});
-            ops::argmax(logits, argmax, shape_.public_tokens, s);
+            ops::speculative_argmax(logits, argmax, shape_.public_tokens, width, frame.sampling, s);
         }
         {
             auto scope = work.scope();

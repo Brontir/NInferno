@@ -119,12 +119,15 @@ __global__ void regroup_head_tiles(const uint4* src, uint4* dst, int per, int gr
         src[(base + g * per + j) * blockDim.x + threadIdx.x];
 }
 
+template <bool Copy = false>
 __global__ void scatter_vector_tiles(const uint4* src, const std::int32_t* indices, uint4* dst,
-                                     int vectors) {
+                                     int vectors, uint4* frame = nullptr) {
     const int j = blockIdx.y * blockDim.x + threadIdx.x;
     if (j >= vectors) return;
     const auto t = static_cast<std::int64_t>(blockIdx.x);
-    dst[static_cast<std::int64_t>(indices[t]) * vectors + j] = src[t * vectors + j];
+    const auto value = src[t * vectors + j];
+    if constexpr (Copy) frame[t * vectors + j] = value;
+    dst[static_cast<std::int64_t>(indices[t]) * vectors + j] = value;
 }
 
 } // namespace ninferno::ops

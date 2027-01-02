@@ -841,11 +841,12 @@ int main() {
         }
         // A matched pair and a mixed pair exercise static and dynamic
         // decoding on both sides of the direct/lattice boundary.
-        for (const auto form : {CodebookForm::Q8Weight, CodebookForm::Q4ToQ8}) {
+        for (const auto form :
+             {CodebookForm::Q8Weight, CodebookForm::Q4_0Weight, CodebookForm::Q4ToQ8}) {
             g_form = form;
-            for (int steps : {4, 5}) {
+            for (int steps : {1, 2, 3, 4, 5}) {
                 kSteps = steps;
-                failures += run(false, true);
+                failures += run(false, steps > 1); // one draft has no predecessor among them
             }
         }
         g_form = CodebookForm::Bf16Tensor;

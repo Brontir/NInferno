@@ -149,7 +149,7 @@ scan_kernel<.*ScanPath\)1> 8,108,232,240
 gated_norm_warp_kernel<.*bfloat16.*> 24,36
 # The same over a strided y (a GroupedInput of 24 bytes at 0): z is 24 there and waits, the gain is 40
 # and the group 52.
-gated_norm_warp_kernel<.*GroupedInput> 40,52
+gated_norm_warp_kernel<.*GroupedInput.*> 40,52
 
 # Gemma 4 q/k/v preparation joined to the last projection (perf/gemma4-norm-join): the RoPE angle
 # table is built before the wait from places (72) - the call's positions, or, with side drafts, the

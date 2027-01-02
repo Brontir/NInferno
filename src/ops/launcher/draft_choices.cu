@@ -163,6 +163,7 @@ __device__ __forceinline__ void write_weighed(int token, float probability, floa
     if (rank == 0) { *next = token; }
 }
 
+template <bool Single = false>
 __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     const __nv_bfloat16* logits, std::int32_t stride, std::int32_t rows, std::int32_t tiles,
     const std::int32_t* id_map, std::int32_t* next, std::int32_t* tokens, float* probabilities,
@@ -214,44 +215,57 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
         if (value > -CUDART_INF_F) { sum += expf(value - shared_value); } // no NaN, no -inf
     }
     sum = sum_block(sum, sums);
-    if (tid == 0) {
-        TileRecord& record = records[tile];
+    __shared__ int row_ids[Single ? 1 : kBlock][kBest + 1];
+    if constexpr (Single) {
+        // Already ranked across the whole head. No record, fence or ticket.
+        if (tid == 0) {
 #pragma unroll
-        for (int i = 0; i < kBest; ++i) { record.keys[i] = best[i]; }
-        record.sum = sum;
-        __threadfence(); // the record, before the arrival that lets another block read it
-        last = atomicAdd(arrived + column, 1) + 1 == tiles;
-        __threadfence(); // the arrivals, before the records they announce
-    }
-    __syncthreads();
-    if (last == 0) { return; }
+            for (int i = 0; i < kBest; ++i) winners[i] = best[i];
+            // Retain the existing nonfinite result for an infinite peak.
+            shared_value = sum * expf(shared_value - shared_value);
+        }
+        __syncthreads();
+    } else {
+        if (tid == 0) {
+            TileRecord& record = records[tile];
+#pragma unroll
+            for (int i = 0; i < kBest; ++i) { record.keys[i] = best[i]; }
+            record.sum = sum;
+            __threadfence(); // the record, before the arrival that lets another block read it
+            last = atomicAdd(arrived + column, 1) + 1 == tiles;
+            __threadfence(); // the arrivals, before the records they announce
+        }
+        __syncthreads();
+        if (last == 0) { return; }
 
-    // The column's last block: a thread holds a tile's list, its keys' places now the tile and the
-    // rank in it, so that equal values still fall to the lower row.
-    // A row's full id survives the merge in shared memory. Only the eight
-    // winning ranks need to look it up, all within the final warp.
-    __shared__ int row_ids[kBlock][kBest + 1];
-    Keys tile_keys;
+        // The column's last block: a thread holds a tile's list, its keys' places now the tile and
+        // the rank in it, so that equal values still fall to the lower row. A row's full id
+        // survives the merge in shared memory. Only the eight winning ranks need to look it up, all
+        // within the final warp.
+        Keys tile_keys;
 #pragma unroll
-    for (int i = 0; i < kBest; ++i) {
-        tile_keys[i] = tid < tiles ? records[tid].keys[i] : 0U;
-        row_ids[tid][i] = tid * kDraftChoiceTile + place_of(tile_keys[i]);
-        best[i]      = tile_keys[i] == 0 ? 0U
-                                         : (tile_keys[i] & 0xffff0000u) |
-                                          (0xffffu - static_cast<std::uint32_t>(tid * kBest + i));
-    }
-    const float tile_sum = tid < tiles ? records[tid].sum : 0.0F;
-    merge_block(best, lists);
-    if (tid == 0) {
+        for (int i = 0; i < kBest; ++i) {
+            tile_keys[i]    = tid < tiles ? records[tid].keys[i] : 0U;
+            row_ids[tid][i] = tid * kDraftChoiceTile + place_of(tile_keys[i]);
+            best[i]         = tile_keys[i] == 0
+                                  ? 0U
+                                  : (tile_keys[i] & 0xffff0000u) |
+                                (0xffffu - static_cast<std::uint32_t>(tid * kBest + i));
+        }
+        const float tile_sum = tid < tiles ? records[tid].sum : 0.0F;
+        merge_block(best, lists);
+        if (tid == 0) {
 #pragma unroll
-        for (int i = 0; i < kBest; ++i) { winners[i] = best[i]; }
-        arrived[column] = 0;
+            for (int i = 0; i < kBest; ++i) { winners[i] = best[i]; }
+            arrived[column] = 0;
+        }
+        __syncthreads();
+        const float peak = value_of(winners[0]);
+        sum = sum_block(tid < tiles ? tile_sum * expf(value_of(tile_keys[0]) - peak) : 0.0F, sums);
+        if (tid == 0) { shared_value = sum; }
+        __syncthreads();
     }
-    __syncthreads();
     const float peak = value_of(winners[0]);
-    sum = sum_block(tid < tiles ? tile_sum * expf(value_of(tile_keys[0]) - peak) : 0.0F, sums);
-    if (tid == 0) { shared_value = sum; }
-    __syncthreads();
     if (tid >= kWarpSize) { return; }
     const int row_of        = configs != nullptr ? column / steps : 0; // DraftNoise::steps
     const float temperature = configs != nullptr ? configs[row_of].temperature : 0.0F;
@@ -261,7 +275,7 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     float probability = 0.0F, factor = 0.0F, adjustment = 0.0F;
     if (tid < kBest) {
         const int place   = place_of(winners[tid]);
-        const int row     = row_ids[place / kBest][place % kBest];
+        const int row     = Single ? place : row_ids[place / kBest][place % kBest];
         token             = id_map != nullptr ? id_map[row] : row;
         const float value = value_of(winners[tid]);
         probability       = expf(value - peak) / shared_value;
@@ -330,13 +344,19 @@ void draft_choices_launch(const Tensor& logits, std::int32_t rows, const std::in
                           Tensor& next, DraftChoices& choices, void* records, cudaStream_t stream) {
     const std::int32_t tiles = div_up(rows, kDraftChoiceTile);
     const dim3 grid(static_cast<unsigned int>(tiles), static_cast<unsigned int>(logits.ne[1]));
-    draft_choices_kernel<<<grid, kBlock, 0, stream>>>(
-        static_cast<const __nv_bfloat16*>(logits.data), logits.ne[0], rows, tiles, id_map,
-        static_cast<std::int32_t*>(next.data), static_cast<std::int32_t*>(choices.tokens.data),
-        static_cast<float*>(choices.probabilities.data),
-        static_cast<std::int32_t*>(choices.arrived.data), static_cast<TileRecord*>(records),
-        choices.noise.configs, static_cast<const std::int32_t*>(choices.noise.positions.data),
-        choices.noise.offset, choices.noise.weight, choices.noise.steps);
+    auto launch = [&]<bool Single>() {
+        draft_choices_kernel<Single><<<grid, kBlock, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(logits.data), logits.ne[0], rows, tiles, id_map,
+            static_cast<std::int32_t*>(next.data), static_cast<std::int32_t*>(choices.tokens.data),
+            static_cast<float*>(choices.probabilities.data),
+            static_cast<std::int32_t*>(choices.arrived.data), static_cast<TileRecord*>(records),
+            choices.noise.configs, static_cast<const std::int32_t*>(choices.noise.positions.data),
+            choices.noise.offset, choices.noise.weight, choices.noise.steps);
+    };
+    if (tiles == 1)
+        launch.template operator()<true>();
+    else
+        launch.template operator()<false>();
     CUDA_CHECK(cudaGetLastError());
 }
 
