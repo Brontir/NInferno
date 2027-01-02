@@ -587,6 +587,7 @@ int main() {
                    sp::format_of_facts("gguf:F16") == sp::format_of_facts("bf16") &&
                    sp::format_of_facts("conv:q4_g64") == QType::Q4_G64_FP16 &&
                    sp::format_of_facts("conv:q8") == QType::Q8_G32_FP16 &&
+                   sp::format_of_facts("fp8") == QType::FP8_E4M3FN_ROW_BF16 &&
                    sp::format_of_facts("gguf:Q4_K").has_value() &&
                    !sp::format_of_facts("gguf:Q9_9"),
                "formats by their names in the facts");
