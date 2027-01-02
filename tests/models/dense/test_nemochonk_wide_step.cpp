@@ -72,11 +72,27 @@ bool check(int h, int k, bool update, bool dual) {
     }
     return true;
 }
+
+bool check_init(int h, int k) {
+    constexpr int t = 7;
+    std::vector<float> input(h * t);
+    for (int i = 0; i < h * t; ++i) input[i] = static_cast<float>(i % 251 - 125);
+    auto src = to_device_bf16(input);
+    DeviceBuffer dest(h * k * t * sizeof(float));
+    Tensor streams(dest.p, DType::FP32, {h, k, t});
+    wide_init(Tensor(src.p, DType::BF16, {h, t}), streams, nullptr);
+    cuda_synchronize();
+    auto got = from_device<float>(dest, h * k * t);
+    for (int i = 0; i < h * k * t; ++i)
+        if (got[i] != input[(i / (h * k)) * h + i % h]) return false;
+    return true;
+}
 } // namespace
 
 int main() {
     for (int h : {769, 1024, 1025, 2048, 2049, 3071, 3072, 3073, 5113, 8192}) {
         for (int k : {1, 2, 3, 4}) {
+            if (!check_init(h, k)) return 1;
             for (int mode = 0; mode < 4; ++mode) {
                 if (!check(h, k, mode & 1, mode & 2)) {
                     std::cerr << "wide residual failed at h=" << h << " streams=" << k

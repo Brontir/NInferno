@@ -192,7 +192,7 @@ int main() {
     }
 
     for (int d : {768, 1024, 1152})
-        for (int rows : {11, 64, 259}) failures += check_update(d, rows);
+        for (int rows : {1, 11, 64, 259, 1024}) failures += check_update(d, rows);
     failures += run_case("layer_norm vision [1152,1]", 1, 3101U);
     failures += run_case("layer_norm vision [1152,256]", 256, 3102U);
     failures += run_case("layer_norm vision [1152,4096]", 4096, 3103U);
@@ -201,6 +201,12 @@ int main() {
     // Alignment is not part of the public contract; this exercises the scalar fallback at the
     // registered width rather than adding a fictitious model shape.
     failures += run_case("layer_norm unaligned [1152,7]", 7, 3202U, false, true);
+
+    // Shifted affine rows, half stripes, both register budgets and the upper boundary.
+    for (const int width : {128, 384, 768, 896, 1280, 1664, 1920, 2048, 2176}) {
+        const auto label = "layer_norm affine " + std::to_string(width);
+        failures += run_case(label.c_str(), 127, 3781U + width, false, true, width);
+    }
 
     // Check equal-count and ragged trees, including both sides of the exact count bound.
     for (const int width : {31, 32, 1024, 1185, 2688, 4608, 8192, 8224}) {

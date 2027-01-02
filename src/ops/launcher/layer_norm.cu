@@ -33,6 +33,20 @@ void layer_norm_launch(const Tensor& x, const Tensor& weight, const Tensor& bias
         CUDA_CHECK(cudaGetLastError());
         return;
     }
+    // Half stripes have uniform counts after the first merge. Keep at
+    // most eight values and gains live per lane on the affine path.
+    const int d = x.ne[0];
+    if (d % 128 == 0 && d <= block * 8) {
+        const auto kernel = d <= block * 4 ? layer_norm_affine_kernel<block, 4>
+                                           : layer_norm_affine_kernel<block, 8>;
+        kernel<<<static_cast<unsigned>(rows), block, 0, stream>>>(
+            static_cast<const __nv_bfloat16*>(x.data),
+            static_cast<const __nv_bfloat16*>(weight.data),
+            static_cast<const __nv_bfloat16*>(bias.data), static_cast<__nv_bfloat16*>(out.data), d,
+            eps);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     layer_norm_kernel<block><<<static_cast<unsigned>(rows), block, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(x.data), static_cast<const __nv_bfloat16*>(weight.data),
         static_cast<const __nv_bfloat16*>(bias.data), static_cast<__nv_bfloat16*>(out.data),

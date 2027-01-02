@@ -54,8 +54,8 @@ int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t s
     std::shuffle(physical.begin(), physical.end(), rng);
     const std::vector<int> tables(physical.begin(), physical.begin() + kRows * kPagesPerRow);
     std::vector<int> bindings(batch, 2);
-    bindings[1]        = 0;
-    bindings[2]        = 3;
+    if (batch > 1) bindings[1] = 0;
+    if (batch > 2) bindings[2] = 3;
     auto device_tables = upload(tables), device_rows = upload(bindings);
 
     const PagedKVStorageLayout layout = paged_kv_storage_layout(storage, head_dim);
@@ -102,8 +102,10 @@ int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t s
         if (pass == 0) {
             from[0] = 139;
             to[0]   = 127;
-            from[2] = 66;
-            to[2]   = 63;
+            if (batch > 2) {
+                from[2] = 66;
+                to[2]   = 63;
+            }
             // Each later row uses the first row's binding. Its source is the
             // previous destination, so reordering pages or rows breaks the result.
             for (int b = 3; b < batch; ++b) {
@@ -111,8 +113,10 @@ int run_case(KvCacheStorage storage, int layer_count, int heads, std::uint32_t s
                 to[b]   = from[b] + 1;
             }
         } else if (pass == 1) {
-            from[1]         = 72;
-            to[1]           = 69;
+            if (batch > 1) {
+                from[1] = 72;
+                to[1]   = 69;
+            }
             from[batch - 1] = 130;
             to[batch - 1]   = 129;
         }
@@ -193,6 +197,9 @@ int main() {
     for (const KvCacheStorage storage :
          {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256,
           KvCacheStorage::Nvfp4Group16, KvCacheStorage::Fp8KeyNvfp4Value}) {
+        // A single accepted row, a same-page rewrite and a masked replay.
+        failures += run_case(storage, 3, 4, seed++, 256, 1);
+        failures += run_case(storage, 1, 9, seed++, 256, 1);
         failures += run_case(storage, 3, 8, seed++);
         failures += run_case(storage, 115, 1, seed++, 256, 8);
         failures += run_case(storage, 2, 3, seed++, 256, 4);
@@ -204,6 +211,10 @@ int main() {
     failures += run_case(KvCacheStorage::Int8Group64, 2, 3, seed++, 128, 5);
     failures += run_case(KvCacheStorage::BFloat16, 2, 7, seed++, 128, 7);
     failures += run_case(KvCacheStorage::BFloat16, 2, 3, seed++, 96, 8);
+    // Boundaries of a single table ballot and a single plane stripe.
+    failures += run_case(KvCacheStorage::Int8Group64, 2, 4, seed++, 256, 31);
+    failures += run_case(KvCacheStorage::BFloat16, 2, 8, seed++, 256, 32);
+    failures += run_case(KvCacheStorage::BFloat16, 2, 9, seed++, 256, 31);
     failures += run_case(KvCacheStorage::BFloat16, 2, 3, seed++, 256, 33);
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " causal_kv_move (" << failures
               << " failures)\n";

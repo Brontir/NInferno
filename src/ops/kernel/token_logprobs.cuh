@@ -225,26 +225,49 @@ __launch_bounds__(kLogprobBlock) __global__
     // Pass 1: the online log-sum-exp and each stripe's first three keys.
     float m = -CUDART_INF_F;
     float s = 0.0f;
-    logprob_stripes(x, 0, token_domain, [&](__nv_bfloat16 raw, int v, bool live) {
-        if (live) {
-            const float value       = logprob_value(raw);
-            if (value > m) {
-                s = s * expf(m - value) + 1.0f;
-                m = value;
-            } else if (value > -CUDART_INF_F) {
-                s += expf(value - m);
-            }
-            if (top > 0) {
-                unsigned packed = static_cast<unsigned>(logprob_key(raw, v) >> 10);
+    static_assert(kLogprobBlock == 1024 && kLogprobIdBits == 20);
+    const auto rank_one = [&](__nv_bfloat16 raw, int id) {
+        // The stripe already fixes the low ten id bits.
+        auto bits              = static_cast<unsigned>(__bfloat16_as_ushort(raw));
+        const auto magnitude   = bits & 0x7fffu;
+        bits                   = magnitude > 0x7f80u ? 0xff80u : magnitude ? bits : 0u;
+        const unsigned ordered = bits ^ ((0u - (bits >> 15)) & 0x7fffu) ^ 0x8000u;
+        unsigned packed        = (ordered << 10) | (1023u - static_cast<unsigned>(id >> 10));
 #pragma unroll
-                for (auto& kept : leaders) {
-                    const unsigned next = min(packed, kept);
-                    kept                = max(packed, kept);
-                    packed              = next;
-                }
-            }
+        for (auto& kept : leaders) {
+            const auto next = min(packed, kept);
+            kept            = max(packed, kept);
+            packed          = next;
         }
-    });
+        return fminf(__uint_as_float(bits << 16), 3.402823466e+38F);
+    };
+    constexpr int width = 12;
+    // The rank state and the previous maximum do not depend on the sum.
+    // Issue the independent loads first, keeping the FP32 additions ordered.
+    const auto add = [&](float value, float before) {
+        const float contribution = value == -CUDART_INF_F ? 0.0F : expf(-fabsf(value - before));
+        s                        = value > before ? s * contribution + 1.0F : s + contribution;
+    };
+    int id = threadIdx.x;
+    for (; id + (width - 1) * kLogprobBlock < token_domain; id += width * kLogprobBlock) {
+        float values[width], previous[width];
+#pragma unroll
+        for (int p = 0; p < width; p++) {
+            const int v    = id + p * kLogprobBlock;
+            const auto raw = x[v];
+            values[p]      = rank_one(raw, v);
+            previous[p]    = m;
+            m              = fmaxf(m, values[p]);
+        }
+#pragma unroll
+        for (int p = 0; p < width; p++) add(values[p], previous[p]);
+    }
+    for (; id < token_domain; id += kLogprobBlock) {
+        const auto raw    = x[id];
+        const float value = rank_one(raw, id);
+        add(value, m);
+        m = fmaxf(m, value);
+    }
     for (int offset = 16; offset > 0; offset >>= 1) {
         logprob_merge(m, s, __shfl_down_sync(0xffffffffu, m, offset),
                       __shfl_down_sync(0xffffffffu, s, offset));
@@ -278,13 +301,16 @@ __launch_bounds__(kLogprobBlock) __global__
     const auto first  = logprob_restore(leaders[0]);
     const auto second = logprob_restore(leaders[1]);
     logprob_raise(&third, logprob_restore(leaders[2]));
-    const auto rank = [&](unsigned long long key) {
+    const auto rank = [&](auto key) {
         int ahead = 0;
 #pragma unroll
         for (int j = 0; j < 32; ++j) ahead += __shfl_sync(0xffffffffu, key, j) > key;
         return ahead;
     };
-    const int local_rank = rank(first);
+    // Bits 5..9 of an id are identical inside its warp. Elide
+    // them locally, and restore all 36 bits between warps.
+    const auto local     = (leaders[0] << 5) | (31u - static_cast<unsigned>(lane));
+    const int local_rank = rank(local);
     if (local_rank == 0 && first != 0) winners[warp] = first;
     if (local_rank == top - 1 && first != 0) atomicMax(&floor_key, first);
     __syncthreads();

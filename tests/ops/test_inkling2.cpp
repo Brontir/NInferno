@@ -378,8 +378,8 @@ int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
 
 // Compare the combined visit with the two operators checked separately
 // against the FP64 references. Include inactive rows and partial history.
-int prepare_append_case(int tokens, bool paged, bool direct = false) {
-    constexpr int d = 128, dr = 16, hq = 12, hkv = 4, c = d * hkv, batch = 3;
+int prepare_append_case(int tokens, bool paged, bool direct = false, int hq = 12) {
+    constexpr int d = 128, dr = 16, hkv = 4, c = d * hkv, batch = 3;
     const int n = tokens * batch, size = n * (2 * c + (d + dr) * hq), plane = 128 * c * batch;
     const auto host = bf16_values(size, 753u, -2, 2);
     auto a = to_device_bf16(host), b = to_device_bf16(host);
@@ -1231,6 +1231,12 @@ int main() {
         return 77;
     }
     int failures = 0;
+    // Independent multi-query output, all states and both neighboring widths.
+    failures += depth_mix_case(2048, 5, 2, 4, 601U);
+    failures += depth_mix_case(2304, 11, 4, 3, 602U);
+    failures += depth_mix_case(2304, 2, 1, 2, 603U);
+    failures += depth_mix_case(2304, 3, 3, 4, 604U);
+    failures += depth_mix_case(2560, 7, 4, 4, 605U);
     failures += depth_mix_case(2304, 385, 3, 1, 92u);
     failures += depth_mix_case(3072, 385, 8, 1, 93u);
     for (int t = 1; t <= 9; ++t) failures += controller_down_case(4608, 64, t);
@@ -1308,6 +1314,11 @@ int main() {
     failures += conv_pair_case(33, true, 520);
     for (bool common : {false, true}) {
         for (const int t : {1, 4, 7, 8, 9}) failures += message_pairs_case(2304, t, common);
+        // Long resident message rows and both neighboring widths.
+        failures += message_pairs_case(2304, 17, common);
+        failures += message_pairs_case(2304, 43, common);
+        failures += message_pairs_case(2302, 19, common);
+        failures += message_pairs_case(2306, 19, common);
         failures += message_pairs_case(2302, 4, common);
         failures += message_pairs_case(2306, 4, common);
         failures += message_pairs_case(1536, 13, common);
@@ -1328,6 +1339,11 @@ int main() {
         failures += prepare_append_case(t, false, true);
         failures += prepare_append_case(t, true, true);
     }
+    // 12,288 query rows. Exercise the saturated half-warp
+    // path with direct writes as well as an odd-head control.
+    failures += prepare_append_case(64, false, true, 64);
+    failures += prepare_append_case(64, true, true, 64);
+    failures += prepare_append_case(64, true, true, 63);
     failures += prepare_case(true, 81u);
     failures += prepare_case(true, 83u, 15, 6);      // two unused warps in the final CTA
     failures += prepare_case(false, 84u, 12, 4, 17); // generic relative width

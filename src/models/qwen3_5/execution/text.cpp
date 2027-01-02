@@ -1778,7 +1778,15 @@ void TextContext::qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std
     Tensor queries = work_.alloc(DType::BF16, {dim * heads, T});
     {
         auto call = work_.scope();
-        ops::linear(hidden, indexer.query.weight, queries, indexer.query.policy, work_, s);
+        // The entire output already came from dense causal attention.
+        // Leave the key projection scratch at its old offset. Require
+        // enough work for two pool blocks per SM in preparation.
+        const bool only_pools = attended_rows_.empty() && dense == T &&
+                                T >= 8 * std::max(1, ctx_.execution_view().multiprocessor_count);
+        if (only_pools)
+            queries = Tensor{};
+        else
+            ops::linear(hidden, indexer.query.weight, queries, indexer.query.policy, work_, s);
         ops::linear(hidden, indexer.key.weight, keys, indexer.key.policy, work_, s);
     }
     if (attended_rows_.empty()) {
@@ -1809,12 +1817,13 @@ void TextContext::qwen4_qsa_attend(const Qwen4IndexerParameters& indexer, std::i
     const auto cache = qwen4_qsa_cache(fidx, mtp, axes);
     const auto dim   = ops::kQwen4QsaIndexDim;
     const auto heads = ops::kQwen4QsaIndexHeads;
-    Tensor query     = work_.alloc(DType::FP32, {dim, heads, view.width, view.batch});
+    Tensor query;
+    if (queries.data) query = work_.alloc(DType::FP32, {dim, heads, view.width, view.batch});
     const ops::Qwen4QsaIndexNorms norms{indexer.query_norm, indexer.key_norm, config_.rms_norm_eps,
                                         config_.rope_parameters->rope_theta};
-    ops::qwen4_qsa_index_prepare(queries.view({dim, heads, view.width, view.batch}),
-                                 keys.view({dim, view.width, view.batch}), norms, view.rows, cache,
-                                 query, s);
+    const auto raw = queries.data ? queries.view({dim, heads, view.width, view.batch}) : Tensor{};
+    ops::qwen4_qsa_index_prepare(raw, keys.view({dim, view.width, view.batch}), norms, view.rows,
+                                 cache, query, s);
     if (dense == view.width * view.batch) { return; }
     // The rows past the dense context: all of them, or one sequence's last.
     const std::int32_t width = view.width - dense;

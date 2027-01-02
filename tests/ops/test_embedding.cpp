@@ -725,6 +725,20 @@ int qualify_dflash2(const char* format, Table& table, std::size_t aligned_offset
 int test_q6() {
     Q6Table table;
     int failures = 0;
+    // The full-block count ignores a partial block at the end of each row.
+    for (int width : {1024, 1152, 1536}) {
+        Q6Table q6(width, 7, {1, 2, 6});
+        Q8Table q8(width, 7, {1, 2, 6});
+        const int boundary = (511 + width / 512) / (width / 512);
+        for (int count : {boundary - 1, boundary, boundary + 1}) {
+            std::vector<std::int32_t> ids(count, 2);
+            ids.front()       = 6;
+            ids.back()        = 1;
+            const bool replay = count == boundary;
+            failures += run_quantized_case("narrow Q6", q6, ids, width, replay, 0, true);
+            failures += run_quantized_case("narrow Q8", q8, ids, width, replay, 0, true);
+        }
+    }
     failures +=
         run_quantized_case("embedding Q6 offset output", table, repeated_ids(17), kQ6D, false, 2);
     failures +=
@@ -778,6 +792,19 @@ std::vector<std::int32_t> gemma4_ids(std::size_t count) {
 
 int test_q8_gemma4() {
     int failures = 0;
+    for (int width : {2816, 4096, 5376}) {
+        Q8Table table(width, 7, {1, 2, 6});
+        const int boundary = (2047 + width / 1024) / (width / 1024);
+        for (int count : {boundary - 1, boundary, boundary + 1}) {
+            std::vector<std::int32_t> ids(count, 2);
+            ids.front() = 6;
+            ids.back()  = 1;
+            failures += run_quantized_case("Q8 octet threshold", table, ids, width,
+                                           count == boundary, 0, true);
+            if (count == boundary)
+                failures += run_quantized_case("Q8 quartet fallback", table, ids, width, false, 8);
+        }
+    }
     for (const std::int32_t d : {2816, 5376}) {
         Q8Table table(d, kGemma4Vocab, gemma4_ids(10));
         failures += masked_quantized_case(table, d, kGemma4Vocab - 1, 255999);
