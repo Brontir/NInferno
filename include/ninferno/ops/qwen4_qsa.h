@@ -17,6 +17,7 @@
 #include "core/device.h"
 #include "core/paged_kv_cache.h"
 #include "core/tensor.h"
+#include "ninferno/ops/linear.h"
 #include "ninferno/ops/softmax_attention.h"
 
 #include <cuda_runtime.h>
@@ -26,6 +27,19 @@
 #include <span>
 
 namespace ninferno::ops {
+
+/// Host column ranges, ordered and non-overlapping, [begin,end).
+struct Qwen4QsaQueryRange {
+    std::int32_t begin, end;
+};
+
+/// Project the live index-query columns in the full BF16 [512,T] plane.
+/// Inactive columns receive zero. Return false without writing for any
+/// unsupported shape or accumulation order. Output must be disjoint.
+[[nodiscard]] bool qwen4_qsa_live_query_projection(const Tensor& hidden, const Weight& weight,
+                                                   LinearPolicy policy,
+                                                   std::span<const Qwen4QsaQueryRange> ranges,
+                                                   Tensor& query, cudaStream_t stream);
 
 inline constexpr std::int32_t kQwen4QsaIndexDim     = 128; // indexer head size
 inline constexpr std::int32_t kQwen4QsaIndexHeads   = 4;   // indexer query heads

@@ -1210,6 +1210,47 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
     return {t_prepare, t_select, t_sparse, t_chain, t_masked, t_dense};
 }
 
+// A one-hot projection over real indexer dimensions checks live
+// columns directly, including a partial tile and several holes.
+void sparse_query_columns(cudaStream_t stream) {
+    constexpr int width = 1024, columns = 512, hidden = 2048;
+    const ops::ScopedPrefillRoutes prefill(true);
+    std::vector<std::uint16_t> x(width * hidden), weights(columns * hidden);
+    std::vector<std::uint16_t> expected(columns * width);
+    for (int row = 0; row < columns; ++row)
+        weights[row * hidden + (row * 31 + 1) % hidden] = 0x3f80;
+    for (int i = 0; i < width * hidden; ++i) x[i] = 0x3c00 + (i * 137 + i / hidden) % 1024;
+    const ops::Qwen4QsaQueryRange ranges[] = {{0, 1}, {308, 317}, {1020, width}};
+    for (const auto range : ranges)
+        for (int i = range.begin; i < range.end; ++i)
+            for (int j = 0; j < columns; ++j)
+                expected[i * columns + j] = x[i * hidden + (j * 31 + 1) % hidden];
+    auto inputs = to_device(x), values = to_device(weights);
+    DeviceBuffer output(expected.size() * 2);
+    output.fill(0x55);
+    Weight w;
+    w.qdata    = values.p;
+    w.n        = columns;
+    w.k        = hidden;
+    w.qtype    = QType::BF16;
+    w.layout   = QuantLayout::Contiguous;
+    w.shape[0] = w.padded_shape[0] = columns;
+    w.shape[1] = w.padded_shape[1] = hidden;
+    w.ndim                         = 2;
+    const Tensor source(inputs.p, DType::BF16, {hidden, width});
+    Tensor dst(output.p, DType::BF16, {columns, width});
+    const auto run = [&](std::span<const ops::Qwen4QsaQueryRange> live) {
+        return ops::qwen4_qsa_live_query_projection(source, w, ops::LinearPolicy::A16Only, live,
+                                                    dst, stream);
+    };
+    const ops::Qwen4QsaQueryRange overlap[] = {{3, 7}, {6, 9}}, too_many[] = {{0, 65}};
+    if (run(overlap) || run(too_many)) throw std::runtime_error("invalid live query projection");
+    if (!run(ranges)) return;
+    cuda_check(cudaStreamSynchronize(stream), "sparse query columns");
+    if (from_device<std::uint16_t>(output.p, expected.size()) != expected)
+        throw std::runtime_error("incorrect live query projection");
+}
+
 // The score of a one-hot query against a key is proportional to the chosen coordinate.
 // Use this to place the 512th score exactly, including ties across equality chunks.
 // The three-row score buffer forces reuse with a nonzero row offset and a masked last row.
@@ -1296,6 +1337,7 @@ int main(int argc, char** argv) {
     const DeviceExecutionView execution{stream, sms};
     const std::string only = argc > 1 ? argv[1] : "";
     if (only.empty() || only == "selection_chunks") {
+        sparse_query_columns(stream);
         selection_chunks(stream);
         selection_chunks(stream, std::max(16, 6 * sms));
         if (!only.empty()) {

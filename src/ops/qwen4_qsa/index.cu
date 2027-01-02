@@ -8,6 +8,7 @@
 #include "ops/common/mma.cuh"
 #include "ops/common/tensor_checks.h"
 #include "ops/common/warp.cuh"
+#include "ops/generic/generic_gemm.h"
 #include "ops/qwen4_qsa/rows.h"
 
 #include <cuda_bf16.h>
@@ -1297,6 +1298,56 @@ __global__ void __launch_bounds__(256) qsa_compact_mask_kernel(RowsView rows, Se
 }
 #endif
 
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 120
+struct QsaQueryColumns {
+    int index[64], begin[8], end[8], count, ranges;
+};
+
+// Preserve the staged BF16 order: lane q owns 8q..8q+7 of each
+// 32-value step, and MMA 0 precedes MMA 1 on one accumulator.
+__global__ void qsa_live_projection(const __nv_bfloat16* __restrict__ x,
+                                    const __nv_bfloat16* __restrict__ weight,
+                                    __nv_bfloat16* __restrict__ out, QsaQueryColumns cols) {
+    const int lane = threadIdx.x, group = lane >> 2, quad = lane & 3;
+    const int tiles = ((cols.count + 7) / 8) * 32;
+    const int block = blockIdx.x;
+    if (block >= tiles) {
+        // The unmodified preparation kernel may still traverse these
+        // discarded inputs. Provide defined zeros in all inactive columns.
+        const int col = block - tiles;
+        for (int i = 0; i < cols.ranges; i++)
+            if (col >= cols.begin[i] && col < cols.end[i]) return;
+        auto* raw      = reinterpret_cast<uint4*>(out + 512 * col);
+        raw[lane]      = make_uint4(0, 0, 0, 0);
+        raw[lane + 32] = make_uint4(0, 0, 0, 0);
+        return;
+    }
+    const int base  = block / 32 * 8;
+    const int row   = block % 32 * 16 + group;
+    const int token = cols.index[min(base + group, cols.count - 1)];
+    const auto* src = reinterpret_cast<const uint4*>(x + 2048 * token + 8 * quad);
+    const auto* mat = reinterpret_cast<const uint4*>(weight + 2048 * row + 8 * quad);
+    float c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+#    pragma unroll 16
+    for (int k = 0; k < 64; ++k) {
+        const uint4 a = mat[4 * k], b = mat[4 * k + 8 * 256], u = src[4 * k];
+        mma_bf16(c0, c1, c2, c3, a.x, b.x, a.y, b.y, u.x, u.y);
+        mma_bf16(c0, c1, c2, c3, a.z, b.z, a.w, b.w, u.z, u.w);
+    }
+    const int j = base + 2 * quad;
+    if (j < cols.count) {
+        auto* y = out + 512 * cols.index[j] + row;
+        y[0]    = __float2bfloat16_rn(c0);
+        y[8]    = __float2bfloat16_rn(c2);
+    }
+    if (j + 1 < cols.count) {
+        auto* y = out + 512 * cols.index[j + 1] + row;
+        y[0]    = __float2bfloat16_rn(c1);
+        y[8]    = __float2bfloat16_rn(c3);
+    }
+}
+#endif
+
 struct CommitLayers {
     const __nv_bfloat16* index_k[kMaxCommitLayers];
     __nv_bfloat16* tail_keys[kMaxCommitLayers];
@@ -1372,6 +1423,49 @@ CacheView cache_view(const Qwen4QsaIndexCache& cache, int axes, const char* op) 
 } // namespace detail::qsa
 
 using namespace detail::qsa;
+
+bool qwen4_qsa_live_query_projection(const Tensor& hidden, const Weight& weight,
+                                     LinearPolicy policy,
+                                     std::span<const Qwen4QsaQueryRange> ranges, Tensor& query,
+                                     cudaStream_t stream) {
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 120
+    const int tokens = hidden.ne[1];
+    if (tokens < 1024 || tokens > 4096 || ranges.empty() || ranges.size() > 8 ||
+        weight.qtype != QType::BF16 || weight.layout != QuantLayout::Contiguous ||
+        weight.n != 512 || weight.k != 2048 || !weight.qdata || !aligned_to(weight.qdata, 16) ||
+        invariant_routes_active() || !prefill_routes_active())
+        return false;
+    const auto matrix = [&](const Tensor& t, int rows) {
+        return t.dtype == DType::BF16 && t.data && t.ne[0] == rows && t.ne[1] == tokens &&
+               t.ne[2] == 1 && t.ne[3] == 1 && t.is_contiguous() && aligned_to(t.data, 16);
+    };
+    if (!matrix(hidden, 2048) || !matrix(query, 512)) return false;
+    QsaQueryColumns cols{};
+    int previous = 0;
+    for (const auto& part : ranges) {
+        if (part.begin < previous || part.end <= part.begin || part.end > tokens ||
+            part.end - part.begin > 64 - cols.count)
+            return false;
+        cols.begin[cols.ranges] = part.begin;
+        cols.end[cols.ranges++] = part.end;
+        for (int i = part.begin; i < part.end; ++i) cols.index[cols.count++] = i;
+        previous = part.end;
+    }
+    namespace gen = detail::generic;
+    const gen::Problem problem{weight.qtype, policy, 512, 2048, gen::Epilogue::Store};
+    const auto route = gen::select_route(problem, weight, tokens, true);
+    if (!gen::same_summation(route, {gen::Family::StagedMma, 0})) return false;
+    qsa_live_projection<<<tokens + 32 * ((cols.count + 7) / 8), 32, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(hidden.data),
+        static_cast<const __nv_bfloat16*>(weight.qdata), static_cast<__nv_bfloat16*>(query.data),
+        cols);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+#else
+    (void)hidden, (void)weight, (void)policy, (void)ranges, (void)query, (void)stream;
+    return false;
+#endif
+}
 
 std::int32_t qwen4_qsa_score_rows(std::int32_t max_keys, std::int32_t width, std::int32_t batch) {
     if (width < 1 || batch < 1) throw std::invalid_argument("qwen4 QSA: invalid selection shape");

@@ -1786,6 +1786,27 @@ void TextContext::qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std
     Tensor queries = work_.alloc(DType::BF16, {dim * heads, T});
     {
         auto call = work_.scope();
+        // A mostly dense prompt only consumes the sparse tails of
+        // the index query. The key projection still visits every row.
+        const auto live_queries = [&] {
+            if (ph != Phase::Prefill || mtp || active_sequence_batch_ != 0 ||
+                active_valid_columns_ || T < 1024 || T > 4096 || ctx_.compute_capability() != 120)
+                return false;
+            ops::Qwen4QsaQueryRange ranges[8]{};
+            std::size_t n = 0;
+            if (attended_rows_.empty()) {
+                if (dense == 0 || dense >= T) return false;
+                ranges[n++] = {dense, T};
+            }
+            for (const auto& row : attended_rows_) {
+                if (row.dense == row.count) continue;
+                if (n == 8) return false;
+                ranges[n++] = {row.begin + row.dense, row.begin + row.count};
+            }
+            return n && ops::qwen4_qsa_live_query_projection(hidden, indexer.query.weight,
+                                                             indexer.query.policy, {ranges, n},
+                                                             queries, s);
+        };
         // The entire output already came from dense causal attention.
         // Leave the key projection scratch at its old offset. Require
         // enough work for two pool blocks per SM in preparation.
@@ -1793,7 +1814,7 @@ void TextContext::qwen4_qsa_attention(const Qwen4IndexerParameters& indexer, std
                                 T >= 8 * std::max(1, ctx_.execution_view().multiprocessor_count);
         if (only_pools)
             queries = Tensor{};
-        else
+        else if (!live_queries())
             ops::linear(hidden, indexer.query.weight, queries, indexer.query.policy, work_, s);
         ops::linear(hidden, indexer.key.weight, keys, indexer.key.policy, work_, s);
     }
