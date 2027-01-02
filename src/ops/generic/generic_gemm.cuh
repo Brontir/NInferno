@@ -222,6 +222,13 @@ __device__ __forceinline__ void e2m1x2_bf16(unsigned c, unsigned& lo, unsigned& 
     hi               = __byte_perm(l, h, 0x7362U) | ((c & 0x0800U) << 4) | ((c & 0x8000U) << 16);
 }
 
+// e2m1x2_bf16 in FP16, where the low byte of each of the eight values is zero.
+__device__ __forceinline__ void e2m1x2_f16(unsigned c, unsigned& lo, unsigned& hi) {
+    const unsigned h = __byte_perm(0x42403c00U, 0x4a484644U, c & 0x7777U);
+    lo               = __byte_perm(h, 0U, 0x1404U) | ((c & 0x0008U) << 12) | ((c & 0x0080U) << 24);
+    hi               = __byte_perm(h, 0U, 0x3424U) | ((c & 0x0800U) << 4) | ((c & 0x8000U) << 16);
+}
+
 // An E4M3 byte's binary32 value with selects, no branch: the library's conversion below sm_89
 // branches on subnormals and NaN, which put 16 never-taken arms a K step into the NVFP4 decode
 // (sm_86 w4x1: 1017 instructions in the loop, 624 executed an iteration, #1182) that the warp
@@ -240,6 +247,7 @@ __device__ __forceinline__ float e4m3_value(unsigned b) {
 }
 
 struct Nvfp4Decoder {
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = 16; // one 16-value scale group: eight code bytes
     static constexpr bool kStepScale = false;
     struct Run {
@@ -262,6 +270,20 @@ struct Nvfp4Decoder {
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
         const unsigned word = j < 2 ? r.codes.x : r.codes.y;
         const int shift     = (j & 1) * 16;
+        if constexpr (kF16) {
+            // As below sm_100, in FP16: the doubled code is 12 at most, half the scale lies between
+            // 2^-10 and 224, and their product has eight significant bits.
+            const __half2 half_scale = __float2half2_rn(0.5F * e4m3_value(r.scale & 0xffU));
+            unsigned doubled_lo, doubled_hi;
+            e2m1x2_f16(word >> shift, doubled_lo, doubled_hi);
+            const __half2 product_lo =
+                __hmul2(*reinterpret_cast<const __half2*>(&doubled_lo), half_scale);
+            const __half2 product_hi =
+                __hmul2(*reinterpret_cast<const __half2*>(&doubled_hi), half_scale);
+            lo = *reinterpret_cast<const unsigned*>(&product_lo);
+            hi = *reinterpret_cast<const unsigned*>(&product_hi);
+            return;
+        }
 // cvt with .e2m1x2 / FP8-to-half: Blackwell's architecture- and family-specific targets
 // (sm_100a.., sm_120a, sm_120f: __CUDA_ARCH_FAMILY_SPECIFIC__), not a plain target's PTX.
 #if defined(__CUDA_ARCH__) && NINFERNO_ARCH_FAMILY_SPECIFIC >= 1000
@@ -347,6 +369,7 @@ struct Mxfp4Decoder {
 };
 
 struct Fp8Decoder {
+    static constexpr bool kF16       = kF16Operands;
     static constexpr int kRun        = 16;
     static constexpr bool kStepScale = false;
     struct Run {
@@ -358,6 +381,10 @@ struct Fp8Decoder {
     __device__ static __forceinline__ Run zero() { return {make_uint4(0, 0, 0, 0)}; }
     __device__ static __forceinline__ Run masked(const GemmArgs&, int, int) { return zero(); }
     __device__ static __forceinline__ unsigned widen(unsigned packed) {
+        if constexpr (kF16) {
+            const __half2 pair = e4m3x2_to_half2_bits(packed & 0xffffU);
+            return *reinterpret_cast<const unsigned*>(&pair);
+        }
         return fp8_e4m3x2_to_bf16x2_bits(packed & 0xffffU);
     }
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
@@ -382,6 +409,7 @@ struct Fp8RowF32Decoder : Fp8Decoder {
 // FP8 with one binary32 multiplier per 128x128 block. A K step is 64 values, inside one block
 // column, so the multiplier of the lane's row and block scales the step's FP32 partial.
 struct Fp8B128Decoder {
+    static constexpr bool kF16       = Fp8Decoder::kF16;
     static constexpr int kRun        = 16;
     static constexpr bool kStepScale = true;
     struct Run {
