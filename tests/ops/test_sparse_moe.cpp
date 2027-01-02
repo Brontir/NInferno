@@ -1159,6 +1159,13 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
         // last route tile just before the 32/33 boundary.
         for (int t : {15, 16, 17, 31}) failures += fixture.run(execution, t, 0, true);
     }
+    if (profile.routed_gate_up == QType::Q8_G32_FP16) {
+        // Force prefill at the last fused down packet and over its limit.
+        const ops::ScopedPrefillRoutes prefill;
+        for (int t : {21, 24, 25, 30, 31, 32, 33}) {
+            failures += fixture.run(execution, t, 0, t == 31 || t == 32);
+        }
+    }
     if (profile.routed_gate_up == QType::NVFP4) {
         // Force the SIMT path at widths normally sent to small-T. Test
         // all tails, both launch grids and the return to MMA.

@@ -2176,6 +2176,38 @@ Measured against 4f786813b on generated inputs. All / 1.460 / 1.073 / 1.361× / 
   - Merged: the gains hold on six boards where they read and nothing measured slower; the
     256-column cells are a law finding, not a regression.
 
+### Fold sparse routed reduction into the shared Q8 projection
+
+- **Regime.** The Q4 and Q8 sparse prefill routes compute a
+  weighted sum over all eight expert outputs in FP32, round-trip
+  the full tensor, then perform a shared 512-wide down projection
+  with its residual epilogue. Small slices also have few down CTAs.
+- **Prediction.** Give a warp 32 output features for eight tokens.
+  Decode the shared weights into MMA registers. Transpose the
+  accumulator locally so that each thread can reduce the eight
+  prior BF16 routes over one contiguous packet and immediately
+  apply the residual. Expect 30% savings in shared down plus
+  reduction below 128 tokens. Check larger saturated grids.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Revision.** Stage scale words in each lane and exchange
+  them inside the quad of the corresponding output row. One warp
+  per CTA and four shared stages keep the grid broad. Keep this
+  fusion through four token groups (32 tokens). The original
+  route won beyond that boundary on a 4060 Ti. Confirm every
+  tail across multiple index permutations and longer controls.
+- **Load limit.** At three to four token groups the
+  4060 Ti saturated and slowed down. Cap this fusion at four
+  32-channel tiles per SM per grid. Repeat every width through
+  40 tokens with new inputs. Keep longer controls.
+- **Measured.** Final operator comparison across 4 boards in the selected regime,
+  1.335x, 170/176 at 1.05x or better, 2 below 1.0x, minimum 0.961x. The weakest cell was RTX 5080 active1 K=512, rows=25.
+- **Scope.** In the selected range from the ordinary
+  Q8 prefill minimum of 20 tokens, the two larger boards gave
+  1.287x, 48/52 at 1.05x or better, 2 below 1.0x, minimum 0.961x.
+
 ### P. R8 decode schedule of the wide-K Q6_K down projection (#850 candidate (a))
 - Regime: the R8 decode kernel (`r8_kernel`, A8) at T = 1, store and add epilogues: Qwen3.5-9B's
   down projection, Q6_K 4096x12288. On the boards with native BF16 MMA (sm_80 and up) `rules_r8`'s

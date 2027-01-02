@@ -1,5 +1,6 @@
 #include "core/weight.h"
 #include "ops/sparse_moe/prefill/sparse_moe_prefill.h"
+#include "ops/sparse_moe/prefill/sparse_moe_q8_warp.cuh"
 
 #include "core/device.h"
 #include "ops/common/math.cuh"
@@ -1661,6 +1662,60 @@ __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict
     store_vec(dst + 4, make_float4(values[4], values[5], values[6], values[7]));
 }
 
+// 64 packets of 32 features per token group. Limit the
+// redundant reads to four packets per SM and 32 tokens.
+bool short_shared_down(int tokens, int sms) {
+    return NINFERNO_BUILD_ARCH >= 80 && tokens <= 32 && 16 * ((tokens + 7) / 8) <= sms;
+}
+
+__global__ __launch_bounds__(32) void shared_down_fold(
+    const __nv_bfloat16* __restrict__ input, int tokens, const std::uint8_t* __restrict__ codes,
+    const std::uint8_t* __restrict__ scales, const __nv_bfloat16* __restrict__ grouped,
+    const int* __restrict__ packed, const float* __restrict__ alpha,
+    const float* __restrict__ shared_scale, __nv_bfloat16* __restrict__ out) {
+    // Each lane receives eight adjacent channels in shared
+    // memory, then follows the original rank-ordered fold.
+    const int row0 = blockIdx.x * 32;
+    const int m = threadIdx.x / 4, p = threadIdx.x % 4, col = blockIdx.y * 8;
+    float a[2][4] = {};
+    q8_warp_pair<kIntermediate, 16, 1, 4>(input, tokens, codes, scales, row0, a);
+    {
+        __shared__ float accum[8][33];
+#pragma unroll
+        for (int q = 0; q < 2; ++q)
+            for (int i = 0; i < 4; ++i) accum[2 * p + (i & 1)][16 * q + m + (i / 2) * 8] = a[q][i];
+        __syncwarp();
+        const int t = col + m;
+        if (t >= tokens) return;
+        const int channel = row0 + p * 8;
+        float values[8]   = {};
+#pragma unroll
+        for (int j = 0; j < kTopK; j++) {
+            const int pos      = t * kTopK + j;
+            const float weight = alpha[pos];
+            SparseMoeBf16x8 v;
+            v.raw = load_vec<uint4>(grouped + packed[pos] * kHidden + channel);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const float2 pair = __bfloat1622float2(v.pair[i]);
+                values[2 * i] += weight * pair.x;
+                values[2 * i + 1] += weight * pair.y;
+            }
+        }
+        auto* dst = out + t * kHidden + channel;
+        SparseMoeBf16x8 residual;
+        residual.raw = load_vec<uint4>(dst);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const auto v       = __bfloat1622float2(residual.pair[i]);
+            const auto* branch = &accum[m][p * 8 + 2 * i];
+            residual.pair[i] =
+                __floats2bfloat162_rn(v.x + values[2 * i] + shared_scale[t] * branch[0],
+                                      v.y + values[2 * i + 1] + shared_scale[t] * branch[1]);
+        }
+        store_vec(dst, residual.raw);
+    }
+}
 // The NVFP4 scan divides each expert's assignments into 64-column jobs.
 // The short indexed path below may use a narrower tile only when all of an
 // expert's assignments are guaranteed to fit that tile.
@@ -2579,6 +2634,14 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
             throw std::invalid_argument("sparse_moe prefill: unsupported down codec");
         }
         CUDA_CHECK(cudaGetLastError());
+
+        if (!adaptive && short_shared_down(tokens, execution.multiprocessor_count)) {
+            shared_down_fold<<<dim3(kHidden / 32, (tokens + 7) / 8), 32, 0, stream>>>(
+                shared_activation, tokens, shared_down_codes, shared_down_scales, grouped_io,
+                packed_index, alpha, shared_scale, output);
+            CUDA_CHECK(cudaGetLastError());
+            continue;
+        }
 
         if (adaptive) {
             sparse_moe_prefill_reduce_kernel<true><<<tokens, kExpertThreads, 0, stream>>>(
