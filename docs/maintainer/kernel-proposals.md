@@ -8380,6 +8380,12 @@ The comparison including A8 preparation cost yielded 96/192 at least 1.05×, min
   patterns before timing. A gain in one order cannot justify
   changing arithmetic to the other.
 
+### One token per block for joined ranks in a full row of warps
+
+Avoid division beyond two waves when the rank has at least 256 values and the joined result still fits in 512 threads. The smaller ranks had too much partial-warp overhead. Predict 6–12% on prompt lengths for 256 and 320, measure other ranks and tails. Require 5% mean on multiple generations. No claim for separate inject weights.
+
+Measured against 4f786813b on generated inputs. All / 2.844 / 2.516 / 1.130× / 1014/1170 / 40 / 0.868× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). This only helps files that store the extra four rows in the Down projection on the unfused route. A rank-320 file with separate injection weights bypasses this operation. The initial 192-wide screen lost up to 12%, so short ranks retain the old cutoff. The standalone graph has no overlapping dependent.
+
 ### BL.3. Keep four IQ1 row-warp blocks in flight
 
 - **Regime.** The 64-row one-token-tile schedule of grouped A16
