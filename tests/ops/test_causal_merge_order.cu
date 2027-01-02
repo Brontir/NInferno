@@ -673,6 +673,27 @@ int main() {
             bf16_case<true, true, false>(c, b);
         }
     }
+    // Base-two stripes have four or eight register slots. Compare
+    // both boundaries to the legacy loop with an empty masked row.
+    for (int cap : {1, 3, 4, 5, 6, 8, 9}) {
+        for (bool aligned : {false, true}) {
+            const Case c{"bf16 short stripe",
+                         cap,
+                         cap,
+                         3,
+                         2,
+                         true,
+                         aligned,
+                         aligned ? aligned_positions(cap, 3, 2) : window_positions(cap, 3, 2),
+                         {0, 2}};
+            Buffers b;
+            if (!fill(c, ++seed, b)) return 1;
+            if (aligned)
+                bf16_case<true, true, true>(c, b);
+            else
+                bf16_case<true, true, false>(c, b);
+        }
+    }
     // Aligned partitions: at most kAlignedSplits (64) a column.
     const int aligned_counts[] = {1, 2, 3, 7, 16, 17, 33, 43, 63, 64};
     for (const int splits : aligned_counts) {

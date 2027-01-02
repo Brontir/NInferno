@@ -121,6 +121,14 @@ void launch_bf16_kv_merge(const CausalAttentionOperands& p, Bf16KvCacheView<Writ
     if (!aligned_to(partials.acc, 16))
         throw std::invalid_argument("BF16 merge: the partials need 16-byte alignment");
     const int columns = p.width * p.batch;
+    if (partition.capacity <= 4 && (AlignedCapable || !partition.aligned)) {
+        const dim3 grid(G::QHeads * 4, p.width, p.batch);
+        bf16_stripe_merge_kernel<G><<<grid, 32, 0, stream>>>(partials, p.positions,
+                                                             Masked ? cache.valid_columns : nullptr,
+                                                             p.width, partition, p.out, p.gate);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     // The column chunk by the law of causal_merge_shape.h: the grid, the splits and the SMs.
     const int d_chunk = causal_merge_d_chunk(S::kDChunk, false, G::QHeads, columns,
                                              partition.capacity, device_class().sms);

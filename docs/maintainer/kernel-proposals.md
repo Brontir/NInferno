@@ -933,6 +933,30 @@ names, grids, blocks and call counts and average two run medians per arm.
 - Decision: run the kit first. Build only if the loss is above 3 % and #606's rule holds on the
   3090.
 
+### Keep four BF16 causal partials in each stripe warp
+
+- **Regime.** D256 BF16 grouped merge, at most four split slots, both aligned and live partitions, with and without a gate. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  dense/causal_cache/bf16/merge.cuh at 4f786813b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** At eight slots the full-column direct reader in master is already
+  competitive. Some large Ampere grids also exceeded L2 capacity. Keep it and the
+  five-to-seven slot dispatch untouched. Up to four slots a stripe can
+  issue all float2 loads and the gate before computing the coefficients.
+  The BF16 denominator uses the original base-two exponential and the same
+  lane-zero reduction order.
+- **Prediction.** 0.55 to 0.87 of the current time. Confirm at the actual planner target and around the capacity boundary. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 4296 target cases, median stage time moved from
+  2.3089 to 1.6931 us. The geometric mean paired speedup was 1.443x.
+  The confirmation ranged from 1.259x to 1.597x per GPU.
+  4293 cases cleared 1.05x, 0 lost and the weakest reached 1.033x.
+  Both arms passed the independent reference and byte checks.
+
 ### G. NVFP4 KV decode attention: register decode on warp-private key slabs (#849)
 - Regime: causal attention over the NVFP4 G16 KV cache at decode, the grouped calls whose query
   rows fit one n8 tile (W = 1 on every geometry, W = 2 at four query heads per KV head), sm_80

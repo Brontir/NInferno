@@ -5,6 +5,7 @@
 #include "ops/softmax_attention/dense/causal_cache/bf16/softmax.cuh"
 #include "ops/softmax_attention/common/causal_epilogue.cuh"
 #include "ops/softmax_attention/common/causal_merge_columns.cuh"
+#include "ops/common/memory.cuh"
 #include "ops/softmax_attention/common/causal_merge_shape.h"
 
 namespace ninferno::ops::detail {
@@ -37,6 +38,87 @@ __device__ __forceinline__ float bf16_kv_merge_statistics(float stored_m, float 
     if (tid < splits) weights[tid] = total > 0.0f ? weight : 0.0f;
     __syncthreads();
     return total;
+}
+
+// Four independent warps per row. Each reduces at most four
+// base-two split weights and folds a pair of adjacent output columns.
+template <class G>
+__global__ void bf16_stripe_merge_kernel(CausalPartialView partial, const std::int32_t* positions,
+                                         const std::int32_t* valid_columns, int width,
+                                         Bf16KvPartition partition, __nv_bfloat16* out,
+                                         const __nv_bfloat16* gate) {
+    static_assert(G::kHeadDim == 256);
+    constexpr int Slots  = 4;
+    constexpr int Stripe = 64, Items = 2;
+    const int lane    = threadIdx.x;
+    const int batch   = blockIdx.z;
+    const int token   = blockIdx.y;
+    const int head    = blockIdx.x % G::QHeads;
+    const int d0      = (blockIdx.x / G::QHeads) * Stripe;
+    const int column  = batch * width + token;
+    const auto output = causal_q_index<G>(head, d0, column);
+    const int live    = valid_columns ? valid_columns[batch] : width;
+    if (token >= live) {
+#pragma unroll
+        for (int i = 0; i < Items; i++) {
+            const auto idx = output + lane * Items + i;
+            out[idx]       = causal_gated_output(0.0f, gate ? gate + idx : nullptr);
+        }
+        return;
+    }
+    const auto dst = output + lane * Items;
+    __nv_bfloat16 ga{}, gb{};
+    if (gate) {
+        ga = gate[dst];
+        gb = gate[dst + 1];
+    }
+    const auto stride = static_cast<std::int64_t>(width) * G::QHeads;
+    const auto base   = stride * partition.capacity * batch;
+    const auto stat   = base + causal_stat_index<G>(head, token, lane, width);
+    const float raw_m = lane < partition.capacity ? partial.maximum[stat] : -CUDART_INF_F;
+    const float raw_l = lane < partition.capacity ? partial.sum[stat] : 0.0f;
+    using V           = float2;
+    // Reserve one register pair for each possible partial. No staging, CTA
+    // synchronization or workspace changes. Only live pairs enter the sum.
+    const auto start = partial.acc + base * 256 +
+                       causal_partial_index<G>(head, d0 + lane * Items, token, 0, width);
+    const auto fetch = [&](int s) { return load_vec<V>(start + s * stride * 256); };
+    V first[Slots]{};
+#pragma unroll
+    for (int i = 0; i < Slots; i++)
+        if (i < partition.capacity) first[i] = fetch(i);
+    const int window   = positions[batch * width + (partition.aligned ? token : live - 1)] + 1;
+    const int n        = partition.aligned ? Bf16KvPartition::aligned_live(window).splits
+                                           : partition.live(window).splits;
+    const float m      = lane < n ? raw_m : -CUDART_INF_F;
+    const float l      = lane < n ? raw_l : 0.f;
+    const float max_m  = warp_max<Slots>(fmaxf(m, -CUDART_INF_F));
+    const float weight = l > 0.f && max_m > -CUDART_INF_F ? exp2_approx(m - max_m) : 0.f;
+    // The full reduction adds zeros for higher lanes. Keep the same
+    // shuffle-down order for the contributing lanes.
+    const float total = __shfl_sync(kFullWarpMask, warp_reduce_sum<Slots>(l * weight), 0);
+    float sums[Items]{};
+    const auto add = [&](int s, V v) {
+        const float w = __shfl_sync(0xffffffffu, weight, s);
+        if (w != 0.f) {
+            sums[0] += v.x * w;
+            sums[1] += v.y * w;
+        }
+    };
+#pragma unroll
+    for (int i = 0; i < Slots; i++)
+        if (i < n) add(i, first[i]);
+#pragma unroll
+    for (float& x : sums) x = total > 0.f ? x / total : 0.f;
+
+    const auto a = causal_gated_output(sums[0], gate != nullptr, ga);
+    const auto b = causal_gated_output(sums[1], gate != nullptr, gb);
+    if ((reinterpret_cast<std::uintptr_t>(out) & 3u) == 0) {
+        *reinterpret_cast<__nv_bfloat162*>(out + dst) = __halves2bfloat162(a, b);
+    } else {
+        out[dst]     = a;
+        out[dst + 1] = b;
+    }
 }
 
 // One CTA merges DChunk output columns of one query head and token; the independent loads go out
