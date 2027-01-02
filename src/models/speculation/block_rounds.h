@@ -13,6 +13,7 @@
 #include "models/speculation/dflash.h"
 #include "models/speculation/draft_target.h"
 #include "ninferno/ops/dense_fused.h"
+#include "ninferno/ops/pruned_head.h"
 
 #include <cuda_runtime.h>
 
@@ -67,8 +68,9 @@ public:
     // The forward of a round, its final-normed hidden into `hidden` BF16 [H, T * B].
     virtual void verify(program::DFlashBatchContext& state, const Verify& call,
                         const FeatureTap& tap, const Tensor& hidden) const = 0;
+    // The head of that verify. `reading`: what the round reads of its logits; null: any row.
     virtual void verify_logits(WorkspaceArena& work, const Tensor& hidden, Tensor& logits,
-                               cudaStream_t stream) const                  = 0;
+                               const ops::HeadReading* reading, cudaStream_t stream) const = 0;
     // The state of an accepted side draft, from its column's place to its place in the text
     // (ops::gemma4_kv_move). A family without side drafts has none to move.
     virtual void move_columns(program::DFlashBatchContext& state, const Tensor& table_rows,

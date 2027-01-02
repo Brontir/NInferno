@@ -38,6 +38,10 @@ ModelExecution::prefill_multimodal_chunk(execution::PrefillContext&, const Prepa
     throw std::invalid_argument("this model has no Vision encoder");
 }
 
+void ModelExecution::prefill_joint(std::span<execution::JointPrefillRow>) const {
+    throw std::invalid_argument("this model reads one prompt a call");
+}
+
 void ModelExecution::sample_from_hidden(execution::PrefillContext& state, const Tensor& hidden,
                                         std::int32_t absolute_position,
                                         std::int32_t purpose) const {
@@ -146,6 +150,7 @@ Qwen35Execution::Qwen35Execution(const execution::Parameters& parameters)
                                                      ? models::StateFamily::Qwen4
                                                      : models::StateFamily::Qwen35) &&
                             !execution::debug_prefill_cuts_set(),
+          .joint_prompts     = !parameters.model.config().text.qwen4,
           .heads_write_image = parameters.model.config().text.qwen4.has_value(),
       },
       invariant_(parameters.model.options().activations == ActivationMode::Exact) {}
@@ -221,6 +226,11 @@ execution::PrefillChunkResult Qwen35Execution::prefill_text_chunk(
     const ops::ScopedInvariantRoutes routes(invariant_);
     return execution::prefill_text_chunk(state, ids, nominal_length, split_frontier,
                                          finalize_at_end);
+}
+
+void Qwen35Execution::prefill_joint(std::span<execution::JointPrefillRow> rows) const {
+    const ops::ScopedInvariantRoutes routes(invariant_);
+    execution::prefill_joint(rows);
 }
 
 execution::PrefillChunkResult Qwen35Execution::prefill_multimodal_chunk(

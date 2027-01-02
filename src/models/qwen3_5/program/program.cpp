@@ -349,9 +349,36 @@ bool Program::has_unsettled_state_fork() const noexcept {
 
 PrefillProgress Program::advance_prefill(SequenceHandle sequence,
                                          runtime::ExecutionTiming* failed_timing,
-                                         runtime::TokenMaskSource* masks, std::uint32_t widest) {
-    return impl_->advance_prefill(sequence, failed_timing, masks, widest);
+                                         runtime::TokenMaskSource* masks, std::uint32_t widest,
+                                         std::span<const SequenceHandle> beside) {
+    return impl_->advance_prefill(sequence, failed_timing, masks, widest, beside);
 }
+
+std::uint32_t Program::shared_with_prefilling(const PreparedPrompt& prompt) const {
+    return impl_->shared_with_prefilling(PreparedPromptAccess::view(prompt));
+}
+
+bool Program::joins_prompts() const noexcept { return impl_->model.traits().joint_prompts; }
+
+bool Program::prompt_states_on_host() const noexcept { return impl_->prompt_states_on_host; }
+
+std::uint32_t Program::joint_prefill_tokens(SequenceHandle sequence) const {
+    return impl_->joint_prefill_tokens(sequence);
+}
+
+JointPrefillCalls Program::joint_prefill_calls(SequenceHandle sequence) const {
+    return impl_->joint_prefill_calls(sequence);
+}
+
+bool Program::prefill_read_ahead(SequenceHandle sequence) const {
+    return impl_->prefill_read_ahead(sequence);
+}
+
+bool Program::joint_prefill_waits(SequenceHandle sequence) const {
+    return impl_->joint_prefill_waits(sequence);
+}
+
+void Program::settle_forks_by_copy() { impl_->settle_forks_by_copy(); }
 
 std::uint32_t Program::prefill_chunk() const noexcept { return impl_->prefill_chunk; }
 

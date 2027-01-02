@@ -1239,14 +1239,9 @@ std::shared_ptr<const Ladder> ladder_of(const PlanModelFacts& model, const Engin
 namespace {
 
 // The bytes of the bound a start may put beside the output head (models/common/verify_head.h):
-// under speculation, in the families whose verify reads one.
+// a scorer reads every logit.
 std::uint64_t head_bound_bytes_of(const PlanModelFacts& model, const EngineOptions& options) {
-    const models::StateFamily family = model.state.family;
-    if (options.speculative.backend == SpeculativeBackend::None || model.head_format != "bf16" ||
-        (family != models::StateFamily::Qwen35 && family != models::StateFamily::Qwen4 &&
-         family != models::StateFamily::Gemma4)) {
-        return 0;
-    }
+    if (options.purpose != EnginePurpose::Generation || model.head_format != "bf16") { return 0; }
     return models::verify_head_bound_bytes(QType::BF16, static_cast<std::int32_t>(model.head_rows),
                                            static_cast<std::int32_t>(model.hidden));
 }

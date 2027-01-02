@@ -473,6 +473,17 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
 std::optional<double> start_rate(Profile p, const RoundFacts& facts, const CardRates& card,
                                  OffloadPrice price, bool drafts, const SelectOptions& options) {
     const auto own = plain_step_of(p, facts, card);
+    if (!own && !p.in_plain_steps) {
+        // A published profile without a plain decode measurement (Inkling 2): what its drafter
+        // gains is not known beside the misses. Both starts as plain decode, by this card's step.
+        if (!drafts) { price.cache_fraction = price.plain_fraction; }
+        const auto step = StepPrices(facts, card).plain(price.streams);
+        if (!step || *step <= 0) { return std::nullopt; }
+        const double missed = offload_priced(facts, price)
+                                  ? offload_miss_seconds(facts, {}, price, price.streams, 0)
+                                  : 0;
+        return *step / (*step + missed);
+    }
     if (!own) { return std::nullopt; }
     if (!offload_priced(facts, price)) {
         price.cache_fraction = price.plain_fraction = price.link_bytes_per_s = 1; // nothing misses

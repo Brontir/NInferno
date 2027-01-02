@@ -786,9 +786,8 @@ private:
                     core.work, tokens, positions, {.layers = layers, .batch = batch_size},
                     {.max_visible_keys = envelope.max_visible_keys, .max_tokens = 1});
             },
-            [this](auto& work, const Tensor& hidden, Tensor& logits) {
-                pass_.head(work, hidden, logits);
-            });
+            [this](auto& work, const Tensor& hidden, Tensor& logits,
+                   const ops::HeadReading* reading) { pass_.head(work, hidden, logits, reading); });
     }
 
     const Model& model_;
