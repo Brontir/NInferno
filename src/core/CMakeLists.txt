@@ -73,6 +73,7 @@ endif()
 
 add_library(ninferno_core STATIC
   arena.cu
+  cyclic_kv_copy.cu
   device.cu
   kernel_recording.cpp
   board_heat.cpp

@@ -823,7 +823,7 @@ void test_dflash_live_rows(ninferno::DeviceContext& device, bool int8) {
             }
         }
     };
-    for (const std::uint32_t frontier : {1U, 64U, 99U, 100U, 350U}) {
+    for (const std::uint32_t frontier : {1U, 3U, 63U, 64U, 65U, 99U, 100U, 350U}) {
         const std::size_t moved =
             2U * 2U * (codes + scales) * kHeads * std::min(frontier, kCapacity);
         const auto whole = q36::state_image_transfer_work(layout.host).payload_bytes;

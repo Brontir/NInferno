@@ -12513,6 +12513,30 @@ Measured against 81784a18b on generated inputs. All / 8.064 / 3.893 / 2.071× / 
   677 cases cleared 1.05x, 0 lost and the weakest reached 1.076x.
   Both arms passed the independent reference and byte checks.
 
+### Copy a short DFlash frontier as one grid of K/V and scale boxes
+
+Regime: reuse of DFlash or DFlash2 state images with live prefix length 1–64, 2–16 layers, multiple KV heads. A truncated cyclic copy submits 2L separate pitched operations or 4L for int8. Every layer uses the same live box pattern, including a separate half-scale box. Map planes, heads, payload chunks and the short scale strip into a single launch. Expect over 3x on eager transfers through 64 tokens and at least 1.05x to ship. Require exact bytes including untouched head padding. Report longer prefixes and graph replay separately, with at least three devices on independent confirmation.
+
+For each arm, compare the entire byte allocation with independent host copies including adjacent slots, source, padding and sentinel gaps. The confirmation harness runs the kernel and its dispatch checks with compact tensor metadata. The baseline uses the original CUDA runtime copy sequence. The integration test checks the direct local copy, complete state copy, host roundtrip and untouched padding for both formats, now also at 3, 63 and 65. In the first screening run two longer graph cells were below parity. The full screen CSV is retained.
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 2080 Ti | 26.614 | 2.727 | 9.757× | 122/122 | 0 | 3.064× |
+| RTX 3060 | 34.288 | 2.465 | 13.901× | 122/122 | 0 | 2.961× |
+| RTX 4060 Ti | 42.779 | 2.789 | 15.215× | 122/122 | 0 | 4.800× |
+| RTX 5090 | 19.511 | 1.369 | 14.266× | 122/122 | 0 | 4.516× |
+| All | 29.542 | 2.251 | 13.099× | 488/488 | 0 | 2.961× |
+
+Case keys give layers, heads, dimension, live rows, int8 and padded capacity. Confirmation includes the five-layer, eight-head, D128, 2048-row layout as well as short-pitch layouts. The active frontier is 1–64. A length of 65 stays on the original code.
+
+CUDA 12.8.93. Isolated operators from `5860d1f0203847c7fbde28cd0f57d7e5bf802da5` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. Stream events bracket consecutive eager submissions. Eager time includes device idle bubbles due to host dispatch. This measures a warm stream on reused buffers, not cold DRAM bandwidth. Graph controls use one capture per arm and time replay. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 53222 and 11 pairs. The lowest primary ratio is on RTX 3060 at `8-8-128-64-0-256`.
+
+The prediction was 3× or more for small eager cases. Graph replay on the same active shapes gave 13.487 to 2.328 µs, 5.795×, 488/488 at 1.05× or better, 0 slower, minimum 1.563×. The unchanged fallback on both paths measured 19.919 to 19.939 µs, 0.999×, 0/144 at 1.05× or better, 58 slower, minimum 0.930×. The full control sweep below pools those two categories.
+
+The complete `tests/models/qwen3_5/test_state_image.cpp` source in this branch also passed as a standalone Linux CUDA executable on RTX 5080, RTX 5090. Linked the production core and device detection with the project board data. The first two standalone link attempts omitted device support and then the board facts dependency. Added the missing production units for this run.
+
+Outside the primary interval, 14.740 to 3.798 µs, 3.882×, 488/632 at 1.05× or better, 58 slower, minimum 0.930×.
+
 ### Split the short mix only when the smaller Up can fit more of the grid
 
 - **Regime.** Follow-up to the above screen. Keep every accepted
