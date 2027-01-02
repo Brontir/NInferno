@@ -1,0 +1,15 @@
+### Plan independent expert copies directly in expert order
+
+- **Regime.** Offloaded MoE when cache admission and CPU splitting are
+  inactive, without file fetches or carried prestage slots. The general
+  one-CTA planner builds and scans a compact list, ranks each active
+  miss by its assignment count and expert ID, then flattens the planes.
+- **Prediction.** Give each expert a key of its count and inverse ID.
+  This removes list compaction, tie branches, a second lookup of the
+  expert and the flattened plane division. For up to 32 assignments also
+  compare grouping IDs with MATCH and ranking the warp's leaders. Expect
+  25–50% less time per plan on dense calls, 10–30% on small batches.
+- **Acceptance.** At least 5% faster across two GPU families and a
+  separate seed. Verify the whole writable plan, tables and counters
+  against an independent CPU priority sort, including short capacity,
+  ties, repeats and empty caches. Include losses and unsupported cases.
