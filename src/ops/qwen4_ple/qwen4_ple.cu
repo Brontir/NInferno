@@ -870,10 +870,13 @@ void qwen4_ple_commit(const Qwen4PleConvState& state, const Tensor& normalized,
          op, "a token history needs tokens and 1..ngram-1 entries");
     const auto addresses = reinterpret_cast<std::uintptr_t>(state.data) |
                            reinterpret_cast<std::uintptr_t>(normalized.data);
-    // Bound the extra blocks to small launches. Larger windows already
-    // saturate the copy path with one thread per channel.
-    if (!parents && channels * B <= 256 * 128 && state.slot_stride % 4 == 0 &&
-        addresses % 16 == 0) {
+    // Nine source planes and nine destinations, with one plane of slack
+    // each way. A wider chain can still avoid the parent walk while the
+    // window fits in L2. Keep the old small-grid decision even without L2 data.
+    constexpr auto window_bytes = 2 * (kQwen4PleConvHistory + 1) * sizeof(float);
+    if (!parents && state.slot_stride % 4 == 0 && addresses % 16 == 0 &&
+        (channels * B <= 256 * 128 || static_cast<std::uint64_t>(channels * B) <=
+                                          class_l2_bytes(device_class()) / window_bytes)) {
         const dim3 grid(unsigned(channels / 128), unsigned(B));
         ple_chain_commit_kernel<<<grid, 9 * 32, 0, stream>>>(
             state.data, state.slot_stride, state.slots, static_cast<const float*>(normalized.data),

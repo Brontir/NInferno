@@ -11553,6 +11553,12 @@ increase the spills.
   elements and up the same medians were 17.29 and 6.25 %. Six cold cases
   were slower, all below this size. No added cutoff for small inputs.
 
+### Schedule all nine Qwen4 PLE planes together for cache-sized batched chains
+
+The full parent walk runs even on wide chains above 32768 channel-sequences. Move tokens alongside a nine-warp commit in that regime only if the active read and write windows plus padding fit L2. Reserve ten planes each way. Expect 10 to 25% against current dispatch. Check against the existing short-chain kernel forced on these shapes to separate scheduling from overlap. Include mixed rejected tips, null history and two entries. Keep the existing small path and any non-chain launch. Require exact agreement and at least 5% on two architectures.
+
+Measured against 4f786813b on generated inputs. All / 4.488 / 3.768 / 1.191× / 1641/1656 / 0 / 1.000× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). A new schedule with early token loads was also evaluated. It helps on some Ampere and Ada cases and loses to the existing chain kernel on both Blackwell boards. The simpler dispatch won the engineering tradeoff. The extra arm remains in the raw logs. The L2 bound protects streaming cases where the unrestricted screen lost on the RTX 3060. These measurements cover the commit operation only.
+
 ### Commit short Inkling 2 BF16 cache rows during preparation
 
 - **Count.** Each K/V stripe already holds four BF16 values per lane.
