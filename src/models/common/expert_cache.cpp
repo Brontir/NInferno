@@ -5,6 +5,7 @@
 #include "core/format_facts.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <functional>
 #include <cstdio>
@@ -543,12 +544,20 @@ DeviceSpan ExpertCache::lend(std::size_t bytes, cudaStream_t stream) {
     if (lent_ != 0) { throw std::logic_error("expert cache: its memory is lent already"); }
     if (bytes == 0 || bytes > lendable_) { return {}; }
     lent_ = bytes;
+    std::array<ops::MoeLoan, ops::kMoeLoanLayers> layers{};
+    std::size_t used   = 0;
+    const auto publish = [&] {
+        ops::moe_lend_batch({layers.data(), used}, stream);
+        used = 0;
+    };
     lent_layers([&](const Layer& l, int count) {
         // A short call beside a wide one (a chat's turn ends between them) would copy experts into
         // slots that hold the borrower's data.
         l.device_cache->lent = true;
-        ops::moe_lend(*l.weights, 0, count, stream);
+        layers[used++]       = {l.weights, count};
+        if (used == layers.size()) publish();
     });
+    if (used) publish();
     return {arena_.p, bytes};
 }
 

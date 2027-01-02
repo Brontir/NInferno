@@ -2678,6 +2678,22 @@ detail::moe::StageArgs lent_layer(const MoeWeights& w, int first, int count) {
 
 } // namespace
 
+void moe_lend_batch(std::span<const MoeLoan> layers, cudaStream_t stream) {
+    if (layers.size() > kMoeLoanLayers)
+        throw std::invalid_argument("moe: too many layers in a cache loan batch");
+    if (layers.size() < 4) {
+        for (const auto& layer : layers) moe_lend(*layer.weights, 0, layer.count, stream);
+        return;
+    }
+    detail::moe::LoanBatch rows{};
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+        const auto& layer = layers[i];
+        rows.layers[i] =
+            detail::moe::loan_entry(lent_layer(*layer.weights, 0, layer.count), layer.count);
+    }
+    detail::moe::launch_loan_batch(rows, static_cast<int>(layers.size()), stream);
+}
+
 void moe_lend(const MoeWeights& w, int first, int count, cudaStream_t stream) {
     detail::moe::launch_lend(lent_layer(w, first, count), first, count, stream);
 }
