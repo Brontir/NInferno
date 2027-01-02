@@ -454,6 +454,101 @@ __device__ __forceinline__ float warp_sum(float v) {
 
 __device__ __forceinline__ float sigmoid(float x) { return 1.0f / (1.0f + expf(-x)); }
 
+// Recording leaves state read-only. Each two-warp pair owns a 256-wide
+// chunk. Recreate all eight original warp sums, then the chunk and
+// stream sums in order. Retain the raw values for the record store.
+template <int Chunks>
+__global__ void record_stream(PostArgs a) {
+    constexpr int Share = 2;
+    const int j = blockIdx.x / 4, s = blockIdx.x % 4;
+    const int q = threadIdx.x / (32 * Share), lane = threadIdx.x % 32;
+    const int sub     = threadIdx.x / 32 % Share;
+    constexpr int per = 8 / Share;
+    const int start   = (s * Chunks + q) * 256;
+    float val[per];
+    __shared__ float4 red[Chunks * 8];
+    __shared__ float2 scale;
+#pragma unroll
+    for (int w = 0; w < per; w++) {
+        int stripe = sub * per + w, i = stripe * 32 + lane, c = start + i;
+        float k = __bfloat162float(a.key[std::int64_t(j) * a.key_ld + c]);
+        float r = a.r_in[std::int64_t(j) * a.channels + c];
+        float v = __bfloat162float(a.value[std::int64_t(j) * a.value_ld + q * 256 + i]);
+        val[w]  = v;
+        float4 t =
+            make_float4(warp_sum(k * k), warp_sum(r * r),
+                        warp_sum((k * a.norm_key[c]) * (r * a.norm_query[c])), warp_sum(v * v));
+        if (!lane) red[q * 8 + stripe] = t;
+    }
+    __syncthreads();
+    if (threadIdx.x < Chunks) {
+        const int base = threadIdx.x * 8;
+        float4 t       = red[base];
+        float pairs[4];
+#pragma unroll
+        for (int i = 1; i < 8; i++) {
+            const float4 z = red[base + i];
+            t.x += z.x;
+            t.y += z.y;
+            t.z += z.z;
+        }
+#pragma unroll
+        for (int i = 0; i < 4; i++) pairs[i] = red[base + 2 * i].w + red[base + 2 * i + 1].w;
+        red[base]     = t;
+        red[base + 1] = make_float4(pairs[0], pairs[1], pairs[2], pairs[3]);
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float sk = 0, sr = 0, sd = 0, sv = 0;
+#pragma unroll
+        for (int i = 0; i < Chunks; i++) {
+            float4 t = red[8 * i], v = red[8 * i + 1];
+            sk += t.x;
+            sr += t.y;
+            sd += t.z;
+            sv += v.x;
+            sv += v.y;
+            sv += v.z;
+            sv += v.w;
+        }
+        const float inv_h = 1.0f / float(a.hidden);
+        float gate, nsc;
+        const float rk    = 1.0f / sqrtf(sk * inv_h + a.eps);
+        const float rq    = 1.0f / sqrtf(sr * inv_h + a.eps);
+        const float sc    = sd * rk * rq / sqrtf(float(a.hidden));
+        const float sg    = sc > 0.0f ? 1.0f : (sc < 0.0f ? -1.0f : 0.0f);
+        gate              = sigmoid(sg * sqrtf(fmaxf(fabsf(sc), 1e-6f)));
+        nsc               = gate / sqrtf(gate * gate * (sv * inv_h) + a.eps);
+        scale             = make_float2(gate, nsc);
+        a.part[4 * j + s] = make_float4(gate, nsc, 0, 0);
+    }
+    __syncthreads();
+#pragma unroll
+    for (int w = 0; w < per; w++) {
+        int c            = start + (sub * per + w) * 32 + lane;
+        auto at          = std::int64_t(j) * a.channels + c;
+        float x          = val[w] * scale.y * a.norm_conv[c];
+        a.normalized[at] = x;
+    }
+}
+
+__global__ void recorded_taps(PostArgs a) {
+    const int j = blockIdx.x / a.blocks, c = (blockIdx.x % a.blocks) * 256 + threadIdx.x;
+    const int b = j / a.T, t = j - b * a.T, slot = a.slots ? a.slots[b] : b, s = c / a.hidden;
+    const auto at    = std::int64_t(j) * a.channels + c;
+    const auto* last = a.state + std::int64_t(slot) * a.slot_stride + c;
+    const auto tap   = [&](int ago) {
+        return t >= ago ? a.normalized[at - ago * a.channels] : last[(9 + t - ago) * a.channels];
+    };
+    const auto fw = reinterpret_cast<const float4*>(a.conv)[c];
+    float y       = fw.w * a.normalized[at];
+    y             = fmaf(fw.z, tap(3), y);
+    y             = fmaf(fw.y, tap(6), y);
+    y             = fmaf(fw.x, tap(9), y);
+    float v       = __bfloat162float(a.value[std::int64_t(j) * a.value_ld + c - s * a.hidden]);
+    a.r_out[at]   = a.r_in[at] + (v * a.part[4 * j + s].x + y * sigmoid(y));
+}
+
 // The gate and the norm factor of u (g / sqrt(g^2 mean(v^2) + eps)) of column j, stream s, from
 // phase 1's partial sums (fixed order: the result is the same in every block and call).
 template <int Chunks>
@@ -1020,6 +1115,20 @@ void qwen4_ple_post(const Tensor& key, const Tensor& value, const Tensor& residu
     }
 
     const int items1 = N * a.blocks, items2 = items1;
+    // A verified row publishes every normalized feature. Its delayed
+    // taps can read the entire record after the first launch, without
+    // reconstructing neighboring gates or synchronizing a resident grid.
+    if (a.normalized && !a.parents && T >= 4 && N >= 16 && N <= 256 &&
+        (a.chunks == 8 || a.chunks == 10)) {
+        if (a.chunks == 8)
+            record_stream<8><<<4 * N, 512, 0, stream>>>(a);
+        else
+            record_stream<10><<<4 * N, 640, 0, stream>>>(a);
+        CUDA_CHECK(cudaGetLastError());
+        recorded_taps<<<items1, 256, 0, stream>>>(a);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     // An extra grid barrier only amortizes over several waves of chunks.
     auto kernel = ple_post_kernel<false>;
     if (T == 1 && a.normalized == nullptr && a.parents == nullptr &&
