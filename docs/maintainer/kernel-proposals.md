@@ -4710,6 +4710,26 @@ Their replay frequencies differ. Graph spans changed by less than 1%.
 The four-stream graph uses the existing SIMT kernel. The longer route
 and the rest of the model are outside the speed claim.
 
+### Stage generic FP8 row packets once across the scale barrier
+
+- **Regime.** Generic FP8 row-scaled prefill, a CTA per activation row, on
+  Blackwell. The peak and codes currently read the same row in two loops.
+- **Prediction.** Retain 64-bit packets in registers at bounded depths.
+  Hardware magnitude folds shorten both reductions. Expect 20–50% smaller
+  pack times on rows up to 16 Ki values. A fold-only control separates
+  peak reduction savings from source traffic.
+- **Acceptance.** Byte check every code and scale, guards, zeros and nonfinite
+  inputs versus stock, plus a CPU oracle on finite data. Require a 5%
+  win on two devices, with a second seed and a stock self-race. Include
+  weak cells and avoid changing dispatch on a repeatable regression.
+- **Follow-up.** Replace divergent exits with zero-filled packets and
+  predicate each store. Double the CTA width for rows over 4096 values
+  so each thread retains at most eight packets. Leave rows over 16384
+  values on the original code. Predict lower critical-path latency on
+  long rows. Challenge the width transitions on independent batches.
+- **Final comparison.** 1.335x, 639/660 at 1.05x or better, 2 below 1.0x, minimum 0.993x. Weakest RTX 5060 Ti fp8row K=12288, rows=1024.
+- **Initial design.** 1.033x, 68/144 at 1.05x or better, 57 below 1.0x, minimum 0.575x. Predication replaced the early exits before confirmation.
+
 ### SparseMoE prefill, a two-row SIMT tile with separate encoder blocks
 
 Qwen4 35B NVFP4 uses a 257 by 2048 BF16 projection for the router
