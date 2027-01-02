@@ -75,6 +75,68 @@ __global__ void warp_pack(const __nv_bfloat16* __restrict__ x, int ldx, int k, i
     }
 }
 
+// Consume a whole number of aligned sixteen-byte loads per lane. Exchange only
+// the peak and the sum of the signed codes.
+__global__ __launch_bounds__(128) void pair_s8(const __nv_bfloat16* __restrict__ x,
+                                               std::int64_t tasks, std::int8_t* __restrict__ codes,
+                                               float* __restrict__ scales,
+                                               float* __restrict__ sums) {
+    constexpr int Lanes = 2;
+    constexpr int width = 16;
+    const int part      = threadIdx.x % Lanes;
+    const auto task = static_cast<std::int64_t>(blockIdx.x) * (128 / Lanes) + threadIdx.x / Lanes;
+    if (task >= tasks) return;
+    const unsigned mask = ((1U << Lanes) - 1U) << (threadIdx.x & (32 - Lanes));
+    const auto at       = task * 32 + part * width;
+    float v[width];
+    float peak = 0.0F;
+#    pragma unroll
+    for (int j = 0; j < width / 8; ++j) {
+        const auto w        = *reinterpret_cast<const uint4*>(x + at + 8 * j);
+        const unsigned p[4] = {w.x, w.y, w.z, w.w};
+#    pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            v[8 * j + 2 * i]     = __uint_as_float(p[i] << 16);
+            v[8 * j + 2 * i + 1] = __uint_as_float(p[i] & 0xffff0000U);
+            peak = fmaxf(peak, fmaxf(fabsf(v[8 * j + 2 * i]), fabsf(v[8 * j + 2 * i + 1])));
+        }
+    }
+#    pragma unroll
+    for (int i = Lanes / 2; i > 0; i >>= 1)
+        peak = fmaxf(peak, __shfl_xor_sync(mask, peak, i, Lanes));
+    const float inv = peak > 0.0F ? 127.0F / peak : 0.0F;
+    int sum         = 0;
+    unsigned packed[width / 4];
+#    pragma unroll
+    for (int i = 0; i < width / 4; ++i) {
+        unsigned b[4];
+#    pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float q = __fmul_rn(v[4 * i + j], inv);
+            b[j]          = static_cast<unsigned>(max(-127, min(127, __float2int_rn(q))));
+        }
+        packed[i] =
+            __byte_perm(__byte_perm(b[0], b[1], 0x40), __byte_perm(b[2], b[3], 0x40), 0x5410);
+        sum = __dp4a(static_cast<int>(packed[i]), 0x01010101, sum);
+    }
+#    pragma unroll
+    for (int d = Lanes / 2; d > 0; d >>= 1) sum += __shfl_xor_sync(mask, sum, d, Lanes);
+    if (part == 0) {
+        const float scale = peak / 127.0F;
+        scales[task]      = scale;
+        sums[task]        = scale * static_cast<float>(sum);
+    }
+
+    *reinterpret_cast<uint4*>(codes + at) = make_uint4(packed[0], packed[1], packed[2], packed[3]);
+}
+
+// Two threads per group. Avoid startup on small packs and streaming
+// reads plus writes when the buffers cannot fit together in L2.
+bool pair_s8_pack(std::int64_t tasks, int sms, std::size_t cache) {
+    constexpr int bytes = 32 * (sizeof(__nv_bfloat16) + sizeof(std::int8_t)) + 2 * sizeof(float);
+    return sms > 0 && tasks >= 1024LL * sms && static_cast<std::uint64_t>(tasks) <= cache / bytes;
+}
+
 template <bool MX>
 void launch_short_pack(const void* x, int ldx, int k, int tasks, const MoeW4a8Buffers& out,
                        cudaStream_t stream) {
@@ -238,6 +300,14 @@ void launch_moe_w4a8_quantize(const void* x, int ldx, int k, int rows, const Moe
 #if NINFERNO_BUILD_ARCH >= 80
     if (short_pack(tasks, device_class().sms)) {
         launch_short_pack<false>(x, ldx, k, static_cast<int>(tasks), out, stream);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    if (ldx == k && k == out.ld &&
+        pair_s8_pack(tasks, device_class().sms, class_l2_bytes(device_class()))) {
+        const auto grid = static_cast<unsigned>((tasks + 63) / 64);
+        pair_s8<<<grid, 128, 0, stream>>>(static_cast<const __nv_bfloat16*>(x), tasks, out.codes,
+                                          out.scales, out.sums);
         CUDA_CHECK(cudaGetLastError());
         return;
     }
