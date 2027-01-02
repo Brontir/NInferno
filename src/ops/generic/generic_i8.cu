@@ -176,6 +176,90 @@ __global__ __launch_bounds__(kI8QuantThreads) void i8_quantize_kernel(
     sums[task]   = qsum;
 }
 
+// Four lanes load a 64-value group. The lane index is the t field
+// of the product's byte permutation. Each CTA still quantizes 256 groups.
+// The padded token count is a multiple of 256, so every CTA belongs to
+// one group and four sweeps cover the slab without a partial warp.
+static_assert(i8_padded_tokens(1) == kI8QuantThreads);
+
+__global__ __launch_bounds__(kI8QuantThreads) void i8_group_kernel(
+    const __nv_bfloat16* __restrict__ x, int ldx, int k, int tokens, int padded,
+    std::int8_t* __restrict__ codes, float* __restrict__ scales, int* __restrict__ sums) {
+    constexpr int Width = 4;
+    constexpr int per   = kI8QuantGroup / Width;
+    static_assert(kI8QuantGroup == Width * 16);
+    const auto base = static_cast<std::int64_t>(blockIdx.x) * kI8QuantThreads;
+    const int group = static_cast<int>(base / padded);
+    const int row   = static_cast<int>(base - static_cast<std::int64_t>(group) * padded);
+
+    const int lane = threadIdx.x & (Width - 1);
+#pragma unroll 1
+    for (int it = 0; it < Width; ++it) {
+        const int token         = row + (threadIdx.x / Width) + it * kI8QuantThreads / Width;
+        const auto first        = static_cast<std::int64_t>(token) * ldx + group * 64 + lane * per;
+        const auto at           = static_cast<std::int64_t>(token) * k + group * 64;
+        float peak              = 0.f;
+        unsigned words[per / 4] = {};
+        int sum                 = 0;
+        if (token < tokens) {
+            float v[per];
+            float peaks[4] = {};
+#pragma unroll
+            for (int i = 0; i < per / 8; ++i) {
+                const auto p       = reinterpret_cast<const uint4*>(x + first)[i];
+                const unsigned w[] = {p.x, p.y, p.z, p.w};
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    float lo             = __uint_as_float(w[j] << 16),
+                          hi             = __uint_as_float(w[j] & 0xffff0000U);
+                    v[8 * i + 2 * j]     = lo;
+                    v[8 * i + 2 * j + 1] = hi;
+                    peaks[j]             = fmaxf(peaks[j], fmaxf(fabsf(lo), fabsf(hi)));
+                }
+            }
+            peak              = fmaxf(fmaxf(peaks[0], peaks[1]), fmaxf(peaks[2], peaks[3]));
+            constexpr int one = 0x01010101;
+            const auto mask   = 0xfU << (threadIdx.x & 28);
+            peak              = fmaxf(peak, __shfl_xor_sync(mask, peak, 2, 4));
+            peak              = fmaxf(peak, __shfl_xor_sync(mask, peak, 1, 4));
+            const float inv   = peak > 0.f ? 127.f / peak : 0.f;
+#pragma unroll
+            for (int i = 0; i < per / 4; ++i) {
+                unsigned word = 0;
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const int pos = 8 * (i >> 1) + (i & 1);
+                    const int q   = max(-127, min(127, __float2int_rn(v[pos + 2 * j] * inv)));
+                    word |= (static_cast<unsigned>(q) & 0xffU) << (8 * j);
+                }
+                words[i] = word;
+                sum      = __dp4a(static_cast<int>(word), one, sum);
+            }
+            sum += __shfl_xor_sync(mask, sum, 2, 4);
+            sum += __shfl_xor_sync(mask, sum, 1, 4);
+        }
+        auto* p = reinterpret_cast<unsigned*>(codes + at);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) p[i * 4 + lane] = words[i];
+        if (lane == 0) {
+            const auto idx = static_cast<std::int64_t>(group) * padded + token;
+            scales[idx]    = peak / 127.f;
+            sums[idx]      = sum;
+        }
+    }
+}
+
+// Keep both small grids and the widths covered by the relative
+// ranking on their original kernel.
+auto i8_packer(std::int64_t tasks, int tokens) {
+    const auto blocks = tasks / kI8QuantThreads;
+    return tokens > 128 && blocks >= 2LL * device_class().sms ? i8_group_kernel
+                                                              : i8_quantize_kernel;
+}
+
+// Both kernels move the same bytes per group and cover the same
+// 256 groups per CTA. The cooperative one splits each 16-byte code
+// store into four adjacent words. Counts below use stock packet sizes.
 // The quantizer's DRAM bytes and grid, counted from the kernel above for the cost model
 // (route_cost::kQuantI8BytesPerValue / kQuantI8PadBytesPerValue / kQuantThreadsPerCta, #613
 // PR-8a): a thread's group of a real token reads its kI8QuantGroup BF16 values (kI8QuantLoads
@@ -442,10 +526,10 @@ void launch_i8(int schedule, int bits, Epilogue epilogue, const GemmArgs& args,
     const std::int64_t tasks = static_cast<std::int64_t>(padded) * (args.k / kI8QuantGroup);
     // A described launch (i8 route_resources) quantizes nothing.
     if (kernel_describe_target() == nullptr) {
-        i8_quantize_kernel<<<static_cast<unsigned>((tasks + kI8QuantThreads - 1) / kI8QuantThreads),
-                             kI8QuantThreads, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(args.x), args.ldx, args.k, args.tokens, padded, codes,
-            scales, sums);
+        const auto pack = i8_packer(tasks, args.tokens);
+        pack<<<static_cast<unsigned>((tasks + kI8QuantThreads - 1) / kI8QuantThreads),
+               kI8QuantThreads, 0, stream>>>(static_cast<const __nv_bfloat16*>(args.x), args.ldx,
+                                             args.k, args.tokens, padded, codes, scales, sums);
         CUDA_CHECK(cudaGetLastError());
     }
     switch (epilogue) {

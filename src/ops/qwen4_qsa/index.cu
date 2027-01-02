@@ -177,6 +177,8 @@ static_assert(kDim == 128 && kQwen4QsaRotaryDim == 64);
 // retained keys, no call can complete more pools. The queries follow.
 // One warp per head. Warp zero shares the phase with the other heads.
 // Pool-only calls launch a single warp per block and skip the query items.
+// Group packs the pool prefix of a large joint grid into four warps per CTA.
+template <bool Group = false>
 __global__ void __launch_bounds__(kPrepareThreads)
     qsa_prepare_warp_kernel(const __nv_bfloat16* __restrict__ index_q,
                             const __nv_bfloat16* __restrict__ index_k,
@@ -188,8 +190,9 @@ __global__ void __launch_bounds__(kPrepareThreads)
     const int pools = 1 + (width - 1) / kPool;
     const int h = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int axis = rows.axes == 3 ? lane % 3 : 0;
-    if (block >= pools) {
-        const int item    = block - pools;
+    const int groups = Group ? 1 + (pools - 1) / 4 : pools;
+    if (block >= groups) {
+        const int item    = block - groups;
         const auto row    = static_cast<std::int64_t>(b) * width + item;
         const auto offset = (row * kHeads + h) * kDim;
         if (item >= live) {
@@ -218,9 +221,9 @@ __global__ void __launch_bounds__(kPrepareThreads)
     }
     // A warp can read all four keys of a completed pool directly in
     // rank order. Its first ranks may still belong to the previous call.
-    if (h != 0) return;
+    if (Group ? block * 4 + h >= pools : h != 0) return;
     const int first     = rows.positions[b * width];
-    const int pool      = first / kPool + block;
+    const int pool      = first / kPool + (Group ? block * 4 + h : block);
     const int head_rank = pool * kPool;
     if (head_rank + kPool - 1 >= first + live) return;
     const int table_row = rows.table_rows[b];
@@ -257,7 +260,7 @@ inline constexpr int kScorePools = 64; // pools a step
 // one order, so a score's bytes follow its row and pool alone. Grid (ceil(blocks / (64 Steps)),
 // ceil(W / R), B): a CTA scores R rows against Steps tiles of 64 pools, one tile ahead in flight;
 // a warp takes 16 pools of a tile. The keys are the MMA's rows, two rows' four heads its columns.
-template <int R, bool Split = false>
+template <int R, bool Split = false, bool Slab = false>
 __global__ void __launch_bounds__(kScorePools * 2)
     qsa_score_kernel(const float* __restrict__ query, RowsView rows, CacheView cache,
                      SelectionView sel, int steps) {
@@ -291,11 +294,33 @@ __global__ void __launch_bounds__(kScorePools * 2)
     const int end             = min(visible, j0 + steps * kScorePools);
     const std::int32_t* table = table_of(cache, rows.table_rows[b]);
     // The rows of an ldmatrix fragment on the eight 16-byte columns of the banks.
-    const auto issue = [&](int stage, int from) {
-        for (int e = tid; e < kScorePools * (kDim / 8); e += kScorePools * 2) {
-            const int p = e / (kDim / 8), c = e % (kDim / 8);
-            cp_async<16>(&ks[stage][p][c ^ (p & 7)],
-                         cache.pooled + pooled_row(table, min(from + p, end - 1)) + c * 8);
+    // Eight steps of four pages fit in one warp. Clamp the table
+    // addresses even for lanes outside a partial final stage.
+    int page_base = 0;
+    if constexpr (Slab) page_base = table[min(j0 / kPagePools + lane, (end - 1) / kPagePools)];
+    const int initial = j0;
+    const auto issue  = [&](int stage, int from) {
+        if constexpr (Slab) {
+            const int first_pool = from + warp * kPagePools;
+            // A trailing warp may have no live pools. Keep the table access
+            // inside the live prefix and finish the page with its last key.
+            const int physical =
+                __shfl_sync(0xffffffffU, page_base, (first_pool - initial) / kPagePools);
+            const auto* page =
+                cache.pooled + static_cast<std::int64_t>(physical) * kPagePools * kDim;
+            const int last = max(0, end - 1 - first_pool);
+#    pragma unroll
+            for (int i = 0; i < kPagePools / 2; ++i) {
+                const int p = 2 * i + (lane >> 4), c = lane & 15;
+                cp_async<16>(&ks[stage][warp * kPagePools + p][c ^ (p & 7)],
+                             page + min(p, last) * kDim + c * 8);
+            }
+        } else {
+            for (int e = tid; e < kScorePools * (kDim / 8); e += kScorePools * 2) {
+                const int p = e / (kDim / 8), c = e % (kDim / 8);
+                cp_async<16>(&ks[stage][p][c ^ (p & 7)],
+                             cache.pooled + pooled_row(table, min(from + p, end - 1)) + c * 8);
+            }
         }
     };
     if constexpr (single) {
@@ -385,8 +410,14 @@ void launch_score(const float* query, RowsView rows, CacheView cache, SelectionV
         std::int64_t(tiles) * groups * rows.batch / (2 * std::max(device_class().sms, 1));
     const int steps = R > 8 ? static_cast<int>(std::clamp<std::int64_t>(waves, 1, 8)) : 1;
     const dim3 grid((tiles + steps - 1) / steps, groups, rows.batch);
-    qsa_score_kernel<R, Split>
-        <<<grid, kScorePools * 2, 0, stream>>>(query, rows, cache, sel, steps);
+    auto kernel = qsa_score_kernel<R, Split>;
+#    if NINFERNO_BUILD_ARCH == 89
+    // On Ada the table prefetch pays off with at least half the lanes used.
+    if constexpr (R == 16) {
+        if (steps >= 4 && tile > 12) kernel = qsa_score_kernel<R, Split, true>;
+    }
+#    endif
+    kernel<<<grid, kScorePools * 2, 0, stream>>>(query, rows, cache, sel, steps);
     CUDA_CHECK(cudaGetLastError());
 }
 #else
@@ -1061,8 +1092,11 @@ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
         return blocks <= device.wave(device.max_threads_per_sm / kPrepareThreads) / 2;
     };
     const bool warp = !queries || fits();
-    const dim3 grid((queries ? width : 0) + pools, batch);
-    const auto kernel = warp ? qsa_prepare_warp_kernel : qsa_prepare_kernel;
+    const bool packed =
+        !warp && !r.valid && std::int64_t(width) * batch >= 16LL * device_class().sms;
+    const dim3 grid((queries ? width : 0) + (packed ? 1 + (pools - 1) / 4 : pools), batch);
+    const auto kernel = packed ? qsa_prepare_warp_kernel<true>
+                               : (warp ? qsa_prepare_warp_kernel<false> : qsa_prepare_kernel);
     kernel<<<grid, queries ? kPrepareThreads : 32, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(index_q.data),
         static_cast<const __nv_bfloat16*>(index_k.data),
@@ -1132,6 +1166,11 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
 #    else
             launch_score<8>(q, r, c, s, stream);
 #    endif
+        } else if (tile <= 12 && std::int64_t((s.blocks + kScorePools - 1) / kScorePools) * batch <=
+                                     device_class().wave(2)) {
+            // Both schedules fit this grid in two resident CTAs
+            // per SM. A single step only needs six MMA fragments.
+            launch_score<12>(q, r, c, s, stream);
         } else {
             launch_score<16>(q, r, c, s, stream);
         }

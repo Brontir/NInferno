@@ -53,6 +53,30 @@ __device__ __forceinline__ void copy_heads(char* plane, int row_bytes, int heads
     }
 }
 
+template <int K, int V, int KS, int VS>
+__global__ __launch_bounds__(kMoveBlock) void causal_kv_move_one_kernel(
+    const __grid_constant__ MoveArgs args) {
+    const int first = args.from[0];
+    if (first < 0) return;
+    const auto& layer = args.layers[blockIdx.x];
+    const auto* table =
+        args.tables + static_cast<std::int64_t>(args.table_rows[0]) * args.table_stride;
+    const auto offset = [&](int position) {
+        return static_cast<std::int64_t>(paged_kv_physical_page(table, position)) * args.heads *
+                   kPagedKVPageSize +
+               (position & kPagedKVPageMask);
+    };
+    const auto from = offset(first), to = offset(args.to[0]);
+    copy_heads<uint4>(layer.plane[0], K, args.heads, from, to);
+    copy_heads<uint4>(layer.plane[1], V, args.heads, from, to);
+    if constexpr (KS != 0) {
+        copy_heads<std::conditional_t<KS == 16, uint4, std::uint16_t>>(layer.plane[2], KS,
+                                                                       args.heads, from, to);
+        copy_heads<std::conditional_t<VS == 16, uint4, std::uint16_t>>(layer.plane[3], VS,
+                                                                       args.heads, from, to);
+    }
+}
+
 // Fixed power-of-two plane widths fold both the head division and the word
 // remainder into shifts and masks. Unknown geometries keep the generic loop.
 template <int K, int V, int KS, int VS>
@@ -96,7 +120,22 @@ __global__ __launch_bounds__(kMoveBlock) void causal_kv_move_kernel(const MoveAr
     }
 }
 
-template <int K, int V, int KS, int VS>
+template <bool Single, class Word>
+__device__ __forceinline__ void copy_stripe(char* p, int bytes, int heads, std::int64_t from,
+                                            std::int64_t to) {
+    if constexpr (!Single) {
+        copy_heads<Word>(p, bytes, heads, from, to);
+        return;
+    }
+    const int words = bytes / static_cast<int>(sizeof(Word));
+    const int i     = threadIdx.x;
+    if (i >= heads * words) return;
+    const auto h = static_cast<std::int64_t>(i / words) * kPagedKVPageSize;
+    reinterpret_cast<Word*>(p + (to + h) * bytes)[i % words] =
+        reinterpret_cast<const Word*>(p + (from + h) * bytes)[i % words];
+}
+
+template <int K, int V, int KS, int VS, bool Single = false>
 __global__ __launch_bounds__(kMoveBlock) void causal_kv_move_batch_kernel(const MoveArgs args) {
     // All four planes keep the same copier for a word across successive moves. Hoist only the
     // table lookups: an accepted row may overwrite a later row's source in the same page.
@@ -124,15 +163,16 @@ __global__ __launch_bounds__(kMoveBlock) void causal_kv_move_batch_kernel(const 
             const auto from = __shfl_sync(full, src, lane);
             const auto to   = __shfl_sync(full, dst, lane);
             const int heads = args.heads;
-            copy_heads<uint4>(layer.plane[0], K, heads, from, to);
-            copy_heads<uint4>(layer.plane[1], V, heads, from, to);
+            copy_stripe<Single, uint4>(layer.plane[0], K, heads, from, to);
+            copy_stripe<Single, uint4>(layer.plane[1], V, heads, from, to);
             if constexpr (KS != 0) {
-                copy_heads<std::conditional_t<KS == 16, uint4, std::uint16_t>>(layer.plane[2], KS,
-                                                                               heads, from, to);
-                copy_heads<std::conditional_t<VS == 16, uint4, std::uint16_t>>(layer.plane[3], VS,
-                                                                               heads, from, to);
+                copy_stripe<Single, std::conditional_t<KS == 16, uint4, std::uint16_t>>(
+                    layer.plane[2], KS, heads, from, to);
+                copy_stripe<Single, std::conditional_t<VS == 16, uint4, std::uint16_t>>(
+                    layer.plane[3], VS, heads, from, to);
             }
         }
+        if constexpr (Single) break;
     }
 }
 
@@ -175,13 +215,23 @@ void causal_kv_move_launch(std::span<const PagedKVBatchLayerView> layers,
         // Resolve table entries one warp at a time. Fewer than four moves do
         // not repay the ballot and shuffles when every row is suppressed.
         const auto fixed = [&]<int K, int V, int KS, int VS>() {
+            if (args.batch == 1) {
+                const int words   = static_cast<int>(std::min<std::int64_t>(
+                    kMoveBlock, static_cast<std::int64_t>(args.heads) * (K / 16)));
+                const int threads = (words + 31) & ~31;
+                causal_kv_move_one_kernel<K, V, KS, VS><<<blocks, threads, 0, stream>>>(args);
+                return;
+            }
             if (args.batch >= 4) {
                 // A fixed-width key plane is at least as wide in words as every
                 // other plane. Keep complete warps and the original copier stride.
                 const int words   = static_cast<int>(std::min<std::int64_t>(
                     kMoveBlock, static_cast<std::int64_t>(args.heads) * (K / 16)));
                 const int threads = (words + 31) & ~31;
-                causal_kv_move_batch_kernel<K, V, KS, VS><<<blocks, threads, 0, stream>>>(args);
+                auto kernel       = args.batch <= 32 && args.heads <= kMoveBlock / (K / 16)
+                                        ? causal_kv_move_batch_kernel<K, V, KS, VS, true>
+                                        : causal_kv_move_batch_kernel<K, V, KS, VS>;
+                kernel<<<blocks, threads, 0, stream>>>(args);
             } else {
                 causal_kv_move_kernel<K, V, KS, VS><<<blocks, kMoveBlock, 0, stream>>>(args);
             }

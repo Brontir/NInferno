@@ -2282,6 +2282,52 @@ int check_tuner() {
     return failures;
 }
 
+// A mapped mailbox with all header words already at the expected sequence.
+// No CPU worker. A zero sequence leaves every output word untouched.
+int check_cpu_merge_packets() {
+    const DeviceContext dev;
+    const auto s = dev.stream;
+    DeviceBuffer state(2 * sizeof(unsigned));
+    for (int count : {2048, 2052, 4095, 8192, 8196, 16384})
+        for (int shift : {0, 1, 2}) {
+            const int offset        = 16 + (shift == 1);
+            const std::size_t plane = 4096 + (shift == 2 ? 4 : 0);
+            PinnedHostBuffer box(plane + count * sizeof(float));
+            std::memset(box.data(), 0x22, plane);
+            auto* values = reinterpret_cast<float*>(static_cast<std::uint8_t*>(box.data()) + plane);
+            std::vector<std::uint16_t> data(offset + count + 16, 0x55aa);
+            for (int i = 0; i < count; ++i) {
+                data[offset + i] = to_bf16((i % 31 - 15) / 16.0);
+                values[i]        = (i % 47 - 23) / 64.f;
+            }
+            DeviceBuffer output(data.size() * sizeof(std::uint16_t));
+            for (unsigned seq : {0U, 0x22222222U}) {
+                const unsigned stamp[2] = {seq, seq};
+                check(cudaMemcpyAsync(state.p, stamp, sizeof(stamp), cudaMemcpyHostToDevice, s),
+                      "sequence");
+                check(
+                    cudaMemcpyAsync(output.p, data.data(), output.bytes, cudaMemcpyHostToDevice, s),
+                    "out");
+                ops::detail::moe::launch_cpu_merge(
+                    box.device(), plane, static_cast<unsigned*>(state.p),
+                    static_cast<std::uint16_t*>(output.p) + offset, 1, count, s);
+                auto received = data, want = data;
+                check(cudaMemcpyAsync(received.data(), output.p, output.bytes,
+                                      cudaMemcpyDeviceToHost, s),
+                      "merge result");
+                check(cudaStreamSynchronize(s), "mailbox merge");
+                if (seq)
+                    for (int i = 0; i < count; ++i)
+                        want[offset + i] = to_bf16(from_bf16(data[offset + i]) + values[i]);
+                if (received != want) {
+                    std::cerr << "CPU merge differs at " << count << " outputs\n";
+                    return 1;
+                }
+            }
+        }
+    return 0;
+}
+
 // What the companion of a graph is told of a call's experts: one column's top_k, for two columns
 // those of either, for many all of them.
 int check_expected_bytes() {
@@ -2329,6 +2375,74 @@ int check_told_bytes() {
     return 1;
 }
 
+// The standalone prompt kernel must agree with selecting each row alone.
+// Include partial lanes, tied scores and both forms of routing.
+int check_staged_scores() {
+    namespace mo = ops::detail::moe;
+    const DeviceContext dev;
+    const auto s         = dev.stream;
+    constexpr int tokens = 23;
+    for (int e : {257, 384, 512}) {
+        DeviceBuffer logits(tokens * e * sizeof(float)), bias(e * sizeof(float)),
+            scales(bias.bytes);
+        std::vector<float> input(tokens * e), b(e), f(e);
+        for (int i = 0; i < tokens * e; ++i)
+            input[i] = static_cast<float>((i * 73) % 41 - 20) / 8.f;
+        for (int i = 0; i < e; ++i) {
+            b[i] = static_cast<float>(i % 5 - 2) / 16.f;
+            f[i] = static_cast<float>(i % 7 + 1) / 4.f;
+        }
+        check(cudaMemcpyAsync(logits.p, input.data(), logits.bytes, cudaMemcpyHostToDevice, s),
+              "logits");
+        check(cudaMemcpyAsync(bias.p, b.data(), bias.bytes, cudaMemcpyHostToDevice, s), "bias");
+        check(cudaMemcpyAsync(scales.p, f.data(), scales.bytes, cudaMemcpyHostToDevice, s),
+              "scale");
+        for (int k : {7, 8, 10, 16, 24, 32})
+            for (int kind = 0; kind < 4; ++kind) {
+                const int count = tokens * k;
+                DeviceBuffer ids(2 * count * sizeof(int)), weights(2 * count * sizeof(float));
+                mo::SelectArgs a{};
+                a.ids         = static_cast<int*>(ids.p);
+                a.weights     = static_cast<float*>(weights.p);
+                a.logits      = static_cast<float*>(logits.p);
+                a.tokens      = tokens;
+                a.top_k       = k;
+                a.experts     = e;
+                a.sigmoid     = kind & 1;
+                a.renormalize = kind < 2;
+                if (kind >= 2) {
+                    a.selection_bias = static_cast<float*>(bias.p);
+                    a.expert_scale   = static_cast<float*>(scales.p);
+                }
+                mo::launch_select(a, s);
+                a.tokens = 1;
+                a.ids += count;
+                a.weights += count;
+                for (int t = 0; t < tokens; ++t) {
+                    mo::launch_select(a, s);
+                    a.logits += e;
+                    a.ids += k;
+                    a.weights += k;
+                }
+                std::vector<int> picks(2 * count);
+                std::vector<float> values(2 * count);
+                check(cudaMemcpyAsync(picks.data(), ids.p, ids.bytes, cudaMemcpyDeviceToHost, s),
+                      "ids");
+                check(cudaMemcpyAsync(values.data(), weights.p, weights.bytes,
+                                      cudaMemcpyDeviceToHost, s),
+                      "weights");
+                check(cudaStreamSynchronize(s), "score exchange");
+                if (std::memcmp(picks.data(), picks.data() + count, ids.bytes / 2) ||
+                    std::memcmp(values.data(), values.data() + count, weights.bytes / 2)) {
+                    std::cerr << "standalone prompt scores changed at E=" << e << " K=" << k
+                              << '\n';
+                    return 1;
+                }
+            }
+    }
+    return 0;
+}
+
 // The selection and plan of a short call in one launch (route_short_kernel up to 256 experts,
 // select_plan_kernel past them) against the separate selection and the CTA plan: the same ids,
 // weights, slots and job list, bit for bit. Ties (logits from a few levels), NaN and infinities
@@ -2337,6 +2451,7 @@ int check_short_plan() {
     if (filtering()) return 0;
     namespace mo = ops::detail::moe;
     int failures = 0;
+    failures += check_staged_scores();
     std::mt19937 rng(20261001U);
     constexpr int kMaxT = 16, kMaxA = kMaxT * 8;
     float* logits = nullptr;
@@ -4982,6 +5097,7 @@ int main(int argc, char** argv) {
     int failures = 0;
     std::mt19937 rng(20260925U);
     try {
+        if (runs("layers") && !filtering()) failures += check_cpu_merge_packets();
         if (runs("layers")) failures += check_expected_bytes();
         if (runs("layers")) failures += check_told_bytes();
         if (runs("layers")) {

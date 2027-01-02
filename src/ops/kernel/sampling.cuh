@@ -176,7 +176,8 @@ __launch_bounds__(kSamplerBlock) __global__
                                    col, partial, true, topk_storage);
         return;
     }
-    sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys);
+    const auto residue =
+        sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys);
     if (cap == 1) {
         unsigned long long best = keys[0];
 #pragma unroll
@@ -190,6 +191,8 @@ __launch_bounds__(kSamplerBlock) __global__
         }
         return;
     }
+    if (sampling_exact_tile(keys, residue, cap, tile_start, workspace, col, partial, topk_storage))
+        return;
     sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.fp32);
 }
 

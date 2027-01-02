@@ -141,32 +141,22 @@ __device__ __forceinline__ void append_quantized_head(const QuantizedPrefix& p, 
     };
     __shared__ float cosines[64], sines[64];
     if (Rotate && threadIdx.x < 64) {
-        dflash_rope_sincos(p.positions, static_cast<int>(t), threadIdx.x, &sines[threadIdx.x],
-                           &cosines[threadIdx.x]);
+        const int i     = threadIdx.x;
+        const auto freq = __ldg(kDraftRingFrequencies.values + i);
+        rope_angle_sincos(static_cast<double>(p.positions[t]) * freq, sines + i, cosines + i);
     }
     const auto a  = pair(key);
     const auto b  = pair(key + 64);
     const auto wa = pair(p.k_norm + lane * 2);
     const auto wb = pair(p.k_norm + lane * 2 + 64);
     // Keep the D128 reduction order and the BF16 boundary before rotation.
-    const float sum    = warp_reduce_sum(a.x * a.x + a.y * a.y + b.x * b.x + b.y * b.y);
-    float inv          = lane == 0 ? rsqrtf(sum * (1.f / D) + p.eps) : 0.f;
-    inv                = __shfl_sync(kFullWarpMask, inv, 0);
+    const float sum    = warp_sum(a.x * a.x + a.y * a.y + b.x * b.x + b.y * b.y);
+    const float inv    = rsqrtf(sum * (1.f / D) + p.eps);
     const auto rounded = [](float x, float y) {
         return __bfloat1622float2(__floats2bfloat162_rn(x, y));
     };
     auto lo = rounded(a.x * inv * wa.x, a.y * inv * wa.y);
-    auto hi = rounded(b.x * inv * wb.x, b.y * inv * wb.y);
-    if constexpr (Rotate) {
-        __syncthreads();
-        const int i      = lane * 2;
-        const auto first = lo;
-        lo               = rounded(first.x * cosines[i] - hi.x * sines[i],
-                                   first.y * cosines[i + 1] - hi.y * sines[i + 1]);
-        hi               = rounded(hi.x * cosines[i] + first.x * sines[i],
-                                   hi.y * cosines[i + 1] + first.y * sines[i + 1]);
-    }
-
+    auto hi      = rounded(b.x * inv * wb.x, b.y * inv * wb.y);
     auto* keys   = reinterpret_cast<std::int8_t*>(p.cache_k);
     auto* values = reinterpret_cast<std::int8_t*>(p.cache_v);
     auto* sk     = p.key_scales;
@@ -180,8 +170,18 @@ __device__ __forceinline__ void append_quantized_head(const QuantizedPrefix& p, 
         sv = reinterpret_cast<__half*>(values + rows * D);
         row -= selector * rows;
     }
-    encode_group(lo, hi, keys + row * D, sk + row * 2, lane);
     encode_group(pair(value), pair(value + 64), values + row * D, sv + row * 2, lane);
+    if constexpr (Rotate) {
+        __syncthreads();
+        const int i      = lane * 2;
+        const auto first = lo;
+        lo               = rounded(first.x * cosines[i] - hi.x * sines[i],
+                                   first.y * cosines[i + 1] - hi.y * sines[i + 1]);
+        hi               = rounded(hi.x * cosines[i] + first.x * sines[i],
+                                   hi.y * cosines[i + 1] + first.y * sines[i + 1]);
+    }
+
+    encode_group(lo, hi, keys + row * D, sk + row * 2, lane);
 }
 
 // The eight warps share the angle table for a live token. Each warp normalizes
@@ -213,6 +213,27 @@ __device__ __forceinline__ void append_projected_prefix(const Params& p) {
     }
     const auto dst = row * D + lane * E;
 
+    // validate_projected checks the base and stride alignment of
+    // both projections. Bias and gain vectors only need BF16 alignment.
+    __nv_bfloat162 keys_in[E / 2], values_in[E / 2];
+#pragma unroll
+    for (int j = 0; j < E; j += 2) {
+        keys_in[j / 2]   = load_vec<__nv_bfloat162>(p.key + t * p.k_stride + f + j);
+        values_in[j / 2] = load_vec<__nv_bfloat162>(p.value + t * p.v_stride + f + j);
+    }
+    // The value projection does not depend on the phase or RMS.
+#pragma unroll
+    for (int j = 0; j < E; j += 2) {
+        auto v = values_in[j / 2];
+        if (p.v_bias) {
+            const auto pair = __bfloat1622float2(v);
+            v               = __floats2bfloat162_rn(pair.x + __bfloat162float(p.v_bias[f + j]),
+                                                    pair.y + __bfloat162float(p.v_bias[f + j + 1]));
+        }
+        // A separate preparation rounds V to BF16 before the saturating cache conversion.
+        *reinterpret_cast<std::uint32_t*>(p.cache_v + dst + j) =
+            bf16x2_bits_to_f16x2_bits(load_vec<std::uint32_t>(&v));
+    }
     __shared__ float cosines[D / 2], sines[D / 2];
     if (threadIdx.x < D / 2) {
         float s, c;
@@ -225,7 +246,7 @@ __device__ __forceinline__ void append_projected_prefix(const Params& p) {
     float sum = 0.f;
 #pragma unroll
     for (int j = 0; j < E; ++j) {
-        x[j] = __bfloat162float(p.key[t * p.k_stride + f + j]);
+        x[j] = __bfloat162float((j & 1) ? keys_in[j / 2].y : keys_in[j / 2].x);
         if (p.k_bias) x[j] += __bfloat162float(p.k_bias[f + j]);
         sum += x[j] * x[j];
     }
@@ -243,15 +264,6 @@ __device__ __forceinline__ void append_projected_prefix(const Params& p) {
     for (int j = 0; j < E; j += 2) {
         *reinterpret_cast<__nv_bfloat162*>(p.cache_k + dst + j) =
             __floats2bfloat162_rn(x[j], x[j + 1]);
-        auto v = load_vec<__nv_bfloat162>(p.value + t * p.v_stride + f + j);
-        if (p.v_bias) {
-            const auto pair = __bfloat1622float2(v);
-            v               = __floats2bfloat162_rn(pair.x + __bfloat162float(p.v_bias[f + j]),
-                                                    pair.y + __bfloat162float(p.v_bias[f + j + 1]));
-        }
-        // A separate preparation rounds V to BF16 before the saturating cache conversion.
-        *reinterpret_cast<std::uint32_t*>(p.cache_v + dst + j) =
-            bf16x2_bits_to_f16x2_bits(load_vec<std::uint32_t>(&v));
     }
 }
 

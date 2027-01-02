@@ -1247,6 +1247,10 @@ int main() {
             for (const bool invariant : {false, true}) {
                 std::optional<ops::ScopedInvariantRoutes> profile;
                 if (invariant) { profile.emplace(); }
+                // First and last rows on different sides of a page and a
+                // partial final copy block. Check both kinds of destination.
+                failures += run_call_rows(g, 63, 321, false, false, seed++);
+                failures += run_call_rows(g, 65, 319, true, false, seed++);
                 for (const int context : {0, 5, 700, 3001}) {
                     for (const int tokens : {257, 383, 1000, 1279, 2100}) {
                         const bool codes = tokens % 2 == context % 2;

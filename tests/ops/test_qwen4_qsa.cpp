@@ -639,16 +639,19 @@ struct Fixture {
                 if (nv > oq::kTopPools) {
                     ++selections;
                     const double t = oq::threshold_score(oscores);
+                    // BF16 rounds a key and its query by 2^-9 each, so a score is up to 1/256 off,
+                    // and a swap has that twice: its pool's and the threshold's.
+                    const double near = std::max(2e-2, t / 128);
                     std::set<int> so(sel_o.begin(), sel_o.end()), sk(sel_k.begin(), sel_k.end());
                     for (int j : so)
                         if (!sk.count(j)) {
                             ++near_tie_swaps;
-                            check(std::abs(oscores[j] - t) <= 2e-2,
+                            check(std::abs(oscores[j] - t) <= near,
                                   label + ": oracle pool dropped far from the threshold");
                         }
                     for (int j : sk)
                         if (!so.count(j))
-                            check(std::abs(oscores[j] - t) <= 2e-2,
+                            check(std::abs(oscores[j] - t) <= near,
                                   label + ": pool taken far from the threshold");
                 }
                 // FP64 attention over J(r) of the kernel's selection.
@@ -745,15 +748,16 @@ struct Fixture {
 
 // Complete the first pool from one, two or three retained keys. A fourth, inactive
 // request must neither write the poisoned cache nor leave a nonzero query.
-int check_prepare_tails(cudaStream_t stream) {
-    constexpr int batch = 4, width = 3, axes = 3;
+int check_prepare_tails(cudaStream_t stream, int width = 3) {
+    constexpr int batch = 4, axes = 3;
     Case c;
     c.width    = width;
     c.axes     = axes;
     c.contexts = {4, 4, 4, 4};
     c.seed     = 4445;
     Fixture f(c);
-    std::vector<int> valid{3, 2, 1, 0}, pos(batch * width), rope(batch * width * axes);
+    std::vector<int> valid{width, width - 1, width - 2, 0}, pos(batch * width),
+        rope(batch * width * axes);
     std::vector<float> in(batch * width * 128);
     for (int b = 0; b < batch; ++b) {
         const int first = b == 3 ? 1 : b + 1;
@@ -814,6 +818,45 @@ int check_prepare_tails(cudaStream_t stream) {
     }
     return errors + verify_pointwise("prepare query", std::vector<double>(q.begin(), q.end()),
                                      expected, {1.0e-4, 1.0e-4});
+}
+
+// Four full pool warps per CTA plus a trailing pool. The ordinary
+// joint path must agree with the masked path when all rows are live.
+int check_prepare_wide(cudaStream_t stream) {
+    constexpr int width = 3079;
+    Case c;
+    c.width    = width;
+    c.axes     = 1;
+    c.contexts = {0};
+    c.seed     = 41142;
+    Fixture f(c);
+    auto k  = bf16_random(width * 128, f.rng, -1.0F, 1.0F);
+    auto q  = bf16_random(width * 512, f.rng, -1.0F, 1.0F);
+    auto dk = upload_bf16(k.data(), k.size()), dq = upload_bf16(q.data(), q.size());
+    std::vector<int> pos(width);
+    std::iota(pos.begin(), pos.end(), 0);
+    auto dp = to_device_i32(pos), dv = to_device_i32({width});
+    DeviceBuffer output(q.size() * sizeof(float));
+    const auto prepare = [&](Tensor valid) {
+        output.fill(0x55);
+        f.d_pooled.fill(0x7f);
+        ops::Qwen4QsaRows rows{Tensor(dp.p, DType::I32, {width, 1}),
+                               Tensor(dp.p, DType::I32, {width, 1, 1}), valid,
+                               Tensor(f.d_table_rows.p, DType::I32, {1})};
+        Tensor query(output.p, DType::FP32, {128, 4, width, 1});
+        ops::qwen4_qsa_index_prepare(Tensor(dq.p, DType::BF16, {128, 4, width, 1}),
+                                     Tensor(dk.p, DType::BF16, {128, width, 1}), f.norms(), rows,
+                                     f.index_cache(), query, stream);
+        cuda_synchronize(stream);
+        return std::pair{from_device<std::uint32_t>(output.p, q.size()),
+                         from_device<std::uint16_t>(f.d_pooled.p, f.d_pooled.bytes / 2)};
+    };
+    const auto reference = prepare(Tensor(dv.p, DType::I32, {1}));
+    if (prepare(Tensor{}) != reference) {
+        std::fprintf(stderr, "wide QSA preparation disagrees with all-live metadata\n");
+        return 1;
+    }
+    return 0;
 }
 
 // Several layers can commit together. One unaligned layer sends the whole call down
@@ -1621,6 +1664,18 @@ int main(int argc, char** argv) {
             h.seed     = 5050 + total;
             cases.push_back(h);
         }
+        // Six MMA columns of head pairs. Test both sides of the
+        // shortened panel and an incomplete final pool in each row.
+        for (int width : {9, 10, 11, 12, 13}) {
+            Case h;
+            h.name     = "medium_score_grid_" + std::to_string(width);
+            h.width    = width;
+            h.contexts = {4101, 2705};
+            h.valid    = {width, width - 3};
+            h.heads    = 24;
+            h.seed     = 4810 + width;
+            cases.push_back(h);
+        }
         // A short tile split into pairs or groups of four can end inside either group.
         for (const int width : {2, 3, 4, 5, 7, 8}) {
             Case h;
@@ -1630,6 +1685,18 @@ int main(int argc, char** argv) {
             h.valid    = {width, width - 1};
             h.heads    = 24;
             h.seed     = 2050 + width;
+            cases.push_back(h);
+        }
+        // A ragged score walk spanning noncontiguous pages. The
+        // final stage does not have keys for every warp.
+        {
+            Case h;
+            h.name     = "wide_score_walk";
+            h.width    = 65;
+            h.contexts = {33041, 3685};
+            h.valid    = {65, 33};
+            h.heads    = 24;
+            h.seed     = 4872;
             cases.push_back(h);
         }
         // Decode scores across the two-way and four-way head split.
@@ -1821,7 +1888,12 @@ int main(int argc, char** argv) {
                 cases.push_back(c);
             }
     int failures = 0;
-    if (only.empty() || only == "prepare_tails") failures += check_prepare_tails(stream) != 0;
+    if (only.empty() || only == "prepare_tails") {
+        failures += check_prepare_tails(stream) != 0;
+        // The large-grid joint preparer and the pool-only call must
+        // agree on the entire cache, including old tails and padding.
+        failures += check_prepare_tails(stream, 513) != 0;
+    }
     if (only.empty() || only == "commit_layers") {
         failures += check_commit_layers(stream, ops::Qwen4QsaCount::Rows) != 0;
         failures += check_commit_layers(stream, ops::Qwen4QsaCount::Drafts) != 0;
@@ -1841,6 +1913,7 @@ int main(int argc, char** argv) {
                         ? 1
                         : 0;
 
+    if (only.empty() || only == "prepare_wide") failures += check_prepare_wide(stream);
     // 2040: the first rows see every key, the last ones a selection.
     if (only.empty() || std::string("exact_widths").find(only) != std::string::npos)
         for (const auto storage : {KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256})

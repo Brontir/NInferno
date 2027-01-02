@@ -676,7 +676,8 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
         col <= extent
             ? SamplingRoundPrefix{row_drafts, col}
             : SamplingRoundPrefix{row_drafts, sides.parent(row, cols, col), row_drafts[col - 1]};
-    sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys, prefix);
+    const auto residue = sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg,
+                                                     stage, keys, prefix);
     if (cap == 1) {
         unsigned long long best = keys[0];
 #pragma unroll
@@ -694,46 +695,60 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
     if (cap <= kSamplingTileWarps) {
         sampling_store_tile_topk(keys, cap, workspace, col, partial, topk_storage.small);
     } else {
+        if (sampling_exact_tile(keys, residue, cap, tile_start, workspace, col, partial,
+                                topk_storage))
+            return;
         sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.fp32);
     }
 }
 
-// Four warps each collapse eight lists of up to eight keys.
-// Every group of eight lanes holds a complete descending run.
+// Every group of Width lanes owns one complete descending run.
+// Four warps cover 32 lists of eight, eight cover 32 lists of sixteen.
+template <int Width = 8>
 __device__ __forceinline__ void
 speculative_merge_short(SamplingWorkspace workspace, int col, int begin, int count, int cap,
                         SamplingMergeScratch& storage,
                         unsigned long long (&keys)[kSamplerGroupItemsPerThread]) {
-    static_assert(kSamplerPartialsPerGroup == 32);
+    static_assert(kSamplerPartialsPerGroup == 32 && (Width == 8 || Width == 16));
     const int lane    = threadIdx.x & 31;
     const int warp    = threadIdx.x >> 5;
-    const int j       = lane & 7;
+    const int j       = lane & (Width - 1);
     const auto finish = [&](unsigned long long key) {
 #pragma unroll
-        for (int d = 4; d; d /= 2) {
+        for (int d = Width / 2; d; d /= 2) {
             const auto v = __shfl_xor_sync(0xffffffffu, key, d);
             key          = (j & d) ? min(v, key) : max(v, key);
         }
         return key;
     };
     const auto reduce = [&](unsigned long long x) {
-        x = finish(max(x, __shfl_xor_sync(0xffffffffu, x, 15)));
+        if constexpr (Width == 8) x = finish(max(x, __shfl_xor_sync(0xffffffffu, x, 15)));
         return finish(max(x, __shfl_xor_sync(0xffffffffu, x, 31)));
     };
-    if (warp < 4) {
+    if (warp < Width / 2) {
         const auto read = [&](int p, int rank) {
             return p < count && rank < cap
                        ? workspace
                              .partial_keys[sampling_partial_offset(workspace, col, begin + p, rank)]
                        : 0ull;
         };
-        const int p  = warp * 8 + 2 * (lane >> 3);
-        const auto v = reduce(finish(max(read(p, j), read(p + 1, 7 - j))));
-        if (lane < 8) storage.keys[warp * 8 + lane] = v;
+        const int p  = warp * (64 / Width) + 2 * (lane / Width);
+        const auto v = reduce(finish(max(read(p, j), read(p + 1, Width - 1 - j))));
+        if (lane < Width) storage.keys[warp * Width + lane] = v;
     }
     __syncthreads();
+    if constexpr (Width == 16) {
+        // Eight sorted runs become two. Separate the published
+        // slots from the inputs so both readers can run concurrently.
+        if (warp < 2) {
+            const auto* pair = storage.keys + warp * 64 + 32 * (lane / 16);
+            const auto v     = reduce(finish(max(pair[j], pair[31 - j])));
+            if (lane < 16) storage.keys[128 + warp * 16 + lane] = v;
+        }
+        __syncthreads();
+    }
     if (warp == 0) {
-        keys[0] = reduce(storage.keys[lane]);
+        keys[0] = reduce(storage.keys[Width == 8 ? lane : 128 + lane]);
         keys[1] = 0;
     }
 }
@@ -830,6 +845,9 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
         if (cap <= 8)
             speculative_merge_short(workspace, col, group_begin, group_partials, cap, sort_storage,
                                     keys);
+        else if (cap <= 16)
+            speculative_merge_short<16>(workspace, col, group_begin, group_partials, cap,
+                                        sort_storage, keys);
         else
             sampling_merge_group<true>(workspace, col, group_begin, group_partials, cap,
                                        sort_storage, keys);
@@ -847,6 +865,9 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
         if (cap <= 8)
             speculative_merge_short(workspace, col, partial_blocks, group_count, cap, sort_storage,
                                     keys);
+        else if (cap <= 16)
+            speculative_merge_short<16>(workspace, col, partial_blocks, group_count, cap,
+                                        sort_storage, keys);
         else
             sampling_merge_group<true>(workspace, col, partial_blocks, group_count, cap,
                                        sort_storage, keys);
@@ -1026,8 +1047,19 @@ struct SpeculativeDraftColumnsArgs {
 __global__
 __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDraftColumnsArgs a) {
     constexpr int kPlaces = 32, kSlots = 17;
-    __shared__ float chance[kPlaces * kSlots];
-    __shared__ int token_of[kPlaces * kSlots];
+    // Up to 15 branching places, then at most 31 - full copied
+    // places. Each tree fits in 15 * 17 + 16 = 271 candidate slots.
+    // The second warp can choose independently after normalization.
+    constexpr int kPitch = 16 * kSlots;
+    __shared__ float chances[2][kPitch];
+    __shared__ int tokens_of[2][kPitch];
+
+    struct Pick {
+        int chain, sides;
+        float tokens;
+    };
+
+    __shared__ Pick picks[2];
     __shared__ int side_place[2][kPlaces], side_token[2][kPlaces];
     const int lane = threadIdx.x % kWarpSize, row = blockIdx.x, first = row * a.k, ranks = a.ranks;
     const int warp = threadIdx.x / kWarpSize;
@@ -1070,6 +1102,22 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
         if (warp == 0) publish(0, min(extent, columns), 0, extent);
         return;
     }
+    const float* miss_of = copied > 0 ? a.copy_misses + row * (a.cols - 1) : nullptr;
+    const int both       = min(extent, copied);
+    // One lane per place covers the full row (<=15 drafts and <=31 copied tokens).
+    // Only the overlapping prefix can have a first mismatch.
+    int fork      = both;
+    int own_token = 0, copy_token = 0;
+    float miss_chance = 1.0f;
+    if (copied > 0) {
+        own_token             = lane < extent ? a.drafts[first + lane] : 0;
+        copy_token            = lane < copied ? copy[lane] : 0;
+        miss_chance           = lane < copied ? miss_of[lane] : 1.0f;
+        const unsigned differ = __ballot_sync(0xffffffffu, lane < both && own_token != copy_token);
+        if (differ) fork = __ffs(differ) - 1;
+    }
+    const bool forks       = fork < both;
+    const float local_miss = __shfl_sync(0xffffffffu, miss_chance, warp);
     // Warp i prepares the i-th place. Share normalization is independent of every
     // earlier place and identical in the draft and copy trees.
     // The operator admits at most 15 drafts and 16 choices per place.
@@ -1087,17 +1135,21 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
             __ballot_sync(0xffffffffU, lane < ranks && token == a.drafts[first + i]);
         const int rank = own_lanes ? __ffs(own_lanes) - 1 : 0;
         if (lane == 0) own_rank[i] = rank;
-        if (lane == rank) own_share[i] = share;
+        if (lane == rank) {
+            // A matching copy leaves one local transition per
+            // place. Divergent trees read their shares from part.
+            own_share[i] = i < copied ? 1.0f - (1.0f - share) * local_miss : share;
+        }
         if (lane < ranks) {
             part[i][lane]   = share;
             choice[i][lane] = token;
         }
     }
     __syncthreads();
-    // No copy leaves ranks consecutive slots per place. Warp i follows the same
+    // Without a fork, ranks slots per place suffice. Warp i follows the same
     // left-to-right probability products as the serial chain. Each warp has at
     // most 14 prior places. Only side slots consume token_of during selection.
-    if (copied == 0) {
+    if (!forks) {
         if (warp < extent && lane < ranks) {
             const int i    = warp;
             const int rank = own_rank[i];
@@ -1107,49 +1159,31 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
                 if (j < i) reached *= own_share[j];
             const float held           = reached * own_share[i];
             const int slot             = lane == rank ? 0 : lane < rank ? lane + 1 : lane;
-            chance[i * ranks + slot]   = lane == rank ? held : fminf(reached * part[i][lane], held);
-            token_of[i * ranks + slot] = choice[i][lane];
+            chances[0][i * ranks + slot] =
+                lane == rank ? held : fminf(reached * part[i][lane] * local_miss, held);
+            tokens_of[0][i * ranks + slot] = choice[i][lane];
         }
         __syncthreads();
     }
-    if (warp != 0) return;
-    const float* miss_of = copied > 0 ? a.copy_misses + row * (a.cols - 1) : nullptr;
-    const int both       = min(extent, copied);
-    // One lane per place covers the full row (<=15 drafts and <=31 copied tokens).
-    // Only the overlapping prefix can have a first mismatch.
-    int fork      = both;
-    int own_token = 0, copy_token = 0;
-    float miss_chance = 1.0f;
-    if (copied > 0) {
-        own_token             = lane < extent ? a.drafts[first + lane] : 0;
-        copy_token            = lane < copied ? copy[lane] : 0;
-        miss_chance           = lane < copied ? miss_of[lane] : 1.0f;
-        const unsigned differ = __ballot_sync(0xffffffffu, lane < both && own_token != copy_token);
-        if (differ) fork = __ffs(differ) - 1;
-    }
-    const bool forks = fork < both;
-    const int slots  = copied > 0 ? ranks + 1 : ranks;
-    int chains[2] = {0, 0}, beside[2] = {0, 0};
-    float brings[2] = {0.0f, 0.0f};
+    if (!forks && warp != 0) return;
+    const int slots     = forks ? ranks + 1 : ranks;
+    const float inverse = 1.0f / float(slots);
+    const bool parallel = forks && blockDim.x > kWarpSize;
 #pragma unroll 1
-    for (int tree = 0; tree < (forks ? 2 : 1); ++tree) {
+    for (int tree = warp; tree < (forks ? 2 : 1); tree += parallel ? 2 : 1) {
+        float* chance     = chances[tree];
+        int* token_of     = tokens_of[tree];
         const bool copies = tree != 0;
         const int places  = copies ? copied : forks ? extent : max(extent, copied);
+        const int full    = copies ? fork + 1 : extent;
+        const int dense   = full * slots;
         float held        = 1.0f; // the chance the chain holds up to the place
-        if (copied > 0) {
+        if (forks) {
 #pragma unroll 1
-            for (int i = 0; i < places; ++i) {
+            for (int i = 0; i < full; ++i) {
                 const float miss    = __shfl_sync(0xffffffffu, miss_chance, i);
                 const int copied_id = __shfl_sync(0xffffffffu, copy_token, i);
                 const int own_id    = __shfl_sync(0xffffffffu, own_token, i);
-                if (i >= extent || (copies && i > fork)) { // the copy's alone
-                    held *= 1.0f - miss;
-                    if (lane < slots) {
-                        chance[i * slots + lane]   = lane == 0 ? held : 0.0f;
-                        token_of[i * slots + lane] = copied_id;
-                    }
-                    continue;
-                }
                 const int token   = lane < ranks ? choice[i][lane] : 0;
                 const int rank    = own_rank[i];
                 const float share = lane < ranks ? part[i][lane] : 0.0f;
@@ -1190,15 +1224,28 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
                 }
             }
         }
+        if (places > full) {
+            // The shared prefix already contains every matched
+            // chain product in its first slot.
+            if (!forks && full > 0) held = chance[(full - 1) * slots];
+            // The unbranched copy contributes only its chain.
+            // Keep the original order of products and tied winners.
+#pragma unroll 1
+            for (int i = full; i < places; ++i) {
+                const float miss = __shfl_sync(0xffffffffu, miss_chance, i);
+                held *= 1.0f - miss;
+                if (lane == 0) chance[dense + (i - full)] = held;
+            }
+        }
         __syncwarp();
-        const int values = places * slots;
+        const int values = dense + places - full;
         int chain = 0, sides = 0;
         float tokens = 0.0f;
         // Each lane owns its own stripe. Only the winning lane clears a chance,
         // so subsequent scans need neither shared loads nor a publication barrier.
         auto select = [&]<int Items>() {
-            float stripe[Items > 0 ? Items : 1];
-            if constexpr (Items > 0) {
+            float stripe[Items];
+            {
 #pragma unroll
                 for (int j = 0; j < Items; ++j)
                     stripe[j] = lane + 32 * j < values ? chance[lane + 32 * j] : 0.0f;
@@ -1207,31 +1254,13 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
             while (chain + sides < columns) {
                 float best = 0.0f;
                 int at     = values;
-                if constexpr (Items > 0) {
+                {
 #pragma unroll
                     for (int j = 0; j < Items; ++j) {
                         if (stripe[j] > best) {
                             best = stripe[j];
                             at   = lane + 32 * j;
                         }
-                    }
-                } else {
-                    // A copied suffix has no side choices, only the first slot of each place.
-                    // One lane per remaining place suffices. Keep the original flat offsets
-                    // so both the tie order and the winner decoding remain unchanged.
-                    const int full   = copies ? fork + 1 : extent;
-                    const int prefix = full * slots;
-#pragma unroll 1
-                    for (int v = lane; v < prefix; v += 32) {
-                        if (chance[v] > best) {
-                            best = chance[v];
-                            at   = v;
-                        }
-                    }
-                    const int tail = prefix + lane * slots;
-                    if (tail < values && chance[tail] > best) {
-                        best = chance[tail];
-                        at   = tail;
                     }
                 }
                 // best starts at positive zero and only increases. Its unsigned
@@ -1254,33 +1283,22 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
                 // At most 32 places with up to 17 slots each. Shifting the
                 // integer index by half a slot keeps the quotient at least 1/34
                 // from either integer boundary, far beyond fast division error.
-#if __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 1000
-                const int place = int(__fdividef(float(at) + 0.5f, float(slots)));
-                const bool own  = at == place * slots;
-#else
-                const bool own = at % slots == 0;
-#endif
+                const int place = int((float(at) + 0.5f) * inverse);
+                const bool own  = at >= dense || at == place * slots;
                 if (lane == 0) {
                     if (!own) {
-#if __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 1000
                         side_place[tree][sides] = place;
-#else
-                        side_place[tree][sides] = at / slots;
-#endif
                         side_token[tree][sides] = token_of[at];
                     }
-                    if constexpr (Items == 0) { chance[at] = 0.0f; }
                 }
                 tokens += most;
                 chain += own ? 1 : 0;
                 sides += own ? 0 : 1;
-                if constexpr (Items > 0) {
+                {
 #pragma unroll
                     for (int j = 0; j < Items; ++j) {
                         if (at == lane + 32 * j) { stripe[j] = 0.0f; }
                     }
-                } else {
-                    __syncwarp();
                 }
             }
         };
@@ -1293,14 +1311,28 @@ __launch_bounds__(480) void speculative_draft_columns_kernel(const SpeculativeDr
         else if (values <= 256)
             select.template operator()<8>();
         else
-            select.template operator()<0>();
-        chains[tree] = chain, beside[tree] = sides, brings[tree] = tokens;
-        __syncwarp();
+            // 15 full places of up to 17 slots, then 16 singletons.
+            select.template operator()<9>();
+        if (!forks) {
+            // No other warp consumes this tree. Its side choices
+            // still need to be visible before publishing the row.
+            __syncwarp();
+            publish(0, chain > 0 ? chain : min(extent, columns), sides, extent);
+            return;
+        }
+        if (lane == 0) picks[tree] = {chain, sides, tokens};
     }
-    const int tree  = brings[1] > brings[0] || (brings[1] == brings[0] && chains[1] > chains[0]);
-    const int sides = beside[tree];
-    const int chain =
-        chains[tree] > 0 ? chains[tree] : min(extent, columns); // whole, or no choice has a chance
+    if (!forks) return;
+    // A one-draft block evaluates both trees in the same warp.
+    if (parallel)
+        __syncthreads();
+    else
+        __syncwarp();
+    if (warp != 0) return;
+    const int tree    = (picks[1].tokens > picks[0].tokens ||
+                      (picks[1].tokens == picks[0].tokens && picks[1].chain > picks[0].chain));
+    const int sides   = picks[tree].sides;
+    const int chain   = picks[tree].chain > 0 ? picks[tree].chain : min(extent, columns);
     const int drafted = tree != 0 ? fork : extent;              // the chain's drafts of the drafter
     publish(tree, chain, sides, drafted);
 }

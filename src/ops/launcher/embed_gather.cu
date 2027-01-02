@@ -52,7 +52,10 @@ bool launch_quartets(const Tensor& ids, const Weight& table, Tensor& out, cudaSt
     // One quartet consumes a halfword of Q6 nibbles or a full Q8 word.
     // The high plane and scale are byte-addressed even for packed stores.
     constexpr int code_alignment = Six ? 2 : 4;
-    if (T <= 0 || T > kMaxGridYZ || d < 2048 || d % 4 != 0 ||
+    // Below 2048 features, only pack when the prompt still supplies
+    // at least 512 full blocks. Ignore partial blocks in that estimate.
+    const bool narrow = d < 2048 && static_cast<std::int64_t>(d / (4 * kBlock)) * T < 512;
+    if (T <= 0 || T > kMaxGridYZ || narrow || d % 4 != 0 ||
         reinterpret_cast<std::uintptr_t>(table.qdata) % code_alignment != 0 ||
         reinterpret_cast<std::uintptr_t>(out.data) % 8 != 0)
         return false;
@@ -206,6 +209,18 @@ void embed_gather_q8_launch(const Tensor& ids, const Weight& table, Tensor& out,
         return;
     }
 
+    // Keep at least 4 MiB of output in complete 1024-value groups.
+    if (d > 2048 && d % 8 == 0 && T <= kMaxGridYZ && table.padded_shape[1] % 32 == 0 &&
+        static_cast<std::int64_t>(d / (8 * kBlock)) * T >= 2048 &&
+        reinterpret_cast<std::uintptr_t>(codes) % 8 == 0 &&
+        reinterpret_cast<std::uintptr_t>(out.data) % 16 == 0) {
+        const dim3 grid(div_up(d / 8, kBlock), T);
+        embed_gather_q8_octets<<<grid, kBlock, 0, stream>>>(
+            static_cast<const std::int32_t*>(ids.data), codes, scales,
+            static_cast<__nv_bfloat16*>(out.data), d, table.padded_shape[1]);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     if (launch_quartets<false>(ids, table, out, stream)) return;
     const std::int64_t n = static_cast<std::int64_t>(d) * T;
     embed_gather_q8_kernel<<<grid_for(n), kBlock, 0, stream>>>(

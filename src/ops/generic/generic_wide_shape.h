@@ -223,6 +223,14 @@ struct WideCollectLaunch {
 };
 
 [[nodiscard]] constexpr WideCollectLaunch wide_collect_launch(const WideGrid& g, int sms) noexcept {
+    // With at most half a CTA of readers per SM, spend the spare
+    // warp slots on narrower stripes. Each warp folds just 16 tokens.
+    const int stripes = g.columns / 16;
+    const int narrow  = g.collectors() * stripes;
+    if (stripes > 2 && narrow > 0 && narrow <= (kWideWarps / 2) * sms) {
+        const int warps = (narrow + sms - 1) / sms;
+        return {stripes, warps, (narrow + warps - 1) / warps};
+    }
     const int groups  = wide_collect_groups(g.columns);
     const int readers = g.collectors() * groups;
     if (readers <= kWideWarps * sms && readers > 0) {
