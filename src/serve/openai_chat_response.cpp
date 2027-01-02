@@ -107,7 +107,8 @@ CompletionTimings outcome_timings(const GenerationOutcome& outcome) {
         static_cast<std::uint32_t>(std::max(0, outcome.prompt_tokens)),
         outcome.metrics.prefix_cache_hit_tokens,
         static_cast<std::uint32_t>(std::max(0, outcome.completion_tokens)),
-        outcome.thinking.injected_tokens, outcome.metrics.prompt_wall_seconds * 1000.0,
+        outcome.thinking.injected_tokens + outcome.metrics.constraint_dictated_tokens,
+        outcome.metrics.prompt_wall_seconds * 1000.0,
         outcome.metrics.generation_wall_seconds * 1000.0, outcome.metrics.speculative_draft_tokens,
         outcome.metrics.speculative_accepted_tokens);
     timings.constraint_masked_n = outcome.metrics.constraint_masked_positions;

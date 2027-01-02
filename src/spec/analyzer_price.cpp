@@ -197,10 +197,17 @@ std::vector<QType> nearest_formats(QType format) {
     return out;
 }
 
-// A matrix's time over `rows` rows. A format whose kernels the analyzer holds no facts of (the
-// four-bit integers with a zero point every 32 or 64 values, the three-bit ones, the ternary ones,
-// ...) takes the time of the nearest it does, by the bytes they read: without a price of every
-// matrix no step has one, and a model decodes plainly from two requests on. A format without int8
+// The analyzer puts the kernels of a zero point every 32 or 64 values in the right order, but its
+// time for them is no step's: on seven boards it is 13 to 146 % off the measured calls, and the
+// time of a zero point every 128 by the bytes read 6 to 32 % (DECISIONS 516).
+constexpr bool only_ranked(QType format) {
+    return format == QType::U4_G32_ZP_FP16 || format == QType::U4_G64_ZP_FP16;
+}
+
+// A matrix's time over `rows` rows. A format the analyzer has no time of (only_ranked, and those
+// without facts of their kernels: the three-bit integers, the ternary ones, ...) takes the time of
+// the nearest that has one, by the bytes they read: without a price of every matrix no step has
+// one, and a model decodes plainly from two requests on. A format without int8
 // kernels (the ternary ones) takes the 16-bit time of its neighbor.
 double call_ns(const CardRates& card, const LinearGroup& group, std::int32_t rows) {
     const auto q        = format_of_facts(group.format);
@@ -212,11 +219,14 @@ double call_ns(const CardRates& card, const LinearGroup& group, std::int32_t row
     // the block-scaled MMA, ops/moe): by them the rounds of gpt-oss under load came out 18 to 38 %
     // too dear. The law reads such a bank at the memory's rate.
     if (group.expert && *q == QType::MXFP4) { return 0.0; }
-    if (const double ns = kernel_ns(card, group, *q, rows); ns > 0) { return ns; }
+    if (!only_ranked(*q)) {
+        if (const double ns = kernel_ns(card, group, *q, rows); ns > 0) { return ns; }
+    }
     if (!format_facts(*q).codec) { return 0.0; }
     LinearGroup as = group;
     as.a16         = group.a16 || !format_facts(*q).int8_input;
     for (const QType near : nearest_formats(*q)) {
+        if (only_ranked(near)) { continue; }
         if (const double ns = kernel_ns(card, as, near, rows); ns > 0) {
             return ns * bytes_a_value(*q) / bytes_a_value(near);
         }
