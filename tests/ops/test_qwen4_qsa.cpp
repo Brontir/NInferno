@@ -639,16 +639,19 @@ struct Fixture {
                 if (nv > oq::kTopPools) {
                     ++selections;
                     const double t = oq::threshold_score(oscores);
+                    // BF16 rounds a key and its query by 2^-9 each, so a score is up to 1/256 off,
+                    // and a swap has that twice: its pool's and the threshold's.
+                    const double near = std::max(2e-2, t / 128);
                     std::set<int> so(sel_o.begin(), sel_o.end()), sk(sel_k.begin(), sel_k.end());
                     for (int j : so)
                         if (!sk.count(j)) {
                             ++near_tie_swaps;
-                            check(std::abs(oscores[j] - t) <= 2e-2,
+                            check(std::abs(oscores[j] - t) <= near,
                                   label + ": oracle pool dropped far from the threshold");
                         }
                     for (int j : sk)
                         if (!so.count(j))
-                            check(std::abs(oscores[j] - t) <= 2e-2,
+                            check(std::abs(oscores[j] - t) <= near,
                                   label + ": pool taken far from the threshold");
                 }
                 // FP64 attention over J(r) of the kernel's selection.
