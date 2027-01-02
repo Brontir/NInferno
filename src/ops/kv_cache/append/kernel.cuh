@@ -541,7 +541,7 @@ kv_cache_append_prefix_i8_unit(const __nv_bfloat16* __restrict__ src, std::int8_
     if (writes_scale) *scale_dst = scale;
 }
 
-template <int Elements>
+template <int Elements, bool Split = false>
 __global__ void kv_cache_append_prefix_paged_i8_kernel(
     const __nv_bfloat16* __restrict__ k, const __nv_bfloat16* __restrict__ v,
     const std::int32_t* __restrict__ positions, const std::int32_t* __restrict__ counts,
@@ -594,7 +594,16 @@ __global__ void kv_cache_append_prefix_paged_i8_kernel(
     const std::int64_t dst       = d + HeadDim * slot;
     const std::int64_t scale_off = (d >> 6) + Groups * slot;
     const bool writes_scale      = (d & 63) == 0;
-    if constexpr (Elements == 8) {
+    if constexpr (Split) {
+        static_assert(Elements == 8);
+        if (!active) return;
+        if (blockIdx.z == 0)
+            kv_cache_append_prefix_i8_vector(k + src, cache_k + dst, scale_k + scale_off,
+                                             writes_scale);
+        else
+            kv_cache_append_prefix_i8_vector(v + src, cache_v + dst, scale_v + scale_off,
+                                             writes_scale);
+    } else if constexpr (Elements == 8) {
         if (!active) return;
         kv_cache_append_prefix_i8_vector(k + src, cache_k + dst, scale_k + scale_off, writes_scale);
         kv_cache_append_prefix_i8_vector(v + src, cache_v + dst, scale_v + scale_off, writes_scale);
@@ -609,7 +618,7 @@ __global__ void kv_cache_append_prefix_paged_i8_kernel(
 // Int8Group64 cyclic ring at D=128 (core/cyclic_kv_cache.h): per lane the codes [128] x padded x
 // heads, then the FP16 group scales [2] x padded x heads. Both layouts use complete warps per
 // token, and each consecutive group of 64 values shares one represented scale.
-template <int Capacity, int Elements>
+template <int Capacity, int Elements, bool Split = false>
 __global__ void kv_cache_append_prefix_cyclic_i8_kernel(
     const __nv_bfloat16* __restrict__ k, const __nv_bfloat16* __restrict__ v,
     const std::int32_t* __restrict__ positions, const std::int32_t* __restrict__ counts,
@@ -655,7 +664,16 @@ __global__ void kv_cache_append_prefix_cyclic_i8_kernel(
     const std::int64_t dst       = d + HeadDim * row;
     const std::int64_t scale_off = (d >> 6) + Groups * row;
     const bool writes_scale      = (d & 63) == 0;
-    if constexpr (Elements == 8) {
+    if constexpr (Split) {
+        static_assert(Elements == 8);
+        if (!active) return;
+        if (blockIdx.z == 0)
+            kv_cache_append_prefix_i8_vector(k + src, cache_k + dst, scale_k + scale_off,
+                                             writes_scale);
+        else
+            kv_cache_append_prefix_i8_vector(v + src, cache_v + dst, scale_v + scale_off,
+                                             writes_scale);
+    } else if constexpr (Elements == 8) {
         if (!active) return;
         kv_cache_append_prefix_i8_vector(k + src, cache_k + dst, scale_k + scale_off, writes_scale);
         kv_cache_append_prefix_i8_vector(v + src, cache_v + dst, scale_v + scale_off, writes_scale);

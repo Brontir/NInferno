@@ -9662,6 +9662,29 @@ the rounds and the cache writers have it too.
   including forced variants outside their proposed region. Keep
   unverified regimes unchanged.
 
+### Split paged and cyclic G64 prefix planes in a single SM wave
+
+- **Regime.** DFlash D128 paged and cyclic INT8 prefix append up to 128 scheduled columns with at most one CTA per SM after splitting the code planes. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/kv_cache/append/kernel.cuh at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The unbounded split lost 6% after the grid had to run in four
+  waves. Give each plane a CTA only when both can be resident
+  across the board at once. Count the two-token tail separately
+  for every batch row. Keep the existing packet count and
+  quantization, including the represented FP16 group scale.
+- **Prediction.** 0.72 to 0.94 of current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 677 target cases, median stage time moved from
+  2.1058 to 1.8142 us. The geometric mean paired speedup was 1.154x.
+  The confirmation ranged from 1.130x to 1.188x per GPU.
+  677 cases cleared 1.05x, 0 lost and the weakest reached 1.076x.
+  Both arms passed the independent reference and byte checks.
+
 ### Split the short mix only when the smaller Up can fit more of the grid
 
 - **Regime.** Follow-up to the above screen. Keep every accepted

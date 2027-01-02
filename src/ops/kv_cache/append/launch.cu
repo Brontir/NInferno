@@ -121,10 +121,10 @@ void launch_paged(const Tensor& k, const Tensor& v, const Tensor& positions, con
     validate_plan(k, plan);
     if (plan.max_count == 0) return;
     if (cache.storage == KvCacheStorage::Int8Group64) {
-        const auto append = [&]<int Elements>() {
+        const auto append = [&]<int Elements, bool Split = false>() {
             constexpr int TokensPerBlock = kBlock / (kKVCacheAppendPrefixHeads * 128 / Elements);
-            const dim3 grid(1 + (plan.max_count - 1) / TokensPerBlock, k.ne[3], 1);
-            kv_cache_append_prefix_paged_i8_kernel<Elements><<<grid, kBlock, 0, stream>>>(
+            const dim3 grid(1 + (plan.max_count - 1) / TokensPerBlock, k.ne[3], Split ? 2 : 1);
+            kv_cache_append_prefix_paged_i8_kernel<Elements, Split><<<grid, kBlock, 0, stream>>>(
                 static_cast<const __nv_bfloat16*>(k.data),
                 static_cast<const __nv_bfloat16*>(v.data),
                 static_cast<const std::int32_t*>(positions.data),
@@ -137,9 +137,15 @@ void launch_paged(const Tensor& k, const Tensor& v, const Tensor& positions, con
                 static_cast<const std::int32_t*>(cache.block_tables.data), cache.k_pages.ne[2],
                 cache.block_tables.ne[0], plan.min_count, plan.max_count, plan.tokens);
         };
-        // At most 64 blocks of two tokens. Larger grids reuse the wide lane.
+        // Use eight values per lane through 128 scheduled columns.
         if (static_cast<std::int64_t>(plan.max_count) * k.ne[3] <= 128) {
-            append.template operator()<8>();
+            // Give the two planes separate CTAs only when both
+            // grids fit at most one CTA per SM together.
+            const auto blocks = std::int64_t(1 + (plan.max_count - 1) / 2) * k.ne[3];
+            if (2 * blocks <= device_class().sms)
+                append.template operator()<8, true>();
+            else
+                append.template operator()<8>();
         } else {
             append.template operator()<16>();
         }
@@ -187,10 +193,10 @@ void launch_cyclic_profile(const Tensor& k, const Tensor& v, const Tensor& posit
                            const KVCacheAppendPrefixPlan& plan, cudaStream_t stream) {
     if (plan.max_count == 0) return;
     if (cache.int8) {
-        const auto append = [&]<int Elements>() {
+        const auto append = [&]<int Elements, bool Split = false>() {
             constexpr int TokensPerBlock = kBlock / (kKVCacheAppendPrefixHeads * 128 / Elements);
-            const dim3 grid(1 + (plan.max_count - 1) / TokensPerBlock, k.ne[3], 1);
-            kv_cache_append_prefix_cyclic_i8_kernel<Capacity, Elements>
+            const dim3 grid(1 + (plan.max_count - 1) / TokensPerBlock, k.ne[3], Split ? 2 : 1);
+            kv_cache_append_prefix_cyclic_i8_kernel<Capacity, Elements, Split>
                 <<<grid, kBlock, 0, stream>>>(static_cast<const __nv_bfloat16*>(k.data),
                                               static_cast<const __nv_bfloat16*>(v.data),
                                               static_cast<const std::int32_t*>(positions.data),
@@ -201,9 +207,15 @@ void launch_cyclic_profile(const Tensor& k, const Tensor& v, const Tensor& posit
                                               plan.min_count, plan.max_count, plan.tokens,
                                               static_cast<int>(cache.padded_capacity));
         };
-        // At most 64 blocks of two tokens. Larger grids reuse the wide lane.
+        // Use eight values per lane through 128 scheduled columns.
         if (static_cast<std::int64_t>(plan.max_count) * k.ne[3] <= 128) {
-            append.template operator()<8>();
+            // Give the two planes separate CTAs only when both
+            // grids fit at most one CTA per SM together.
+            const auto blocks = std::int64_t(1 + (plan.max_count - 1) / 2) * k.ne[3];
+            if (2 * blocks <= device_class().sms)
+                append.template operator()<8, true>();
+            else
+                append.template operator()<8>();
         } else {
             append.template operator()<16>();
         }
