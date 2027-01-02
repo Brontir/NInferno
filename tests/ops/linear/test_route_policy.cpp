@@ -271,6 +271,48 @@ void check_dense_tune_reader() {
     }
 }
 
+// A round's call past one pass of the ring tile (ring_round_whole, decisions 462 and 493): its
+// 16-bit one to 128 tokens, not Q6_K's of 64 on Blackwell, and no call of int8.
+void check_ring_round_widths() {
+    struct Case {
+        const char* board;
+        QType format;
+        LinearPolicy policy;
+        std::int32_t tokens;
+        bool ring;
+    };
+
+    constexpr auto kA16 = LinearPolicy::A16Only, kA8 = LinearPolicy::AllowA8;
+    for (const Case& c : {Case{"rtx5090", QType::Q4_G64_FP16, kA16, 64, true},
+                          Case{"rtx5090", QType::Q4_G64_FP16, kA16, 65, true},
+                          Case{"rtx5090", QType::Q4_G64_FP16, kA16, 96, true},
+                          Case{"rtx5090", QType::Q4_G64_FP16, kA16, 128, true},
+                          Case{"rtx5090", QType::Q4_G64_FP16, kA16, 129, false},
+                          Case{"rtx5090", QType::GGML_Q4_K, kA16, 96, true},
+                          Case{"rtx5090", QType::GGML_Q6_K, kA16, 64, false},
+                          Case{"rtx5090", QType::GGML_Q6_K, kA16, 96, true},
+                          Case{"rtx5090", QType::GGML_Q4_K, kA8, 96, false},
+                          Case{"rtx4090", QType::Q4_G64_FP16, kA16, 56, false},
+                          Case{"rtx4090", QType::Q4_G64_FP16, kA16, 72, true},
+                          Case{"rtx4090", QType::GGML_Q6_K, kA16, 96, true}}) {
+        const std::string at = std::string(c.board) + " " + std::to_string(int(c.format)) +
+                               " T=" + std::to_string(c.tokens);
+        const auto board =
+            std::find_if(std::begin(kRegretBoards), std::end(kRegretBoards),
+                         [&](const RegretBoard& b) { return std::string_view(b.name) == c.board; });
+        if (board == std::end(kRegretBoards)) {
+            fail("ring round widths: no board " + at);
+            continue;
+        }
+        const auto answer =
+            generic::route_answer_query(board_class(*board), c.format, c.policy,
+                                        generic::Epilogue::Store, 4096, 8192, c.tokens);
+        if (!answer || (answer->route.family == generic::Family::RingMma) != c.ring) {
+            fail("ring round widths: " + at + (c.ring ? " is not the tile's" : " is the tile's"));
+        }
+    }
+}
+
 // The dense tuner leaves a width untimed exactly where the dispatch answers it before the tuner's
 // entry (#1018, answered_before_tuner): on the RTX 5090, whose own table holds q4_K 4096 x 6656
 // store, every decode and wide width under both policies agrees with the dispatch's authority. The
@@ -292,7 +334,7 @@ void check_answered_before_tuner() {
     const generic::Problem a8{QType::GGML_Q4_K, LinearPolicy::AllowA8, 4096, 6656,
                               generic::Epilogue::Store};
     int compared = 0, from_table = 0;
-    // By default the analyzer's list, the ranking and the ring's rule (to 64 tokens, decision 462)
+    // By default the analyzer's list, the ranking and the ring's rule (ring_round_whole)
     // are ahead of the table at all of these widths. Legacy reads it.
     for (const RoutePolicy routes : {ops::route_policy(), RoutePolicy::Legacy}) {
         const ops::ScopedRoutePolicy scoped_routes(routes);
@@ -834,6 +876,7 @@ int main(int argc, char** argv) {
         check_transferred_claim();
         check_dense_tune_reader();
         check_answered_before_tuner();
+        check_ring_round_widths();
         check_volta_bf16_verify();
         const std::vector<SweepShape> shapes = read_shapes();
         const std::filesystem::path shipped  = ops::route_table_dir();

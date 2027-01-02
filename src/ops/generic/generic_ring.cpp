@@ -260,7 +260,7 @@ std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int
         // need not grow with the call.
         const int widest = invariant_routes_active() || ring_planes_of(schedule) == 1
                                ? ring_pass_tokens(schedule)
-                               : kRingMaxColumns;
+                               : kRingRoundTokens;
         for (std::int32_t t = from; t <= std::min(max_tokens, widest); ++t) {
             if (!ring_dispatched(schedule, p, t)) continue;
             most = std::max(most, ring_workspace_bytes(schedule, *format_facts(p.qtype).codec, p.k,

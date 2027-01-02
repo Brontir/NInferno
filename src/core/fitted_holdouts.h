@@ -728,7 +728,9 @@ inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
          "routes on the RTX 3060 and 1.0 on the RTX 3090, by the rule before it 11.8 and 9.8; "
          "three more of Q8_0, 198 calls: 1.1 and 0.3. Each board scored with the other's best "
          "numbers, in that order: 1.5 and 0.8 without a table, 1.1 and 1.4 with one, 1.1 and 1.1 "
-         "for Q8_0. The timings are not in the repository",
+         "for Q8_0. The second launch's 1.5, held against an RTX 3090's calls, on five shapes of "
+         "2.4 to 4.9 units in seven formats at 72 tokens on an RTX 3060: 1.7 % by it, 2.8 without. "
+         "The timings are not in the repository",
          "route_rules.h at kRingVerifyUnits; generic_ring_shape.h at ring_verify_pays")},
     {kRouteRules, "kRingSplitWork",
      Holdout::quoted(
