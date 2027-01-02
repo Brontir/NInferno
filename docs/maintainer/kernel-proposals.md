@@ -3533,6 +3533,59 @@ weights before the wait.
 - **Measured.** Final operator comparison across 4 boards in the selected regime,
   1.303x, 146/154 at 1.05x or better, 0 below 1.0x, minimum 1.000x. The weakest cell was RTX 5080 INT K=2816, rows=1024.
 
+### Publish long MoE plan jobs from their owning assignment windows
+
+- **Regime.** The window planner rereads all assignment IDs in
+  every CTA. Long prompts reach 32 replicated scans. Only the
+  prefix at the start of each tile must cross tile boundaries.
+- **Prediction.** Split 8K–64K assignments into balanced ranges.
+  Count one range per CTA, scan experts over ranges, then scatter
+  in stable order. Store each range summary in the range's unused
+  inverse-map space, reusing it for output after the final barrier.
+  This adds two launches but makes the scans local. Compare 256
+  and 512 lanes against the actual window dispatcher, including
+  smaller prompts as negative controls. Expect over 20% at 32K.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
+- **Revision.** Extra launches and the serial prefix over ranges
+  lost to the existing windows. Keep one launch and the side count
+  scans. Pack the total and the prefix of external sources in one
+  counter. Assign the local window once, let each lane retain its
+  same-warp rank, and publish jobs from their owners. Compare 512
+  and 1024 assignment tiles. Probe up to 32768 assignments.
+- **Confirmation.** Give each 512-thread CTA one contiguous
+  assignment tile. Avoid the startup penalty under sixteen CTAs
+  and keep external scans capped at 64 tiles. Check both ends of
+  8192–32768 assignments, skew, sparse tail warps, fan-ins from
+  one to 32 and expert counts crossing 128 and 256.
+- **Fan-in bound.** The top-one and top-four trials regress on
+  long concentrated lists. Keep the existing path below eight
+  choices per token. That gives the striped counters more ways
+  to spread updates when many tokens select the same few experts.
+  Verify both sides of the guard on unseen data.
+- **Measured.** Final operator comparison across 5 runs on 5 board models in the selected regime,
+  1.468x, 5422/5520 at 1.05x or better, 31 below 1.0x, minimum 0.937x. The weakest cell was RTX 3060 activeE512_w64_d0 K=8, rows=4096.
+- **Job-width cross-check.** Prior to the final fan-in guard, the rows with eight or more choices gave 1.428x, 5553/5568 at 1.05x or better, 0 below 1.0x, minimum 1.015x.
+- **Prediction check.** The original three-node version at about 32K was
+  0.836x, 3/192 at 1.05x or better, 185 below 1.0x, minimum 0.639x. It missed the 20% prediction.
+  The single-launch revision at exactly 32768 assignments measured
+  1.604x, 694/720 at 1.05x or better, 9 below 1.0x, minimum 0.937x.
+- **Large expert bins.** At 512 experts each CTA consumes
+  27712 shared bytes and has 512 lanes. In the first confirmation
+  the tails with more than two such blocks per SM regressed on
+  a 28-SM device. Repeat with a fresh seed. If losses over 5%
+  recur across at least two fan-ins at 512 experts and 64 windows
+  at widths 32 or higher, retain stock whenever the largest
+  bins (over 256 experts) require more than two blocks per SM.
+  Otherwise leave the dispatch unchanged.
+- **Pressure check.** All rows under the original eight-rank guard gave 1.468x, 5422/5520 at 1.05x or better, 31 below 1.0x, minimum 0.937x.
+  Uniform 512-expert rows above two blocks per SM at widths 32 and above gave
+  0.946x, 0/21 at 1.05x or better, 21 below 1.0x, minimum 0.937x, then 0.964x, 0/21 at 1.05x or better, 21 below 1.0x, minimum 0.955x with a fresh seed.
+  The independent run did not reproduce losses over 5% across two fan-ins. The patch keeps the measured dispatch.
+  On the independent seed the proposed subset gave 1.389x, 3169/3312 at 1.05x or better, 24 below 1.0x, minimum 0.955x.
+
 ### Prepare QSA rotary pairs and row sums in their owning warp
 
 - **Regime.** QSA index preparation. In the local graph traces the

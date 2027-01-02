@@ -329,6 +329,9 @@ int main() {
         for (int e : {255, 256, 257, 512, 513, 640}) {
             check_plan(device, e, 19);
             check_plan(device, e, 8193);
+            // The assignment window owns at most 64 blocks of
+            // 512 lanes. Probe its last block and the fallback.
+            for (int t : {4095, 4096, 4097}) check_plan(device, e, t);
         }
         for (int e : {257, 383, 511, 512, 513}) {
             for (int t : {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 16}) {
