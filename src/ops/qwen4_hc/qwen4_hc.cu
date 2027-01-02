@@ -2070,14 +2070,22 @@ __global__ void combine_streams_kernel(const float* res, const __nv_bfloat16* bl
     if (c >= static_cast<unsigned>(hidden)) return;
     for (long long t = blockIdx.y; t < tokens; t += gridDim.y) {
         const float b = __bfloat162float(block[t * hidden + c]);
+        // All four streams are read before the first write: in place a store would hold the next
+        // read back.
+        float sum[S];
+#pragma unroll
+        for (int s = 0; s < S; ++s) { sum[s] = res[(t * S + s) * hidden + c]; }
 #pragma unroll
         for (int s = 0; s < S; ++s) {
-            const auto i = t * S + s, at = i * hidden + c;
-            const float sum = fmaf(2.0F * sigmoidf_(inject[i]), b, res[at]);
+            sum[s] = fmaf(2.0F * sigmoidf_(inject[t * S + s]), b, sum[s]);
+        }
+#pragma unroll
+        for (int s = 0; s < S; ++s) {
+            const auto at = (t * S + s) * hidden + c;
             if constexpr (std::is_same_v<Output, float>)
-                out[at] = sum;
+                out[at] = sum[s];
             else
-                out[at] = __float2bfloat16_rn(sum);
+                out[at] = __float2bfloat16_rn(sum[s]);
         }
     }
 }
