@@ -3503,6 +3503,41 @@ My initial four-column split attempt on lengths 4–15 gave 2.443 to 2.236 µs, 
   R8-against-HMMA grid for NVFP4 at T 1-4 runs on the GV100 (cov nvr8gv), and its numbers go here.
 - **Decision.** Kept, on the HMMA route of the NVFP4 calls the dispatch takes it for.
 
+### Stage long Qwen4 repetition inputs once and coalesce the updates by token
+
+- **Regime.** Qwen4 long prompts and resumed generation with repetition,
+  frequency or presence penalties, RTX 5090. The pending 768-word parameter path above aeca5ceaa stops at 4096 words.
+  Above it both the base and the pending overlay clear, scatter and upload a full lane. No gap-map row exists for request setup.
+- **Law.** In a domain V=248077 that means 992308 bytes over PCIe. For
+  4097–floor(V/4) tokens, stage at most one quarter of those bytes in a
+  borrowed arena slice, clear one lane and visit the input once. Within a
+  warp group by token, ballot the prompt/answer split and let the leader
+  set the seen bit and add the exact number of answer occurrences. Even
+  all-equal prompts cannot overflow bit 30. Keep an older-chip fallback.
+- **Prediction.** 0.06–0.32 of ordinary setup time, tapering at the long
+  edge. Include a ready-made host histogram and an experimental extension
+  of the old parameter transport as controls. Require >=1.05x aggregate
+  over the shipped fallback and no repeatable regression beyond 5%.
+  Compare integer bytes on every output and both neighbouring lanes for
+  random, repeated, out-of-range and mixed IDs. No decode throughput claim.
+
+- **A/B.** The two timing columns are geometric means of the within-cell medians. Paired speedup takes the geometric mean of the per-cell median speedup. Strict uses the lower of that speedup and the ratio of the two medians in each cell. Win counts and floors use strict. Each cell has eleven randomized ABBA or BAAB pairs after warmup. Seeds 3919, 9641. NVIDIA RTX 5090 (170 SM, CUDA runtime 12.8), generated inputs, operation-level wall times in microseconds. The separate seed rows are repeated runs, not independent workload samples.
+
+| Series | Before µs | After µs | Paired × | Strict × | ≥1.05× | Slower | Floor × |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All primary | 92.213 | 11.294 | 8.169 | 8.158 | 224/224 | 0 | 2.261 |
+| Seed 3919 | 57.354 | 9.199 | 6.241 | 6.230 | 112/112 | 0 | 2.261 |
+| Seed 9641 | 148.258 | 13.866 | 10.692 | 10.683 | 112/112 | 0 | 4.505 |
+| V=248077 and 248320 | 109.415 | 11.888 | 9.208 | 9.196 | 192/192 | 0 | 2.698 |
+| V=65536 control | 33.043 | 8.301 | 3.982 | 3.977 | 32/32 | 0 | 2.261 |
+| N=4097–16384 | 76.237 | 8.501 | 8.970 | 8.959 | 144/144 | 0 | 2.261 |
+| N>16384 | 129.872 | 18.832 | 6.903 | 6.892 | 80/80 | 0 | 2.698 |
+| parameter controls | 43.410 | 11.313 | 3.837 | 3.833 | 224/224 | 0 | 1.826 |
+| prebuilt controls | 50.680 | 11.288 | 4.492 | 4.486 | 224/224 | 0 | 1.459 |
+| outer controls | 117.173 | 13.010 | 9.015 | 9.002 | 32/32 | 0 | 2.725 |
+
+The aggregate took 0.122 of baseline within the predicted 0.06–0.32 range. The staged variant also beat the extended 768-word transport in all active cells. Host speed and PCIe traffic materially affect the gain. This is once-per-request sampling setup for penalties, with no claim about model throughput.
+
 ### Filter an in-place Inkling prompt through eight four-token warps
 
 - **Regime.** At Inkling 2 block starts the output convolution has no residual and writes its input plane. Static filters with a multiple of 32 channels, at least 32 tokens, and at most four proposed blocks per SM. The gap map has no isolated row for this attention-side
