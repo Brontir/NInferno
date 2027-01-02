@@ -6014,8 +6014,8 @@ void a_bf16_head_is_read_as_the_step_reads_it() {
     whole.hidden        = kHidden;
     whole.head_params   = kRows * kHidden;
     whole.active_params = whole.params = 9e9;
-    ch::ModelFacts bound = whole;
-    bound.bf16_head_rows = kRows;
+    ch::ModelFacts bound               = whole;
+    bound.bf16_head_rows               = kRows;
     ch::QuantOption file;
     file.label           = "NVFP4";
     file.bits_per_weight = 5;

@@ -1984,7 +1984,8 @@ double head_bytes_left_out(const ModelFacts& model, const CardFacts& card,
         ops::HeadPhase::PlainStep, QType::BF16, static_cast<std::int64_t>(model.bf16_head_rows),
         static_cast<std::int64_t>(model.hidden), static_cast<std::int64_t>(rows),
         device_features_for(card.major, card.minor).mma_bf16_native);
-    return call.bound ? 2 * model.bf16_head_rows * model.hidden - static_cast<double>(call.bytes) : 0;
+    return call.bound ? 2 * model.bf16_head_rows * model.hidden - static_cast<double>(call.bytes)
+                      : 0;
 }
 
 } // namespace
