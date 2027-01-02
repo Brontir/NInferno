@@ -563,6 +563,26 @@ Measured against 09c65fda6 on generated inputs. All / 7.300 / 4.809 / 1.518× / 
   peaks 1.209x (0/80 slower, minimum 1.093x), other widths on Gaussian inputs 1.016x (61/120
   slower, minimum 0.980x). The evidence includes every width and mode.
 
+### Retain 2304-channel states through multi-query Inkling prompt depth mixing
+
+- **Regime.** Inkling 2 prefill, three attention queries or four message queries, two to four states at H=2304. Require four resident-size token blocks per SM in the grid. Test short and boundary lengths on both sides. The exploratory run also varied single-query and narrow grids, where the existing token CTA and gather won some cases. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/inkling2/inkling2.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** With six channels per lane, one CTA of 384 threads holds a full token for up to four states. Keep the 72 warp totals locally, adding each chunk of eight in order. Preserve the query-specific normalization then consume the same live values. Remove 9x60 written FP32 scratch totals and 9x9x60 reads per row, a second state read and one launch.
+- **Prediction.** 0.50 to 0.88 of current duration. A 3x gain seems unlikely after exploratory runs, but this saves two-digit microseconds on some long rows. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 192 target cases, median stage time moved from
+  65.2592 to 46.6720 us. The geometric mean paired speedup was 1.424x.
+  The confirmation ranged from 1.392x to 1.492x per GPU.
+  190 cases cleared 1.05x, 0 lost and the weakest reached 1.045x.
+  Both arms passed the independent reference and byte checks.
+  On three-query attention mixing the confirmation measured 1.578x over 54 cases.
+
 ### Bound Inkling 2 depth mixes by live state count
 
 - **Regime.** The two-launch BF16 depth mix on RTX 3090, RTX 4060 Ti, RTX 4080 SUPER, RTX 5080. For
