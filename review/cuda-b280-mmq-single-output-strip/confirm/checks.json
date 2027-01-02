@@ -1,0 +1,27 @@
+{
+  "RTX_3060": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3060 sm86 sms 28",
+    "check": "PASS stock bytes, guards, arbitrary float bits, independent CPU sampled tokens."
+  },
+  "RTX_3080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 3080 sm86 sms 68",
+    "check": "PASS stock bytes, guards, arbitrary float bits, independent CPU sampled tokens."
+  },
+  "RTX_4060_Ti": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 4060 Ti sm89 sms 34",
+    "check": "PASS stock bytes, guards, arbitrary float bits, independent CPU sampled tokens."
+  },
+  "RTX_5080": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5080 sm120 sms 84",
+    "check": "PASS stock bytes, guards, arbitrary float bits, independent CPU sampled tokens."
+  },
+  "RTX_5090": {
+    "nvcc": "12.8.93",
+    "device": "NVIDIA GeForce RTX 5090 sm120 sms 170",
+    "check": "PASS stock bytes, guards, arbitrary float bits, independent CPU sampled tokens."
+  }
+}

@@ -1,0 +1,16 @@
+### Strip single-output MMQ planes across their contiguous dimension
+
+- **Regime.** The current GGML matrix epilogue computes segment,
+  leading dimension and dispatch mode at run time, per four outputs,
+  even for a single contiguous plane. A 1536-row projection wastes a
+  quarter of a 1024-row grid and a 256-row projection three quarters.
+  A gated plane contains a gate and an up span per token instead.
+- **Prediction.** Fold adjacent tokens into the grid for plain stores
+  and residuals. For gates, advance by the known up-plane stride and
+  remove dynamic output segment resolution. Compare four- and eight-
+  value work assignments. Expect 10–30% faster for short prompts.
+  Include outputs above L2, row tails, and control paths.
+- **Acceptance.** Compare against master and a stock repeat. Require a strict
+  geometric mean above 1.05x on multiple GPU families and repeat on unseen
+  inputs. Check the numerical contract independently as well as output bytes.
+  Include regressions, bounds and controls. Claim only the measured stage.
