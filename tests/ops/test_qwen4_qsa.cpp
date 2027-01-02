@@ -1244,6 +1244,10 @@ void selection_chunks(cudaStream_t stream, int stripe = 0) {
                 // A one-hot query preserves this ordering across the four
                 // heads. Resolve bins at several scales and with ties.
                 if (i == 7) return (j * 3011 + 17) % 4096;
+                // A short list of exactly 1,024 tied winners, then one
+                // too many. Cross a 4,096-score sector boundary.
+                if (pools >= 65536 && (i == 8 || i == 9))
+                    return j >= 32768 - 512 && j < 32768 + 512 + i - 8 ? 2176 : 0;
                 if (i == 8) return (j / 17) % 113;
                 return (j * 5 + 13) % 32;
             };
