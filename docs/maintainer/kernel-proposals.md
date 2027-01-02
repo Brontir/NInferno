@@ -14902,6 +14902,27 @@ multi-candidate finalization. Compare the gather alternative too, with
   previous calls at 2048, above six passes and for other formats.
   Issuing the gain load early made the median worse.
 
+### Retain Inkling residuals in their destination planes through loop restarts
+
+- **Regime.** Inkling 2 Mini, 24 layers, four residual blocks and three passes over the middle two. Time all stream saves plus their final one-query depth reader at H=2304 on decode and prompt widths. Target 3x on wide prompts from 512 tokens. Time a second, narrower cut at a pass boundary with both immediate readers. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/models/inkling2/pass.cu at 5860d1f02. This is a kernel claim only. No mix weight is assumed.
+- **Law.** Allocate each retained residual directly at its producer. Alternate the two existing output planes and the block and bank storage on odd and even passes. Remove all 13 full-column D2D copies, including the prelude and two restarts, without changing workspace offsets or the precision of any consumer.
+- **Prediction.** 0.19 to 0.63 of the isolated copy plus final-read sequence, 0.45 to 0.95 of the first paired read with its two bank saves. A completely empty timing denominator is excluded. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 104 target cases, median stage time moved from
+  45.0060 to 19.6887 us. The geometric mean paired speedup was 3.112x.
+  The confirmation ranged from 3.067x to 3.192x per GPU.
+  104 cases cleared 1.05x, 0 lost and the weakest reached 1.775x.
+  Both arms passed the independent reference and byte checks.
+  On wide prompts from 512 columns the confirmation measured 2.920x over 24 cases.
+  The adjacent restart with both immediate depth readers alone reached 1.244x over 56 confirmation cases.
+
 ### Give the two longest IQ3_XXS GateUp streams their own Up warps
 
 - **Regime.** Exact ggml_frag_v1 GateUp with 18 whole steps, one 16-row
