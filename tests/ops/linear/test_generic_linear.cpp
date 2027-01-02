@@ -4122,6 +4122,9 @@ int main() {
         std::cout << "group-sums plane: " << plane_taken << " of " << plane_calls
                   << " prefill calls read it, each within one BF16 ulp of the MMA with ones\n";
     }
+    // Three blocks in the last CTA and a complete row far wider than one CTA.
+    failures += check_fp8_a8(QType::FP8_E4M3FN_B128_F32, Op::Linear, 256, 1408, 17, true, 318U);
+    failures += check_fp8_a8(QType::FP8_E4M3FN_B128_F32, Op::Add, 256, 5120, 33, true, 319U);
     // FP8 at prefill widths on the E4M3 MMA (block scales: #1254): every epilogue, a partial token
     // tile, two K blocks and more, and the speed profile keeping A16.
     for (const QType fp8 :
