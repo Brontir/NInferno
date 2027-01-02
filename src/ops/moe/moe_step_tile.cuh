@@ -38,6 +38,14 @@ constexpr bool step_tile_fits(std::int64_t k, int rows) {
     return k > 0 && k % unit == 0 && rows > 0 && rows % StepTile<W>::kRowsPerCta == 0;
 }
 
+// A decoder whose step is known to be whole: mma_step then asks for the activations of all its
+// groups at once, with several token tiles too. With the check of a group tail each group waits for
+// its own (gpt-oss's Down, 64 tokens: 254 and 232 us on an RTX 3090).
+template <class Decoder>
+struct WholeStep : Decoder {
+    static constexpr bool kGroupTail = false;
+};
+
 // The sums of a CTA on their way to its end. Pitch 33 maps the four sets of eight rows to distinct
 // shared banks.
 template <int W, Stage S, int Eights>
@@ -92,18 +100,24 @@ __device__ __forceinline__ void step_tile(const GemmArgs& a, int job, int count,
                 }
             }
         };
+        const auto multiply = [&](const Runs& runs, int k) {
+            if constexpr (Eights > 1 && generic::GroupTailOf<Decoder>::value) {
+                if (k + kStep <= a.w.k) {
+                    generic::mma_step<WholeStep<Decoder>, Eights, kRun / 4, Sets, 1>(
+                        acc, runs, xcol, k, quad, a.w.k);
+                    return;
+                }
+            }
+            generic::mma_step<Decoder, Eights, kRun / 4, Sets, 1>(acc, runs, xcol, k, quad, a.w.k);
+        };
 #pragma unroll 1
         for (int k = kStep * owner; k < a.w.k; k += Paired ? 2 * kStride : kStride) {
             Runs first;
             [[maybe_unused]] Runs second;
             load(first, k);
             if constexpr (Paired) load(second, k + kStride);
-            generic::mma_step<Decoder, Eights, kRun / 4, Sets, 1, false, false, 0, true>(
-                acc, first, xcol, k, quad, a.w.k);
-            if constexpr (Paired) {
-                generic::mma_step<Decoder, Eights, kRun / 4, Sets, 1, false, false, 0, true>(
-                    acc, second, xcol, k + kStride, quad, a.w.k);
-            }
+            multiply(first, k);
+            if constexpr (Paired) multiply(second, k + kStride);
         }
 
 #pragma unroll
