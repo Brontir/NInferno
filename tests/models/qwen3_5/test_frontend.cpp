@@ -1583,6 +1583,38 @@ int test_leading_instruction_run_boundaries() {
                  "leading system and developer messages split the prefill");
 }
 
+// Instructions long enough to keep for other chats end at a boundary, where the first user turn
+// opens; a tool list or a developer message among them does not add another.
+int test_long_instruction_boundary() {
+    ninferno::chat::ChatConventions conventions;
+    conventions.turns =
+        ninferno::chat::TurnMarkup{.name        = "test",
+                                   .open        = "<|im_start|>",
+                                   .header_end  = "\n",
+                                   .close       = "<|im_end|>",
+                                   .after_close = "\n",
+                                   .roles       = {{"system", ninferno::ChatRole::System},
+                                                   {"developer", ninferno::ChatRole::Developer},
+                                                   {"user", ninferno::ChatRole::User},
+                                                   {"assistant", ninferno::ChatRole::Assistant}}};
+    int failures = 0;
+    for (const std::size_t length : {std::size_t{400}, std::size_t{2000}}) {
+        ninferno::text::TemplateOutput output;
+        output.text = "<|im_start|>system\n" + std::string(length, 's') +
+                      "<|im_end|>\n<|im_start|>developer\nD<|im_end|>\n";
+        const std::size_t user = output.text.size();
+        output.text += "<|im_start|>user\nU<|im_end|>\n";
+        const std::size_t prompt = output.text.size();
+        output.text += "<|im_start|>assistant\n";
+        std::vector<std::size_t> expected{prompt, output.text.size()};
+        if (length > 1024) { expected.insert(expected.begin(), user); }
+        failures += check(fi::inspect_prompt_layout(output, {}, conventions).execution_boundaries ==
+                              expected,
+                          "long leading instructions do not end at a boundary, or short ones do");
+    }
+    return failures;
+}
+
 int test_rewrite_checkpoint_trace() {
     const std::string assistant_header = "<|im_start|>assistant\n";
     fi::ChatMessage first              = chat_message(ninferno::ChatRole::Assistant, "");
@@ -4939,6 +4971,7 @@ int main() {
     failures += test_rewrite_checkpoint_trace();
     failures += test_replacement_suffix_boundaries();
     failures += test_leading_instruction_run_boundaries();
+    failures += test_long_instruction_boundary();
     failures += test_assistant_call_turn_boundary();
     failures += test_adjacent_tool_message_boundary();
     failures += test_literal_cache_boundary();

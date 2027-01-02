@@ -239,11 +239,16 @@ void dropped_behind_a_capture(std::uint32_t states, std::uint32_t prefixes, Chec
     };
 
     // The other request's rounds come between two calls of the prompt. The first of them that finds
-    // a lane between two images runs behind the capture.
+    // a lane between two images runs behind the capture. A round waits for a capture unless the
+    // prompt has held it up too long already, so the calls take that long.
     std::mutex mutex;
     std::optional<Served::Core::Submission> leaving;
-    engine.model().after_call = [&](std::uint32_t, std::uint32_t, std::size_t) { watch(engine); };
-    engine.model().in_decode  = [&] {
+    engine.model().after_call = [&](std::uint32_t, std::uint32_t, std::size_t) {
+        watch(engine);
+        const std::lock_guard lock(mutex);
+        if (leaving) { std::this_thread::sleep_for(kPastTheWait); }
+    };
+    engine.model().in_decode = [&] {
         watch(engine);
         const std::lock_guard lock(mutex);
         if (leaving && engine.program().has_unsettled_state_fork()) { leaving.reset(); }

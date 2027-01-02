@@ -182,6 +182,9 @@ struct RequestRecord {
     std::atomic<bool> cancelled{false};
     EngineRequestState model_state        = EngineRequestState::Waiting;
     bool capture_pending                  = false;
+    // What prompts read before a round in place of it (prompt_joins_next_round) have kept this
+    // answer waiting, over its whole life.
+    std::uint64_t held_by_prompts_ns = 0;
     // A KV lease that stayed short after cached context was released has been reported.
     bool lease_shortfall_reported         = false;
     // Its KV lease cannot grow while another request still runs: it sits out decode rounds, its

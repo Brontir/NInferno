@@ -25,6 +25,7 @@
 #include "runtime/contract/timing.h"
 #include "runtime/engine/context_cache/context_cost.h"
 #include "runtime/engine/engine_core.h"
+#include "runtime/engine/interleave_cost.h"
 #include "runtime/engine/model_instance.h"
 #include "structured/constraint.h"
 #include "text/token_codec.h"
@@ -35,6 +36,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -67,6 +69,9 @@ constexpr std::int32_t kHidden  = 16; // four bits of the hash a value, all of t
 constexpr std::int32_t kTokens  = 260;
 constexpr TokenId kStop         = 256;
 constexpr std::uint32_t kWindow = 48; // of the drafter's sliding layer
+
+// A prompt call this long keeps a round due for longer than it waits for anything.
+constexpr std::chrono::nanoseconds kPastTheWait{ninferno::runtime::kBesideChunkNs + 10'000'000};
 
 // ---- What the model knows of the texts it has seen, and what it found wrong.
 class Texts {
