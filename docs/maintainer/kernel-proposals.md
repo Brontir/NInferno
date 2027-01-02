@@ -2834,6 +2834,12 @@ production choice. Look for an occupancy or input-traffic explanation before dis
   1.296×, minimum 1.0513×. Whole-request ratios on the
   4090 ranged from 0.9989× to 1.0022×.
 
+### Read four FP32 streams before updating a PLE residual in place
+
+The previous sequential stores serialized on possible aliases. With all four reads issued before the first write, warm speedups reached 41 to 74% across five GPUs and a rotating footprint brought 6 to 15%. Confirm the in-place call in the text layer traversal on fresh lengths. Keep the existing path below two CTAs per SM and for other addresses. Expect at least 5% on two architectures for both cache conditions, unchanged FP32 outputs and no allocation changes.
+
+Measured against 81784a18b on generated inputs. All / 11.793 / 10.737 / 1.099× / 409/517 / 11 / 0.973× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Rotating buffers is the primary comparison. The graph cycles through distinct in-place FP32 residual and BF16 input addresses, targeting more than twice the L2 capacity (up to 256 sets). Injection coefficients are reused. The secondary table combines same-address launches and below-threshold controls. With same-address replay on active cases the geometric speedup was 1.489×. In a separate screen, issuing a store before all inputs were loaded lost up to 36% in rotating replay. The proposed kernel reads all four streams up front.
+
 ### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather

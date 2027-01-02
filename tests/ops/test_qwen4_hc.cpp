@@ -648,6 +648,14 @@ int standalone_cases(int tokens, std::uint32_t seed) {
     cuda_synchronize();
     failures += verify_reduction("qwen4_hc_combine_bf16" + t,
                                  from_device_bf16(carried, combined.size()), combined, kBf16Out);
+    DeviceBuffer separate(combined.size() * sizeof(float));
+    Tensor fp(separate.p, DType::FP32, {K, tokens});
+    ops::qwen4_hc_combine(res, Tensor(d_block.p, DType::BF16, {H, tokens}),
+                          Tensor(d_inj.p, DType::FP32, {S, tokens}), fp, nullptr);
+    cuda_synchronize();
+    failures += verify_pointwise("qwen4_hc_combine_separate" + t,
+                                 from_device_f32(separate, combined.size()), combined,
+                                 fp32_out(max_abs(combined)));
     ops::qwen4_hc_combine(res, Tensor(d_block.p, DType::BF16, {H, tokens}),
                           Tensor(d_inj.p, DType::FP32, {S, tokens}), res, nullptr);
     cuda_synchronize();
@@ -891,7 +899,7 @@ int main() {
         const Pair mtp = pair(QType::GGML_Q5_K, QType::GGML_Q5_K, Lr);
         for (int t : {1, 8}) { failures += mix_case(mtp, Qwen4HcEntry::Combine, t, 7100 + t); }
     }
-    for (int t : {1, 12, 17}) { failures += standalone_cases(t, 8000 + t); }
+    for (int t : {1, 12, 17, 96}) { failures += standalone_cases(t, 8000 + t); }
 
     if (failures != 0) {
         std::cerr << "qwen4_hc: " << failures << " failure(s)\n";
