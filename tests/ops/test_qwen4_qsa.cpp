@@ -1386,6 +1386,18 @@ int main(int argc, char** argv) {
             probe.seed     = 4448;
             cases.push_back(probe);
         }
+        // Eight D256 head rows per sequence enter the two-warp
+        // schedule. One request ends early, the other crosses a page.
+        for (const int width : {3, 4, 5}) {
+            Case pages;
+            pages.name     = "bf16_batch_append_" + std::to_string(width);
+            pages.width    = width;
+            pages.contexts = {width + 63, 126};
+            pages.valid    = {width, width - 1};
+            pages.storage  = KvCacheStorage::BFloat16;
+            pages.seed     = 7970 + width;
+            cases.push_back(pages);
+        }
         c.name     = "ties_ctx6000_T4_B2";
         c.poison_pages = true;
         c.width    = 4;
