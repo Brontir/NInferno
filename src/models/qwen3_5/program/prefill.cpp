@@ -3,6 +3,7 @@
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "models/qwen3_5/program/context_clock.h"
 #include "models/qwen3_5/program/context_work.h"
+#include "models/qwen3_5/program/mask_configs.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/planning/prefill_unit.h"
 #include "models/qwen3_5/execution/linear.h"
@@ -19,6 +20,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -1460,12 +1462,21 @@ void ProgramImpl::prefill_joint(std::span<const std::uint32_t> lanes) {
             }
         }
         if (masked) { masks.release(); }
-        for (const std::size_t r : taking) {
-            if (!masks.active(r)) { continue; }
-            const ops::SamplingConfig config = masks.config(r, requests[lanes[r]].sampling_host);
-            Tensor slot = sampling_config.slice(1, static_cast<std::int32_t>(lanes[r]), 1);
-            CUDA_CHECK(cudaMemcpyAsync(slot.data, &config, sizeof(config), cudaMemcpyHostToDevice,
-                                       device.stream));
+        if (masked) {
+            ConfigCopies copies{};
+            unsigned count = 0;
+            for (const std::size_t r : taking) {
+                if (!masks.active(r)) { continue; }
+                const ops::SamplingConfig config =
+                    masks.config(r, requests[lanes[r]].sampling_host);
+                Tensor slot = sampling_config.slice(1, static_cast<std::int32_t>(lanes[r]), 1);
+                if (count >= kMaximumConcurrency)
+                    throw std::logic_error("too many masked requests");
+                auto& item = copies.entries[count++];
+                item.to    = slot.data;
+                std::memcpy(item.bytes, &config, sizeof(config));
+            }
+            publish_prefill_configs(copies, count, device.stream);
         }
         mark_workspace_usage(speculative_backend == SpeculativeBackend::Mtp
                                  ? workspace_plan.mtp_prefill

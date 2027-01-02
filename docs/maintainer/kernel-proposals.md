@@ -832,6 +832,31 @@ Measured against 4f786813b on generated inputs. All / 1.323 / 1.240 / 1.068× / 
   The replay compared residual, normalized, history and partial buffers.
   These are isolated cooperative launches with generated inputs.
 
+### Publish the active constrained-prefill configurations together
+
+ProgramImpl::prefill_joint submits one pageable transfer per finishing request with an output mask, after queuing the mask itself. Pack the config bytes and the checked addresses of just these lanes in one launch. This preserves opaque device pointers, table holes and the mask release protocol. Expect at least 3x in eager mode for four through eight active masks. Keep a single config on its original path. Include noncontiguous and reversed lane orders. Require exact bytes and at least 1.05x in aggregate.
+
+Check all destination bytes including pointer fields, seed and padding, gaps and two guard slots against serial placement. Keys are count and order (0 ascending, 1 reversed, 2 shuffled).
+
+| GPU | Stock µs | Patch µs | Paired speedup | ≥1.05× | <1× | Minimum |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 8.469 | 2.423 | 3.495× | 42/42 | 0 | 1.466× |
+| RTX 3080 | 9.280 | 2.418 | 3.844× | 21/21 | 0 | 1.598× |
+| RTX 4060 Ti | 9.219 | 2.681 | 3.441× | 42/42 | 0 | 1.363× |
+| RTX 5080 | 5.792 | 1.574 | 3.680× | 21/21 | 0 | 1.567× |
+| RTX 5090 | 5.442 | 1.938 | 2.808× | 39/42 | 3 | 0.952× |
+| All | 7.471 | 2.226 | 3.357× | 165/168 | 3 | 0.952× |
+
+All groups of two through eight masked outputs.
+
+CUDA 12.8.93. Isolated operators from `5860d1f0203847c7fbde28cd0f57d7e5bf802da5` on generated data. After warmup, each sample shuffles the arms and repeats them in reverse order. Host steady clock with a drained stream before and after each group of identical calls, divided by the number of calls. This includes pageable staging, CPU setup and completion. CUDA events alone would omit some host work. Average the two observations per arm, then take the median of paired ratios within each case. The two time columns are geometric means of the individual medians, in microseconds. The speedup is a separate geometric mean of the paired ratios with equal weight per case. The confirmation uses seed 312169 and 11 pairs. The lowest primary ratio is on RTX 5090 at `2-0`.
+
+For the predicted range of four through eight active masks, 9.553 to 2.229 µs, 4.294×, 120/120 at 1.05× or better, 0 slower, minimum 1.739×. One-record controls exercise the copy fallback including packing. The confirmation includes all repeated board runs. Excludes mask construction, mask transfer, the common request lookup and the sampling kernel. The winning margin for short groups depends on host staging overhead.
+
+The branch test `tests/models/qwen3_5/test_mask_configs.cpp` passed as a standalone Linux CUDA executable linked with the production CUDA unit on RTX 3060, RTX 3080, RTX 4060 Ti, RTX 5080, RTX 5090.
+
+Outside the primary interval, 1.676 to 1.704 µs, 0.982×, 0/24 at 1.05× or better, 22 slower, minimum 0.962×.
+
 ### Publish a cached DSA set with a single warp-prefix exchange
 
 - **Regime.** DSA index selection, top-k 2048, single-block, cached selector up to 8192 rows. The gap map has no isolated row for this attention-side
