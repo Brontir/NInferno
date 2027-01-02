@@ -231,12 +231,15 @@ public:
         request.remaining_service_work -= work;
     }
 
+    // round_can_wait: the next round waits for one more prompt (prompt_joins_next_round).
+    // prompt_can_wait: so do the prompts admitted so far, for a call of them all.
     [[nodiscard]] bool should_attempt_admission(bool have_pending, bool admission_check_pending,
                                                 bool have_decode, bool previous_unit_was_decode,
                                                 bool context_transaction,
-                                                bool round_can_wait = false) const noexcept {
+                                                bool round_can_wait = false,
+                                                bool prompt_can_wait = false) const noexcept {
         return have_pending && admission_check_pending && !context_transaction &&
-               (concurrent_prefill_ || prefill_lanes_ == 0) &&
+               (concurrent_prefill_ || prefill_lanes_ == 0 || prompt_can_wait) &&
                (!have_decode || previous_unit_was_decode || round_can_wait);
     }
 
@@ -260,6 +263,9 @@ public:
     // lanes take chunks in turn (each request's own chunks stay in order, so no output changes).
     void allow_concurrent_prefill(bool allow) noexcept { concurrent_prefill_ = allow; }
     [[nodiscard]] bool concurrent_prefill() const noexcept { return concurrent_prefill_; }
+
+    // One prefill call reads the prompts of several requests: they hold the prefill together.
+    void allow_joint_prefill(bool allow) noexcept { joint_prefill_ = allow; }
 
 
     [[nodiscard]] bool owns_prefill_lane(std::uint32_t lane) const noexcept {
@@ -285,7 +291,7 @@ public:
         if (lane >= kMaximumConcurrency || owns_prefill_lane(lane)) {
             throw std::logic_error("lane already owns staged prefill");
         }
-        if (!concurrent_prefill_ && prefill_lanes_ != 0) {
+        if (!concurrent_prefill_ && !joint_prefill_ && prefill_lanes_ != 0) {
             throw std::logic_error("multiple requests own staged prefill");
         }
         prefill_lanes_ |= 1U << lane;
@@ -396,6 +402,7 @@ private:
     std::uint32_t prefill_lanes_     = 0; // bit per lane owning staged prefill
     std::uint32_t last_prefill_lane_ = kMaximumConcurrency - 1;
     bool concurrent_prefill_         = false;
+    bool joint_prefill_              = false;
     std::optional<std::uint64_t> fifo_head_id_;
     std::optional<AdmissionProtection> protection_;
     std::uint64_t next_protection_epoch_ = 1;

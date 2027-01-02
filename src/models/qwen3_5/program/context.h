@@ -82,6 +82,7 @@ struct PrefillContext {
     std::int32_t state_destination_slot = 0;
     std::uint32_t mtp_proposal_extent   = 0;
     std::int32_t dflash_kv_table_row    = 0;
+    std::int32_t text_kv_table_row      = 0; // of a joint call's row (JointPrefillRow)
     // The RoPE position offset a cached multimodal prefix leaves (the sequence's): a text-only
     // suffix or forced tokens continue it in fresh cards, which would otherwise start at 0.
     std::int32_t rope_delta = 0;
@@ -93,6 +94,19 @@ struct PrefillContext {
     LinearAttentionStatePool* passed_states = nullptr;
     // The prompt's execution frontiers, ascending (ModelExecution::joined_call_tokens).
     std::span<const std::uint32_t> execution_frontiers;
+};
+
+// A request's tokens in one call with those of others (ModelTraits::joint_prompts): `tokens` of its
+// prompt `ids` from state.text_kv_base on, which end where the sequence stops next, at a capture or
+// at the prompt's end.
+struct JointPrefillRow {
+    PrefillContext state;
+    std::span<const TokenId> ids;
+    std::uint32_t tokens = 0;
+
+    [[nodiscard]] bool finalizes() const noexcept {
+        return state.text_kv_base + tokens == ids.size();
+    }
 };
 
 // The columns of a prefill call of `columns` tokens whose rows of a drafter's context the call
@@ -218,6 +232,9 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
                           TextContext& card, TargetVerifyFrameView frame,
                           ops::CausalAttentionExecutionEnvelope envelope);
 
+// One call over `rows`, of one Program and no Qwen4 (TextContext::prefill_rows, which also says
+// where the first tokens and drafts go). The caller waits for the device.
+void prefill_joint(std::span<JointPrefillRow> rows);
 [[nodiscard]] PrefillChunkResult prefill_text_chunk(PrefillContext& state,
                                                     std::span<const TokenId> ids,
                                                     std::uint32_t nominal_length,

@@ -653,6 +653,18 @@ struct RequestControl {
         };
 
         std::optional<Ahead> ahead;
+
+        // What a call with other requests' prompts did for this one (ProgramImpl::prefill_joint):
+        // the sequence stands at `cursor` already, a capture's frontier or the prompt's end, and
+        // its next step tells the Engine.
+        struct Joint {
+            std::uint32_t tokens = 0;
+            runtime::PrefillWork work; // the whole call's, with one of its requests
+            runtime::ExecutionTiming timing;
+            std::optional<Begin> begin;
+        };
+
+        std::optional<Joint> joint;
     };
 
     std::optional<Prefill> prefill;
@@ -749,7 +761,21 @@ public:
     [[nodiscard]] PrefillProgress advance_prefill(SequenceHandle sequence,
                                                   runtime::ExecutionTiming* failed_timing,
                                                   runtime::TokenMaskSource* masks = nullptr,
-                                                  std::uint32_t widest            = 0);
+                                                  std::uint32_t widest            = 0,
+                                                  std::span<const SequenceHandle> beside = {});
+    [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;
+    [[nodiscard]] bool joint_prefill_waits(SequenceHandle sequence) const;
+    void settle_prefill_forks();
+    // One call over the prompts of `lanes` up to where each stops next
+    // (RequestControl::Prefill::Joint).
+    void prefill_joint(std::span<const std::uint32_t> lanes);
+    // Of a prefill call: the sequence as it stands, in this work memory.
+    [[nodiscard]] execution::PrefillContext
+    prefill_context(SequenceState& sequence, const RequestControl::Prefill& staged,
+                    WorkspaceArena& call_work, Tensor& hidden, std::uint32_t chunk);
+    // The MTP head's row before a reused prefix's end, whose next token the prompt brings.
+    void bridge_before_suffix(SequenceState& sequence, RequestControl::Prefill& staged,
+                              execution::PrefillContext& context);
     // The scheduler units a prompt takes at most from `begin` on (projected_service_work).
     [[nodiscard]] std::uint64_t prefill_units_left(const RequestControl::Prefill& staged,
                                                    std::uint32_t begin) const;

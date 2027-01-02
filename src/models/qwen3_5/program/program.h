@@ -946,12 +946,23 @@ public:
     // Resource planning (admission, captures) must not seal against that window.
     [[nodiscard]] bool has_unsettled_state_fork() const noexcept;
     [[nodiscard]] DecodePacingFacts decode_pacing() const noexcept;
-    // masks: constrained-decoding source for this unit's single row, or null. widest: the most
-    // tokens the unit's calls take, where that is less than the Program's own chunk (0: it is not).
+    // masks: constrained-decoding source for this unit's row, or null. widest: the most tokens the
+    // unit's calls take, where that is less than the Program's own chunk (0: it is not).
+    // beside: other sequences with joint_prefill_tokens whose prompts the unit's call reads too,
+    // rows 1, 2, .. of `masks`. Each then waits with its result (joint_prefill_waits) for a step of
+    // its own, which runs nothing.
     [[nodiscard]] PrefillProgress advance_prefill(SequenceHandle sequence,
                                                   runtime::ExecutionTiming* failed_timing = nullptr,
                                                   runtime::TokenMaskSource* masks         = nullptr,
-                                                  std::uint32_t widest                    = 0);
+                                                  std::uint32_t widest                    = 0,
+                                                  std::span<const SequenceHandle> beside  = {});
+    // The tokens a prefilling sequence has left up to where it stops next, a capture or its
+    // prompt's end, if one call may read them with those of others; 0: it may not.
+    [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;
+    [[nodiscard]] bool joint_prefill_waits(SequenceHandle sequence) const;
+    // Copies the state every prefilling sequence starts from into its own image, which its first
+    // call would do, so that another request can be admitted before that call.
+    void settle_prefill_forks();
     [[nodiscard]] std::uint32_t prefill_chunk() const noexcept;
     [[nodiscard]] CaptureAssessment
     inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,

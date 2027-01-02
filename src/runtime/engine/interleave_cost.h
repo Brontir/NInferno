@@ -164,6 +164,13 @@ inline constexpr std::uint32_t kBesideChunkTokens = 1024;
     return interleave_detail::add(std::max(waited_ns, held_ns), expected) <= kBesideChunkNs;
 }
 
+// The tokens of several requests' prompts that one call reads (Program::joint_prefill_tokens). A
+// call costs a read of every weight and then a time a token: past some hundreds of tokens the
+// first part is small, and the first of the requests would only wait for the others.
+inline constexpr std::uint32_t kJointPromptTokens = 512;
+// How long admitted prompts wait for the state of one more to be copied in.
+inline constexpr std::uint64_t kJointPromptWaitNs = 5'000'000;
+
 // Predicted device nanoseconds of a prefill unit of this work.
 [[nodiscard]] inline std::uint64_t prefill_unit_ns(const ContextMachineCostModel& model,
                                                    const PrefillWork& work) noexcept {

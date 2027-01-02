@@ -349,9 +349,20 @@ bool Program::has_unsettled_state_fork() const noexcept {
 
 PrefillProgress Program::advance_prefill(SequenceHandle sequence,
                                          runtime::ExecutionTiming* failed_timing,
-                                         runtime::TokenMaskSource* masks, std::uint32_t widest) {
-    return impl_->advance_prefill(sequence, failed_timing, masks, widest);
+                                         runtime::TokenMaskSource* masks, std::uint32_t widest,
+                                         std::span<const SequenceHandle> beside) {
+    return impl_->advance_prefill(sequence, failed_timing, masks, widest, beside);
 }
+
+std::uint32_t Program::joint_prefill_tokens(SequenceHandle sequence) const {
+    return impl_->joint_prefill_tokens(sequence);
+}
+
+bool Program::joint_prefill_waits(SequenceHandle sequence) const {
+    return impl_->joint_prefill_waits(sequence);
+}
+
+void Program::settle_prefill_forks() { impl_->settle_prefill_forks(); }
 
 std::uint32_t Program::prefill_chunk() const noexcept { return impl_->prefill_chunk; }
 

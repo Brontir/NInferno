@@ -57,6 +57,8 @@ struct ModelTraits {
     // and hidden are the same bytes in every call that carries it; under the others as far as any
     // cut of the prompt leaves them (ops/prefill_routes.h).
     bool joined_prefill = false;
+    // One prefill call may carry the prompts of several requests (ModelExecution::prefill_joint).
+    bool joint_prompts = false;
     // The pages of a sliding ring of its StateImages (detail::shared_ring_pages; 0: none to share).
     std::uint32_t ring_pages = 0;
     // Its MTP heads keep state in the StateImage beside their keys and values (Qwen4's indexer
@@ -153,6 +155,13 @@ public:
                              execution::VisionPrefill& vision, std::uint32_t nominal_length,
                              std::optional<std::uint32_t> split_frontier,
                              bool finalize_at_end) const;
+
+    // One call over the prompts of several requests (ModelTraits::joint_prompts). Each row leaves
+    // what a call of its own would: its keys, recurrent state and drafter's context. The rows that
+    // finish their prompts leave, in the order of the rows, their last hidden, first token, its
+    // log probabilities and the MTP head's first draft in columns 0, 1, .. of the ordinary round's
+    // `hidden`, `sampled_tokens`, `logprobs` and `step_tokens`. The caller waits for the device.
+    virtual void prefill_joint(std::span<execution::JointPrefillRow> rows) const;
 
     // Samples the next token from one final hidden state (a prefill that reused the whole
     // prompt): the output head, then the request's sampler keyed by `absolute_position`.
