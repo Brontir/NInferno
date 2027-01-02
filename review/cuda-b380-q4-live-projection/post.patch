@@ -1,0 +1,244 @@
+--- a/include/ninferno/ops/qwen4_qsa.h
++++ b/include/ninferno/ops/qwen4_qsa.h
+@@ -17,6 +17,7 @@
+ #include "core/device.h"
+ #include "core/paged_kv_cache.h"
+ #include "core/tensor.h"
++#include "ninferno/ops/linear.h"
+ #include "ninferno/ops/softmax_attention.h"
+ 
+ #include <cuda_runtime.h>
+@@ -26,6 +27,19 @@
+ #include <span>
+ 
+ namespace ninferno::ops {
++
++/// Host column ranges, ordered and non-overlapping, [begin,end).
++struct Qwen4QsaQueryRange {
++    std::int32_t begin, end;
++};
++
++/// Project the live index-query columns in the full BF16 [512,T] plane.
++/// Inactive columns receive zero. Return false without writing for any
++/// unsupported shape or accumulation order. Output must be disjoint.
++[[nodiscard]] bool qwen4_qsa_live_query_projection(const Tensor& hidden, const Weight& weight,
++                                                   LinearPolicy policy,
++                                                   std::span<const Qwen4QsaQueryRange> ranges,
++                                                   Tensor& query, cudaStream_t stream);
+ 
+ inline constexpr std::int32_t kQwen4QsaIndexDim     = 128; // indexer head size
+ inline constexpr std::int32_t kQwen4QsaIndexHeads   = 4;   // indexer query heads
+--- a/src/ops/qwen4_qsa/index.cu
++++ b/src/ops/qwen4_qsa/index.cu
+@@ -8,6 +8,7 @@
+ #include "ops/common/mma.cuh"
+ #include "ops/common/tensor_checks.h"
+ #include "ops/common/warp.cuh"
++#include "ops/generic/generic_gemm.h"
+ #include "ops/qwen4_qsa/rows.h"
+ 
+ #include <cuda_bf16.h>
+@@ -1342,6 +1343,56 @@
+ }
+ #endif
+ 
++#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 120
++struct QsaQueryColumns {
++    int index[64], begin[8], end[8], count, ranges;
++};
++
++// Preserve the staged BF16 order: lane q owns 8q..8q+7 of each
++// 32-value step, and MMA 0 precedes MMA 1 on one accumulator.
++__global__ void qsa_live_projection(const __nv_bfloat16* __restrict__ x,
++                                    const __nv_bfloat16* __restrict__ weight,
++                                    __nv_bfloat16* __restrict__ out, QsaQueryColumns cols) {
++    const int lane = threadIdx.x, group = lane >> 2, quad = lane & 3;
++    const int tiles = ((cols.count + 7) / 8) * 32;
++    const int block = blockIdx.x;
++    if (block >= tiles) {
++        // The unmodified preparation kernel may still traverse these
++        // discarded inputs. Provide defined zeros in all inactive columns.
++        const int col = block - tiles;
++        for (int i = 0; i < cols.ranges; i++)
++            if (col >= cols.begin[i] && col < cols.end[i]) return;
++        auto* raw      = reinterpret_cast<uint4*>(out + 512 * col);
++        raw[lane]      = make_uint4(0, 0, 0, 0);
++        raw[lane + 32] = make_uint4(0, 0, 0, 0);
++        return;
++    }
++    const int base  = block / 32 * 8;
++    const int row   = block % 32 * 16 + group;
++    const int token = cols.index[min(base + group, cols.count - 1)];
++    const auto* src = reinterpret_cast<const uint4*>(x + 2048 * token + 8 * quad);
++    const auto* mat = reinterpret_cast<const uint4*>(weight + 2048 * row + 8 * quad);
++    float c0 = 0, c1 = 0, c2 = 0, c3 = 0;
++#    pragma unroll 16
++    for (int k = 0; k < 64; ++k) {
++        const uint4 a = mat[4 * k], b = mat[4 * k + 8 * 256], u = src[4 * k];
++        mma_bf16(c0, c1, c2, c3, a.x, b.x, a.y, b.y, u.x, u.y);
++        mma_bf16(c0, c1, c2, c3, a.z, b.z, a.w, b.w, u.z, u.w);
++    }
++    const int j = base + 2 * quad;
++    if (j < cols.count) {
++        auto* y = out + 512 * cols.index[j] + row;
++        y[0]    = __float2bfloat16_rn(c0);
++        y[8]    = __float2bfloat16_rn(c2);
++    }
++    if (j + 1 < cols.count) {
++        auto* y = out + 512 * cols.index[j + 1] + row;
++        y[0]    = __float2bfloat16_rn(c1);
++        y[8]    = __float2bfloat16_rn(c3);
++    }
++}
++#endif
++
+ struct CommitLayers {
+     const __nv_bfloat16* index_k[kMaxCommitLayers];
+     __nv_bfloat16* tail_keys[kMaxCommitLayers];
+@@ -1449,6 +1500,49 @@
+         static_cast<const __nv_bfloat16*>(index_k.data),
+         static_cast<const float*>(norms.k_norm.data), norms.eps, freq, c, args);
+     CUDA_CHECK(cudaGetLastError());
++}
++
++bool qwen4_qsa_live_query_projection(const Tensor& hidden, const Weight& weight,
++                                     LinearPolicy policy,
++                                     std::span<const Qwen4QsaQueryRange> ranges, Tensor& query,
++                                     cudaStream_t stream) {
++#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 120
++    const int tokens = hidden.ne[1];
++    if (tokens < 1024 || tokens > 4096 || ranges.empty() || ranges.size() > 8 ||
++        weight.qtype != QType::BF16 || weight.layout != QuantLayout::Contiguous ||
++        weight.n != 512 || weight.k != 2048 || !weight.qdata || !aligned_to(weight.qdata, 16) ||
++        invariant_routes_active() || !prefill_routes_active())
++        return false;
++    const auto matrix = [&](const Tensor& t, int rows) {
++        return t.dtype == DType::BF16 && t.data && t.ne[0] == rows && t.ne[1] == tokens &&
++               t.ne[2] == 1 && t.ne[3] == 1 && t.is_contiguous() && aligned_to(t.data, 16);
++    };
++    if (!matrix(hidden, 2048) || !matrix(query, 512)) return false;
++    QsaQueryColumns cols{};
++    int previous = 0;
++    for (const auto& part : ranges) {
++        if (part.begin < previous || part.end <= part.begin || part.end > tokens ||
++            part.end - part.begin > 64 - cols.count)
++            return false;
++        cols.begin[cols.ranges] = part.begin;
++        cols.end[cols.ranges++] = part.end;
++        for (int i = part.begin; i < part.end; ++i) cols.index[cols.count++] = i;
++        previous = part.end;
++    }
++    namespace gen = detail::generic;
++    const gen::Problem problem{weight.qtype, policy, 512, 2048, gen::Epilogue::Store};
++    const auto route = gen::select_route(problem, weight, tokens, true);
++    if (!gen::same_summation(route, {gen::Family::StagedMma, 0})) return false;
++    qsa_live_projection<<<tokens + 32 * ((cols.count + 7) / 8), 32, 0, stream>>>(
++        static_cast<const __nv_bfloat16*>(hidden.data),
++        static_cast<const __nv_bfloat16*>(weight.qdata), static_cast<__nv_bfloat16*>(query.data),
++        cols);
++    CUDA_CHECK(cudaGetLastError());
++    return true;
++#else
++    (void)hidden, (void)weight, (void)policy, (void)ranges, (void)query, (void)stream;
++    return false;
++#endif
+ }
+ 
+ std::int32_t qwen4_qsa_score_rows(std::int32_t max_keys, std::int32_t width, std::int32_t batch) {
+--- a/src/models/qwen3_5/execution/text.cpp
++++ b/src/models/qwen3_5/execution/text.cpp
+@@ -1804,6 +1804,27 @@
+     }
+     {
+         auto call = work_.scope();
++        // A mostly dense prompt only consumes the sparse tails of
++        // the index query. The key projection still visits every row.
++        const auto live_queries = [&] {
++            if (ph != Phase::Prefill || mtp || active_sequence_batch_ != 0 ||
++                active_valid_columns_ || T < 1024 || T > 4096 || ctx_.compute_capability() != 120)
++                return false;
++            ops::Qwen4QsaQueryRange ranges[8]{};
++            std::size_t n = 0;
++            if (attended_rows_.empty()) {
++                if (dense == 0 || dense >= T) return false;
++                ranges[n++] = {dense, T};
++            }
++            for (const auto& row : attended_rows_) {
++                if (row.dense == row.count) continue;
++                if (n == 8) return false;
++                ranges[n++] = {row.begin + row.dense, row.begin + row.count};
++            }
++            return n && ops::qwen4_qsa_live_query_projection(hidden, indexer.query.weight,
++                                                             indexer.query.policy, {ranges, n},
++                                                             queries, s);
++        };
+         // The entire output already came from dense causal attention.
+         // Leave the key projection scratch at its old offset. Require
+         // enough work for two pool blocks per SM in preparation.
+@@ -1816,7 +1837,7 @@
+                                    config_.qwen4->indexer.dense_context();
+         if (only_pools || all_pools)
+             queries = Tensor{};
+-        else
++        else if (!live_queries())
+             ops::linear(hidden, indexer.query.weight, queries, indexer.query.policy, work_, s);
+         ops::linear(hidden, indexer.key.weight, keys, indexer.key.policy, work_, s);
+     }
+--- a/tests/ops/test_qwen4_qsa.cpp
++++ b/tests/ops/test_qwen4_qsa.cpp
+@@ -1275,6 +1275,47 @@
+     return {t_prepare, t_select, t_sparse, t_chain, t_masked, t_dense};
+ }
+ 
++// A one-hot projection over real indexer dimensions checks live
++// columns directly, including a partial tile and several holes.
++void sparse_query_columns(cudaStream_t stream) {
++    constexpr int width = 1024, columns = 512, hidden = 2048;
++    const ops::ScopedPrefillRoutes prefill(true);
++    std::vector<std::uint16_t> x(width * hidden), weights(columns * hidden);
++    std::vector<std::uint16_t> expected(columns * width);
++    for (int row = 0; row < columns; ++row)
++        weights[row * hidden + (row * 31 + 1) % hidden] = 0x3f80;
++    for (int i = 0; i < width * hidden; ++i) x[i] = 0x3c00 + (i * 137 + i / hidden) % 1024;
++    const ops::Qwen4QsaQueryRange ranges[] = {{0, 1}, {308, 317}, {1020, width}};
++    for (const auto range : ranges)
++        for (int i = range.begin; i < range.end; ++i)
++            for (int j = 0; j < columns; ++j)
++                expected[i * columns + j] = x[i * hidden + (j * 31 + 1) % hidden];
++    auto inputs = to_device(x), values = to_device(weights);
++    DeviceBuffer output(expected.size() * 2);
++    output.fill(0x55);
++    Weight w;
++    w.qdata    = values.p;
++    w.n        = columns;
++    w.k        = hidden;
++    w.qtype    = QType::BF16;
++    w.layout   = QuantLayout::Contiguous;
++    w.shape[0] = w.padded_shape[0] = columns;
++    w.shape[1] = w.padded_shape[1] = hidden;
++    w.ndim                         = 2;
++    const Tensor source(inputs.p, DType::BF16, {hidden, width});
++    Tensor dst(output.p, DType::BF16, {columns, width});
++    const auto run = [&](std::span<const ops::Qwen4QsaQueryRange> live) {
++        return ops::qwen4_qsa_live_query_projection(source, w, ops::LinearPolicy::A16Only, live,
++                                                    dst, stream);
++    };
++    const ops::Qwen4QsaQueryRange overlap[] = {{3, 7}, {6, 9}}, too_many[] = {{0, 65}};
++    if (run(overlap) || run(too_many)) throw std::runtime_error("invalid live query projection");
++    if (!run(ranges)) return;
++    cuda_check(cudaStreamSynchronize(stream), "sparse query columns");
++    if (from_device<std::uint16_t>(output.p, expected.size()) != expected)
++        throw std::runtime_error("incorrect live query projection");
++}
++
+ // The score of a one-hot query against a key is proportional to the chosen coordinate.
+ // Use this to place the 512th score exactly, including ties across equality chunks.
+ // The three-row score buffer forces reuse with a nonzero row offset and a masked last row.
+@@ -1361,6 +1402,7 @@
+     const DeviceExecutionView execution{stream, sms};
+     const std::string only = argc > 1 ? argv[1] : "";
+     if (only.empty() || only == "selection_chunks") {
++        sparse_query_columns(stream);
+         selection_chunks(stream);
+         selection_chunks(stream, std::max(16, 6 * sms));
+         if (!only.empty()) {
