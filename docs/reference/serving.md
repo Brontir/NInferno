@@ -121,6 +121,11 @@ Refusals come before any weight is downloaded. Each says what to do instead:
   The weights themselves are read with `O_DIRECT` on local disks and leave no page cache. The
   state count is `max(8, 2 * private continuations)` (an endpoint
   and an edit point for each conversation).
+  Beyond the tier the server pins one state's size more for each request it serves at once
+  (`--max-concurrency`), 0.5 GiB for eight requests of Qwen3.5 9B with its DFlash drafter: room for
+  copies of the states that move there next, so that no request waits for them. They come after the
+  tier and never make it smaller. Where the host cannot spare them under the same limit, the server
+  makes do with fewer, or none, and starts all the same.
 - **Pages of the page-locked memory.** The GPU reads the experts of `--expert-offload`, a host
   table and the Host tier out of page-locked host memory. On Linux the server makes that memory
   itself and has the driver lock it, in pages of 2 MiB while the host has such pieces free. The GPU
@@ -2918,7 +2923,7 @@ PLAN:
 | `description` | the rung in words |
 | `workspace_regions` | the chosen rung's text prefill arena region by region, where the family's planner records them (Qwen 3.5): `op` (`L03.gdn.output`, `output_head`, `sampling`), `offset` (from the prefill arena's base, not the whole workspace), `bytes`, `scratch` (an op's raw scratch, not a tensor); `[]` under the formula or when nothing fits |
 | `kv_dtype`, `state_dtype` | the codecs the plan resolved (`auto` resolved for the family and the card) |
-| `weights_bytes`, `free_bytes`, `free_after_weights_bytes`, `head_bound_bytes`, `class_reserve_bytes`, `base_margin_bytes`, `allowance_bytes`, `context_ceiling` | the selection's inputs; `head_bound_bytes` is what a start puts beside a BF16 output head so that a speculative round leaves out most of its rows (0: nothing), already taken off `free_after_weights_bytes` |
+| `weights_bytes`, `free_bytes`, `free_after_weights_bytes`, `head_bound_bytes`, `class_reserve_bytes`, `base_margin_bytes`, `allowance_bytes`, `context_ceiling` | the selection's inputs; `head_bound_bytes` is what a start puts beside a BF16 output head so that a step or a speculative round leaves out most of its rows (0: nothing), already taken off `free_after_weights_bytes` |
 | `estimate_basis`, `estimate_reason` | `family_planner` (the rung bytes are the start planner's but the workspace) or `approximate` and why |
 | `reason`, `fits_instead` | when nothing fits: why, and `[{concurrency, context}]`, the longest automatic context each concurrency fits |
 | `reason_code`, `reason_params` | the reason as data: `""` (fits), `shape_unknown`, `weights_too_big` (`weights_bytes`, `free_bytes`), `smallest_plan_short` (`weights_bytes`, `needed_bytes`, `free_after_weights_bytes`, `short_bytes`, `context`, `concurrency`), `survival_only` (`context`, `reserve_bytes`), `activations_not_run` (the `--activations` mode pinned is one the model's family does not run: `fits` is false whatever the memory holds, and a start refuses it before any weight loads with the same words), `kv_not_run` (the same for a `--kv-dtype` the model does not take), `spec_not_run` (the same for an explicit `--spec` backend or depth the model's Engine family does not run, e.g. any `--spec` on Inkling 2, DFlash on Gemma 4, MTP deeper than 5 on Qwen), `expert_offload_not_run` (the same for `--expert-offload` on a model whose experts stay on the GPU) |

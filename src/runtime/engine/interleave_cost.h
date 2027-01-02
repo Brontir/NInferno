@@ -164,6 +164,31 @@ inline constexpr std::uint32_t kBesideChunkTokens = 1024;
     return interleave_detail::add(std::max(waited_ns, held_ns), expected) <= kBesideChunkNs;
 }
 
+// The tokens of several requests' prompts that one call reads (Program::joint_prefill_tokens). A
+// call costs a read of every weight and then a time a token: past a thousand tokens the first part
+// is small, and the first of the requests would only wait for the others.
+inline constexpr std::uint32_t kJointPromptTokens = 1024;
+// A request waits for the prompt being read instead, if that has as many tokens more in common with
+// its own than it could go on from now: what that prompt leaves behind saves it their reading. So
+// it is with another question of a conversation whose last one is being read, which holds the
+// conversation's state.
+inline constexpr std::uint32_t kJointPromptShared = 256;
+// How long admitted prompts wait for the state of one more to be copied in.
+inline constexpr std::uint64_t kJointPromptWaitNs = 5'000'000;
+
+// Whether prompts whose states are kept on the host wait to be read together. Each fetches one and
+// leaves one. A call of one prompt hides the next one's copies behind its own work, and prompts
+// that wait for one another's do not. `copy_ns`: one such copy. `call_ns`: what a short prompt's
+// own call last took (0: none was timed), nearly all of it the read of the weights that sharing
+// saves. With a call of 1.2 to 1.6 times the two copies apart was still 8 % faster, with one of 6
+// times together 68 % (decision 498), so a call has to be worth them twice.
+[[nodiscard]] inline bool joint_prompts_pay(std::uint64_t copy_ns, std::uint64_t call_ns) noexcept {
+    return interleave_detail::mul(copy_ns, 4) <= call_ns;
+}
+
+// The widest call that tells it, in tokens.
+inline constexpr std::uint32_t kShortPromptTokens = 256;
+
 // Predicted device nanoseconds of a prefill unit of this work.
 [[nodiscard]] inline std::uint64_t prefill_unit_ns(const ContextMachineCostModel& model,
                                                    const PrefillWork& work) noexcept {

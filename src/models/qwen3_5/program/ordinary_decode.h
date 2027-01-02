@@ -6,6 +6,7 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "models/qwen3_5/program/context.h"
+#include "ninferno/ops/pruned_head.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/scalar.h"
@@ -23,8 +24,8 @@ namespace ninferno::models::qwen3_5::execution {
 
 // Uploads the ingress, runs forward(core, tokens, positions, table_rows, destinations) over the
 // batch's first `batch_size` rows (it returns the normed hidden), keeps that hidden for the rows'
-// continuations, runs head(work, hidden, logits), samples within `public_tokens` and copies the
-// egress back. `family` names the family in the out-of-range refusal.
+// continuations, runs head(work, hidden, logits, reading), samples within `public_tokens` and
+// copies the egress back. `family` names the family in the out-of-range refusal.
 template <class Forward, class Head>
 [[nodiscard]] std::function<void()>
 ordinary_decode_body(OrdinaryBatchContext& state, std::int32_t batch_size,
@@ -53,7 +54,12 @@ ordinary_decode_body(OrdinaryBatchContext& state, std::int32_t batch_size,
         const Tensor normed = forward(core, tokens, positions, table_rows, destinations);
         CUDA_CHECK(
             cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
-        head(core.work, hidden, logits);
+        // The sampler is all that reads these logits; null: it may read any row.
+        ops::HeadReading reading{.token_domain = public_tokens,
+                                 .configs      = io.sampling,
+                                 .ids          = static_cast<const std::int32_t*>(tokens.data)};
+        const bool bounded = reading.suppress(core.model.traits().suppressed_tokens);
+        head(core.work, hidden, logits, bounded ? &reading : nullptr);
         ops::suppress_tokens(logits, core.model.traits().suppressed_tokens, s);
         ops::scatter(hidden, destinations, state.continuation_hidden_store, s);
         ops::sample(logits, sampled, public_tokens, io.sampling, positions,

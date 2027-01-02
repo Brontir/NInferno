@@ -10,6 +10,7 @@
 #include "core/gdn_replay_records.h"
 #include "core/linear_attention_state.h"
 #include "core/tensor.h"
+#include "models/common/verify_head.h"
 #include "models/nemotron_h/model.h"
 #include "ninferno/ops/draft_choices.h"
 #include "ninferno/ops/dsa.h"
@@ -66,7 +67,9 @@ public:
     Tensor forward(DeviceArena& work, const Tensor& ids, const Tensor& pos, const Bindings& state,
                    ops::Gemma4AttentionEnvelope envelope) const;
 
-    void head(DeviceArena& work, const Tensor& normed, Tensor& out) const;
+    // `read`: what is read of the logits, where that is known.
+    void head(DeviceArena& work, const Tensor& normed, Tensor& out,
+              const HeadRead& read = {}) const;
 
 private:
     void project(DeviceArena& work, const Tensor& x, const Projection& p, Tensor& out) const;
