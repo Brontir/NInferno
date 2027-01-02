@@ -69,7 +69,7 @@ struct Q4KFrag : wide::Q45K<4> {
     }
 };
 
-#if NINFERNO_BUILD_ARCH < 89
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
 // Two runs of a chunk are 16 bytes in a row, which one load reads; the second run keeps its half.
 struct Q4KPaired : Q4KFrag {
     using Run = uint4;
@@ -773,7 +773,7 @@ void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const G
         return a.w.k % generic::kWideStageK == 0 ? with.operator()<wide::Nvfp4<false>>()
                                                  : with.operator()<wide::Nvfp4<true>>();
     case Codec::GgmlQ4K:
-#        if NINFERNO_BUILD_ARCH < 89
+#        if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
         // A Down of 43 to 135 tokens 5 to 8 % shorter on RTX 30, 1 % on an RTX 4090 (#2632).
         if (frag && stage == Stage::Down) return with.operator()<Q4KPaired>();
 #        endif
