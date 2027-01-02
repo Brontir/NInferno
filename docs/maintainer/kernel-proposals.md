@@ -1287,6 +1287,28 @@ Measured against 09c65fda6 on generated inputs. All / 4.985 / 3.991 / 1.249× / 
   158 cases cleared 1.05x, 3 lost and the weakest reached 0.988x.
   Both arms passed the independent reference and byte checks.
 
+### Reduce speculative mid-sized lists with two uniform joins fold16
+
+- **Regime.** Positive-temperature speculative group finalization, support 9 through 16 both raw
+  and adjusted. Include raw FP32 bias and repeated values.
+- **Counted law.** Each 32-way merge currently expands 16 live ranks to 32 or 64 slots. A
+  16-lane bitonic merge against a reversed sorted list keeps the better half exactly. Four lists
+  become one per warp. Eight warps feed two, then one, using two CTA barriers per level. Compare
+  full precision and BF16 packed reductions, and an extension of the existing eight-lane fold.
+- **Prediction.** Expect 8 to 18% less complete finalizer time. Verify neighbouring supports
+  eight and seventeen.
+- **Check.** Independently rank all groups on CPU, including ties above 65536, and compare all
+  stored ranks, counter resets and emitted state against the shipping binary. Check the
+  singleton, adjusted, narrow and wide controls. Require exact results and a conservative gain
+  of 5% across the primary grid on at least two GPUs. Reject repeatable control regressions
+  above 2% in the aggregate. Report slower cells and controls separately.
+- **Measured.** Confirmation on 5 GPUs gave 11.668 to 10.086 us, 1.157x paired and 1.149x
+  against the faster stock repeat. 1757/1760 primary cells reached 1.05x, 0 were slower. The
+  lowest primary ratio was 1.045x on RTX 4060 Ti at `131072_1_1_3_10`. Other confirmation
+  groups include short 1.000x paired and 0.991x strict (388/560 slower, minimum 0.912x),
+  single 0.998x paired and 0.982x strict (307/400 slower, minimum 0.917x), wide 0.998x paired
+  and 0.991x strict (1278/1520 slower, minimum 0.963x).
+
 ### Give Gemma 4 merge warps independent feature stripes in a two-CTA grid
 
 - **Regime.** Gemma 4 attention combine with nine through sixteen allocated splits and no more than two CTAs per SM. The gap map has no isolated row for this attention-side
