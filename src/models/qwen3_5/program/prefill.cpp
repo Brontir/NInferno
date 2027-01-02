@@ -1698,6 +1698,9 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         timing.begin_wait();
         staged.finite = staged.finite && stands_finite(sequence);
         timing.end_wait();
+        // A capture is refused beside another lane's open fork: of a request that was admitted to
+        // be read with this one, or that waits for its first round.
+        if (!has_context_transaction()) { settle_forks_by_copy(); }
         staged.elapsed_seconds += std::chrono::duration<double>(Clock::now() - started).count();
         if (++next_capture_offer_id_ == 0) { ++next_capture_offer_id_; }
         staged.pending_capture_offer = next_capture_offer_id_;
@@ -1761,9 +1764,6 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             processed_prompt_tokens = joint.tokens;
             joint_work              = joint.work;
             timing.include(joint.timing);
-            // A capture is refused beside another lane's open fork, and those before this one in
-            // the call have just left theirs.
-            settle_forks_by_copy();
             return joint.begin ? begin_output(*joint.begin) : offer_capture();
         }
         // A request that ended before it had taken its stops leaves its rings on lent pages.
