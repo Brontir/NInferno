@@ -3108,13 +3108,35 @@ void TextContext::qwen4_prefill_rows(std::span<const PrefillRow> rows, Tensor& x
     const auto stride =
         static_cast<std::int64_t>(state.conv_history.ne[0]) * state.conv_history.ne[1];
     auto* conv = static_cast<float*>(state.conv_history.data);
-    for (const PrefillRow& row : rows) {
-        if (row.state_source_slot == row.state_destination_slot) { continue; }
-        CUDA_CHECK(cudaMemcpyAsync(
-            conv + stride * row.state_destination_slot, conv + stride * row.state_source_slot,
-            static_cast<std::size_t>(stride) * sizeof(float), cudaMemcpyDeviceToDevice, s));
+    Qwen4Sources sources{};
+    int changes      = 0;
+    bool independent = count >= 2 && count <= 8 && stride == 81920;
+    for (int i = 0; independent && i < count; ++i) {
+        const auto& row = rows[i];
+        const int dest  = row.state_destination_slot;
+        const int src   = row.state_source_slot;
+        sources.from[i] = src;
+        if (src != dest) ++changes;
+        for (int j = 0; j < i; ++j) {
+            const auto& prev = rows[j];
+            if (dest == prev.state_destination_slot || dest == prev.state_source_slot ||
+                src == prev.state_destination_slot)
+                independent = false;
+        }
     }
-    qwen4_state_load(state, static_cast<const std::int32_t*>(slot_ids.data), table_rows, count, s);
+    if (independent && changes >= 2) {
+        qwen4_state_load(state, static_cast<const int*>(slot_ids.data), table_rows, count, s, false,
+                         &sources);
+    } else {
+        for (const PrefillRow& row : rows) {
+            if (row.state_source_slot == row.state_destination_slot) { continue; }
+            CUDA_CHECK(cudaMemcpyAsync(
+                conv + stride * row.state_destination_slot, conv + stride * row.state_source_slot,
+                static_cast<std::size_t>(stride) * sizeof(float), cudaMemcpyDeviceToDevice, s));
+        }
+        qwen4_state_load(state, static_cast<const std::int32_t*>(slot_ids.data), table_rows, count,
+                         s);
+    }
     cut_qwen4_pieces(tokens, resident ? rows : std::span<const PrefillRow>{});
     Qwen4PleCall call;
     call.tokens.context    = static_cast<const std::int32_t*>(context.data);

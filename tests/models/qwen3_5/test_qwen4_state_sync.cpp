@@ -76,6 +76,28 @@ bool check_prompt_images(DeviceContext& device) {
 
 // Store two live sequences into permuted slots, clear the working buffers,
 // then restore to different rows. Invalid mappings must remain untouched.
+bool check_shared_origin(DeviceContext& device) {
+    constexpr int width = 8192, stride = 10 * width;
+    std::vector<int> original(3 * stride);
+    std::iota(original.begin(), original.end(), 90);
+    auto plane = to_device_i32(original), slots = to_device_i32({2, 1}),
+         rows = to_device_i32({1, 0});
+    ex::Qwen4RuntimeState state;
+    ex::qwen4_bind_state(state, Tensor(plane.p, DType::FP32, {width, 10, 3}), 9, 10, 1, 2);
+    const ex::Qwen4Sources from{};
+    ex::qwen4_state_load(state, static_cast<const int*>(slots.p), Tensor(rows.p, DType::I32, {2}),
+                         2, device.stream, false, &from);
+    device.synchronize();
+    auto got       = from_device_i32(plane, original.size());
+    const auto ids = from_device<int>(state.token_history.data, 6);
+    for (int i = 1; i <= 2; ++i) {
+        if (!std::equal(original.begin(), original.begin() + stride, got.begin() + i * stride) ||
+            ids[2 * i] != original[9 * width] || ids[2 * i + 1] != original[9 * width + 1])
+            return false;
+    }
+    return true;
+}
+
 bool check_roundtrip(DeviceContext& device, int trunk, int axes, bool mtp, bool restore = false) {
     constexpr int channels = 8192, slots = 4, rows = 6, keys = 128 * 4;
     const int layers = trunk + 1;
@@ -204,5 +226,5 @@ int main() {
                     return 1;
                 }
             }
-    return 0;
+    return check_shared_origin(device) ? 0 : 1;
 }
