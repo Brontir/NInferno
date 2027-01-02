@@ -3398,6 +3398,29 @@ Unprofiled requests (ABBA) matched 2/2 output hashes and counters. Steady genera
 step measured C1 2.6520 → 2.6520 ms (1.0000×), C4 4.2175 → 4.0510 ms (1.0411×), C8 5.5360 →
 5.2820 ms (1.0481×). Prompt ratios were 1.0026×, 1.0000×.
 
+### Shorten medium QSA panels on grids resident in two CTAs per SM
+
+- **Regime.** Qwen4 score tiles of 9–12 rows with no more than two initial 64-pool blocks per SM. The gap map has no isolated row for this attention-side
+  operation. Count the issue and latency terms of the production kernel in
+  src/ops/qwen4_qsa/index.cu at 81784a18b. This is a kernel claim only. No mix weight is assumed.
+- **Law.** The unbounded variant lost as much as 10% at partially occupied
+  later waves. The wide kernel needs 48 KiB per CTA. Shorten it to
+  twelve rows only when the initial grid needs no more than two CTAs
+  per SM and no repeated key steps. Saving two MMA fragments per
+  panel then shortens the critical path.
+- **Prediction.** 0.75 to 0.94 of current time. Use the unchanged invocation time as the unit in each
+  cell. Extra live registers and the graph node floor may erase the saving.
+- **Acceptance.** Compare against master at the same shapes in ABBA or BAAB
+  order on at least two of Ampere, Ada and Blackwell. Require a paired geometric
+  mean speedup of 1.05x or better in the named band on two GPUs, identical
+  output bits and an independent oracle. Reject any repeatable regression
+  over 3% outside the band. Record outliers and test boundaries.
+- **Result.** Across 672 target cases, median stage time moved from
+  4.0277 to 3.7675 us. The geometric mean paired speedup was 1.066x.
+  The confirmation ranged from 1.052x to 1.081x per GPU.
+  518 cases cleared 1.05x, 3 lost and the weakest reached 0.985x.
+  Both arms passed the independent reference and byte checks.
+
 ### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
   above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).

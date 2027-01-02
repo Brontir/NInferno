@@ -1132,6 +1132,11 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
 #    else
             launch_score<8>(q, r, c, s, stream);
 #    endif
+        } else if (tile <= 12 && std::int64_t((s.blocks + kScorePools - 1) / kScorePools) * batch <=
+                                     device_class().wave(2)) {
+            // Both schedules fit this grid in two resident CTAs
+            // per SM. A single step only needs six MMA fragments.
+            launch_score<12>(q, r, c, s, stream);
         } else {
             launch_score<16>(q, r, c, s, stream);
         }
