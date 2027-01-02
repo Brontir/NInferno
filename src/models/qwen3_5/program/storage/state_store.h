@@ -788,7 +788,7 @@ public:
         const std::optional<std::int32_t> slot = take_device_slot(pages_of_checkpoint(object));
         if (!slot) { return false; }
         try {
-            device_->copy_slot(*image.device_slot, *slot, stream, object.frontier);
+            device_->copy_checkpoint(*image.device_slot, *slot, stream, object.frontier);
         } catch (...) {
             return_device_slot(*slot);
             throw;
@@ -816,7 +816,7 @@ public:
                                    device_->ring_pages_for(pages_of_checkpoint(object)))) {
             throw std::logic_error("StateImages change places without the ring pages for it");
         }
-        device_->copy_slot(*image.device_slot, *leaving.device_slot, stream, object.frontier);
+        device_->copy_checkpoint(*image.device_slot, *leaving.device_slot, stream, object.frontier);
         if (!host_->release(*object.host_slot) || !host_->count_spare(*copy->slot)) {
             throw std::logic_error("StateImage Host slot is not free for the copy made ahead");
         }

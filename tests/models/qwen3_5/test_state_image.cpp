@@ -635,13 +635,17 @@ void test_paged_rings(ninferno::DeviceContext& device, bool fp8) {
     pool.copy_from_host(host.view(*handle), 2, device.stream, 400);
     rings.expect_held(2, 300, 400, kind + ": the window from the Host");
     rings.expect_held(1, 777 - 192, 777, kind + ": the neighbour of a restored slot", 99);
-    // By the frontier: the window, and into a slot that has pages for those positions only.
+    // A sequence that ran to 400 past its capture at 380 goes on with the rows after it.
     pool.zero_slot(2, device.stream);
-    pool.copy_slot(0, 2, device.stream, 400);
+    pool.copy_slot(0, 2, device.stream, 380);
+    rings.expect_held(2, 400 - 192, 400, kind + ": a fork past its capture");
+    // A checkpoint stays at its frontier: the window, and a slot with pages for it alone.
+    pool.zero_slot(2, device.stream);
+    pool.copy_checkpoint(0, 2, device.stream, 400);
     rings.expect_held(2, 300, 400, kind + ": the window within the card");
     rings.write(0, 0, 100);
     expect(pool.resize_rings(2, 2), "a smaller ring");
-    pool.copy_slot(0, 2, device.stream, 100);
+    pool.copy_checkpoint(0, 2, device.stream, 100);
     rings.expect_held(2, 0, 100, kind + ": a checkpoint of two pages from a ring of three");
     rings.expect_held(1, 777 - 192, 777, kind + ": the neighbour of both", 99);
     expect(pool.resize_rings(2, 3), "a whole ring again");

@@ -1083,13 +1083,25 @@ void StateImageDevicePool::zero_all(cudaStream_t stream) {
 
 void StateImageDevicePool::copy_slot(std::int32_t source, std::int32_t destination,
                                      cudaStream_t stream, std::optional<std::uint64_t> frontier) {
+    copy_image(source, destination, stream, frontier, std::nullopt);
+}
+
+void StateImageDevicePool::copy_checkpoint(std::int32_t source, std::int32_t destination,
+                                           cudaStream_t stream,
+                                           std::optional<std::uint64_t> frontier) {
+    copy_image(source, destination, stream, frontier, frontier);
+}
+
+void StateImageDevicePool::copy_image(std::int32_t source, std::int32_t destination,
+                                      cudaStream_t stream, std::optional<std::uint64_t> frontier,
+                                      std::optional<std::uint64_t> rings) {
     validate_slot(source, slot_count(), "StateImage copy source is out of range");
     validate_slot(destination, slot_count(), "StateImage copy destination is out of range");
     if (source == destination) { return; }
     require_settled(source);
     forget_folds(destination);
     if (linear_) { linear_->copy_slot(source, destination, stream); }
-    copy_rings(source, destination, stream, frontier);
+    copy_rings(source, destination, stream, rings);
     const Tensor source_hidden      = continuation_hidden_slot(source);
     const Tensor destination_hidden = continuation_hidden_slot(destination);
     CUDA_CHECK(cudaMemcpyAsync(destination_hidden.data, source_hidden.data,
