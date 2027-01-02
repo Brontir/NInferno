@@ -2115,14 +2115,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // Volta's HMMA stages read x through the f16 pre-pass, W4A8's and R8's as int8 rows: each
     // writes the zeros itself.
     if (g.input != g.hidden && !p.w4a8_gate_up && !p.volta_hmma && !router_quantizes_x(p)) {
-        const std::size_t row  = sizeof(std::uint16_t) * static_cast<std::size_t>(g.input);
-        const std::size_t live = sizeof(std::uint16_t) * static_cast<std::size_t>(g.hidden);
-        auto* padded           = static_cast<char*>(ws.padded_x.data);
-        CUDA_CHECK(cudaMemcpy2DAsync(padded, row, x.data, live, live, static_cast<std::size_t>(t),
-                                     cudaMemcpyDeviceToDevice, stream));
-        CUDA_CHECK(cudaMemset2DAsync(padded + live, row, 0, row - live, static_cast<std::size_t>(t),
-                                     stream));
-        gate_up_x = padded;
+        launch_padded_input(x.data, g.hidden, g.input, t, ws.padded_x.data, stream);
+        gate_up_x = ws.padded_x.data;
     }
     // Two banks of two formats (MoeWeights::up): the gate's half, then the up's into its output.
     for (const Weight* half : {&w.gate_up, halves(w) ? &w.up : nullptr}) {
