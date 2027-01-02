@@ -982,7 +982,7 @@ const std::vector<NotRule>& not_rules() {
         {"route_tune_tool.cpp", "kCopiesMaxTokens", 1,
          "the tuner's timing protocol: calls up to the analyzer's widest timed over the weight "
          "copies"},
-        {"route_tune_tool.cpp", "kFitRaceMaxTokens", 1,
+        {"route_tune_tool.cpp", "kPlanMaxTokens", 1,
          "the widest speed-profile call a fit race times over the weight copies (a lab protocol's "
          "bound: eight sequences of fifteen drafts and a verified token); it selects no route"},
         {"relative_model.inc", "kFitMargin", 1,
