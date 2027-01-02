@@ -454,6 +454,36 @@ void test_back_on_the_card(bool keyed) {
     }
 }
 
+// People with one question each behind the same system prompt, two long chats at once among the
+// first of them, on a server that keeps few states. The system prompt's is the one that each of
+// them goes on from: it outlasts the ends of the chats nobody comes back to, and a long chat gives
+// up an old point of its own before it.
+void system_prompt_outlasts(bool keyed, std::uint32_t host_states, std::uint32_t turns) {
+    Server server(with("a system prompt, " + std::to_string(host_states) +
+                           " Host states and chats of " + std::to_string(turns) + " turns",
+                       keyed),
+                  small_server(2, 0, host_states), 4);
+    std::uint32_t id = 0;
+    const auto visit = [&](std::uint32_t known) {
+        Chat chat{.id = ++id, .keyed = keyed, .system = 600};
+        chat.question_of(60 + 5 * id);
+        server.ask(chat, known, "a question behind the system prompt");
+    };
+    visit(0);
+    visit(600);
+    Chat one{.id = ++id, .keyed = keyed}, other{.id = ++id, .keyed = keyed};
+    for (std::uint32_t turn = 0; turn < turns; ++turn) {
+        const std::uint32_t tokens = 300U + 100U * (turn % 3U);
+        server.next_or_question_again(one, tokens, other, tokens + 50U);
+    }
+    for (std::uint32_t person = 0; person < 20; ++person) { visit(600); }
+}
+
+template <std::uint32_t HostStates, std::uint32_t Turns>
+void test_system_prompt_outlasts(bool keyed) {
+    system_prompt_outlasts(keyed, HostStates, Turns);
+}
+
 // One person whose chat outgrows what a server keeps, its states or its places for shared prefixes.
 // A turn gives up one end of a turn, not every one there is (#2307) and not the newest, and those
 // that are left lie further apart the older they are. So the question `back` turns ago can be put
@@ -803,6 +833,21 @@ int main() {
     test(test_copied_ahead);
     test(test_copied_while_idle);
     test(test_back_on_the_card);
+    test(test_system_prompt_outlasts<4, 3>);
+    test(test_system_prompt_outlasts<4, 4>);
+    test(test_system_prompt_outlasts<4, 5>);
+    test(test_system_prompt_outlasts<4, 6>);
+    test(test_system_prompt_outlasts<4, 8>);
+    test(test_system_prompt_outlasts<6, 3>);
+    test(test_system_prompt_outlasts<6, 4>);
+    test(test_system_prompt_outlasts<6, 5>);
+    test(test_system_prompt_outlasts<6, 6>);
+    test(test_system_prompt_outlasts<6, 8>);
+    test(test_system_prompt_outlasts<8, 3>);
+    test(test_system_prompt_outlasts<8, 4>);
+    test(test_system_prompt_outlasts<8, 5>);
+    test(test_system_prompt_outlasts<8, 6>);
+    test(test_system_prompt_outlasts<8, 8>);
     test(test_long_chat);
     test(test_edits_in_a_long_chat);
     test(test_silent_beside_others);
