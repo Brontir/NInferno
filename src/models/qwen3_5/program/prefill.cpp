@@ -1310,12 +1310,12 @@ bool ProgramImpl::joint_prefill_waits(SequenceHandle handle) const {
     return staged && staged->joint;
 }
 
-void ProgramImpl::settle_prefill_forks() {
+void ProgramImpl::settle_forks_by_copy() {
     for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
-        if (requests[lane].lifecycle != Lifecycle::Prefilling || !requests[lane].prefill) {
-            continue;
+        const Lifecycle stands = requests[lane].lifecycle;
+        if (stands == Lifecycle::Prefilling || stands == Lifecycle::Active) {
+            settle_fork_by_copy(active_sequence(lane));
         }
-        settle_fork_by_copy(active_sequence(lane));
     }
 }
 
@@ -1665,6 +1665,9 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             processed_prompt_tokens = joint.tokens;
             joint_work              = joint.work;
             timing.include(joint.timing);
+            // A capture is refused beside another lane's open fork, and those before this one in
+            // the call have just left theirs.
+            settle_forks_by_copy();
             return joint.begin ? begin_output(*joint.begin) : offer_capture();
         }
         // A request that ended before it had taken its stops leaves its rings on lent pages.

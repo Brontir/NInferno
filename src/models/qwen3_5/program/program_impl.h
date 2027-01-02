@@ -765,7 +765,7 @@ public:
                                                   std::span<const SequenceHandle> beside = {});
     [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;
     [[nodiscard]] bool joint_prefill_waits(SequenceHandle sequence) const;
-    void settle_prefill_forks();
+    void settle_forks_by_copy();
     // One call over the prompts of `lanes` up to where each stops next
     // (RequestControl::Prefill::Joint).
     void prefill_joint(std::span<const std::uint32_t> lanes);

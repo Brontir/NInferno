@@ -2957,7 +2957,7 @@ private:
                 const bool prompts_open = have_pending && joint_prompts().open;
                 if (prompts_open && admission_check_pending &&
                     !instance_.program->has_context_transaction()) {
-                    instance_.program->settle_prefill_forks();
+                    instance_.program->settle_forks_by_copy();
                 }
                 const bool planning_blocked = instance_.program->has_context_transaction() ||
                                               instance_.program->has_unsettled_state_fork();

@@ -362,7 +362,7 @@ bool Program::joint_prefill_waits(SequenceHandle sequence) const {
     return impl_->joint_prefill_waits(sequence);
 }
 
-void Program::settle_prefill_forks() { impl_->settle_prefill_forks(); }
+void Program::settle_forks_by_copy() { impl_->settle_forks_by_copy(); }
 
 std::uint32_t Program::prefill_chunk() const noexcept { return impl_->prefill_chunk; }
 

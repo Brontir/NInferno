@@ -960,9 +960,9 @@ public:
     // prompt's end, if one call may read them with those of others; 0: it may not.
     [[nodiscard]] std::uint32_t joint_prefill_tokens(SequenceHandle sequence) const;
     [[nodiscard]] bool joint_prefill_waits(SequenceHandle sequence) const;
-    // Copies the state every prefilling sequence starts from into its own image, which its first
-    // call would do, so that another request can be admitted before that call.
-    void settle_prefill_forks();
+    // Copies the state that a sequence still reads from another image into its own, which its next
+    // call would do: until then no request is admitted and no state captured.
+    void settle_forks_by_copy();
     [[nodiscard]] std::uint32_t prefill_chunk() const noexcept;
     [[nodiscard]] CaptureAssessment
     inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
