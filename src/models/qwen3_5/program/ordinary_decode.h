@@ -52,8 +52,14 @@ ordinary_decode_body(OrdinaryBatchContext& state, std::int32_t batch_size,
         Tensor sampled            = io.sampled_tokens.slice(0, 0, batch_size);
 
         const Tensor normed = forward(core, tokens, positions, table_rows, destinations);
-        CUDA_CHECK(
-            cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
+        // The continuation store is separate from the head workspace. Keep
+        // both copies from the same immutable output before reusing that workspace.
+        const bool kept =
+            ops::try_scatter_copy(normed, destinations, state.continuation_hidden_store, hidden, s);
+        if (!kept) {
+            CUDA_CHECK(cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(),
+                                       cudaMemcpyDeviceToDevice, s));
+        }
         // The sampler is all that reads these logits; null: it may read any row.
         ops::HeadReading reading{.token_domain = public_tokens,
                                  .configs      = io.sampling,
@@ -61,7 +67,7 @@ ordinary_decode_body(OrdinaryBatchContext& state, std::int32_t batch_size,
         const bool bounded = reading.suppress(core.model.traits().suppressed_tokens);
         head(core.work, hidden, logits, bounded ? &reading : nullptr);
         ops::suppress_tokens(logits, core.model.traits().suppressed_tokens, s);
-        ops::scatter(hidden, destinations, state.continuation_hidden_store, s);
+        if (!kept) ops::scatter(hidden, destinations, state.continuation_hidden_store, s);
         ops::sample(logits, sampled, public_tokens, io.sampling, positions,
                     ops::kSamplePurposeDecode, core.work, s);
         ops::token_logprobs(logits, sampled, public_tokens, io.sampling, io.logprobs, s);
