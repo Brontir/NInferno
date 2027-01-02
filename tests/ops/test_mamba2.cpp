@@ -726,6 +726,10 @@ int main() {
                 failures += check_case(Case{g, 3, tokens}, 7021U + tokens);
             }
         }
+        // Half-width states on either side of the short decode grid.
+        for (int batch : {1, 4, 5}) {
+            failures += check_bf16_state(geometries[0], batch, 1, false, 9211U + batch);
+        }
         failures += check_bf16_state(geometries[0], 1, 64, true, seed += 10);
         failures += check_bf16_state(geometries[0], 1, 8, true, seed += 10);
         failures += check_bf16_state(geometries[0], 3, 40, false, seed += 10);

@@ -1642,6 +1642,14 @@ sample averages mirrored graph launches over 24 calls. Each cell reports the med
 paired ratios. Per-arm time medians are separate. Device profiles match all remaining kernel
 names, grids, blocks and call counts and average two run medians per arm.
 
+### Shorten the state stripe per CTA in a one-token Mamba2 scan
+
+With 32 channels per block the decode scan of H64 P64 starts just 128 CTAs. A tail that covers a small fraction of a wave leaves memory issue slots idle. Split the stripe in two or four whole warp units while preserving eight lanes per channel. Also test a state-contiguous linear walk of the head grid. Expect over 1.05× on small-batch fragmented grids. Compare all state and output bits to the original and retain the original in saturated cases.
+
+Measured against 09c65fda6 on generated inputs. All / 16.278 / 14.217 / 1.145× / 364/528 / 22 / 0.954× (group, stock µs, new µs, paired ratio, at least 5%, regressions, minimum). Both data reuse patterns are reported. The rotating-state experiment was the constraint on the release scope. A packet permutation with cross-lane repair was rejected after losing over 3× on Ampere. Ada had strong warm-cache results, but little separation under churn. Other architectures remain controls.
+
+Rotating-state result: All / 18.368 / 17.308 / 1.061× / 164/300 / 23 / 0.946× in the same units.
+
 ### A single split GDN token has no tap reuse across warps
 
 Qwen GDN, one-column prefill parts, BF16. The register loop screened at 1.26 to 1.42x for one token but slowed 5 to 8. Drop the broader hypothesis. At one token each CTA publishes weights and history only for its own warp. Remove the barrier and seven shared writes per channel. Predict 15 to 45% on 6144 to 10240 channels. Preserve three history rows including aliasing, PDL and BF16 output exactly. Require +5% geometric on RTX 30, 40 and 50 combined with at least two generations above +5%. Check widths below 2048 on the old path.
