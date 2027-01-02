@@ -7,6 +7,7 @@
 #include "models/qwen3_5/program/graph_execution.h"
 #include "models/qwen3_5/program/planning/graph_profiles.h"
 #include "models/qwen3_5/program/planning/copy_finder.h"
+#include "models/qwen3_5/program/long_bias.h"
 #include "core/debug_poison.h"
 #include "core/nvtx.h"
 #include "core/device.h"
@@ -369,12 +370,15 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
         // an earlier one. A pageable copy has read the host words when it returns.
         Tensor table = logit_bias_table.slice(1, static_cast<std::int32_t>(sequence.lane), 1)
                            .view({model.traits().public_tokens});
-        logit_bias_host_.assign(static_cast<std::size_t>(model.traits().public_tokens), 0.0F);
-        for (const LogitBias& entry : logit_bias) {
-            logit_bias_host_[static_cast<std::size_t>(entry.token)] = entry.bias;
+        if (!try_long_bias(static_cast<float*>(table.data), model.traits().public_tokens,
+                           logit_bias, work, device.stream)) {
+            logit_bias_host_.assign(static_cast<std::size_t>(model.traits().public_tokens), 0.0F);
+            for (const LogitBias& entry : logit_bias) {
+                logit_bias_host_[static_cast<std::size_t>(entry.token)] = entry.bias;
+            }
+            CUDA_CHECK(cudaMemcpyAsync(table.data, logit_bias_host_.data(), table.bytes(),
+                                       cudaMemcpyHostToDevice, device.stream));
         }
-        CUDA_CHECK(cudaMemcpyAsync(table.data, logit_bias_host_.data(), table.bytes(),
-                                   cudaMemcpyHostToDevice, device.stream));
         request.sampling_host.logit_bias = static_cast<const float*>(table.data);
     }
     Tensor config_lane = sampling_config.slice(1, static_cast<std::int32_t>(sequence.lane), 1);
