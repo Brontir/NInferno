@@ -907,20 +907,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
 
 // An active expert publishes either its original entry or one address
 // in the prestaged slot for each nonempty plane. Only totals are needed.
-template <int Threads>
-__global__ __launch_bounds__(Threads) void consume_direct_kernel(StageArgs a) {
-    pdl::trigger_dependents();
-    pdl::wait_for_dependencies();
-    // Publish every page in parallel, even when a bank has
-    // many words per original CTA thread. One owner per expert.
-    static_assert(Threads <= kStageMaxExperts);
-    __shared__ int active[Threads];
-    const int tid = threadIdx.x;
-    active[tid]   = 0;
-    __syncthreads();
-    for (int i = tid; i < a.assignments; i += Threads) atomicExch(&active[a.ids[i]], 1);
-    __syncthreads();
-    const bool used  = tid < a.experts && active[tid] != 0;
+__device__ __forceinline__ void publish_prestaged(const StageArgs& a, bool used) {
+    const int tid    = threadIdx.x;
     const auto* code = used ? a.tables[0][tid] : nullptr;
     const bool miss  = used && !(code >= a.arena_begin && code < a.arena_end);
     const int slot   = miss ? a.prestage_slot_of[tid] : -1;
@@ -951,6 +939,40 @@ __global__ __launch_bounds__(Threads) void consume_direct_kernel(StageArgs a) {
             stats[2] += missing;
         }
     }
+}
+
+template <int Threads>
+__global__ __launch_bounds__(Threads) void consume_direct_kernel(StageArgs a) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    // Publish every page in parallel, even when a bank has
+    // many words per original CTA thread. One owner per expert.
+    static_assert(Threads <= kStageMaxExperts);
+    __shared__ int active[Threads];
+    const int tid = threadIdx.x;
+    active[tid]   = 0;
+    __syncthreads();
+    for (int i = tid; i < a.assignments; i += Threads) atomicExch(&active[a.ids[i]], 1);
+    __syncthreads();
+    const bool used = tid < a.experts && active[tid] != 0;
+    publish_prestaged(a, used);
+}
+
+// Every emitted job covers a positive run of one expert. Repeated
+// jobs are idempotent and a prestaged lookup only needs membership.
+__global__ __launch_bounds__(kStageThreads) void consume_job_set(StageArgs a, const int* jobs,
+                                                                 const int* total) {
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    const int tid = threadIdx.x;
+    const int n   = *total;
+    __shared__ int used[kStageThreads];
+    used[tid] = 0;
+    __syncthreads();
+#pragma unroll 4
+    for (int j = tid; j < n; j += kStageThreads) atomicExch(used + jobs[j], 1);
+    __syncthreads();
+    publish_prestaged(a, used[tid] != 0);
 }
 
 // Wide call consuming a previously prestaged bank. With no staging destination
@@ -1306,7 +1328,8 @@ void launch_padded_input(const void* x, int live, int k, int rows, void* out, cu
         cudaMemset2DAsync(static_cast<char*>(out) + bytes, pitch, 0, pitch - bytes, rows, stream));
 }
 
-void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream) {
+void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream,
+                  const PlanArgs* jobs) {
     // One 16-byte load a thread in flight, 128 KiB over the grid. A round trip takes 0.7 us, so
     // PCIe 4.0 x16 is full from 32 KiB on (RTX 3060, 3090, 4070 Ti); the rest is for a link twice
     // as fast and for a host that is slow to look up pages of 4 KiB. With more in flight the reads
@@ -1338,6 +1361,18 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     if (independent && args.prestage != nullptr && args.prestage_slot_of != nullptr &&
         args.staging_slots == 0 && args.fetch == nullptr && args.out[0] != nullptr &&
         args.out[1] != nullptr) {
+        // The producer has already compacted positive jobs for this
+        // exact call. Keep the ID scan for tiled calls without jobs.
+        if (jobs && args.experts == kStageThreads && jobs->top_k == 8 && jobs->job_columns >= 32 &&
+            jobs->ids == args.ids && jobs->assignments == args.assignments &&
+            jobs->experts == args.experts && args.assignments >= 8192 &&
+            args.assignments <= 32768 && jobs->job_expert && jobs->job_total &&
+            (args.planes == 6 || (args.planes == 9 && args.out[2]))) {
+            CUDA_CHECK(pdl::launch({dim3(1), dim3(kStageThreads), 0, stream}, pdl, false,
+                                   consume_job_set, args, jobs->job_expert, jobs->job_total));
+            return;
+        }
+
         static_assert(kStageMaxExperts == 1024);
         const auto consume     = args.experts > 512             ? consume_direct_kernel<1024>
                                  : args.experts > kStageThreads ? consume_direct_kernel<512>
